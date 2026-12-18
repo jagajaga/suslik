@@ -45,7 +45,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `authelia/authelia` | 4.39.28 | Apache-2.0 | sign-in service | https://github.com/authelia/authelia |
 | `bridge` | 95e8ce6d567e | none declared | cloned and patched when the sync module's image is built; see docs/modules/sync.md | https://github.com/vrtmrz/livesync-bridge |
 | `caddy` | 2.11.9, 2.11.9-builder | Apache-2.0 | web front and internal proxies | https://github.com/caddyserver/caddy |
-| `coaurora` | 0.2.0 (00ef89a76960) | MIT | the setup page's aurora background, vendored unmodified in `setup/vendor/coaurora/` and inlined into the page | https://github.com/jagajaga/coaurora |
+| `coaurora` | 0.2.0 (c69c17233eb4) | MIT | the setup page's aurora background, vendored unmodified in `setup/vendor/coaurora/` and inlined into the page | https://github.com/jagajaga/coaurora |
 | `couchdb` | 3.5.3 | Apache-2.0 | database of the sync module | https://github.com/apache/couchdb |
 | `debian` | 12.15-slim | Apache-2.0 | base of the federation image (Debian 12's packages underneath, each under its own licence: /usr/share/doc/*/copyright in the image) | https://github.com/debuerreotype/docker-debian-artifacts |
 | `denoland/deno` | 2.9.8 | MIT | base of the LiveSync bridge image | https://github.com/denoland/deno |

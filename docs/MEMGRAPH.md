@@ -97,6 +97,7 @@ Measured on a graph of a graph of a few hundred thousand entities, facts and vec
 | Restart | Minutes for a large graph, because the vector and text indexes are rebuilt. Restarts are rare: backups are online |
 | Snapshots | Large: vectors are stored as full doubles (restic compresses them to about a third). Every 6 h, 2 kept, plus WAL in between |
 | Index DDL | Refused inside explicit transactions. Text indexes are refused in `IN_MEMORY_ANALYTICAL` mode |
+| Text index | 3.14.0 leaves a field out of a text index, without an error, when it is declared after a field whose name the server saw later. `graphiti_memgraph/text_index.py` declares the fields in the server's order, read when the index is made, and graphiti-mcp and the feeders log an error at start for an index that finds nothing by one of its fields. To make such an index again: `DROP TEXT INDEX <name>` at a quiet hour (every query waits while an index is dropped or built), then restart graphiti-mcp, which makes the missing one. No data changes |
 | Planner | An edge looked up by a property whose value comes from another variable (`-[e {uuid: x.uuid}]-`) is not served from the index, so avoid it in hot paths |
 | Vector search | `vector_search.search` reports a wrong `similarity` for negative cosines. Use `distance` (= 1 − cos) |
 | Bulk load | Never load with live text indexes. Create the vector indexes **before** the data: built afterwards, the plain float lists peak at ~10× the memory |

@@ -108,12 +108,20 @@ cmd_lint() {
   fi
 }
 
+# node --test FILES, judged by scripts/ci-quarantine.py: in CI a test in tests/quarantine.yml that fails does not fail
+# the run, and with SUSLIK_TEST_RETRIES (CI's full tier) a failed test file runs again and a test that passes then is
+# named flaky. On a laptop it is node --test, nothing more. Stdlib python: no virtualenv needed.
+node_test() {
+  local files; files="$(dirname "${PWD#"$ROOT"}/${*: -1}")"
+  "$PYTHON" "$ROOT/scripts/ci-quarantine.py" node --title "node --test ${files#/}" -- "$@"
+}
+
 cmd_test() {
   step "unit tests ($("$PYTHON" -V 2>&1); live tests are deselected by pytest.ini)"
   "$PYTHON" -m pytest -q -p no:cacheprovider "$@"
   if command -v node >/dev/null 2>&1; then
     step "node tests"
-    node --test tests/*.test.mjs
+    node_test tests/*.test.mjs
   fi
 }
 
@@ -176,7 +184,7 @@ cmd_guard() {
 
 cmd_setup_e2e() {
   case "${1:-}" in
-    unit) step "setup-e2e: unit tests"; node --test "tests/setup-e2e/unit/*.test.mjs" ;;
+    unit) step "setup-e2e: unit tests"; node_test tests/setup-e2e/unit/*.test.mjs ;;
     dry) step "setup-e2e: dry run against the fakes"; node tests/setup-e2e/bin/run.mjs --scenarios cloud,linux,cloud-failure,linux-key-refused --source ref --dry --summary "${TMPDIR:-/tmp}/setup-e2e-dry-summary.json" ;;
     run) shift; node tests/setup-e2e/bin/run.mjs "$@" ;;
     *) echo "dev: setup-e2e unit|dry|run [args]" >&2; exit 2 ;;
@@ -188,9 +196,10 @@ cmd_suslik() {
   case "$part" in gateway|meetings|all) ;; *) echo "dev: suslik [gateway|meetings]" >&2; exit 2 ;; esac
   if [ "$part" != meetings ]; then
     step "suslik gateway: feature registry (every route mapped, every deferral's issue open), npm ci, node tests"
-    # issues reads the app repositories' open issues from GitHub (GITHUB_TOKEN or GH_TOKEN when set)
+    # issues reads the app repositories' open issues from GitHub (GITHUB_TOKEN or GH_TOKEN when set); the node tests
+    # run with package.json's own test arguments, judged (node_test; tests/test_ci_quarantine.py keeps them the same)
     (cd suslik && "$PYTHON" scripts/features.py lint --server . && "$PYTHON" scripts/features.py issues \
-      && npm ci --no-audit --no-fund && npm test)
+      && npm ci --no-audit --no-fund && node_test --test-concurrency=6 --test-timeout=30000 test/*.test.js)
     # keys/ is never in git; the tests use test/test-config.js and must write no key into the checkout
     test ! -e suslik/keys || { echo "dev: the gateway tests wrote suslik/keys" >&2; return 1; }
   fi
@@ -307,7 +316,7 @@ cmd_setup_page() {
     && lake exe gate-csp | diff - .lake/build/connect-src.txt )
   step "setup page: network lint, tests, build"
   node setup/check-network.mjs
-  node --test setup/test/*.test.mjs
+  node_test setup/test/*.test.mjs
   node setup/build.mjs
 }
 

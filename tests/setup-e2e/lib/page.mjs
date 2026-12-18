@@ -318,9 +318,11 @@ export async function decideServices(page, keys, secrets) {
 }
 
 // Check token: the page checks a typed token by itself once typing stops, and the button goes with the check; a
-// click that finds it gone is no failure (the region showing is what counts).
+// button already gone is no failure (the region showing is what counts). The click is the button's own, in the page,
+// with no time limit (setup/e2e/flow.spec.mjs checkToken): a pointer click given 3 s, its error dropped, left a short
+// token unchecked whenever a busy box took longer.
 async function checkToken(page) {
-  await tid(page, 'cloud-check').click({timeout: 3_000}).catch(() => {});
+  await page.evaluate(() => document.querySelector('[data-testid="cloud-check"]')?.click());
 }
 
 // keys.js keyTestId

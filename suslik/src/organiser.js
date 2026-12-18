@@ -21,9 +21,14 @@
 //   daily      one run a day: archives up to the batch size and leaves a note naming them, with Undo for the run.
 //   come back  something aimed at him in an archived chat (his message, a card, a question) or the "come back on"
 //              date of a known event brings it back, with a reason.
-//   levels     Gentle is all of the above. Normal and Aggressive (archive-rules.js) decide by rules from his own
-//              engagement, the chat's rhythm and its kind, and keep what matters: open loops (never, at every level),
+//   levels     Gentle is all of the above. Aggressive keeps only what he used in the last 7 days, pinned chats, the main
+//              chat, a draft or running work, what he kept, and what waits for him (planLean); neither a folder nor a
+//              person named in it nor its length holds a chat there. Normal (archive-rules.js) decides by rules from his
+//              engagement, the chat's rhythm and its kind, and keeps what matters: open loops,
 //              the people who matter to him, what is coming up with them, reference chats and what he kept before.
+//   new rules  when these rules or the folders' (folders.js) change (RULES), what they would do to an existing user is
+//              one preview: the chats to archive and the folders to merge. Nothing is done before he approves it, and
+//              one Undo takes the whole run back.
 //              Raising the level previews first; "Tidy chats now" (POST /tidy) previews at his level at once.
 //   open loops the bot waits for his answer, his own promise or last word, an open card or send card, an Inbox item,
 //              an unread reply for him, a chat he marked unread: never archived. Whether the bot's last message waits
@@ -38,7 +43,7 @@ import { boundJobs, listCronJobs } from './automations.js';
 import { ensureDraftsTable } from './drafts.js';
 import { CARDS_SCHEMA, sendAction } from './cards.js';
 export { engagement, kindOf, decide } from './archive-rules.js';
-import { LEVELS, LEVEL_TEXT, levelRank, isLevel, engagement, kindOf, decide, stretch, activeDays, foldName, peopleIn, ACTIVE_DAYS } from './archive-rules.js';
+import { LEVELS, LEVEL_TEXT, levelRank, isLevel, engagement, kindOf, decide, unused, stretch, activeDays, foldName, peopleIn, ACTIVE_DAYS, UNUSED_DAYS, WAITS_DAYS } from './archive-rules.js';
 
 export const ORGANISER_SCHEMA = `
 CREATE TABLE IF NOT EXISTS chat_views (chat_id INTEGER NOT NULL, at INTEGER NOT NULL);
@@ -76,12 +81,16 @@ CREATE TABLE IF NOT EXISTS organiser_log (
   user_id INTEGER NOT NULL,
   run INTEGER NOT NULL DEFAULT 0,            -- the run (first log id of the run) it belongs to
   at INTEGER NOT NULL,
-  kind TEXT NOT NULL,                        -- archived | unarchived | filed
+  kind TEXT NOT NULL,                        -- archived | unarchived | filed | folders
   chat_id INTEGER NOT NULL DEFAULT 0,
   folder_id INTEGER NOT NULL DEFAULT 0,
   reason TEXT NOT NULL DEFAULT '',
   confidence REAL NOT NULL DEFAULT 0,
   undone_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS organiser_tidies (
+  log_id INTEGER PRIMARY KEY,                -- the 'folders' row of organiser_log
+  changes TEXT NOT NULL                      -- JSON: what it changed in the folders, with what was there before (Undo)
 );
 `;
 
@@ -93,6 +102,8 @@ const ADDED = {
     ['level_ok', "TEXT NOT NULL DEFAULT 'gentle'"],       // the highest level he approved a preview of
     ['preview_kind', "TEXT NOT NULL DEFAULT ''"],         // '' first run | level (a raised level) | manual (Tidy chats now)
     ['job_run', 'INTEGER NOT NULL DEFAULT 0'],            // the run his last approval made (Undo of a Tidy)
+    ['rules_ok', 'INTEGER NOT NULL DEFAULT 0'],           // the RULES he approved a preview of
+    ['folder_plan', "TEXT NOT NULL DEFAULT ''"],          // JSON: the folder part of the preview (Folders.planTidy)
   ],
   organiser_chats: [
     ['code', "TEXT NOT NULL DEFAULT ''"],                 // the reason code of Suslik's archive while it holds
@@ -103,6 +114,10 @@ const ADDED = {
 };
 
 const DAY = 86400;
+/** Bumped when the rules change what an existing user's list or folders would look like: he approves a preview first. */
+export const RULES = 2;
+/** A Tidy he left undecided gives way to the rules' preview after this long. */
+const TIDY_STALE = 3600;
 /**
  * The starting confidence bar for archiving, per kind of chat: a one-off question is cheap to put away, a chat of an
  * active project or one he keeps coming back to is not. Each kind's bar then moves with his outcomes, within
@@ -265,6 +280,7 @@ export class Organiser {
     bridge?.on('chat', this.onChat);
     bridge?.on('message', this.onMessage);
     if (folders) folders.held = (userId) => this.held(userId);
+    if (folders) folders.rulesOk = (userId) => this.foldersApproved(userId);
   }
 
   // ------------------------------------------------------------------ signals
@@ -368,6 +384,41 @@ export class Organiser {
     return '';
   }
 
+  /**
+   * Aggressive: what keeps a chat whatever its use, '' when nothing. His own marks (pinned, kept, marked unread), the
+   * main chat, a draft, running work.
+   */
+  leanGuard (chat) {
+    if (chat.deleted || chat.archived) return 'not in the list';
+    if (isMainChat(chat)) return 'main chat';
+    if (chat.pin_rank > 0) return 'pinned';
+    if (this.meta(chat.id).keep_visible || this.keptCodes(chat.id).length) return 'kept';
+    if (this.db.prepare("SELECT 1 FROM drafts WHERE chat_id = ? AND body != ''").get(chat.id)) return 'draft';
+    if (this.db.prepare("SELECT 1 FROM background_work WHERE chat_id = ? AND status = 'running'").get(chat.id)) return 'work running';
+    if (chat.marked_unread) return 'marked unread';
+    return '';
+  }
+
+  /**
+   * Aggressive: what concretely waits for him in the chat, for WAITS_DAYS at most: an Inbox item, a send card, a card
+   * he has not answered. '' when none. The bot's last message as a question is checked separately (waitingAsked).
+   */
+  waitsFor (chat) {
+    const now = this.now(); const since = now - WAITS_DAYS * DAY;
+    if (this.hasInbox && this.db.prepare('SELECT 1 FROM inbox WHERE chat_id = ? AND dismissed_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND created_at > ?').get(chat.id, now, since)) return 'inbox';
+    const cards = this.db.prepare("SELECT spec, message_id FROM cards WHERE chat_id = ? AND state = 'open' AND created_at > ?").all(chat.id, since);
+    for (const k of cards) { try { if (sendAction(JSON.parse(k.spec))) return 'send card'; } catch { /* not a card */ } }
+    const his = this.db.prepare("SELECT MAX(id) AS id FROM messages WHERE chat_id = ? AND hidden = 0 AND role = 'user'").get(chat.id).id || 0;
+    return cards.some((k) => !k.message_id || k.message_id > his) ? 'card' : '';
+  }
+
+  /** The last time he used Suslik at all (wrote or opened a chat); now when never. */
+  lastActive (userId) {
+    const w = this.db.prepare("SELECT MAX(m.date) AS t FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ? AND m.role = 'user' AND m.hidden = 0").get(userId).t || 0;
+    const v = this.db.prepare('SELECT MAX(v.at) AS t FROM chat_views v JOIN chats c ON c.id = v.chat_id WHERE c.user_id = ?').get(userId).t || 0;
+    return Math.min(this.now(), Math.max(w, v)) || this.now();
+  }
+
   get hasInbox () {
     return !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inbox'").get();
   }
@@ -422,8 +473,8 @@ export class Organiser {
     this.headsMemo = {};
     this.cachedOnly = cachedOnly;
     try {
-      const p = lv === 'gentle' ? await this.planGentle(userId) : await this.planRules(userId, lv, { manual });
-      p.archive = await this.withoutLoops(userId, p.archive, p.counts);
+      const p = lv === 'gentle' ? await this.planGentle(userId) : lv === 'aggressive' ? await this.planLean(userId) : await this.planRules(userId, lv, { manual });
+      p.archive = lv === 'aggressive' ? await this.withoutWaiting(userId, p.archive, p.counts) : await this.withoutLoops(userId, p.archive, p.counts);
       p.level = lv;
       return p;
     } finally { this.headsMemo = null; this.cachedOnly = false; }
@@ -483,7 +534,7 @@ export class Organiser {
   }
 
   /**
-   * Normal and Aggressive: each chat's own clock (archive-rules.js) from his engagement, its rhythm and its kind, on
+   * Normal: each chat's own clock (archive-rules.js) from his engagement, its rhythm and its kind, on
    * the days he used Suslik at all. Kept: the guards; what he kept before (only a manual Tidy may offer it, for another
    * reason); reference chats (likewise); feeds he reads; the people who matter to him; what is coming up with the
    * people in it (calendar, next 14 days; past the lookup cap a chat simply stays this run).
@@ -566,6 +617,65 @@ export class Organiser {
     // Riskiest first: reference chats, then the most recently used.
     archive.sort((a, b) => Number(b.reference) - Number(a.reference) || b.lastUse - a.lastUse);
     return { archive, counts };
+  }
+
+  /**
+   * Aggressive: every chat he has not used in the last week goes (archive-rules.js unused), and an older chat of a dated
+   * series once a newer one came, unless a guard (leanGuard) or something waiting for him (withoutWaiting) keeps it. A
+   * Keep is a promise: not even a Tidy offers the chat again.
+   */
+  async planLean (userId) {
+    const now = this.now();
+    let jobs = [];
+    try { jobs = await this.jobs(); } catch { jobs = []; }
+    const heads = this.seriesHeads(userId);
+    const lastActive = this.lastActive(userId);
+    const counts = { visible: 0, never: {}, used: 0, loops: {}, archive: {} };
+    const archive = [];
+    for (const c of this.store.chats(userId)) {
+      if (c.deleted || c.archived) continue;
+      counts.visible++;
+      const g = this.leanGuard(c);
+      if (g) { counts.never[g] = (counts.never[g] || 0) + 1; continue; }
+      const use = this.usage(c);
+      const msgs = this.db.prepare('SELECT id, role, date, client_id FROM messages WHERE chat_id = ? AND hidden = 0 AND streaming = 0 ORDER BY id').all(c.id);
+      const st = seriesStem(displayTitle(c));
+      const head = st ? heads.get(st) : null;
+      const older = !!(head && head.id !== c.id);
+      const bound = boundJobs(jobs, c.session_key).length > 0;
+      const meeting = !!(c.meeting_ids && c.meeting_ids !== '[]');
+      const kind = kindOf({ eng: engagement(msgs), muted: !!c.muted, bound, series: !!st, meeting });
+      const telegram = c.origin === 'telegram' || msgs.some((m) => m.role === 'user' && m.client_id == null);
+      let d = unused({ kind, now, lastActive, created: c.created_at, lastUse: use.lastUse, lastWrote: use.lastWrote, lastMessage: msgs.at(-1)?.date || 0, telegram });
+      if (older && use.lastUse < head.created_at && now - c.created_at >= MIN_AGE && lastActive - use.lastUse >= UNUSED_DAYS * DAY) {
+        d = { code: 'series', reason: clip(`Older ${displayTitle(head).split(' · ')[0]}; newest is ${displayTitle(head).split(' · ')[1] || dayText(head.created_at)}`, 60) };
+      }
+      if (!d) { counts.used++; continue; }
+      archive.push({ chatId: c.id, title: displayTitle(c), kind, code: d.code, reason: clip(d.reason, 60), confidence: 1, comeBack: 0, lastUse: use.lastUse, bound, reference: false, lean: true });
+    }
+    archive.sort((a, b) => b.lastUse - a.lastUse); // riskiest first
+    return { archive, counts };
+  }
+
+  /** Aggressive: the items where nothing waits for him: no Inbox item, no open card, and no question of this fortnight. */
+  async withoutWaiting (userId, items, counts) {
+    const add = (k) => { counts.loops[k] = (counts.loops[k] || 0) + 1; };
+    const out = []; const ask = [];
+    const since = this.now() - WAITS_DAYS * DAY;
+    for (const it of items) {
+      const chat = this.store.chatById(it.chatId);
+      const r = this.waitsFor(chat);
+      if (r) { add(r); continue; }
+      const tail = this.db.prepare('SELECT id, role, text, date FROM messages WHERE chat_id = ? AND hidden = 0 AND streaming = 0 ORDER BY id DESC LIMIT 3').all(chat.id).reverse();
+      if (tail.length && tail.at(-1).role === 'assistant' && tail.at(-1).date > since) ask.push({ it, chat, tail }); else out.push(it);
+    }
+    const answers = await this.loopsAsked(userId, ask);
+    for (const x of ask) {
+      const a = answers.get(x.chat.id);
+      if (a === undefined ? /[?\uFF1F]\s*$/.test(String(x.tail.at(-1).text || '')) : a === 'waits') add('question'); else out.push(x.it);
+    }
+    for (const it of out) counts.archive[it.code] = (counts.archive[it.code] || 0) + 1;
+    return items.filter((it) => out.includes(it));
   }
 
   /**
@@ -724,7 +834,7 @@ export class Organiser {
 
   state (userId) {
     return this.db.prepare('SELECT * FROM organiser_state WHERE user_id = ?').get(userId) || { user_id: userId, preview: '', preview_at: 0, approved_at: 0, last_run_at: 0, enabled: 1, archiving: '',
-      level: 'gentle', level_ok: 'gentle', preview_kind: '', job_run: 0 };
+      level: 'gentle', level_ok: 'gentle', preview_kind: '', job_run: 0, rules_ok: 0, folder_plan: '' };
   }
 
   /**
@@ -740,15 +850,15 @@ export class Organiser {
 
   setState (userId, fields) {
     const s = { ...this.state(userId), ...fields };
-    const cols = ['preview', 'preview_at', 'approved_at', 'last_run_at', 'enabled', 'archiving', 'level', 'level_ok', 'preview_kind', 'job_run'];
-    const def = { archiving: '', level: 'gentle', level_ok: 'gentle', preview_kind: '', job_run: 0 };
+    const cols = ['preview', 'preview_at', 'approved_at', 'last_run_at', 'enabled', 'archiving', 'level', 'level_ok', 'preview_kind', 'job_run', 'rules_ok', 'folder_plan'];
+    const def = { archiving: '', level: 'gentle', level_ok: 'gentle', preview_kind: '', job_run: 0, rules_ok: 0, folder_plan: '' };
     this.db.prepare(`INSERT INTO organiser_state (user_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})
       ON CONFLICT (user_id) DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}`).run(userId, ...cols.map((c) => s[c] ?? def[c]));
   }
 
   /** The preview as stored (the items he is shown), with its kind. */
   savePreview (userId, p, kind) {
-    const items = p.archive.map(({ chatId, title, kind: k, code, reason, confidence, comeBack, lastUse, bound, reference }) => ({ chatId, title, kind: k, code: code || '', reason, confidence, comeBack, lastUse, bound: !!bound, reference: !!reference }));
+    const items = p.archive.map(({ chatId, title, kind: k, code, reason, confidence, comeBack, lastUse, bound, reference, lean }) => ({ chatId, title, kind: k, code: code || '', reason, confidence, comeBack, lastUse, bound: !!bound, reference: !!reference, ...(lean ? { lean: true } : {}) }));
     this.setState(userId, { preview: items.length || kind === '' ? JSON.stringify(items) : '', preview_at: this.now(), preview_kind: kind });
     return items;
   }
@@ -760,6 +870,8 @@ export class Organiser {
     const fields = { level };
     // A preview made for a higher level than he now wants is dropped; a manual Tidy stays until he decides.
     if (st.preview && st.preview_kind === 'level' && levelRank(level) <= levelRank(st.level_ok)) Object.assign(fields, { preview: '', preview_kind: '' });
+    // The new rules' preview was made for the level he had: the next run makes it again (its folder part stands).
+    if (st.preview && st.preview_kind === 'rules' && level !== st.level) Object.assign(fields, { preview: '', preview_kind: '' });
     this.setState(userId, fields);
     this.log(`organiser: user ${userId} level ${level}`);
     this.emit(userId);
@@ -772,7 +884,8 @@ export class Organiser {
     // He is waiting on the screen: only what is cached and the rules, never a model call (a batch takes 10-20 s and
     // the app gives up long before a whole Gentle judgement). The daily runs keep the cache filled.
     const p = await this.plan(userId, { manual: true, cachedOnly: true });
-    const items = this.savePreview(userId, p, 'manual');
+    // While the new rules wait for his word, this is their preview, freshly made: the folder part stays with it.
+    const items = this.savePreview(userId, p, this.state(userId).folder_plan && this.state(userId).preview_kind === 'rules' ? 'rules' : 'manual');
     this.log(`organiser: user ${userId} tidy preview of ${items.length} at ${p.level}`);
     this.emit(userId);
     return this.view(userId);
@@ -807,7 +920,7 @@ export class Organiser {
     const done = [];
     for (const it of items) {
       const chat = this.store.chatById(it.chatId);
-      if (!chat || chat.user_id !== userId || chat.archived || this.guard(chat)) continue; // the guards hold at the moment of acting too
+      if (!chat || chat.user_id !== userId || chat.archived || (it.lean ? this.stays(chat) : this.guard(chat))) continue; // the guards hold at the moment of acting too
       await this.setArchived(chat, true, { bound: it.bound });
       const id = this.logRow(userId, run, 'archived', chat.id, it.reason, it.confidence);
       if (!run) run = id;
@@ -815,6 +928,48 @@ export class Organiser {
       done.push(chat.id);
     }
     return { run, chatIds: done };
+  }
+
+  /** Aggressive, at the moment of acting: used since the preview, guarded, or something waits for him now. */
+  stays (chat) {
+    return this.leanGuard(chat) || this.waitsFor(chat) || (this.lastActive(chat.user_id) - this.usage(chat).lastUse < UNUSED_DAYS * DAY ? 'used' : '');
+  }
+
+  /** Whether his folders are kept by the folder rules of RULES: he approved (or never needed) their preview. */
+  foldersApproved (userId) {
+    const st = this.state(userId);
+    return st.rules_ok >= RULES && !st.folder_plan;
+  }
+
+  /** The folder part of a preview: what the folder rules would change, '' when nothing (or no model to ask). */
+  async planFolders (userId) {
+    if (!this.folders?.enabled) return '';
+    const plan = await this.folders.planTidy(userId);
+    return plan ? JSON.stringify(plan) : '';
+  }
+
+  /** The level he has seen at work under these rules: Aggressive is previewed again when he was not on it. */
+  seenLevel (st) { return st.rules_ok < RULES && st.level !== 'aggressive' && st.level_ok === 'aggressive' ? 'normal' : st.level_ok; }
+
+  /**
+   * New rules for an existing user: one preview of the chats they would archive (at Aggressive, the level they change)
+   * and the folders they would merge. Returns true when it waits for his word. Nothing to change: the rules hold at
+   * once. A model that cannot answer leaves it for the next tick.
+   */
+  async previewRules (userId, st) {
+    const lean = st.level === 'aggressive';
+    // Waiting for him: its chats are looked at again once a day, so it never offers one he has used since.
+    const lasts = { rules: DAY, manual: TIDY_STALE }[st.preview_kind] || 0;
+    if (st.preview && this.now() - st.preview_at < lasts) return true;
+    if (st.folder_plan && !lean) return false; // shown already; only the archiving goes on
+    const plan = st.folder_plan || await this.planFolders(userId);
+    const p = lean ? await this.plan(userId) : { archive: [], counts: {} };
+    if (!p.archive.length && !plan) { this.setState(userId, { preview: '', preview_kind: '', rules_ok: RULES, level_ok: this.seenLevel(st) }); return false; }
+    this.savePreview(userId, p, 'rules');
+    this.setState(userId, { folder_plan: plan, preview_kind: 'rules' });
+    this.log(`organiser: user ${userId} preview of the new rules: ${p.archive.length} chats${plan ? ', folders' : ''} (${JSON.stringify(p.counts)})`);
+    this.emit(userId);
+    return lean;
   }
 
   /**
@@ -825,13 +980,16 @@ export class Organiser {
     const st = this.state(userId);
     if (!st.approved_at) {
       if (st.preview && !force) return { preview: true };
+      const plan = await this.planFolders(userId).catch((e) => { this.log(`organiser folders: ${e.message}`); return ''; });
       const p = await this.plan(userId);
       this.savePreview(userId, p, '');
+      this.setState(userId, { folder_plan: plan });
       this.log(`organiser: user ${userId} preview of ${p.archive.length} (${JSON.stringify(p.counts)})`);
       this.emit(userId);
       return { preview: true, counts: p.counts };
     }
     if (st.archiving) return { archiving: true }; // his approval is still being carried out (or waits for Try again)
+    if (st.enabled && st.rules_ok < RULES && await this.previewRules(userId, st)) return { preview: true };
     if (!st.enabled || (!force && this.now() - st.last_run_at < 20 * 3600)) return { skipped: true };
     if (levelRank(st.level) > levelRank(st.level_ok)) {
       // A higher level than he has seen at work: a preview first, never a silent archive.
@@ -862,14 +1020,14 @@ export class Organiser {
    * once: the approval is recorded (the preview gives way to the job) and the chats are archived in the background
    * (archiveJob). Pressed again while the job runs, it starts nothing new; after a failure it carries on (Try again).
    */
-  async approve (userId, { exclude = [] } = {}) {
+  async approve (userId, { exclude = [], folders = null } = {}) {
     const st = this.state(userId);
     const job = this.job(userId);
     if (job) {
       if (job.error) this.setJob(userId, { ...job, error: '' });
     } else {
-      if (!st.preview) return this.view(userId); // nothing to approve (already done)
-      const items = JSON.parse(st.preview);
+      if (!st.preview && !st.folder_plan) return this.view(userId); // nothing to approve (already done)
+      const items = st.preview ? JSON.parse(st.preview) : [];
       const skip = new Set((Array.isArray(exclude) ? exclude : []).map(Number));
       for (const it of items.filter((i) => skip.has(i.chatId))) {
         // Kept: that reason is never used for this chat again. The model's own judgement (Gentle) has no rule to
@@ -880,14 +1038,27 @@ export class Organiser {
       }
       const left = items.filter((i) => !skip.has(i.chatId));
       // A preview of a raised level, or the first one, approves that level for the daily runs; a manual Tidy does not.
-      const levelOk = st.preview_kind === 'manual' ? st.level_ok : (levelRank(st.level) > levelRank(st.level_ok) ? st.level : st.level_ok);
-      this.setState(userId, { preview: '', preview_kind: '', approved_at: this.now(), last_run_at: this.now(), level_ok: levelOk, job_run: 0,
-        archiving: JSON.stringify({ count: left.length, done: 0, archived: 0, run: 0, left, error: '' }) });
+      const newRules = st.preview_kind === 'rules' || st.preview_kind === 'level' || !st.approved_at;
+      const levelOk = !newRules ? st.level_ok : (levelRank(st.level) > levelRank(st.level_ok) ? st.level : this.seenLevel(st));
+      // The folder part goes with it when he said so; an app that does not show it says nothing, and it stays offered.
+      const run = folders === true && st.folder_plan ? this.tidyFolders(userId, JSON.parse(st.folder_plan)) : 0;
+      this.setState(userId, { preview: '', preview_kind: '', approved_at: this.now(), last_run_at: this.now(), level_ok: levelOk, job_run: run,
+        ...(newRules ? { rules_ok: RULES } : {}), ...(folders === null ? {} : { folder_plan: '' }),
+        archiving: left.length ? JSON.stringify({ count: left.length, done: 0, archived: 0, run, left, error: '' }) : '' });
       this.log(`organiser: user ${userId} approved ${left.length}, kept ${items.length - left.length}`);
     }
     this.emit(userId);
     this.startJob(userId);
     return this.view(userId);
+  }
+
+  /** Brings his folders under the rules as he approved it, logged as a run (the archiving continues it: one Undo). */
+  tidyFolders (userId, plan) {
+    const ch = this.folders.applyTidy(userId, plan);
+    const run = this.logRow(userId, 0, 'folders', 0, clip(`${ch.summary.before} folders are now ${ch.summary.after}`, 60));
+    this.db.prepare('INSERT INTO organiser_tidies (log_id, changes) VALUES (?, ?)').run(run, JSON.stringify({ folders: ch.folders, links: ch.links, suggestions: ch.suggestions }));
+    this.log(`organiser: user ${userId} folders ${ch.summary.before} -> ${ch.summary.after}, ${ch.summary.moved} chats moved, ${ch.summary.closed} questions closed`);
+    return run;
   }
 
   /** Runs his archiving job in the background, once per user in this process; the promise settles when it ends. */
@@ -943,9 +1114,11 @@ export class Organiser {
     }
   }
 
-  /** The review filed a chat itself (folders.js, after the trial): logged with Undo. */
+  /** Suslik filed a chat itself (folders.js): logged with Undo, one run a day. */
   logFiled (userId, chatId, folderId, why, score) {
-    this.logRow(userId, 0, 'filed', chatId, why, score, folderId);
+    const day = Math.floor(this.now() / DAY) * DAY;
+    const run = this.db.prepare("SELECT run FROM organiser_log WHERE user_id = ? AND kind = 'filed' AND undone_at = 0 AND at >= ? ORDER BY id DESC LIMIT 1").get(userId, day)?.run || 0;
+    this.logRow(userId, run, 'filed', chatId, why, score, folderId);
     this.emit(userId);
   }
 
@@ -973,6 +1146,16 @@ export class Organiser {
         run = j.run;
       } else run = this.state(userId).job_run;
       if (!run) { this.emit(userId); return this.view(userId); }
+    }
+    // The run's folders: merged ones come back, chats return to them; chats Suslik filed leave again.
+    for (const r of run ? this.db.prepare("SELECT * FROM organiser_log WHERE user_id = ? AND run = ? AND undone_at = 0 AND kind IN ('folders', 'filed')").all(userId, Number(run)) : []) {
+      if (r.kind === 'filed') {
+        try { this.folders?.removeChat(userId, r.folder_id, r.chat_id); } catch (e) { this.log(`organiser undo filed ${r.id}: ${e.message}`); }
+      } else {
+        const ch = this.db.prepare('SELECT changes FROM organiser_tidies WHERE log_id = ?').get(r.id);
+        if (ch) this.folders?.undoTidy(userId, JSON.parse(ch.changes));
+      }
+      this.db.prepare('UPDATE organiser_log SET undone_at = ? WHERE id = ?').run(this.now(), r.id);
     }
     const rows = this.db.prepare("SELECT * FROM organiser_log WHERE user_id = ? AND kind = 'archived' AND undone_at = 0 AND (run = ? OR chat_id = ?)").all(userId, Number(run) || -1, Number(chatId) || -1);
     const kinds = new Map();
@@ -1014,13 +1197,23 @@ export class Organiser {
   noticeMessage (m) {
     const chatId = m?.chatId;
     if (!chatId) return;
-    const meta = this.db.prepare('SELECT archived_log FROM organiser_chats WHERE chat_id = ?').get(chatId);
+    const meta = this.db.prepare('SELECT archived_log, kind, code FROM organiser_chats WHERE chat_id = ?').get(chatId);
     if (!meta?.archived_log || m.streaming) return;
     const chat = this.store.chatById(chatId);
     if (!chat?.archived) return;
-    const why = m.role === 'user' ? 'Back: you wrote in it' : m.card ? 'Back: a card waits for you' : /\?\s*$/.test(String(m.text || '')) ? 'Back: a question for you' : '';
-    if (m.role === 'user') this.rejectReason(chatId, this.meta(chatId).code); // he needed it: not again for that reason
+    const why = m.role === 'user' ? 'Back: you wrote in it' : m.card ? 'Back: a card waits for you' : /\?\s*$/.test(String(m.text || '')) ? 'Back: a question for you' : this.newsIn(m, meta) ? 'Back: a new message' : '';
+    // He needed it: not again for that reason. Not for `unused`: writing is use, and a week without it counts again.
+    if (m.role === 'user' && meta.code !== 'unused') this.rejectReason(chatId, meta.code);
     if (why) this.comeBack(chat, why).catch((e) => this.log(`organiser come back ${chatId}: ${e.message}`));
+  }
+
+  /**
+   * A new message in a chat archived at Aggressive brings it back (there the week without use is the only reason it
+   * went). Not a post in a feed or a muted chat, which would never leave the list; nor an old message that changed.
+   */
+  newsIn (m, { archived_log: log, kind, code }) {
+    if (code !== 'unused' || kind === 'feed' || kind === 'muted') return false;
+    return m.date > (this.db.prepare('SELECT at FROM organiser_log WHERE id = ?').get(log)?.at || 0);
   }
 
   /** He took a chat out of Suslik's archive himself: a correction for its kind. */
@@ -1050,15 +1243,25 @@ export class Organiser {
   view (userId) {
     const st = this.state(userId);
     const preview = st.preview ? JSON.parse(st.preview).filter((i) => { const c = this.store.chatById(i.chatId); return c && !c.archived && !c.deleted; }) : null;
+    const folders = st.folder_plan && this.folders ? this.foldersPart(userId, JSON.parse(st.folder_plan)) : null;
+    const items = preview || [];
     const day = this.now() - DAY;
-    const runs = this.db.prepare(`SELECT run, COUNT(*) AS n, MAX(at) AS at FROM organiser_log WHERE user_id = ? AND kind = 'archived' AND undone_at = 0 AND at >= ?
-      GROUP BY run ORDER BY run DESC LIMIT 1`).get(userId, day);
+    // What Suslik filed itself shows only once he approved the folder rules.
+    const kinds = this.foldersApproved(userId) ? "('archived', 'folders', 'filed')" : "('archived', 'folders')";
+    const runs = this.db.prepare(`SELECT run, COUNT(*) AS n, MAX(at) AS at FROM organiser_log WHERE user_id = ? AND kind IN ${kinds} AND undone_at = 0 AND at >= ?
+      GROUP BY run ORDER BY MIN(kind = 'filed'), run DESC LIMIT 1`).get(userId, day);
     const job = st.archiving ? JSON.parse(st.archiving) : null;
     let note = null;
     if (runs && st.approved_at && !(job && !job.error)) { // while his archiving runs, the line says so instead
-      const names = this.db.prepare("SELECT chat_id FROM organiser_log WHERE run = ? AND kind = 'archived' AND undone_at = 0 ORDER BY confidence DESC").all(runs.run)
-        .map((r) => this.store.chatById(r.chat_id)).filter(Boolean).map((c) => clip(displayTitle(c), 24));
-      note = { run: runs.run, at: runs.at, count: names.length, text: `Archived ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` + ${names.length - 2}` : ''}` };
+      const rows = this.db.prepare('SELECT * FROM organiser_log WHERE run = ? AND undone_at = 0 ORDER BY confidence DESC').all(runs.run);
+      const named = (kind) => rows.filter((r) => r.kind === kind).map((r) => this.store.chatById(r.chat_id)).filter(Boolean).map((c) => clip(displayTitle(c), 24));
+      const some = (names) => `${names.slice(0, 2).join(', ')}${names.length > 2 ? ` + ${names.length - 2}` : ''}`;
+      const archived = named('archived'); const filed = named('filed');
+      const tidied = rows.find((r) => r.kind === 'folders')?.reason || '';
+      const into = [...new Set(rows.filter((r) => r.kind === 'filed').map((r) => r.folder_id))].map((id) => this.folders?.title(id)).filter(Boolean);
+      note = { run: runs.run, at: runs.at, count: archived.length || filed.length, kind: archived.length ? 'archived' : tidied ? 'folders' : 'filed',
+        text: archived.length ? `Archived ${some(archived)}${tidied ? `; ${tidied}` : ''}` : tidied || `Filed ${some(filed)}${into.length === 1 ? ` in ${into[0]}` : ''}`,
+        detail: archived.length ? "They're in Archive, each with the reason." : tidied ? 'Each chat is in one folder now.' : 'Undo takes them out again.' };
     }
     const reasons = {};
     for (const r of this.db.prepare(`SELECT oc.chat_id, oc.reason FROM organiser_chats oc JOIN chats c ON c.id = oc.chat_id WHERE c.user_id = ? AND c.archived = 1 AND oc.archived_log > 0`).all(userId)) reasons[r.chat_id] = r.reason;
@@ -1071,11 +1274,11 @@ export class Organiser {
         count: job.count, done: job.done, archived: job.archived, failed: !!job.error, reason: job.error,
         text: job.error ? `Archived ${job.archived} of ${job.count} chats: ${job.error}` : `Archiving ${job.count} chat${job.count === 1 ? '' : 's'}…`,
       },
-      preview: preview && { count: preview.length,
-        items: preview.map(({ chatId, title, reason, kind, code, lastUse, reference }) => ({ chatId, title, reason, kind, code: code || '', reference: !!reference, lastOpened: lastUse })),
+      preview: (preview || folders) && { count: items.length, folders,
+        items: items.map(({ chatId, title, reason, kind, code, lastUse, reference }) => ({ chatId, title, reason, kind, code: code || '', reference: !!reference, lastOpened: lastUse })),
         manual: st.preview_kind === 'manual',
-        title: `Archive ${preview.length} chat${preview.length === 1 ? '' : 's'}?`,
-        text: st.preview_kind === 'manual' ? `Archive ${preview.length} chat${preview.length === 1 ? '' : 's'}?` : `Suslik can archive ${preview.length} chat${preview.length === 1 ? '' : 's'} you haven't needed` },
+        title: items.length || !folders ? `Archive ${items.length} chat${items.length === 1 ? '' : 's'}?` : 'Tidy your folders?',
+        text: !items.length && folders ? `Suslik can tidy your folders: ${folders.text}` : st.preview_kind === 'manual' ? `Archive ${items.length} chat${items.length === 1 ? '' : 's'}?` : `Suslik can archive ${items.length} chat${items.length === 1 ? '' : 's'} you haven't needed` },
       level: isLevel(st.level) ? st.level : 'gentle',
       levels: LEVELS.map((id) => ({ id, ...LEVEL_TEXT[id] })),
       undoRun: job ? job.run : st.job_run,
@@ -1084,6 +1287,14 @@ export class Organiser {
       reasons,
       keepVisible: keep,
     };
+  }
+
+  /** The folder part of the preview for the apps, as his folders are now; null when it no longer changes anything. */
+  foldersPart (userId, plan) {
+    const { before, after, moved, closed, rows } = this.folders.tidyChanges(userId, plan).summary;
+    if (before === after && !moved) return null;
+    return { before, after, moved, closed, rows, text: before === after ? 'one folder per chat' : `${before} folders become ${after}`,
+      detail: `Each chat goes in one folder, its best one; chats you filed stay. ${closed ? `${closed} open folder question${closed === 1 ? '' : 's'} close${closed === 1 ? 's' : ''}.` : ''}`.trim() };
   }
 
   emit (userId) {

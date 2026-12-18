@@ -168,20 +168,20 @@ def affected_problems(mod, tmp):
         problems.append(f"changed {sorted(changed)} != {sorted(want)}")
     if mb != w("merge-base", "origin/main", "HEAD").stdout.strip():
         problems.append("not the merge base")
-    # the base: --base, then CI_LOCAL_BASE, GITHUB_BASE_REF, the pull request's, main; origin/<name> when it exists
+    # the base: --base, then CI_LOCAL_BASE, GITHUB_BASE_REF, the pull request's, the nearest; origin/<name> when it exists
     env = {k: os.environ.pop(k) for k in ("CI_LOCAL_BASE", "GITHUB_BASE_REF") if k in os.environ}
     try:
-        if mod.resolve_base("", wt, ask_github=lambda: "") != ("origin/main", "default"):
-            problems.append("default base")
-        if mod.resolve_base("", wt, ask_github=lambda: "feature")[0] != "feature":
+        if mod.resolve_base("", wt, ask_github=NO_PR)[0] != "origin/main":
+            problems.append("no pull request, made from main: main")
+        if mod.resolve_base("", wt, ask_github=lambda _: ("feature", "its pull request"))[0] != "feature":
             problems.append("a pull request base the remote lacks stays as named")
-        if mod.resolve_base("", wt, ask_github=lambda: "main") != ("origin/main", "the pull request's base"):
+        if mod.resolve_base("", wt, ask_github=lambda _: ("main", "its pull request")) != ("origin/main", "its pull request"):
             problems.append("pull request base")
         os.environ["GITHUB_BASE_REF"] = "release"
-        if mod.resolve_base("", wt, ask_github=lambda: "main")[1] != "GITHUB_BASE_REF":
+        if mod.resolve_base("", wt, ask_github=lambda _: ("main", "its pull request"))[1] != "GITHUB_BASE_REF":
             problems.append("GITHUB_BASE_REF before the pull request")
         os.environ["CI_LOCAL_BASE"] = "main"
-        if mod.resolve_base("", wt, ask_github=lambda: "x") != ("origin/main", "CI_LOCAL_BASE"):
+        if mod.resolve_base("", wt, ask_github=lambda _: ("x", "its pull request")) != ("origin/main", "CI_LOCAL_BASE"):
             problems.append("CI_LOCAL_BASE before GITHUB_BASE_REF")
         if mod.resolve_base("other", wt)[1] != "--base":
             problems.append("--base first")
@@ -190,6 +190,149 @@ def affected_problems(mod, tmp):
         os.environ.pop("GITHUB_BASE_REF", None)
         os.environ.update(env)
     return problems
+
+
+def NO_PR(_branches):
+    return "", "no open pull request"
+
+
+def branch_base_problems(mod, tmp):
+    """What is wrong with the base found for a branch with no pull request yet, in a clone with main and an
+    experimental branch 30 files ahead of it: [] when right. A branch made from experimental is checked against
+    experimental whatever it tracks, one made from main against main."""
+    up, wt = os.path.join(str(tmp), "up"), os.path.join(str(tmp), "wt")
+    os.makedirs(up)
+    g = git_in(up)
+    g("init", "-q")
+    write(up, "base.txt", "base\n")
+    g("add", ".")
+    g("commit", "-q", "-m", "base")
+    g("checkout", "-q", "-b", "experimental")
+    for i in range(30):
+        write(up, f"exp/{i}.txt", f"{i}\n")
+        g("add", ".")
+        g("commit", "-q", "-m", f"exp {i}")
+    g("checkout", "-q", "main")
+    write(up, "main-later.txt", "later\n")
+    g("add", ".")
+    g("commit", "-q", "-m", "main later")
+    g("checkout", "-q", "experimental")
+    g("merge", "-q", "--no-edit", "main")      # experimental takes main in, as it does here
+    g("checkout", "-q", "main")
+    subprocess.run(["git", "clone", "-q", up, wt], check=True, capture_output=True)
+    w = git_in(wt)
+    env = {k: os.environ.pop(k) for k in ("CI_LOCAL_BASE", "GITHUB_BASE_REF") if k in os.environ}
+    problems = []
+    try:
+        for name, start, track, want in (("from-exp", "origin/experimental", "--track", "origin/experimental"),
+                                         ("from-exp-untracked", "origin/experimental", "--no-track", "origin/experimental"),
+                                         ("from-main", "origin/main", "--no-track", "origin/main"),
+                                         ("from-main-tracked", "origin/main", "--track", "origin/main")):
+            w("checkout", "-q", track, "-b", name, start)
+            write(wt, f"{name}.txt", "mine\n")
+            w("add", ".")
+            w("commit", "-q", "-m", name)
+            base, source = mod.resolve_base("", wt, ask_github=NO_PR)
+            if base != want:
+                problems.append(f"{name}: compared with {base} ({source}), not {want}")
+            elif mod.affected(base, wt)[1] != [f"{name}.txt"]:
+                problems.append(f"{name}: changed {mod.affected(base, wt)[1]}")
+        # pushed under another name and tracking that copy, which is no base either
+        w("checkout", "-q", "from-exp-untracked")
+        w("push", "-q", "-u", "origin", "HEAD:refs/heads/feature")
+        if mod.resolve_base("", wt, ask_github=NO_PR)[0] != "origin/experimental":
+            problems.append("a branch that tracks its own copy under another name")
+        # pushed with -u, the branch tracks itself, which is no base: experimental by being nearer
+        w("checkout", "-q", "from-exp")
+        w("push", "-q", "-u", "origin", "from-exp")
+        if mod.resolve_base("", wt, ask_github=NO_PR)[0] != "origin/experimental":
+            problems.append("a branch that tracks its own pushed copy")
+        if mod.resolve_base("", wt, ask_github=lambda _: ("main", "its pull request")) != ("origin/main", "its pull request"):
+            problems.append("the pull request's base comes before the branch's origin")
+    finally:
+        os.environ.update(env)
+    return problems
+
+
+def test_a_branch_with_no_pull_request_is_checked_against_the_branch_it_was_made_from(tmp_path):
+    assert branch_base_problems(cl, tmp_path) == []
+
+
+def fake_gh(tmp_path, monkeypatch, body):
+    write(str(tmp_path), "bin/gh", f"#!/bin/sh\necho \"$*\" >> {tmp_path}/gh-calls\n{body}\n")
+    os.chmod(tmp_path / "bin" / "gh", 0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}/bin:{os.environ['PATH']}")
+
+
+def test_the_pull_request_is_found_by_the_branch_pushed_to_whatever_the_local_one_is_called(tmp_path, monkeypatch):
+    """On 17 Dec a push `local-name:feature` found no pull request by the local name and was compared with main."""
+    fake_gh(tmp_path, monkeypatch, 'case "$*" in *"--head feature "*"--state open"*) echo experimental ;; esac')
+    assert cl.pr_base(["feature"]) == ("experimental", "the base of the open pull request from feature")
+    assert cl.pr_base(["local-name", "feature"])[0] == "experimental"
+    assert cl.pr_base(["local-name"]) == ("", "no open pull request")
+    asked = []
+    for name in ("CI_LOCAL_BASE", "GITHUB_BASE_REF"):
+        monkeypatch.delenv(name, raising=False)
+    cl.resolve_base("", ask_github=lambda b: asked.append(b) or ("main", ""), pushed="feature")
+    assert asked == [["feature"]]
+
+
+def test_the_names_a_branch_may_have_on_github(tmp_path):
+    up, wt = str(tmp_path / "up"), str(tmp_path / "wt")
+    os.makedirs(up)
+    g = git_in(up)
+    g("init", "-q")
+    write(up, "f.txt", "x\n")
+    g("add", ".")
+    g("commit", "-q", "-m", "one")
+    subprocess.run(["git", "clone", "-q", up, wt], check=True, capture_output=True)
+    w = git_in(wt)
+    assert cl.head_branches(wt) == []       # main itself comes from no branch
+    w("checkout", "-q", "--track", "-b", "mine", "origin/main")
+    assert cl.head_branches(wt) == ["mine"]
+    w("push", "-q", "-u", "origin", "mine:refs/heads/team/feature")
+    assert cl.head_branches(wt) == ["team/feature", "mine"]
+    w("checkout", "-q", "--detach")
+    assert cl.head_branches(wt) == []
+
+
+@pytest.mark.parametrize("body, said", [("exit 1", "GitHub did not answer"), ("", "no open pull request"),
+                                        ("echo main; echo experimental", "feature has open pull requests into experimental and main")])
+def test_without_an_answer_from_github_the_nearest_is_taken_and_said_so(tmp_path, monkeypatch, body, said):
+    fake_gh(tmp_path, monkeypatch, body)
+    for name in ("CI_LOCAL_BASE", "GITHUB_BASE_REF"):
+        monkeypatch.delenv(name, raising=False)
+    up = str(tmp_path / "up")
+    os.makedirs(up)
+    g = git_in(up)
+    g("init", "-q")
+    for branch, n in (("main", 1), ("experimental", 3), ("feature", 2)):
+        if branch != "main":
+            g("checkout", "-q", "-b", branch)
+        for i in range(n):
+            write(up, f"{branch}{i}.txt", "x\n")
+            g("add", ".")
+            g("commit", "-q", "-m", f"{branch} {i}")
+    assert cl.resolve_base("", up, pushed="feature") == (
+        "experimental", f"{said}; the nearest, by commits from it to HEAD: main 5, experimental 2")
+    monkeypatch.setenv("CI_LOCAL_BASE", "main")
+    assert cl.resolve_base("", up, pushed="feature") == ("main", "CI_LOCAL_BASE")
+
+
+def test_the_hook_passes_on_the_branch_pushed_to_and_the_base_is_printed_first(tmp_path, monkeypatch, capsys):
+    g, wt, _ = hooked_clone(tmp_path, 0)
+    monkeypatch.setattr(cl, "ROOT", wt)
+    monkeypatch.chdir(wt)
+    monkeypatch.delenv("CI_LOCAL_SKIP", raising=False)
+    head = g("rev-parse", "HEAD").stdout.strip()
+    got = []
+    monkeypatch.setattr(cl, "resolve_base", lambda b, pushed: got.append((b, pushed)) or ("HEAD", "the reason"))
+    monkeypatch.setattr(cl, "affected", lambda b: (head, []))
+    monkeypatch.setattr(cl, "make_plan", lambda c: {})
+    assert cl.hook("origin", "u", [f"refs/heads/other {'1' * 40} refs/heads/other {cl.ZERO}",
+                                   f"refs/heads/local {head} refs/heads/team/feature {cl.ZERO}"]) == 0
+    assert got == [("", "team/feature")]
+    assert capsys.readouterr().err.splitlines()[0] == "ci-local: comparing with HEAD (the reason)"
 
 
 def test_the_affected_set_is_the_branch_since_its_merge_base_with_its_edits(tmp_path):
@@ -287,6 +430,7 @@ def test_a_failure_is_shown_as_its_test_and_first_error_lines(tmp_path):
     assert rc == 1 and lines[0].startswith("ci-local: FAIL in 3s; 1 of 2 checks failed")
     assert lines[1] == "FAIL pytest: tests/test_x.py::test_bad" and lines[2] == "  assert 1 == 2"
     assert "ci   make compose (docker)" in lines and lines[-1] == "log  /x/last.log"
+    assert "base origin/main (its pull request)" in cl.report([r], plan, "origin/main", "0" * 40, 3.0, False, "/x", "its pull request")[0]
 
 
 # ---------------------------------------------------------------- the pre-push hook
@@ -372,6 +516,17 @@ def test_the_script_runs_with_the_system_python_alone():
     assert r.returncode == 0 and "ci-local" in r.stdout
 
 
+def test_the_language_pack_is_checked_before_every_push(tmp_path):
+    """Whatever the selection picks: a new file with Cyrillic nobody classified stops the push."""
+    plan = {"changed": ["README.md"], "ci": {}, "pytest": {"run": []}, "node": [], "meetings": []}
+    step = dict(cl.steps(plan, "HEAD", ROOT, sys.executable, str(tmp_path)))["language pack"]
+    tree = tmp_path / "tree"
+    write(str(tree), "tests/test_language_pack.py", "def test_every_file_is_classified():\n    assert not ['a.json'], 'classify a.json'\n")
+    bad = dict(cl.steps(plan, "HEAD", str(tree), sys.executable, str(tmp_path)))["language pack"]()
+    assert bad.status == "fail" and bad.failures[0][0] == "tests/test_language_pack.py::test_every_file_is_classified"
+    assert step().status == "ok"
+
+
 def test_tests_run_without_the_workspace_s_git_config(monkeypatch):
     """As on CI's runners: a workspace's global tag.gpgsign failed tests/test_ci_tools.py's own `git tag` here."""
     monkeypatch.setenv("GIT_DIR", "/elsewhere")
@@ -397,3 +552,24 @@ def test_a_test_that_passes_alone_is_flaky_and_one_that_fails_alone_fails(monkey
     assert (got.status, got.flaky) == (("ok", ["tests/test_ci_local.py"]) if alone == "ok" else ("fail", []))
     assert got.failures == ([] if alone == "ok" else r.failures)
     assert cl.retry_alone(cl.Result("ruff", "fail", failures=[("ruff", ["x"])]), {"node": []}, "", str(tmp_path)).status == "fail"
+
+
+def test_a_node_older_than_the_package_wants_fails_with_one_line(tmp_path, monkeypatch):
+    # Debian's node 20 failed all 86 gateway files, which said nothing about the change; never a skip either: a push
+    # relies on ci-local's word
+    pkg = tmp_path / "suslik"
+    pkg.mkdir()
+    (pkg / "package.json").write_text('{"engines": {"node": ">=24"}}')
+    assert cl.node_too_old(str(pkg), "v20.19.2\n") == "node 20.19.2 found; the gateway needs >= 24"
+    assert cl.node_too_old(str(pkg), "") == "node none found; the gateway needs >= 24"
+    assert cl.node_too_old(str(pkg), "v23.11.1") == "node 23.11.1 found; the gateway needs >= 24"
+    assert cl.node_too_old(str(pkg), "v24.0.0") == "" and cl.node_too_old(str(pkg), "v25.1.0") == ""
+    (pkg / "package.json").write_text("{}")
+    assert cl.node_too_old(str(pkg), "v18.0.0") == ""
+    (pkg / "package.json").write_text('{"engines": {"node": ">=24"}}')
+    calls = []
+    monkeypatch.setattr(cl, "run", lambda cmd, **kw: (calls.append(cmd), (0, "v20.19.2\n"))[1])
+    r = cl.node_step({"name": "gateway", "npm": "suslik", "cwd": "suslik", "files": ["suslik/test/a.test.js"],
+                      "args": []}, str(tmp_path), str(tmp_path / "t"))
+    assert r.status == "fail" and r.detail == "node 20.19.2 found; the gateway needs >= 24"
+    assert calls == [["node", "--version"]]          # nothing else ran: no npm ci, no 86 failures

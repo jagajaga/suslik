@@ -45,9 +45,9 @@ on today's code:
 | Event | What runs | What is published |
 |---|---|---|
 | pull request (onto `main` or `experimental`) | `test.yml`: lint, guards, tests, the changed images built and scanned | nothing |
-| push to `main` | `test.yml` in full | upstream: the release-draft build as a pre-release `vX.Y.Z` (never latest) |
+| nightly run of `main` | `test.yml` in full | upstream: the release-draft build as a pre-release `vX.Y.Z` (never latest) |
 | `promote.yml` by hand | nothing is built | stable: an upstream build becomes the full release, latest |
-| push to `experimental` | `test.yml` in full, then `experimental.yml` | experimental: every image of the stack for linux/amd64, scanned and pushed by digest, and a pre-release `exp-N` with `images.lock`, `images.inputs` and `SHA256SUMS` (no setup page, no tarball: nobody installs an experimental build from scratch) |
+| nightly run of `experimental` | `test.yml` in full, then `experimental.yml` | experimental: every image of the stack for linux/amd64, scanned and pushed by digest, and a pre-release `exp-N` with `images.lock`, `images.inputs` and `SHA256SUMS` (no setup page, no tarball: nobody installs an experimental build from scratch) |
 | daily, or a green push to `main` once `experimental` lags it by 20 hours | `experimental.yml` | `main` merged into `experimental`, as above |
 
 The experimental images are built for amd64 only and from the build cache, unlike a release's (both

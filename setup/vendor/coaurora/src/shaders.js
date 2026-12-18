@@ -55,12 +55,13 @@ vec3 curtains(vec2 uv, float T) {
 }
 void main() { gl_FragColor = vec4(curtains(gl_FragCoord.xy / uRes, uT), 1.0); }`;
 
-// Pass 2 ── extract . extend dither . extend blur.  The Store is now the texture.
+// Pass 2 ── extract . extend dither . extend light . extend blur.  The Store is now the texture.
 export const FS_COMPOSE = `
 precision highp float;
 uniform vec2  uRes;
 uniform float uT, uBlur, uDither;
-uniform sampler2D uField;        // the Store, materialised
+uniform float uLight, uSaturate; // a light page (1.0) and its saturation
+uniform highp sampler2D uField;  // the Store, materialised (lowp by default: 8 bits, too few for a half-float one)
 
 vec3 peek(vec2 px) { return texture2D(uField, px / uRes).rgb; }
 
@@ -82,8 +83,21 @@ vec3 dither(vec2 px, float T, vec3 c) {
   return c + (ig + ig2 - 1.0) * uDither / 255.0;
 }
 
+// extend ── light : for a light page, the CSS filter invert(1) hue-rotate(180deg) saturate(s), each step
+// clamped as CSS clamps it (curtains.js lighten is the same in JS). The floor turns near-white and each
+// curtain a pale tint of its own hue. On the canvas, after the dither, the same filter would re-quantise
+// the dithered 8-bit colour (several levels land on one) and bring the bands back.
+const vec3 LUMA = vec3(0.213, 0.715, 0.072);   // the luminance weights of CSS hue-rotate and saturate
+vec3 light(vec3 c) {
+  c = clamp(vec3(1.0) - c, 0.0, 1.0);                                  // invert(1)
+  c = clamp(2.0 * dot(LUMA, c) - c, 0.0, 1.0);                         // hue-rotate(180deg)
+  return clamp(mix(vec3(dot(LUMA, c)), c, uSaturate), 0.0, 1.0);       // saturate(s)
+}
+
 void main() {
   vec2 px = gl_FragCoord.xy;
-  // picture = extract . extend dither . extend blur . extend curtains
-  gl_FragColor = vec4(dither(px, uT, blur(px)), 1.0);
+  // picture = extract . extend dither . extend light . extend blur . extend curtains   (light: a light page)
+  vec3 c = blur(px);
+  if (uLight > 0.5) c = light(c);
+  gl_FragColor = vec4(dither(px, uT, c), 1.0);
 }`;

@@ -104,13 +104,17 @@ def unit(v) -> np.ndarray:
     return v / n if n > 0 else v
 
 
-def load_audio(path: Path, start: float | None = None, duration: float | None = None) -> np.ndarray:
+def load_audio(path: Path, start: float | None = None, duration: float | None = None,
+               channel: int | None = None) -> np.ndarray:
+    """Mono samples at SR: every channel mixed, or only `channel` (0 = left)."""
     cmd = ["ffmpeg", "-v", "error"]
     if start is not None:
         cmd += ["-ss", f"{start:.3f}"]
     cmd += ["-i", str(path)]
     if duration is not None:
         cmd += ["-t", f"{duration:.3f}"]
+    if channel is not None:
+        cmd += ["-af", f"pan=mono|c0=c{channel}"]
     cmd += ["-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
     return np.frombuffer(subprocess.run(cmd, capture_output=True, check=True, timeout=900).stdout, dtype=np.float32)
 
@@ -756,8 +760,11 @@ class VoiceBank:
             del self.people[pid]
 
 
-def assign_speakers(bank: VoiceBank, job_id: str, speakers: dict[int, dict]) -> dict[int, dict]:
+def assign_speakers(bank: VoiceBank, job_id: str, speakers: dict[int, dict], owner: int | None = None) -> dict[int, dict]:
     """Link each meeting speaker to a person (existing or a new anonymous voice).
+
+    owner: the speaker known to be the owner (his own microphone's channel); nobody else of this meeting is him
+    then. His voiceprint learns from it only when the voice matches, as anyone's does: someone may sit next to him.
 
     Returns {speaker: {"person", "score", "vector", "seconds"}}.
     """
@@ -765,7 +772,13 @@ def assign_speakers(bank: VoiceBank, job_id: str, speakers: dict[int, dict]) -> 
     for n, info in sorted(speakers.items()):
         source = f"meeting:{job_id}:{n}"
         m = bank.match(info)
-        if m is None:
+        if owner is not None and n != owner and m is not None and m.person == OWNER_ID:
+            m = bank.decide([x for x in bank.ranked(info) if x[1] != OWNER_ID])
+        if n == owner:
+            pid, sc = OWNER_ID, (m.score if m is not None and m.person == OWNER_ID else None)
+            if sc is not None and m.learn:
+                bank.add_sample(pid, source, info["vector"], info["seconds"], info.get("clips"))
+        elif m is None:
             pid, sc = bank.new_person(), None
             bank.add_sample(pid, source, info["vector"], info["seconds"], info.get("clips"))
         else:

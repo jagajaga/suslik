@@ -16,6 +16,10 @@ export const guards = {
   // The gateway's socket leaves OPEN (CLOSING) as soon as the Mac's close frame arrives, but `detach`, which starts
   // the grace, runs only on the later 'close'. Polled on every turn of the event loop from the close on, the tools
   // must never vanish in that gap, and list_changed must come once, a full grace after the socket closed.
+  // The grace is measured from the last turn that still saw the socket attached: Node counts a timer from the loop's
+  // clock, which is read after that turn, so a process that stalls around the close (a busy CI server: "285 ms after
+  // the close", 17 Dec 2026) makes the measured time longer than the grace, never shorter. The guard stalls there
+  // itself, so a measurement that starts too late fails every time, not now and then.
   async 'a closing Mac keeps its tools listed, and list_changed comes only after the grace' ({ MacTools }) {
     const graceMs = 300;
     const macTools = new MacTools({ graceMs });
@@ -26,7 +30,10 @@ export const guards = {
       socket = s;
       macTools.attach(s, { id: 7, user_id: 1 });
       s.on('message', (d) => macTools.onSocketMessage(s, d));
-      s.on('close', () => macTools.detach(s));
+      s.on('close', () => {
+        macTools.detach(s);
+        for (const until = performance.now() + 20; performance.now() < until;);
+      });
     });
     await new Promise((resolve) => wss.once('listening', resolve));
     const mac = new WebSocket(`ws://127.0.0.1:${wss.address().port}`);
@@ -41,22 +48,23 @@ export const guards = {
       let changedAt = null;
       macTools.on('changed', () => { changes++; changedAt ??= performance.now(); });
       let sawClosing = false;
-      let detachedAt = null;
+      let attachedAt = performance.now();
       const gaps = [];
       const deadline = performance.now() + 10_000;
       mac.close();
       while (!changes && performance.now() < deadline) {
         await new Promise((resolve) => setImmediate(resolve));
+        const turnAt = performance.now();
         const attached = macTools.macs.has(socket);
         if (attached && socket.readyState !== WebSocket.OPEN) sawClosing = true;
-        if (!attached) detachedAt ??= performance.now();
+        if (attached) attachedAt = turnAt;
         const listed = macTools.list().length;
         if (!changes && listed !== 2) gaps.push(`${listed} tools listed at readyState ${socket.readyState}, ${attached ? 'before' : 'after'} detach`);
       }
       assert.ok(sawClosing, 'the poll saw the socket closing before it was detached (the gap this guard is about)');
       assert.deepEqual(gaps, [], 'the tools stay listed until the grace ends');
       assert.equal(changes, 1, 'one list_changed, when the grace ends');
-      assert.ok(changedAt - detachedAt >= graceMs - 1, `list_changed only after the grace (${Math.round(changedAt - detachedAt)} ms after the close)`);
+      assert.ok(changedAt - attachedAt >= graceMs - 1, `list_changed only after the grace (${Math.round(changedAt - attachedAt)} ms after the close)`);
       assert.equal(macTools.list().length, 0, 'gone after the grace');
     } finally {
       mac.terminate();

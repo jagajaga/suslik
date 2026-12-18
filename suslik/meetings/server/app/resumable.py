@@ -13,7 +13,7 @@ a file that is half there continues the same partial, and two concurrent attempt
 lock, each only at the offset the partial really has (the loser gets 409 and asks again).
 
 data/incoming/<sha>.bin    the bytes received so far, each written at its own position
-data/incoming/<sha>.json   Upload-Length, filename, recorded_at, created/updated times, and `offset`: how
+data/incoming/<sha>.json   Upload-Length, filename, recorded_at, title, channels, created/updated times, and `offset`: how
                            many bytes of the .bin are fsynced. Only those count; a tail past it (written
                            before a crash, never synced) is cut off when the next PATCH starts. Partials
                            from before this field existed count the whole .bin.
@@ -48,7 +48,8 @@ MAX_CHUNK = 64 * 1024 * 1024   # one PATCH body (streamed to disk, not held); th
 MIN_SIZE = 1024
 SYNC_BYTES = 128 * 1024        # fsync (and count) received bytes at least this often...
 SYNC_S = 2.0                   # ...or this many seconds after the last sync, whichever comes first
-META_KEYS = ("length", "filename", "recorded_at", "created", "updated", "offset", "source_sha256")
+META_KEYS = ("length", "filename", "recorded_at", "created", "updated", "offset", "source_sha256",
+             "title", "channels")
 
 
 class Conflict(Exception):
@@ -197,10 +198,11 @@ class Resumable:
         return gone
 
     def create(self, sha: str, length: int, filename: str, recorded_at: str | None, now: float | None = None,
-               source_sha256: str | None = None) -> dict:
+               source_sha256: str | None = None, title: str | None = None, channels: str | None = None) -> dict:
         """Start (or find again) the upload of this file. Idempotent: an existing partial of the same
         length keeps its bytes and offset."""
         now = now or time.time()
+        said = {k: v for k, v in (("source_sha256", source_sha256), ("title", title), ("channels", channels)) if v}
         if length > self.max_size:
             raise TooBig(f"Upload-Length over {self.max_size}")
         self.cleanup(now)
@@ -208,6 +210,7 @@ class Resumable:
             m = self.info(sha)
             if m is not None and int(m["length"]) == length:
                 m["updated"] = now
+                m.update({k: v for k, v in said.items() if k != "source_sha256"})  # an app updated mid-upload
                 self._write_meta(sha, m)
                 if m["offset"]:
                     log.info("resuming upload of %s at %d of %d bytes", m["filename"], m["offset"], length)
@@ -218,8 +221,7 @@ class Resumable:
                 raise Full("no room for partial uploads right now")
             self._bin(sha).touch()
             self._write_meta(sha, {"length": length, "filename": filename, "recorded_at": recorded_at,
-                                   "created": now, "updated": now, "offset": 0,
-                                   **({"source_sha256": source_sha256} if source_sha256 else {})})
+                                   "created": now, "updated": now, "offset": 0, **said})
             log.info("upload of %s (%d bytes) started", filename, length)
             return self.info(sha)
 

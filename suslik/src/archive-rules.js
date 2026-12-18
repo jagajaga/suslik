@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // The smart auto-archive's rules (organiser.js uses them at the Normal and Aggressive levels; Gentle keeps the
-// organiser's own model judgement). Pure: everything here is computed from a chat's signals, so the tests and the
+// organiser's own model judgement). Normal has the clocks below (decide); Aggressive one plain rule (unused). Pure: everything here is computed from a chat's signals, so the tests and the
 // dry run can call it directly.
 //
 //   kind       what the chat is for him, from structure only (docs/NO_VOCABULARIES.md): a feed (he never writes there,
@@ -21,7 +21,7 @@ export const LEVELS = ['gentle', 'normal', 'aggressive'];
 export const LEVEL_TEXT = {
   gentle: { title: 'Gentle', detail: 'Only chats that are clearly done; Suslik asks the model about the rest' },
   normal: { title: 'Normal', detail: 'Also feeds after a week unopened and chats that went quiet for their rhythm' },
-  aggressive: { title: 'Aggressive', detail: 'Feeds after 2 days unopened, one-offs after 5 days, fading chats soon' },
+  aggressive: { title: 'Aggressive', detail: 'Keeps only what you used in the last 7 days, pinned, kept, or waiting for you' },
 };
 export const levelRank = (l) => Math.max(0, LEVELS.indexOf(l));
 export const isLevel = (l) => LEVELS.includes(l);
@@ -32,8 +32,15 @@ export const isLevel = (l) => LEVELS.includes(l);
  */
 export const CLOCKS = {
   normal: { feed: 7, muted: 7, oneOff: 14, mult: 4, floor: 21, noRhythm: 30 },
-  aggressive: { feed: 2, muted: 2, oneOff: 5, mult: 2.5, floor: 4, noRhythm: 14 },
 };
+/** Aggressive: a chat not used for this many days leaves the list. */
+export const UNUSED_DAYS = 7;
+/**
+ * Aggressive: something that waits for him (an Inbox item, an open card, a question) holds its chat this many days.
+ * Twice the list's own week: he sees it through one whole week more than an unused chat, and what nobody answered in
+ * two weeks is not being waited for any more. It stays open in the Inbox and in the archived chat.
+ */
+export const WAITS_DAYS = 14;
 /** A feed he opened on this many days of the last ACTIVE_DAYS is one he uses: kept. */
 export const ACTIVE_OPENS = 3;
 export const ACTIVE_DAYS = 14;
@@ -142,6 +149,20 @@ export function decide (s, level) {
   }
   if (quiet < c.noRhythm * k) return null;
   return go('quiet', `Quiet for ${span(s.now - last)}`);
+}
+
+/**
+ * Aggressive: { code, reason } for a chat not used in the last UNUSED_DAYS, else null. Used is: he opened it or wrote in
+ * it, it was made, or (not in a feed or a muted chat, whose posts are not his use) a message came. Counted back from
+ * `lastActive`, the last time he used Suslik at all, so time away from the app does not empty his list. `telegram`: he
+ * may read it there, where opening it leaves no trace.
+ */
+export function unused (s) {
+  const posts = s.kind === 'feed' || s.kind === 'muted';
+  const last = Math.max(s.lastUse || 0, s.created || 0, posts ? 0 : s.lastMessage || 0);
+  if ((s.lastActive || s.now) - last < UNUSED_DAYS * DAY) return null;
+  if (s.telegram) return { code: 'unused', reason: s.lastWrote ? `You last wrote here ${span(s.now - s.lastWrote)} ago` : 'You never wrote here' };
+  return { code: 'unused', reason: s.lastUse ? `Not used in ${span(s.now - s.lastUse)}` : 'You never opened it' };
 }
 
 /** The days he used Suslik (wrote or opened any chat), as sorted day numbers; active(t) counts those after t. */

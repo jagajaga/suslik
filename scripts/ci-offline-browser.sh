@@ -13,6 +13,10 @@
 # are the image's, of the version the tests' lockfile names (tests/test_workflows.py). /etc/passwd: the runner's uid
 # has a name in here too (Playwright asks for its home directory when HOME is not set).
 #
+# /tmp is in memory: the tests' servers keep SQLite files there and wait for every sync, and the box's disk is shared
+# with image builds. With it on the disk, 97% busy, one test file took 170 s against 94 s in memory, and the asker
+# page's 5 minutes ran out with no test failed. A whole run leaves about 30 MB there; the limit is for a runaway.
+#
 #   scripts/ci-offline-browser.sh NAME COMMAND [ARGUMENT...]
 #       NAME ends in -$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT: the job removes the container by it however it ended
 #       (scripts/ci-containers.sh remove-own). Variables set on the step reach the command when they are listed below.
@@ -25,6 +29,7 @@ shift
 
 exec docker run --rm --init --ipc=host --network none --label "suslik.ci=${GITHUB_RUN_ID:-}" --name "$name" \
   --cgroup-parent ghr-browsers.slice --cpus 4 -e LP_NUM_THREADS=2 --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  --tmpfs /tmp:exec,mode=1777,size=1g \
   -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
   -v "$RUNNER_TOOL_CACHE:$RUNNER_TOOL_CACHE:ro" -v /opt/hostedtoolcache:/opt/hostedtoolcache:ro \
   -v /etc/passwd:/etc/passwd:ro \
