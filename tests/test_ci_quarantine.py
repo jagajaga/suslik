@@ -216,6 +216,17 @@ def test_pytest_a_quarantined_failure_does_not_fail_the_run_and_is_reported(tmp_
     assert "**Flaky** (1)" in summary and "PASSED test_q.py::test_setups_after_the_retry" in out
 
 
+def test_pytest_tells_the_job_that_a_test_passed_on_its_retry(tmp_path):
+    """test.yml keeps no mark of such a shard, or the fast tier would pass on a second try."""
+    output = tmp_path / "output"
+    run_pytest(tmp_path, {"CI": "true", "SUSLIK_TEST_RETRIES": "1", "GITHUB_OUTPUT": str(output)})
+    assert output.read_text(encoding="utf-8") == "flaky=true\n"
+    output.unlink()
+    # nothing to tell when the first failure is the result (no retry)
+    run_pytest(tmp_path, {"CI": "true", "GITHUB_OUTPUT": str(output)})
+    assert not output.exists()
+
+
 def test_pytest_a_real_failure_still_fails_the_run(tmp_path):
     r, summary = run_pytest(tmp_path, {"CI": "true", "SUSLIK_TEST_RETRIES": "1"}, real_failure=True)
     assert r.returncode == 1, r.stdout[-3000:]
