@@ -780,8 +780,9 @@ MODULES: dict[str, dict] = {
         "what": "the front desk: people you invite ask through a page with a passkey; answers leave only after "
                 "the rules you signed",
         "secrets": [], "requires": ["suslik"],
-        "next": "Set ASKER_PUBLIC_NAME to the asker page's own host name and point it at this machine; the model key "
-                "is ./install secret DESK_LLM_API_KEY. Read docs/modules/circles.md before inviting anyone",
+        "next": "Set ASKER_PUBLIC_NAME to the asker page's own host name and point it at this machine. Questions are "
+                "read on your Claude subscription when Suslik runs on it; otherwise ./install secret DESK_LLM_API_KEY. "
+                "Read docs/modules/circles.md before inviting anyone",
     },
     "federation": {
         "what": "Suslik to Suslik: connected Susliks ask yours and get the answers you approve, end to end "

@@ -2061,11 +2061,78 @@ def test_the_model_key_guards_can_fail(monkeypatch, tmp_path, what, plant, guard
         run()
 
 
+SUBSCRIPTION_WORDS = ("OPENCLAW_CONFIG_DIR", "EXPERIMENTAL_OF_ASSISTANT_DIR", "/oc-state", "OPENCLAW_DB", "graph-subcap",
+                      "SUBSCRIPTION_CAP_STATE", "claude_subscription", "subscription_cap")
+
+
+def test_of_the_front_desk_only_desk_llm_proxy_reads_the_owners_subscription():
+    """The owner's Claude subscription token (in OpenClaw's state) and the cap every caller of it shares reach the front
+    desk through desk-llm-proxy alone, the token read-only: no other desk service or job, in compose or the
+    experimental overlay, mounts OpenClaw's state, the cap or their code, nor is told where they are."""
+    overlay = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
+    for name in DESK_SERVICES + DESK_JOBS + ("desk-edge",):
+        for svc in (SERVICES.get(name) or {}, overlay.get(name) or {}):
+            text = json.dumps({k: svc.get(k) for k in ("volumes", "environment", "env_file", "command", "entrypoint")})
+            assert name == "desk-llm-proxy" or not any(w in text for w in SUBSCRIPTION_WORDS), name
+    proxy = SERVICES["desk-llm-proxy"]
+    env = proxy["environment"]
+    assert f"{OWNER_TOKEN}:/oc-state:ro" in proxy["volumes"] and env["OPENCLAW_DB"] == "/oc-state/openclaw.sqlite"
+    assert "./data/graph-subcap:/subcap" in proxy["volumes"] and env["SUBSCRIPTION_CAP_STATE"] == "/subcap/state.json"
+    # the settings llmproxy chooses by, as ./install writes them, and the hard stop every caller keeps
+    assert env["AI_PROVIDER"] == "${AI_PROVIDER:-}" and env["GRAPH_LLM_PROVIDER"] == "${GRAPH_LLM_PROVIDER:-}"
+    assert env["SUBSCRIPTION_HARD_STOP"] == STACK["x-subscription-env"]["SUBSCRIPTION_HARD_STOP"]
+    # the feeders' own: the same database and the same cap, so a 429 one of them saw holds the desk too
+    sub = STACK["x-subscription-env"]
+    assert sub["OPENCLAW_DB"] == env["OPENCLAW_DB"] and sub["SUBSCRIPTION_CAP_STATE"] == env["SUBSCRIPTION_CAP_STATE"]
+
+
+@pytest.mark.parametrize("what, plant", [
+    ("desk-core mounts OpenClaw's state", lambda mp: mp.setitem(
+        SERVICES["desk-core"], "volumes", [*SERVICES["desk-core"]["volumes"], f"{OWNER_TOKEN}:/oc-state:ro"])),
+    ("desk-gate is told where the token is", lambda mp: mp.setitem(
+        SERVICES["desk-gate"], "environment", {**SERVICES["desk-gate"]["environment"], "OPENCLAW_DB": "/x"})),
+    ("desk-llm mounts the cap", lambda mp: mp.setitem(
+        SERVICES["desk-llm"], "volumes", [*SERVICES["desk-llm"]["volumes"], "./data/graph-subcap:/subcap"])),
+    ("the proxy may write OpenClaw's state", lambda mp: mp.setitem(
+        SERVICES["desk-llm-proxy"], "volumes",
+        [v.replace("/oc-state:ro", "/oc-state") for v in SERVICES["desk-llm-proxy"]["volumes"]])),
+])
+def test_the_subscription_guard_can_fail(monkeypatch, what, plant):
+    plant(monkeypatch)
+    with pytest.raises(AssertionError):
+        test_of_the_front_desk_only_desk_llm_proxy_reads_the_owners_subscription()
+
+
+def test_stack_init_makes_the_subscription_caps_directory_for_the_installations_user(tmp_path, monkeypatch):
+    """desk-llm-proxy runs as the installation's user and writes the cap's state: stack-init makes its directory before
+    Docker makes it as root, and as root hands over one Docker made; what is in it stays as it is."""
+    d = tmp_path / "data" / "graph-subcap"
+    monkeypatch.setattr(init.os, "getuid", lambda: 1000)
+    assert init.make_subcap_dir(str(tmp_path), 1000, 1000) == str(d) and d.is_dir()
+    chowned = []
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: chowned.append((p, u, g)))
+    monkeypatch.setattr(init.os, "makedirs", lambda *a, **kw: None)
+    for owner in (1001, 0):                                     # the user's own is left; one Docker made is handed over
+        monkeypatch.setattr(init.os, "stat", lambda p, *a, o=owner, **kw: type("S", (), {"st_uid": o})())
+        init.make_subcap_dir(str(tmp_path), 1001, 1002)
+    assert chowned == [(str(d), 1001, 1002)]
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    for where in ("def main(", "def front_desk_alone("):
+        body = src[src.index(where):]
+        end = body.find("\ndef ")
+        body = body[:end] if end > 0 else body
+        assert "make_subcap_dir(ROOT," in body, where
+
+
 
 # Every host-side source each front-desk service mounts, and whether read-only: C/ is ${DATA_DIR}/circles/. A mount
 # that is not here fails, whatever its target (the review's mutant mounted the whole circles root at /data).
 RO, RW = True, False
 VAULT = "${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}"
+# OpenClaw's state, where the owner's Claude subscription token is: this installation's, or on an experimental instance
+# (no assistant of its own) the main instance's, read-only
+OWNER_TOKEN = "${EXPERIMENTAL_OF_ASSISTANT_DIR:-${OPENCLAW_CONFIG_DIR:-./openclaw}}/state"
 DESK_MOUNT_SOURCES = {
     "desk-gate": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO,
                   "C/release-head": RO, "C/days-head": RO, "C/pub": RO, "C/pub/desk-gate": RW, "C/keys/desk-gate": RW,
@@ -2081,7 +2148,10 @@ DESK_MOUNT_SOURCES = {
     "desk-llm": {"C/keys/desk-core-desk-llm/bearer": RO, "C/keys/desk-llm-desk-llm-proxy/bearer": RO},
     "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
                        "C/pub/desk-llm-proxy": RW, "C/keys/desk-llm-proxy": RW, "C/keys/desk-llm-desk-llm-proxy": RO,
-                       "C/keys/desk-llm-proxy-desk-egress": RO, "C/marks/desk-llm-proxy": RW, "C/llm-proxy": RW},
+                       "C/keys/desk-llm-proxy-desk-egress": RO, "C/marks/desk-llm-proxy": RW, "C/llm-proxy": RW,
+                       # the owner's Claude subscription: its code, OpenClaw's state and the shared cap (OWNER_TOKEN)
+                       "./suslik/meetings/server/app/claude_subscription.py": RO,
+                       "./graphiti-feeder/subscription_cap.py": RO, OWNER_TOKEN: RO, "./data/graph-subcap": RW},
     "desk-egress": {"./stack/cxegress/proxy.py": RO, "./selfadmin/domains.py": RO, "./connectors/engine": RO,
                     "./connectors/schema.json": RO, "C/keys/desk-gate-desk-egress": RO,
                     "C/keys/desk-llm-proxy-desk-egress": RO, "C/keys/desk-egress-federation": RO},
@@ -2139,7 +2209,14 @@ FRONTDESK_SHIPS = ("vectors/digest_groups.json",     # core_decide, at import
 FRONTDESK_OUTSIDE = {"graph-tools": ("graph-tools/lexicon.py", "/graph-tools/lexicon.py"),
                      "openclaw/skills/people-registry": ("openclaw/skills/people-registry/people_names.py",
                                                          "/people-registry/people_names.py"),
-                     "scripts/qr_text.py": None}
+                     "scripts/qr_text.py": None,
+                     # llmproxy on the owner's Claude subscription: the module every caller reads its token with, and
+                     # the cap they share
+                     "suslik/meetings/server/app/claude_subscription.py": (
+                         "suslik/meetings/server/app/claude_subscription.py",
+                         "/suslik/meetings/server/app/claude_subscription.py"),
+                     "graphiti-feeder/subscription_cap.py": ("graphiti-feeder/subscription_cap.py",
+                                                             "/graphiti-feeder/subscription_cap.py")}
 
 
 def _frontdesk_paths() -> dict:
@@ -2244,6 +2321,59 @@ def test_the_frontdesk_image_ships_every_file_its_modules_read():
     assert opened and {p for _, p in opened} <= set(FRONTDESK_SHIPS), opened
 
 
+# Outside code only one entry point's main() reaches, though other services import its module for other things
+# (desk-core imports llmproxy for check_peer_proof): the owner's Claude subscription, desk-llm-proxy's alone.
+FRONTDESK_ENTRY_ONLY = {"suslik/meetings/server/app/claude_subscription.py": "llmproxy",
+                        "graphiti-feeder/subscription_cap.py": "llmproxy"}
+# what reaches it, each name used only inside the next: the paths, the loader, the provider, then main()
+SUBSCRIPTION_CHAIN = ("SUBSCRIPTION_CODE", "subscription_code", "subscription_provider", "main")
+
+
+def subscription_chain_breaks() -> list:
+    """Where the chain SUBSCRIPTION_CHAIN leaks: a name of it used outside the next one in llmproxy, or at all in
+    another frontdesk module."""
+    import ast
+    out = []
+    fd = os.path.join(ROOT, "frontdesk")
+    for f in sorted(os.listdir(fd)):
+        if not f.endswith(".py"):
+            continue
+        tree = ast.parse(open(os.path.join(fd, f), encoding="utf-8").read())
+        if f != "llmproxy.py":
+            out += [(f, n.attr) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr in SUBSCRIPTION_CHAIN[:-1]]
+            continue
+        owner = {}
+        for fn in tree.body:
+            for n in ast.walk(fn):
+                if isinstance(n, ast.Name) and n.id in SUBSCRIPTION_CHAIN[:-1] and not isinstance(n.ctx, ast.Store):
+                    owner.setdefault(n.id, set()).add(fn.name if isinstance(fn, ast.FunctionDef) else "<module>")
+        for i, name in enumerate(SUBSCRIPTION_CHAIN[:-1]):
+            if owner.get(name) != {SUBSCRIPTION_CHAIN[i + 1]}:
+                out.append((f, name, sorted(owner.get(name, ()))))
+    return out
+
+
+def test_only_desk_llm_proxys_main_reaches_the_subscription_code():
+    assert subscription_chain_breaks() == []
+    assert set(FRONTDESK_ENTRY_ONLY) <= set(FRONTDESK_OUTSIDE)
+
+
+def test_the_subscription_chain_guard_can_fail(monkeypatch, tmp_path):
+    fd = tmp_path / "frontdesk"
+    shutil.copytree(os.path.join(ROOT, "frontdesk"), fd, ignore=shutil.ignore_patterns("__pycache__", "prompts",
+                                                                                         "vectors", "unicode"))
+    src = (fd / "core_desk.py").read_text(encoding="utf-8")
+    (fd / "core_desk.py").write_text(src + "\n\ndef _x():\n    import llmproxy as LP\n    return LP.subscription_code()\n",
+                                     encoding="utf-8")
+    monkeypatch.setitem(globals(), "ROOT", str(tmp_path))
+    assert subscription_chain_breaks() == [("core_desk.py", "subscription_code")]
+    (fd / "core_desk.py").write_text(src, encoding="utf-8")
+    lp = (fd / "llmproxy.py").read_text(encoding="utf-8")
+    (fd / "llmproxy.py").write_text(lp.replace("    def check(self, req)", "    def _y(self):\n        return "
+                                               "subscription_code()\n\n    def check(self, req)"), encoding="utf-8")
+    assert [b[1] for b in subscription_chain_breaks()] == ["subscription_code"]
+
+
 def test_the_frontdesk_services_get_the_code_their_modules_reach_outside_frontdesk():
     """3. A module that reaches two directories up (outside the image's /app) needs that code from the checkout: each
     service whose entry point imports it mounts exactly that file, read-only, where the module looks; its third-party
@@ -2264,6 +2394,8 @@ def test_the_frontdesk_services_get_the_code_their_modules_reach_outside_frontde
         entry = os.path.basename(svc["command"][0])[:-3]
         for m in _frontdesk_closure(entry) & set(reach):
             for p in reach[m]:
+                if p in FRONTDESK_ENTRY_ONLY and FRONTDESK_ENTRY_ONLY[p] != entry:
+                    continue                    # only that entry point's main() reaches it (checked below)
                 assert FRONTDESK_OUTSIDE[p] is not None, (name, m, p)
                 src, target = FRONTDESK_OUTSIDE[p]
                 assert f"./{src}:{target}:ro" in svc.get("volumes", []), (name, m, src)
