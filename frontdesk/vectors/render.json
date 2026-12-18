@@ -11,8 +11,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_day",
      "quotes": [],
      "range": {
@@ -36,8 +38,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_travel_day",
      "quotes": [],
      "range": {
@@ -61,8 +65,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "segments",
      "quotes": [],
      "range": {
@@ -86,8 +92,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "segments",
      "quotes": [],
      "range": {
@@ -111,8 +119,10 @@
    "parts": [
     {
      "intent": "whereabouts",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "country",
      "quotes": [],
      "range": {
@@ -136,8 +146,10 @@
    "parts": [
     {
      "intent": "whereabouts",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "city",
      "quotes": [],
      "range": {
@@ -161,8 +173,10 @@
    "parts": [
     {
      "intent": "whereabouts",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "country",
      "quotes": [],
      "range": {
@@ -186,8 +200,10 @@
    "parts": [
     {
      "intent": "plans",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_day",
      "quotes": [],
      "range": {
@@ -211,8 +227,10 @@
    "parts": [
     {
      "intent": "plans",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_day",
      "quotes": [],
      "range": {
@@ -236,8 +254,10 @@
    "parts": [
     {
      "intent": "status",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "quotable",
      "quotes": [
       "q:pe_dana:st_1",
@@ -261,8 +281,10 @@
    "parts": [
     {
      "intent": "meeting_request",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "segments",
      "quotes": [],
      "range": {
@@ -289,8 +311,10 @@
    "parts": [
     {
      "intent": "meeting_request",
+     "left": {},
      "meeting": "accept",
      "n": 0,
+     "name_place": false,
      "precision": "segments",
      "quotes": [],
      "range": {
@@ -317,8 +341,10 @@
    "parts": [
     {
      "intent": "meeting_request",
+     "left": {},
      "meeting": "suggest",
      "n": 0,
+     "name_place": false,
      "precision": "segments",
      "quotes": [],
      "range": {
@@ -345,8 +371,10 @@
    "parts": [
     {
      "intent": "meeting_request",
+     "left": {},
      "meeting": "suggest",
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_day",
      "quotes": [],
      "range": {
@@ -373,8 +401,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_day",
      "quotes": [],
      "range": {
@@ -386,8 +416,10 @@
     },
     {
      "intent": "whereabouts",
+     "left": {},
      "meeting": null,
      "n": 1,
+     "name_place": false,
      "precision": "country",
      "quotes": [],
      "range": {
@@ -411,8 +443,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_travel_day",
      "quotes": [],
      "range": {
@@ -424,8 +458,10 @@
     },
     {
      "intent": "whereabouts",
+     "left": {},
      "meeting": null,
      "n": 1,
+     "name_place": false,
      "precision": "city",
      "quotes": [],
      "range": {
@@ -449,8 +485,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_day",
      "quotes": [],
      "range": {
@@ -479,8 +517,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_day",
      "quotes": [],
      "range": {
@@ -504,8 +544,10 @@
    "parts": [
     {
      "intent": "plans",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "free_busy_day",
      "quotes": [],
      "range": {
@@ -529,8 +571,10 @@
    "parts": [
     {
      "intent": "availability",
+     "left": {},
      "meeting": null,
      "n": 0,
+     "name_place": false,
      "precision": "segments",
      "quotes": [],
      "range": {
@@ -554,8 +598,10 @@
    "parts": [
     {
      "intent": "meeting_request",
+     "left": {},
      "meeting": "suggest",
      "n": 0,
+     "name_place": false,
      "precision": "segments",
      "quotes": [],
      "range": {
@@ -571,6 +617,201 @@
    ],
    "preview": "Alex can't make that day. Another day at 10:00 could work: Sat 16 Jan, Sun 17 Jan.",
    "preview_sha256": "0695d4dbf38823ea8c0600734116d98d4a68cd4797613a1429703b285b19c741",
+   "wording": {}
+  },
+  {
+   "body": "Alex is mostly free on Mon 11 Jan (Germany), Sat 16 Jan\u2013Sun 17 Jan (Germany).\nAlex is busy on Tue 12 Jan\u2013Wed 13 Jan (Germany).\nAlex is away on Thu 14 Jan\u2013Fri 15 Jan (Germany).",
+   "body_sha256": "0f3e85bef5ca27b4235a568d7393fd973154103b6466d966fb431cdf41b9bc95",
+   "lang": "en",
+   "name": "his dates, named",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "left": {},
+     "meeting": null,
+     "n": 0,
+     "name_place": true,
+     "precision": "free_busy_travel_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is mostly free on Mon 11 Jan (Germany), Sat 16 Jan\u2013Sun 17 Jan (Germany).\nAlex is busy on Tue 12 Jan\u2013Wed 13 Jan (Germany).\nAlex is away on Thu 14 Jan\u2013Fri 15 Jan (Germany).",
+   "preview_sha256": "0f3e85bef5ca27b4235a568d7393fd973154103b6466d966fb431cdf41b9bc95",
+   "wording": {}
+  },
+  {
+   "body": "Alex: \u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e \u2014 \u043f\u043d, 11 \u044f\u043d\u0432 (\u0413\u0435\u0440\u043c\u0430\u043d\u0438\u044f); \u0441\u0431, 16 \u044f\u043d\u0432 \u2013 \u0432\u0441, 17 \u044f\u043d\u0432 (\u0413\u0435\u0440\u043c\u0430\u043d\u0438\u044f).\nAlex: \u0437\u0430\u043d\u044f\u0442\u043e \u2014 \u0432\u0442, 12 \u044f\u043d\u0432 \u2013 \u0441\u0440, 13 \u044f\u043d\u0432 (\u0413\u0435\u0440\u043c\u0430\u043d\u0438\u044f).\nAlex: \u0432 \u043e\u0442\u044a\u0435\u0437\u0434\u0435 \u2014 \u0447\u0442, 14 \u044f\u043d\u0432 \u2013 \u043f\u0442, 15 \u044f\u043d\u0432 (\u0413\u0435\u0440\u043c\u0430\u043d\u0438\u044f).",
+   "body_sha256": "3f49b15e758b07df26db66d4074e25f19418becb42331595668e8d2a3a9fc1cd",
+   "lang": "ru",
+   "name": "his dates, named, in Russian",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "left": {},
+     "meeting": null,
+     "n": 0,
+     "name_place": true,
+     "precision": "free_busy_travel_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is mostly free on Mon 11 Jan (Germany), Sat 16 Jan\u2013Sun 17 Jan (Germany).\nAlex is busy on Tue 12 Jan\u2013Wed 13 Jan (Germany).\nAlex is away on Thu 14 Jan\u2013Fri 15 Jan (Germany).",
+   "preview_sha256": "0f3e85bef5ca27b4235a568d7393fd973154103b6466d966fb431cdf41b9bc95",
+   "wording": {}
+  },
+  {
+   "body": "Wed 13 Jan (Germany): Alex's morning busy; Alex's afternoon mostly free; Alex's evening mostly free.\nThu 14 Jan (Germany): away all day.",
+   "body_sha256": "c46d597c6d0208aa09ebd8ea362ffe267601046c41ba1a429bb8ba6aa20a0d5e",
+   "lang": "en",
+   "name": "one asked day on two of his, by segment, named",
+   "owner_lang": "ru",
+   "parts": [
+    {
+     "intent": "availability",
+     "left": {},
+     "meeting": null,
+     "n": 0,
+     "name_place": true,
+     "precision": "segments",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-13",
+      "to": "2027-01-14"
+     },
+     "slot": null,
+     "where": "country"
+    }
+   ],
+   "preview": "\u0441\u0440, 13 \u044f\u043d\u0432 (\u0413\u0435\u0440\u043c\u0430\u043d\u0438\u044f): \u0443\u0442\u0440\u043e \u2014 \u0437\u0430\u043d\u044f\u0442\u043e; \u0434\u0435\u043d\u044c \u2014 \u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e; \u0432\u0435\u0447\u0435\u0440 \u2014 \u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e.\n\u0447\u0442, 14 \u044f\u043d\u0432 (\u0413\u0435\u0440\u043c\u0430\u043d\u0438\u044f): \u0432 \u043e\u0442\u044a\u0435\u0437\u0434\u0435 \u0432\u0435\u0441\u044c \u0434\u0435\u043d\u044c.",
+   "preview_sha256": "cafd97fd8309eb8454aff056c93af10b9b373ec7b7b6e3633df60d27e253099a",
+   "wording": {}
+  },
+  {
+   "body": "Wed 13 Jan: Alex's afternoon mostly free; Alex's evening mostly free.\nThu 14 Jan: away all day.",
+   "body_sha256": "ee0f37f6d077a0c916881664fa03ea7f54123bf1b93680770fe2c28287c98fff",
+   "lang": "en",
+   "name": "what is left of his day",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "left": {
+      "2027-01-13": "afternoon"
+     },
+     "meeting": null,
+     "n": 0,
+     "name_place": false,
+     "precision": "segments",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-13",
+      "to": "2027-01-14"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Wed 13 Jan: Alex's afternoon mostly free; Alex's evening mostly free.\nThu 14 Jan: away all day.",
+   "preview_sha256": "ee0f37f6d077a0c916881664fa03ea7f54123bf1b93680770fe2c28287c98fff",
+   "wording": {}
+  },
+  {
+   "body": "\u0441\u0440, 13 \u044f\u043d\u0432: \u0432\u0435\u0447\u0435\u0440 (13:00\u201318:00 \u043f\u043e \u0432\u0430\u0448\u0435\u043c\u0443 \u0432\u0440\u0435\u043c\u0435\u043d\u0438) \u2014 \u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e.",
+   "body_sha256": "0e0fe951f4b91ee72b6d924bf3bfa57fecf96bbe8617f381a9377486d9e1c134",
+   "lang": "ru",
+   "name": "what is left of his day, with the asker's times",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "left": {
+      "2027-01-13": "evening"
+     },
+     "meeting": null,
+     "n": 0,
+     "name_place": false,
+     "precision": "segments",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-13",
+      "to": "2027-01-13"
+     },
+     "slot": null,
+     "where": "city"
+    }
+   ],
+   "preview": "Wed 13 Jan: Alex's evening (18:00\u201323:00; 13:00\u201318:00 their time) mostly free.",
+   "preview_sha256": "8bb85893302c5c6172edca7890f6eacb056a24d78d2f6c38c2b069d229864987",
+   "wording": {}
+  },
+  {
+   "body": "Alex is busy on Wed 13 Jan.",
+   "body_sha256": "3e925ad91f257e3ef5cb6e54d3be9cec04dbd654d217e20a0e345b35db54e37e",
+   "lang": "en",
+   "name": "a coarse circle on a day half over: the day's own state",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "left": {
+      "2027-01-13": "evening"
+     },
+     "meeting": null,
+     "n": 0,
+     "name_place": false,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-13",
+      "to": "2027-01-13"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is busy on Wed 13 Jan.",
+   "preview_sha256": "3e925ad91f257e3ef5cb6e54d3be9cec04dbd654d217e20a0e345b35db54e37e",
+   "wording": {}
+  },
+  {
+   "body": "Alex has no trips to share for Mon 18 Jan\u2013Tue 19 Jan (Germany).",
+   "body_sha256": "c5d1fe4e6f532fa503b9863081adbe6828e27676235ea2338d28fc67b4b3bc46",
+   "lang": "en",
+   "name": "no trips on his dates, named",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "whereabouts",
+     "left": {},
+     "meeting": null,
+     "n": 0,
+     "name_place": true,
+     "precision": "country",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-18",
+      "to": "2027-01-19"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex has no trips to share for Mon 18 Jan\u2013Tue 19 Jan (Germany).",
+   "preview_sha256": "c5d1fe4e6f532fa503b9863081adbe6828e27676235ea2338d28fc67b4b3bc46",
    "wording": {}
   }
  ],
@@ -606,6 +847,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "free",
@@ -648,6 +892,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "busy",
@@ -690,6 +937,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "free",
@@ -732,6 +982,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "travel",
@@ -774,6 +1027,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "travel",
@@ -816,6 +1072,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "free",
@@ -858,6 +1117,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "free",
@@ -900,6 +1162,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "free",
@@ -942,6 +1207,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "busy",
@@ -984,6 +1252,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "free",
@@ -1026,6 +1297,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "travel",
@@ -1068,6 +1342,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "travel",
@@ -1110,6 +1387,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "free",
@@ -1152,6 +1432,9 @@
     ]
    },
    "person": "pe_dana",
+   "place": {
+    "country": "DE"
+   },
    "precision": "segments",
    "segs": {
     "afternoon": "free",

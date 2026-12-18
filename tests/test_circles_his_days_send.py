@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """A2 on the sending side: how an answer names where one of his days lies (render), and what the senders check of the
 day signer's his-days statement. The country goes in brackets after his date, by CLDR's name (territories.json)."""
+import datetime as dt
 import os
 import subprocess
 import sys
@@ -71,10 +72,41 @@ def test_a_language_without_names_makes_no_body(monkeypatch):
 
 
 def test_the_place_goes_in_brackets_after_his_dates_once_per_run():
-    import datetime as dt
     d = [dt.date(2026, 12, 18), dt.date(2026, 12, 19), dt.date(2026, 12, 21)]
     de = {"country": "DE"}
     assert R._T("en", None).runs(d, False, {x: de for x in d}) == "Fri 18 Dec–Sat 19 Dec (Germany), Mon 21 Dec (Germany)"
     assert R._T("ru", None).date(d[0], place=de) == "пт, 18 дек (Германия)"
     assert R._T("en", None).runs(d[:2], False, {d[1]: de}) == "Fri 18 Dec, Sat 19 Dec (Germany)"
     assert R._T("en", None).runs(d, False) == "Fri 18 Dec–Sat 19 Dec, Mon 21 Dec"
+
+
+def _row(date, segs, state):
+    return {"k": "day", "id": f"d:pe_kim:{date}", "person": "pe_kim", "date": date, "precision": "segments",
+            "state": state, "segs": segs, "times": None, "local": None, "place": {"country": "DE"}}
+
+
+def _part(precision, left=None, name_place=False):
+    return {"n": 0, "intent": "availability", "range": {"from": "2027-01-14", "to": "2027-01-15"}, "slot": None,
+            "precision": precision, "where": "country", "meeting": None, "quotes": [], "left": left or {},
+            "name_place": name_place}
+
+
+ROWS = {r["id"]: r for r in (_row("2027-01-14", {"morning": "busy", "afternoon": "free", "evening": "free"}, "busy"),
+                             _row("2027-01-15", {s: "free" for s in R.SEGMENTS}, "free"))}
+
+
+def test_by_segment_a_date_is_told_from_the_part_still_running():
+    body = R.render_one([_part("segments", {"2027-01-14": "afternoon"}, True)], ROWS, "en", {}, "Alex", "pe_kim",
+                        "Asia/Tokyo")
+    assert body == ("Thu 14 Jan (Germany): Alex's afternoon mostly free; Alex's evening mostly free.\n"
+                    "Fri 15 Jan (Germany): mostly free all day.")
+    assert R.told_segments(_part("segments", {"2027-01-14": "evening"}), dt.date(2027, 1, 14)) \
+        == ("evening",)
+    with pytest.raises(R.RenderError):
+        R.render_one([_part("segments", {"2027-01-14": "night"})], ROWS, "en", {}, "Alex", "pe_kim", None)
+
+
+def test_a_coarse_answer_says_the_days_own_state_even_on_a_day_half_over():
+    whole = R.render_one([_part("free_busy_day")], ROWS, "ru", {}, "Alex", "pe_kim", None)
+    assert R.render_one([_part("free_busy_day", {"2027-01-14": "evening"})], ROWS, "ru", {}, "Alex", "pe_kim",
+                        None) == whole == "Alex: в основном свободно — пт, 15 янв.\nAlex: занято — чт, 14 янв."

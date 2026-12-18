@@ -212,6 +212,28 @@ def _seg_states(row: dict) -> dict:
     return segs
 
 
+def _places(part: dict, rows: dict, person: str, dates: list[dt.date]) -> dict:
+    """{date: place} for a part whose dates must say whose they are (the his-days statement's `name_place`), from
+    each date's day row; {} for every other part. A date with no place: no answer, never an empty bracket."""
+    if not part.get("name_place"):
+        return {}
+    out = {d: day_row(rows, person, d).get("place") for d in dates}
+    if any(p is None for p in out.values()):
+        raise RenderError("a date that must say whose it is has no place")
+    return out
+
+
+def told_segments(part: dict, d: dt.date) -> tuple[str, ...]:
+    """His parts of date `d` a by-segment answer tells: from the first one still running on it (the his-days
+    statement's `left`) on, else all three. A coarse answer says the day's own state: his whole date by nature."""
+    s = (part.get("left") or {}).get(d.isoformat())
+    if s is None:
+        return SEGMENTS
+    if s not in SEGMENTS:
+        raise RenderError("a part of the day is morning, afternoon or evening")
+    return SEGMENTS[SEGMENTS.index(s):]
+
+
 def _availability(t: _T, part: dict, rows: dict, person: str, owner: str, asker_tz, preview: bool) -> list[str]:
     p = part["precision"]
     if rank("availability", p) == 0:
@@ -222,19 +244,21 @@ def _availability(t: _T, part: dict, rows: dict, person: str, owner: str, asker_
     for r in rs:
         if rank("availability", r.get("precision", "none")) < rank("availability", p):
             raise RenderError("a day row is coarser than the part")
-    if p != "segments":
+    places = _places(part, rows, person, dates)
+    if p != "segments":                  # the day's own state, also on a day half over (D12)
         by = {s: [d for d, r in zip(dates, rs) if _coarse_state(r, p) == s] for s in STATES}
-        return [t(f"avail.{s}", owner=owner, dates=t.runs(by[s], year)) for s in STATES if by[s]]
+        return [t(f"avail.{s}", owner=owner, dates=t.runs(by[s], year, places)) for s in STATES if by[s]]
     times_ok = hours_ok(part.get("where", "none")) and asker_tz
     out = []
     for d, r in zip(dates, rs):
         segs = _seg_states(r)
-        date = t.date(d, year)
-        if len(set(segs.values())) == 1:
+        date = t.date(d, year, place=places.get(d))
+        shown = told_segments(part, d)
+        if shown == SEGMENTS and len(set(segs.values())) == 1:
             out.append(t("seg.allday", date=date, state=t(f"state.{segs['morning']}")))
             continue
         items = []
-        for s in SEGMENTS:
+        for s in shown:
             label = t("seg.label", owner=owner, segment=t(f"seg.{s}"))
             times = r.get("times") if times_ok else None
             if isinstance(times, dict) and isinstance(times.get(s), list) and len(times[s]) == 2:
@@ -281,7 +305,10 @@ def _trips(t: _T, part: dict, rows: dict, person: str, owner: str, say_none: boo
         else:
             out.append(t("trip.country", **vals))
     if not out and say_none:
-        out.append(t("trip.none", owner=owner, **{"from": t.date(dates[0], year), "to": t.date(dates[-1], year)}))
+        places = _places(part, rows, person, [dates[0], dates[-1]])
+        a, b = places.get(dates[0]), places.get(dates[-1])       # one bracket after both when they share it
+        out.append(t("trip.none", owner=owner, **{"from": t.date(dates[0], year, None if a == b else a),
+                                                  "to": t.date(dates[-1], year, b)}))
     return out
 
 

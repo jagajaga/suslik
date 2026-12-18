@@ -1129,6 +1129,48 @@
    },
    "want": "ok",
    "what": "no dates, at night for him"
+  },
+  {
+   "code": "ok",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "dates": [],
+      "dropped": [],
+      "left": {},
+      "n": 0,
+      "name_place": false,
+      "reason": "no_range",
+      "whole": false
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "ok",
+   "what": "a part the reading gives no dates"
   }
  ],
  "zones": [
