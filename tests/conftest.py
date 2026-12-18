@@ -9,6 +9,7 @@ capture`` etc.
 """
 
 import os
+import re
 import sys
 
 import pytest
@@ -84,26 +85,53 @@ def shards_of(paths, total):
     return out
 
 
-def shard_of(path, total):
+# The PR gate's shards (scripts/ci-changes.py GATE_SPECS): "gN/T" deals every test file but the mutant files, which
+# it does not even collect; "mN/T" deals only the mutant files the run names (PYTEST_ADDOPTS), among themselves.
+# A plain "N/T" deals every file, as the full tier always has.
+MUTANT_FILE = re.compile(r"(^|/)test_[^/]*mutant[^/]*\.py$")
+
+
+def shard_spec(spec):
+    """(kind, index, total) of a PYTEST_SHARD value: kind "" (every file), "g" (no mutant file) or "m" (mutant files)."""
+    kind = spec[:1] if spec[:1] in ("g", "m") else ""
+    index, total = (int(x) for x in spec[len(kind):].split("/"))
+    assert 1 <= index <= total, f"PYTEST_SHARD={spec}"
+    return kind, index, total
+
+
+def _test_files(kind=""):
     import glob
     here = os.path.dirname(os.path.abspath(__file__))
-    files = [os.path.relpath(f, os.path.dirname(here)) for f in glob.glob(os.path.join(here, "test_*.py"))]
-    return shards_of(files + [path], total)[path.replace(os.sep, "/")]
+    files = [os.path.relpath(f, os.path.dirname(here)).replace(os.sep, "/") for f in glob.glob(os.path.join(here, "test_*.py"))]
+    if kind == "g":
+        files = [f for f in files if not MUTANT_FILE.search(f)]
+    return [] if kind == "m" else files
+
+
+def shard_of(path, total, kind=""):
+    return shards_of(_test_files(kind) + [path], total)[path.replace(os.sep, "/")]
+
+
+def pytest_ignore_collect(collection_path, config):
+    spec = os.environ.get("PYTEST_SHARD", "")
+    if spec.startswith("g") and MUTANT_FILE.search(str(collection_path).replace(os.sep, "/")):
+        return True
+    return None
 
 
 def pytest_collection_modifyitems(config, items):
     spec = os.environ.get("PYTEST_SHARD", "")
     if not spec:
         return
-    index, total = (int(x) for x in spec.split("/"))
-    assert 1 <= index <= total, f"PYTEST_SHARD={spec}"
-    import glob
-    here = os.path.dirname(os.path.abspath(__file__))
-    files = [os.path.relpath(f, os.path.dirname(here)) for f in glob.glob(os.path.join(here, "test_*.py"))]
-    dealt = shards_of(files + [item.nodeid.split("::")[0] for item in items], total)
+    kind, index, total = shard_spec(spec)
+    of = {item: item.nodeid.split("::")[0].replace(os.sep, "/") for item in items}
+    for item, f in of.items():                   # "m": only the named mutant files, dealt among themselves; "g": none
+        if kind == "m" and not MUTANT_FILE.search(f) or kind == "g" and MUTANT_FILE.search(f):
+            of[item] = None
+    dealt = shards_of(_test_files(kind) + [f for f in of.values() if f], total)
     keep, drop = [], []
     for item in items:
-        (keep if dealt[item.nodeid.split("::")[0].replace(os.sep, "/")] == index else drop).append(item)
+        (keep if of[item] and dealt[of[item]] == index else drop).append(item)
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep

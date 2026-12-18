@@ -31,8 +31,8 @@ on:
   push:
     branches: [main, experimental]
   # Two tiers (owner, 14 Dec 2026). A push to a pull request (opened, synchronize, reopened) runs the fast tier:
-  # what changed, lint, the guards, gitleaks and the unit tests of the paths the push changed, on the quick
-  # runners; its check is "fast verdict". The full tier, everything the change needs (check "CI verdict"), runs
+  # what changed, lint, the guards, gitleaks, every unit test but the mutant files and the changed sources' short
+  # mutant files (scripts/ci-changes.py for_fast), on the quick runners; its check is "fast verdict". The full tier, everything the change needs (check "CI verdict"), runs
   # when the pull request is marked ready for review or given the label full-ci, and on every push to main and
   # experimental, the nightly run and a manual run. A push to the pull request takes the label off again, so a
   # "CI verdict" is always the full verdict of the head it ran on; a pull request merges on a green "CI verdict"
@@ -349,11 +349,12 @@ jobs:
   unit:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
     needs: [changes, shards-once]
-    # the fast tier's chosen test files (at most four shards, scripts/ci-changes.py) on the quick runners; all eight
+    # the gate (the fast tier, scripts/ci-changes.py): its shards on the quick runners: "g" shards (every test but the
+    # mutant files), "m" shards (the changed sources' short mutant files) or a docs change's few files; all eight
     # shards (a fast run that changed conftest.py or the locks, and the full tier) on the pool, or one run would hold
     # every quick runner and the next pull request's plan would queue behind it. A shard that passed already (the job
     # above) only says so, in seconds, on a quick runner
-    runs-on: ${{ (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
+    runs-on: ${{ (needs.changes.outputs.tier == 'fast' && (needs.changes.outputs.pytests != '' || startsWith(matrix.shard, 'g')) || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:
@@ -429,20 +430,27 @@ jobs:
         id: graph
         env:
           PYTEST_SHARD: ${{ matrix.shard }}
-          PYTEST_FILES: ${{ needs.changes.outputs.pytests }}
+          PYTEST_FILES: ${{ !startsWith(matrix.shard, 'g') && needs.changes.outputs.pytests || '' }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import importlib.util, os, pathlib, re
           spec = importlib.util.spec_from_file_location("ci_conftest", "tests/conftest.py")
           conftest = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(conftest)
-          index, total = (int(x) for x in os.environ["PYTEST_SHARD"].split("/"))
+          kind, index, total = conftest.shard_spec(os.environ["PYTEST_SHARD"])
           # a module that reads the variable (`NAME = os.environ.get("PEOPLE_GRAPH_TEST_BOLT")`), not one naming it
           reads = re.compile(r'^[A-Z_]+ = os\.environ\.get\("PEOPLE_GRAPH_TEST_BOLT"\)', re.M)
           files = sorted(str(p) for p in pathlib.Path("tests").rglob("test_*.py") if reads.search(p.read_text(errors="replace")))
           if os.environ.get("PYTEST_FILES"):
               files = [f for f in files if f in os.environ["PYTEST_FILES"].split()]
-          print("need=" + ("true" if any(conftest.shard_of(f, total) == index for f in files) else "false"))
+          if kind == "g":
+              files = [f for f in files if not conftest.MUTANT_FILE.search(f)]
+          if kind == "m":
+              files = [f for f in files if conftest.MUTANT_FILE.search(f)]
+              dealt = conftest.shards_of(os.environ.get("PYTEST_FILES", "").split(), total)
+              print("need=" + ("true" if any(dealt.get(f) == index for f in files) else "false"))
+          else:
+              print("need=" + ("true" if any(conftest.shard_of(f, total, kind) == index for f in files) else "false"))
           PY
       - name: Start a scratch Memgraph
         if: steps.passed.outputs.cache-hit != 'true' && (steps.graph.outputs.need == 'true')
@@ -481,7 +489,8 @@ jobs:
           PYTEST_SHARD: ${{ matrix.shard }}
           # Name every result in the log, failures last; never P, A or X: they print captured output.
           # Then the test files to run, when the plan names them (empty: the whole suite).
-          PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped ${{ needs.changes.outputs.pytests }}"
+          # A gate's "g" shard takes no file list: every file but the mutant files (tests/conftest.py).
+          PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped ${{ !startsWith(matrix.shard, 'g') && needs.changes.outputs.pytests || '' }}"
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
           # the nightly run times every file, for the measured shard weights (the job file-times below)
           PYTEST_FILE_TIMES: ${{ github.event_name == 'schedule' && format('{0}/unit-times.json', runner.temp) || '' }}

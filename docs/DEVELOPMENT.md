@@ -21,10 +21,14 @@ A change is checked three times, each tier slower and wider than the one before:
    once per clone (all its worktrees share the hook; the hook that was there keeps running
    first). A failure stops the push. A failure your branch did not cause: push with
    `CI_LOCAL_SKIP='<why>'` set; the reason is logged for the owner (`.git/ci-local-skips.log`).
-2. **On every push to a pull request: the fast tier, check "fast verdict"** (about five minutes,
+2. **On every push to a pull request: the fast tier, check "fast verdict"** (about three minutes,
    on runners kept for it). Lint with shellcheck and actionlint, the publish guards, gitleaks on
-   the new commits, and the unit tests of the paths the push changed, on Python 3.12: at most four
-   shards, or all eight when a push changes what every test loads (`tests/conftest.py`, the locks).
+   the new commits, and, on Python 3.12, every unit test but the mutant files (eight shards
+   `g1/8`..`g8/8`) plus the mutant files of the sources the pull request changes that take three
+   minutes or less (shards `m1/n`..; the longer ones run in the full tier and nightly). It plans from
+   the whole pull request's diff, not only the last push. A docs or landing-page change alone runs
+   only the tests that read it; a change to what every test loads (`tests/conftest.py`, the locks)
+   runs all eight usual shards.
    `make compose` (seconds) when the stack changes; nothing else that needs Docker, Lean or a
    browser.
 3. **The full tier, check "CI verdict"**: everything the change needs (every shard, Python 3.11
