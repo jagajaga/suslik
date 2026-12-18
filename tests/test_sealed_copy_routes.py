@@ -244,10 +244,30 @@ class Copy:
         return facts + eps
 
 
+IN_ORDER: dict[str, str] = {}
+
+
+def _text_in_order(s, q):
+    """Memgraph 3.14 leaves a field out of a text index, without a word, when it is named after one whose name the
+    server saw later: the fields are named in the server's order, read from a node that is not kept. Read once: the
+    order does not change while the server runs."""
+    if q in IN_ORDER:
+        return IN_ORDER[q]
+    m = re.fullmatch(r"(CREATE TEXT .*\()(.*)\)", q)
+    if not m:
+        return q
+    tx = s.begin_transaction()
+    fields = ", ".join(f"{f}: ''" for f in m[2].split(", "))
+    keys = tx.run(f"CREATE (n:FieldOrder {{{fields}}}) RETURN keys(n) AS k").single()["k"]
+    tx.rollback()
+    IN_ORDER[q] = f"{m[1]}{', '.join(keys)})"
+    return IN_ORDER[q]
+
+
 def _indexes(s):
     for q in INDEXES:
         try:
-            s.run(q).consume()
+            s.run(_text_in_order(s, q)).consume()
         except Exception:  # noqa: BLE001 - already there
             pass
 
@@ -352,7 +372,9 @@ def copy(tmp_path_factory):
     c.live_tools = {name: c.tool(name) for name in TOOLS}
     yield c
     import profiles
+    import vault_search
     profiles.copy_gate = None
+    vault_search.VIEW = None
     sys.modules.pop("server", None)
     with driver.session() as s:
         s.execute_write(_clear)

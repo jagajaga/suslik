@@ -3,7 +3,14 @@
 `ground_check` confabulation guard. Stdlib-only; runs against a pytest tmp vault.
 """
 
+import pytest
 import vault_search as vs
+
+
+@pytest.fixture(autouse=True)
+def _the_vault_as_it_is(monkeypatch):
+    """These tests read the vault as it is: no read-only copy's View, whatever ran before them in this process."""
+    monkeypatch.setattr(vs, "VIEW", None)
 
 
 def _seed(root):

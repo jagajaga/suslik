@@ -12,15 +12,194 @@ user-supplied path), and terms only ever reach grep as ``-e <term>`` argv values
 (no shell, and a leading ``-`` can't be read as a flag). Output is captured as
 bytes and decoded with ``errors="replace"`` so one malformed note can't break the
 whole search; the pure-Python fallback is wall-clock bounded. Standard library only.
+
+On a read-only copy (the experimental instance, GRAPH_READ_ONLY_COPY=1) server.py sets ``VIEW``: the vault as it
+may be served there, without the raw-text units of the owner's locked-away contours (`View`). Every reader of the
+vault in graph-tools other than the raw-text index (which never stores them, rawindex.py) goes through it: grep's
+matches (`served`), and whole notes (`read`). Without it, the vault is read as it is.
 """
 
+import hashlib
 import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote
+
+import rawindex as _R
+
+# The vault as a read-only copy may serve it (a View), set by server.py there; None: the vault as it is.
+VIEW = None
+
+
+class View:
+    """The vault without the lines of the raw-text units it withholds (`withheld()`: a rawindex.Withheld, on a
+    read-only copy the sealed store's units, sealed_copy.Gate.units).
+
+    In every note, each line a withheld unit's text touches (rawindex.note_units: where the index cuts it) is blank, and
+    a grep match is served only when it is the text of a line that is not, in the note as read here (a note that changed
+    since grep read it is matched against what it holds now). Nothing is served of a note whose sealed text is in none
+    of its units any more (rawindex.Withheld.whole), of one the labeller never reads (rawindex.readable: the app's own
+    folders, the trash, `_filtered`), when what is withheld cannot be told, when the note cannot be read, or when a lone
+    carriage return would make grep count the lines of one with a withheld unit otherwise."""
+
+    def __init__(self, vault_dir: str, withheld):
+        self.roots = (os.path.abspath(vault_dir), os.path.realpath(vault_dir))
+        self.withheld = withheld
+        self._cuts: dict = {}            # note -> (what is withheld, the note's bytes: hashes; what that gave)
+
+    def _rels(self, path) -> set:
+        """The note's names in the vault: as it is given, and where it really is. A file outside the
+        vault has a name starting with "..", which rawindex.readable refuses: nothing of it is served."""
+        p = str(path)
+        name, real = (os.path.relpath(q, root).replace(os.sep, "/")
+                      for root, q in zip(self.roots, (os.path.abspath(p), os.path.realpath(p))))
+        return {real} if name.startswith("..") else {name, real}
+
+    def note(self, path):
+        """None: nothing of the note may be served; else (its text, the numbers of its blank lines)."""
+        try:
+            w = self.withheld()
+        except Exception:  # noqa: BLE001 - cannot tell what is withheld: nothing
+            return None
+        rels = self._rels(path)
+        if not rels or not all(_R.readable(r) for r in rels):
+            return None
+        try:
+            raw = Path(path).read_bytes()
+        except OSError:
+            return None
+        text = _R.decode_note(raw)
+        key = (w.digest, hashlib.sha256(raw).digest())
+        was = self._cuts.get(str(path))
+        if was is None or was[0] != key:
+            was = (key, self._blank(w, rels, raw, text))
+            self._cuts[str(path)] = was
+        return None if was[1] is None else (text, was[1])
+
+    @staticmethod
+    def _blank(w, rels, raw: bytes, text: str):
+        """The numbers of the note's lines that are withheld; None when all of it is."""
+        if not w.texts:
+            return frozenset()
+        units = [(u, _R.text_sha(u.text)) for u in _R.note_units(min(rels), text)]
+        shas = [(u.n, sha) for u, sha in units]
+        if any(w.whole(rel, (sha for _, sha in shas)) for rel in rels):
+            return None
+        locked = w.locked(min(rels), shas)
+        if locked and b"\r" in raw.replace(b"\r\n", b""):
+            return None
+        return frozenset(_R.lines_of(text, [span for u, _ in units if u.n in locked for span in u.at]))
+
+    def whole(self, path) -> bool:
+        """Whether all of a note may be served."""
+        got = self.note(path)
+        return got is not None and not got[1]
+
+    def opens(self, path) -> bool:
+        """Whether what a note begins with (its title, a meeting's summary) may be served."""
+        got = self.note(path)
+        first = got and next((i for i, ln in enumerate(got[0].split("\n"), 1) if ln.strip()), None)
+        return bool(first) and first not in got[1]
+
+    def read(self, path) -> str:
+        """A note's text, its withheld lines blank ("" when none of it may be served). Raises OSError as reading
+        does."""
+        got = self.note(path)
+        if got is None:
+            Path(path).stat()                 # a note that is not there reads as not there
+            return ""
+        text, blank = got
+        if not blank:
+            return text
+        return "\n".join("" if i in blank else ln for i, ln in enumerate(text.split("\n"), 1))
+
+    def served(self, matches):
+        """Those of the grep matches (path, line number, text) that may be served, one by one. Only the note being
+        matched is held: grep gives a note's matches together."""
+        at, note = None, None
+        for path, lineno, text in matches:
+            if path != at:
+                got = self.note(path)
+                at, note = path, got and (got[0].split("\n") if got[1] else None, got[1])
+            if note is None:
+                continue
+            lines, blank = note
+            if not blank or (lineno not in blank and 0 < lineno <= len(lines)
+                             and lines[lineno - 1] == text.removesuffix("\r")):
+                yield path, lineno, text
+
+
+def read(path) -> str:
+    """A note as graph-tools may serve it here (VIEW), else as it is: UTF-8, bad bytes replaced."""
+    if VIEW is not None:
+        return VIEW.read(path)
+    return Path(path).read_text(encoding="utf-8", errors="replace")
+
+
+def head(path, n: int) -> str:
+    """The first `n` characters of `read`."""
+    if VIEW is not None:
+        return VIEW.read(path)[:n]
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read(n)
+
+
+def epoch():
+    """What the vault's readers here depend on besides the notes themselves, for a cache of what they read: "" for
+    the vault as it is; on a read-only copy what it withholds now; None when that cannot be told (serve nothing)."""
+    if VIEW is None:
+        return ""
+    try:
+        return VIEW.withheld().digest
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def per_file() -> list[str]:
+    """grep's own limit on one note's matches. None where a view takes matches away afterwards: withheld lines would
+    use it up (`served` applies it then)."""
+    return [f"-m{_PER_FILE_CAP}"] if VIEW is None else []
+
+
+def served(matches):
+    """grep's matches (path, line number, text) that may be served here (VIEW), at most _PER_FILE_CAP of a note."""
+    if VIEW is None:
+        return list(matches)
+    n: dict = {}
+    out = []
+    for m in VIEW.served(matches):
+        n[m[0]] = n.get(m[0], 0) + 1
+        if n[m[0]] <= _PER_FILE_CAP:
+            out.append(m)
+    return out
+
+
+def grep_served(cmd: list[str], timeout: float) -> tuple[list[tuple[str, int, str]], int]:
+    """(the matches of a `grep -nZ` that may be served here, its exit status: negative when it ran out of time). Its
+    output is read as it comes: without grep's own limit (`per_file`) a common word matches most of a large vault."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    timer = threading.Timer(timeout, p.kill)
+    timer.start()
+
+    def matches():
+        for raw in p.stdout:                                   # "PATH\0LINENO:TEXT"
+            path, sep, rest = raw.decode("utf-8", errors="replace").removesuffix("\n").partition("\0")
+            lineno, sep2, text = rest.partition(":")
+            if sep and sep2 and lineno.isdigit():
+                yield path, int(lineno), text
+    try:
+        out = served(matches())
+        return out, p.wait()
+    finally:
+        timer.cancel()
+        p.kill()                                               # nothing, unless reading it failed
+        p.stdout.close()
+        p.wait()
+
 
 _ISO_DATE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
 _URL = re.compile(r"https?://\S+")
@@ -33,22 +212,15 @@ _TIMEOUT = 20
 def _grep_matches(base: Path, terms: list[str], timeout: int) -> list[tuple[str, int, str]]:
     grep = shutil.which("grep")
     if grep:
-        cmd = [grep, "-r", "-i", "-n", "-I", "-F", "-Z", f"-m{_PER_FILE_CAP}", "--include=*.md"]
+        cmd = [grep, "-r", "-i", "-n", "-I", "-F", "-Z", *per_file(), "--include=*.md"]
         for t in terms:
             cmd += ["-e", t]
         cmd.append(str(base))
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
-            if proc.returncode in (0, 1):  # 0 = matches, 1 = none; >1 = error → fall back
-                out: list[tuple[str, int, str]] = []
-                for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
-                    path, sep, rest = line.partition("\0")  # grep -nZ: "PATH\0LINENO:TEXT"
-                    lineno, sep2, text = rest.partition(":")
-                    if not (sep and sep2 and lineno.isdigit()):
-                        continue
-                    out.append((path, int(lineno), text))
+            out, rc = grep_served(cmd, timeout)
+            if rc in (0, 1):  # 0 = matches, 1 = none; >1 = error, <0 = out of time → fall back
                 return out
-        except (subprocess.TimeoutExpired, OSError):
+        except OSError:
             pass
     return _python_matches(base, terms, timeout)
 
@@ -63,7 +235,7 @@ def _python_matches(base: Path, terms: list[str], timeout: int) -> list[tuple[st
         if not path.is_file():
             continue
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = read(path)
         except OSError:
             continue
         hits = 0
@@ -288,7 +460,7 @@ def ground_check(vault_dir: str, claims: list[str], timeout: int = 15) -> str:
         if time.monotonic() > deadline:
             break
         try:
-            ncontent = _norm(path.read_text(encoding="utf-8", errors="replace"))
+            ncontent = _norm(read(path))
         except OSError:
             continue
         for ncl, orig in norm_claims:

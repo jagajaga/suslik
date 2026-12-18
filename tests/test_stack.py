@@ -1328,6 +1328,14 @@ def test_every_start_of_the_copy_s_memgraph_deletes_its_text_indexes_first(tmp_p
     assert _copy_start_problem(tmp_path, [*entry[:2], entry[2].replace(" && ", "; "), *entry[3:]]) or os.geteuid() == 0
     assert _copy_start_problem(tmp_path, ["/bin/sh", "-c", 'exec /usr/lib/memgraph/memgraph "$$@"', "memgraph"])
 
+
+def test_the_labeller_and_the_sealer_read_the_vault_and_cannot_write_it():
+    """Their raw-text units come from the owner's notes (docs/CIRCLES.md §5.3): mounted read-only, once, in both."""
+    for name in ("contour-label", "contour-seal"):
+        mounts = [v for v in SERVICES[name]["volumes"] if "VAULT_HOST_DIR" in v]
+        assert len(mounts) == 1 and mounts[0].endswith(":/vault:ro"), (name, mounts)
+        assert SERVICES[name]["environment"]["VAULT_DIR"] == "/vault", name
+
 def test_the_front_door_reaches_its_upstreams_on_its_own_network_under_the_names_it_proxies_to():
     pieces = {p: OPTIONAL[p]["SUSLIK_AUTH_NETWORK"] for p in FRONT_DOOR}
     for profile, piece in pieces.items():

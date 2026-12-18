@@ -301,6 +301,7 @@ def main(argv=None) -> int:
     import engine as E
     import people_link as P
     import rawindex as R
+    import sealed_copy as SC
     import ask
     ap = argparse.ArgumentParser(prog="memory_evidence")
     ap.add_argument("--people", type=int, default=int(os.environ.get("MEMORY_CONSOLIDATE_PEOPLE") or "30"))
@@ -310,7 +311,9 @@ def main(argv=None) -> int:
     except ValueError:
         request = {}
     db = os.environ.get("RAW_INDEX_DB", "/rawindex/raw.sqlite")
-    raw = R.RawIndex(os.environ.get("VAULT_DIR", "/vault"), db, ask.SKIP_DIRS) if db else None
+    # on a read-only copy, without the raw-text units of the locked-away contours, as graph-tools serves it
+    units = SC.Gate(os.path.join(os.environ.get("CIRCLES_DIR", "/circles"), "sealed"), None).units if SC.active() else None
+    raw = R.RawIndex(os.environ.get("VAULT_DIR", "/vault"), db, ask.SKIP_DIRS, withheld=units) if db else None
     if raw is not None and not raw.status().get("ready"):
         raw = None                              # no index yet: facts with their episodes only
     s = run(E.from_env().driver, raw, P.from_env(), request, args.people, raw_mod=R)

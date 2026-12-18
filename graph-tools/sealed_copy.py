@@ -44,6 +44,7 @@ import re
 import secrets
 import time
 
+import rawindex as R
 import sealed_store as S
 
 PASS_FILE = "copy-pass.json"
@@ -143,6 +144,17 @@ def sealed_keys(sealed_dir: str, reader=None) -> set:
         return set((reader or S.Reader(sealed_dir)).rows(strict=True))
     except Exception as e:  # noqa: BLE001 - any failure to read the list is a refusal
         raise NotClean(f"the sealed store cannot be read ({type(e).__name__})") from e
+
+
+def withheld(rows) -> R.Withheld:
+    """The raw-text units of the sealed store (rows: (kind, key) -> row; a unit's key is `path#<hash of its text>`), per
+    note, as the raw-text index and the vault's readers withhold them on a read-only copy (rawindex.Withheld)."""
+    notes: dict = {}
+    units = [key for kind, key in rows if kind == "unit"]
+    for key in units:
+        path, _, sha = key.rpartition("#")
+        notes.setdefault(path, set()).add(sha)
+    return R.Withheld({p: frozenset(u) for p, u in notes.items()}, digest(("unit", key) for key in units))
 
 
 def digest(keys) -> str:
@@ -285,6 +297,20 @@ class Gate:
         self.dir, self.driver, self.on_new_pass = sealed_dir, driver, on_new_pass
         self._seen = None
         self._reader = S.Reader(sealed_dir)
+        self._units = (None, None)
+
+    def units(self) -> R.Withheld:
+        """The raw-text units the sealed store holds, as the copy's raw-text index and its readers of the vault
+        withhold them. Raises NotClean when the store cannot be read (they then serve nothing)."""
+        if not os.path.isdir(self.dir):
+            raise NotClean("the sealed store's directory is not there")
+        try:
+            rows = self._reader.rows(strict=True)
+        except Exception as e:  # noqa: BLE001 - any failure to read the list is a refusal
+            raise NotClean(f"the sealed store cannot be read ({type(e).__name__})") from e
+        if self._units[0] is not rows:
+            self._units = (rows, withheld(rows))
+        return self._units[1]
 
     def check(self) -> str:
         try:
