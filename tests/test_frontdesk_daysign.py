@@ -912,7 +912,8 @@ def test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take(cal):
     item = {**entry["item"], "bind": entry["bind"], "cosig": {"sig": cos["sig"], "by": "day-signer"}}
     state = S.SenderState(rel=rel, heads={"day-signer": _days(cal, "head.json"),
                                           "desk-export": cal.w.head("desk-export")}, channel="link",
-                          asks={"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - HOUR, "cred": CRED}})
+                          asks={"ak_1": {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR,
+                                         "received_at": NOW - HOUR, "cred": CRED}})
     out = S.check_outbound(item, state, S.Ledger(), NOW + HOUR)
     assert out.ok and out.auto and out.bind == entry["bind"]["obj"], out.code
     DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)               # a full run keeps days/auto/
