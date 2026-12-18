@@ -935,7 +935,8 @@ def test_a_relock_killed_at_any_step_leaves_the_old_keys_or_the_new_whole(tmp_pa
         assert restarted.open("component:desk-export", ref, env) == plain[ref]
 
 
-def test_a_running_keyring_follows_a_relock_made_by_hand(escrowed):
+@pytest.mark.parametrize("first", ["a new key", "an open"])
+def test_a_running_keyring_follows_a_relock_made_by_hand(escrowed, first):
     """`krcli escrow` by hand re-locks while the keyring runs: the running keyring takes the new master key before it
     opens or makes anything, so it neither fails until a restart nor seals a new key under the old master key."""
     running = escrowed.keyring()
@@ -949,7 +950,9 @@ def test_a_running_keyring_follows_a_relock_made_by_hand(escrowed):
     seed1 = os.urandom(32)
     escrowed.pub = P.xwing_pub(seed1)
     assert krcli.main(["escrow"]) == 0                                     # another process: the host's terminal
-    # a contour's first key, made before anything else is opened: under the new master key
+    if first == "an open":                                                # old data, before any new key
+        assert running.open("component:desk-export", "edge:run", env) == CANARY
+    # a contour's first key: under the new master key
     later = running.seal("component:contour-seal", "edge:new", [M], b"a contour's first key, after the relock")
     assert running.open("component:desk-export", "edge:run", env) == CANARY
     assert running.master() != m0
