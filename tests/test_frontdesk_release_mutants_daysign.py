@@ -389,6 +389,12 @@ MUTANTS = [
      '    key += _stats(os.path.join(circles_dir, "check-in", "hisdays"))\n',
      '',
      ['test_a_his_days_request_wakes_the_day_signer']),
+    ("a reading at the calendar's end stops the day signer", "render.py",
+     "    if not in_years(d):\n        raise RenderError(\"a date outside", "    if False:\n        raise RenderError(\"a date outside",
+     ["test_a_question_at_the_calendar_s_end_stops_no_statement"]),
+    ("a meeting at the calendar's end stops the day signer", "render.py",
+     "    if not in_years(start.date()):", "    if False:",
+     ["test_a_question_at_the_calendar_s_end_stops_no_statement"]),
 ]
 
 test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)

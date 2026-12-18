@@ -717,8 +717,9 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
             with open(path, encoding="utf-8") as f:
                 req = json.load(f)
             obj = his_statement(req, name, rel, out, now)
-        except (FileNotFoundError, S.Refusal, ValueError, KeyError, TypeError, AttributeError, CH.ChainError):
-            continue                       # P.ProtoError is a ValueError: no statement, and desk-core drafts nothing
+        except (FileNotFoundError, S.Refusal, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
+                CH.ChainError):            # one request never costs the run (dates at the calendar's end are refused
+            continue                       # in check_parse already); P.ProtoError is a ValueError: no statement
         put(os.path.join("hisdays", f"{obj['person']}_{name}.json"), "hisdays", obj)
         statements += 1
     RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")} | _files(os.path.join(days_dir, "auto")))

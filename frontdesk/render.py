@@ -151,13 +151,27 @@ def place_name(lang: str, place) -> str:
     return name
 
 
+# The years a question's dates may lie in. Nobody asks a calendar about others, and the his-days arithmetic (a day either
+# side, his zone 14 hours away) must never run off the dates Python can hold: a reading of 9999-12-31 stopped the day
+# signer for good. The proxy refuses such a reading (parse_schema), and the senders and the day signer refuse one signed
+# before.
+YEARS = (1900, 2999)
+
+
+def in_years(d: dt.date) -> bool:
+    return YEARS[0] <= d.year <= YEARS[1]
+
+
 def _date(s) -> dt.date:
     if not isinstance(s, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         raise RenderError("not a date")
     try:
-        return dt.date.fromisoformat(s)
+        d = dt.date.fromisoformat(s)
     except ValueError as e:
         raise RenderError("not a date") from e
+    if not in_years(d):
+        raise RenderError("a date outside the years a calendar is asked about")
+    return d
 
 
 def dates_of(rng: dict) -> list[dt.date]:
@@ -364,9 +378,12 @@ def _slot(part: dict):
             or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", s["start"]):
         raise RenderError("a meeting has a slot")
     try:
-        return dt.datetime.fromisoformat(s["start"]), s["minutes"]
+        start = dt.datetime.fromisoformat(s["start"])
     except ValueError as e:
         raise RenderError("a meeting has a slot") from e
+    if not in_years(start.date()):
+        raise RenderError("a meeting outside the years a calendar is asked about")
+    return start, s["minutes"]
 
 
 def week_of(slot_start: str) -> dict:

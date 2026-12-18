@@ -1389,6 +1389,27 @@ def test_the_day_signer_states_his_days_from_the_reading_it_verified(cal):
     assert _statement(cal) is None
 
 
+@pytest.mark.parametrize("asked, tz", [
+    ({"intent": "availability", "range": {"from": "9999-12-30", "to": "9999-12-31"}, "slot": None, "topic": None},
+     "Asia/Tokyo"),
+    ({"intent": "meeting_request", "range": None, "slot": {"start": "9999-12-31T10:00", "minutes": 60},
+      "topic": None}, "Asia/Tokyo"),
+    ({"intent": "availability", "range": {"from": "0001-01-01", "to": "0001-01-01"}, "slot": None, "topic": None},
+     "America/New_York")])                       # his first date is then the very first one, and he has a country
+def test_a_question_at_the_calendar_s_end_stops_no_statement(cal, asked, tz):
+    """A reading about the first or last days Python can hold (one the proxy no longer signs, signed before it
+    refused them): the day signer refuses that one request and states the others, run after run."""
+    _ready(cal)
+    edge = _parse(cal, [asked], ask_tz=tz)
+    with pytest.raises(S.Refusal, match="bad_parse"):           # refused as a reading, before any of his days
+        S.check_parse(edge["obj"]["parse"])
+    _request(cal, edge, ask="ak_edge")
+    _request(cal, _parse(cal))
+    for _ in range(2):
+        assert _run(cal)["statements"] == 1
+        assert _statement(cal, "ak_edge") is None and _statement(cal)["parts"][0]["dates"] == ["2027-01-13"]
+
+
 def test_desk_core_cannot_tell_the_day_signer_another_zone_or_time(cal):
     """The zone and the time come from the signed reading alone: a request that names others changes nothing."""
     _ready(cal)
