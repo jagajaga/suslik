@@ -30,7 +30,7 @@ esac
 exit 0
 '''
 
-# each caller's arguments as it gives them (the guard below keeps them equal to the source), and what must reach
+# each caller's arguments as it gives them (tests/test_stack.py keeps them equal to the source), and what must reach
 # compose after `run` on a compose without `run --pull`
 REFRESH = (["run", "--rm", "--no-deps", "contour-seal", "--prune"], "--rm --no-deps contour-seal --prune", "contour-seal")
 JOBS = (["run", "--rm", "--no-deps", "--pull", "never", "--label", "suslik.circles-job=desk-export", "desk-export"],
@@ -108,13 +108,7 @@ def test_run_pull(tmp_path, name):
     CHECKS[name](tmp_path)
 
 
-def test_the_callers_arguments_here_are_those_in_the_source():
-    def src(rel):
-        return (ROOT / rel).read_text(encoding="utf-8")
-    assert 'run("run", "--rm", "--no-deps", "contour-seal", "--prune",' in src("scripts/experimental.py")
-    assert 'limited scripts/stack run --rm --no-deps --pull never --label "$LABEL=$name" "$@"' in src("scripts/circles-jobs.sh")
-    assert 'stack("run", "--rm", "--no-deps", "--pull", "never", "--name", login, LOGIN_SERVICE, "genesis.py", "login",' \
-        in src("scripts/installer.py")
+# the callers' own source is checked against REFRESH, JOBS and LOGIN in tests/test_stack.py
 
 
 # ----------------------------------------------------------------------------- mutants
