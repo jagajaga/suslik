@@ -241,8 +241,8 @@ def for_push(p: dict, pushed: list[str] | None) -> dict:
 
 
 # The fast tier's unit tests (the PR gate, owner 18 Dec 2026: a verdict in about 3 minutes). A change to Python code
-# runs EVERY test file but the mutant files (tests/test_*mutant*.py): about 15 runner-minutes, dealt by weight to
-# GATE_SHARDS jobs on the quick runners (shards "g1/8".."g8/8", tests/conftest.py), so no test is left out by a guess
+# runs EVERY test file but the mutant files (tests/test_*mutant*.py): about 15 process-minutes, dealt by weight to
+# GATE_SHARDS jobs of GATE_PROCS processes on the quick runners (shards "g1/2", "g2/2", tests/conftest.py), so no test is left out by a guess
 # about what a change can reach. The mutant files of the changed sources (MUTANT_TARGETS) that fit
 # FAST_MUTANT_SECONDS run beside them in shards of their own ("m1/n"); the longer ones wait for the nightly run.
 # A docs or landing-page change alone takes only the tests that read it (fast_tests: the test files the change
@@ -251,7 +251,11 @@ def for_push(p: dict, pushed: list[str] | None) -> dict:
 FAST_ALL = {"tests/conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg"} | PYTHON_FILES
 FAST_FILES_PER_SHARD = 12      # the 24 files every run takes (the tree-wide tests) ran 3.4 min in one job
 FAST_SHARDS = 4
-GATE_SHARDS = 8                # 14 quick runners: 8 shards of the non-mutant tests, room for the mutant shards and lint
+# The gate's non-mutant tests: GATE_SHARDS jobs of GATE_PROCS pytest processes each (scripts/ci-unit-parallel.py). A
+# shard waits more than it computes (58 s of CPU in 139 s, 18 Dec), so 12 processes answer in about 90 s while one gate
+# holds 2 quick runners for its tests, not 8: three pull requests' gates fit in the 14 quick runners side by side
+GATE_SHARDS = 2
+GATE_PROCS = 6
 GATE_SPECS = [f"g{i}/{GATE_SHARDS}" for i in range(1, GATE_SHARDS + 1)]
 # the jobs the fast tier keeps when the change needs them: cheap ones (make compose, every profile combination: 10 s
 # on 14 Dec), run on the quick runners; every other job (Docker builds, Go, the setup page's gate and browsers, the
@@ -358,8 +362,12 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
         seconds = sum(_weights(root or ROOT).get(t, 1.0) for t in tests)
         n = min(FAST_SHARDS, max(-(-len(tests) // FAST_FILES_PER_SHARD), -(-int(seconds) // FAST_MUTANT_SECONDS)))
         return {**out, "shards": [f"{i}/{n}" for i in range(1, n + 1)], "pytests": " ".join(tests)}
-    # code: every non-mutant test in the gate's shards, and the changed sources' short mutant files in their own
-    mutants = fast_mutants(changed, root)[0]
+    # code: every non-mutant test in the gate's shards, and in their own the changed sources' short mutant files and
+    # every mutant file the change edits itself, however long: no other shard of the gate runs a mutant file
+    own = [x for x in changed if fnmatch.fnmatchcase(x, MUTANT_FILES) and os.path.exists(os.path.join(root or ROOT, x))]
+    taken, left = fast_mutants(changed, root)
+    mutants = sorted(set(taken) | set(own))
+    out["deferred"] = " ".join(sorted(set(left) - set(mutants)))
     seconds = sum(_weights(root or ROOT).get(t, UNKNOWN_MUTANT_SECONDS) for t in mutants)
     m = min(FAST_SHARDS, max(len(mutants) and 1, -(-int(seconds) // FAST_MUTANT_SECONDS)))
     return {**out, "shards": GATE_SPECS + [f"m{i}/{m}" for i in range(1, m + 1)], "pytests": " ".join(mutants)}
@@ -370,7 +378,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     if changed is None:
         return {"pythons": PYTHONS, "shards": SHARD_SPECS, "pytests": "", "gateway": True, "meetings": True,
                 "compose": True, "go": True, "setup": True, "harness": True, "site": True, "install": True,
-                "images": [], "visual": "all"}
+                "images": [], "visual": "all", "deferred": ""}
     areas = {area(p) for p in changed}
     ci = any(p in CI_FILES for p in changed)
     built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
@@ -399,6 +407,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
         "images": images,
         "visual": visual(changed),
+        "deferred": "",         # the gate's mutant files left to the nightly run (for_fast), named in its verdict
     }
 
 
@@ -481,7 +490,7 @@ def main(argv: list[str]) -> int:
         # no more; kept so that a run of an older workflow file still parses
         p = for_fast(p, changed)
     for key, value in p.items():
-        print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests') else str(value).lower()}")
+        print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests', 'deferred') else str(value).lower()}")
     if a.summary:
         with open(a.summary, "a", encoding="utf-8") as f:
             f.write("### What this run checks\n\n")
@@ -489,9 +498,9 @@ def main(argv: list[str]) -> int:
                 f.write("The gate (fast tier): lint, the guards, gitleaks, every unit test but the mutant files (python "
                         f"{PYTHONS[-1]}), and the short mutant files of the changed sources. Everything else runs nightly "
                         "and in the full tier (the label full-ci).\n\n")
-                left = fast_mutants(changed)[1] if changed is not None else []
-                if left:
-                    f.write(f"Left to the nightly run, longer than {FAST_MUTANT_SECONDS} s each: {', '.join(left)}.\n\n")
+                if p["deferred"]:
+                    f.write(f"Left to the nightly run, longer than {FAST_MUTANT_SECONDS} s each (named in the verdict too): "
+                            f"{', '.join(p['deferred'].split())}.\n\n")
             f.write("Every change: lint, the publish guards (gitleaks on the exported tree, pins, licences), gitleaks on the new commits.\n\n")
             if changed is None:
                 f.write(f"Not a pull request ({a.event}): everything.\n\n")

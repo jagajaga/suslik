@@ -352,7 +352,7 @@ def test_the_cli_prints_every_output_on_a_real_diff():
                          capture_output=True, text=True, check=True).stdout
     keys = {line.split("=", 1)[0] for line in out.splitlines()}
     assert keys == {"pythons", "shards", "pytests", "gateway", "meetings", "compose", "go", "setup", "harness", "site",
-                    "install", "images", "visual"}
+                    "install", "images", "visual", "deferred"}
 
 
 def test_a_manual_run_given_a_base_is_planned_like_a_pull_request():
@@ -682,9 +682,67 @@ def test_a_change_to_what_a_mutant_file_breaks_takes_that_file(tmp_path):
     taken, left = cc.fast_mutants(["frontdesk/gate.py"], str(tmp_path))
     # (the two unweighted at 60 s, two of 170 s: three jobs' worth, the fourth job for the other tests; the rest wait)
     assert len(taken) == 4 and len(left) == 3 and all(many.get(t) == 170.0 for t in left)
+    # what waits is named in the plan's "deferred", which the verdict prints; the full tier defers nothing
+    assert cc.for_fast(cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES), ["frontdesk/gate.py"], str(tmp_path))["deferred"].split() == sorted(left)
+    assert cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES)["deferred"] == "" and cc.plan(None, IMAGES)["deferred"] == ""
     full = cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES)
+    # a change to a mutant file itself runs that file, however long: no "g" shard runs it, and nothing else would
+    (tmp_path / "tests" / "test_keyring_mutants.py").write_text("pass\n")
+    (tmp_path / "tests" / "shard-weights.json").write_text(json.dumps({**many, "tests/test_keyring_mutants.py": 900.0}))
+    own = cc.for_fast(full, ["tests/test_keyring_mutants.py"], str(tmp_path))
+    assert own["pytests"] == "tests/test_keyring_mutants.py" and own["shards"] == cc.GATE_SPECS + ["m1/4", "m2/4", "m3/4", "m4/4"]
+    assert cc.for_fast(full, ["tests/test_gone_mutants.py"], str(tmp_path))["pytests"] == ""     # deleted: nothing to run
+    (tmp_path / "tests" / "shard-weights.json").write_text(json.dumps(many))
     # the gate: every non-mutant test, and the four short mutant files in shards of their own: 460 s (unweighted 60 s)
     gate = cc.for_fast(full, ["frontdesk/gate.py"], str(tmp_path))
     assert gate["shards"] == cc.GATE_SPECS + ["m1/3", "m2/3", "m3/3"] and gate["pytests"].split() == sorted(taken)
     # the full tier runs every shard for such a change
     assert cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES)["shards"] == cc.SHARD_SPECS
+
+
+# A gate shard's files in GATE_PROCS pytest processes (scripts/ci-unit-parallel.py): every file of the shard in exactly
+# one part, the scratch graph's readers all in the first (one Memgraph per job), and a failing part fails the job.
+_par_spec = importlib.util.spec_from_file_location("ci_unit_parallel", os.path.join(ROOT, "scripts", "ci-unit-parallel.py"))
+par = importlib.util.module_from_spec(_par_spec)
+_par_spec.loader.exec_module(par)
+
+
+def test_a_gate_shard_s_processes_split_its_files_exactly_and_keep_the_graph_in_one(monkeypatch):
+    assert cc.GATE_PROCS >= 2 and cc.GATE_SHARDS * cc.GATE_PROCS >= 8
+    readers = set()
+    for spec in cc.GATE_SPECS:
+        got = par.parts(spec, cc.GATE_PROCS)
+        flat = [f for p in got for f in p]
+        assert len(got) <= cc.GATE_PROCS and all(got) and len(flat) == len(set(flat))
+        assert sorted(flat) == sorted(_kept(monkeypatch, spec, conftest._test_files("g")))      # the shard, exactly
+        reads = {f for f in flat if par.READS_GRAPH.search(open(os.path.join(ROOT, f), encoding="utf-8").read())}
+        assert reads <= set(got[0]), spec
+        readers |= reads
+    assert {"tests/test_people_graph.py", "tests/test_graph_text_index.py"} <= readers
+    with __import__("pytest").raises(AssertionError):
+        par.parts("1/8", 4)                                                     # only a gate shard
+
+
+def test_a_failing_part_fails_the_gate_shard_and_every_part_is_printed(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(par, "parts", lambda spec, procs: [["a"], ["b"], ["c"]])
+    calls = []
+
+    class Proc:
+        def __init__(self, cmd, cwd, env, stdout, stderr):
+            calls.append((cmd, env))
+            stdout.write(f"ran {cmd[-1]}\n")
+            self.rc = 3 if cmd[-1] == "b" else 0
+
+        def wait(self):
+            return self.rc
+    monkeypatch.setattr(par.subprocess, "Popen", Proc)
+    monkeypatch.setenv("PYTEST_SHARD", "g1/2")
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "t"))
+    (tmp_path / "t").mkdir()
+    assert par.main(["x"]) == 3
+    out = capsys.readouterr().out
+    assert all(f"ran {x}" in out for x in "abc") and out.index("part 1") < out.index("part 2") < out.index("part 3")
+    assert calls[0][0][:2] == ["scripts/dev", "test"] and calls[1][0][1:3] == ["-m", "pytest"]   # node tests once
+    homes = {env["HOME"] for _, env in calls}
+    assert len(homes) == 3 and all("PYTEST_SHARD" not in env for _, env in calls)

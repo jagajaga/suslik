@@ -423,13 +423,16 @@ def test_only_the_shard_holding_the_graph_tests_starts_the_scratch_graph():
                 if re.search(r'^\w+ = os\.environ\.get\("PEOPLE_GRAPH_TEST_BOLT"\)', f.read(), re.M):
                     readers.append(f"tests/{name}")
     assert "tests/test_people_graph.py" in readers and "tests/test_graph_text_index.py" in readers
-    for total in (3, 4, 8):
+    for kind, total in (("", 3), ("", 4), ("", 8), ("g", 8), ("g", 3)):     # "g": the gate's shards (no mutant file)
         said = []
         for index in range(1, total + 1):
             r = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True,
-                               env={**os.environ, "PYTEST_SHARD": f"{index}/{total}"})
+                               env={**os.environ, "PYTEST_SHARD": f"{kind}{index}/{total}", "PYTEST_FILES": ""})
             said.append(r.stdout.strip())
-        holding = {conftest.shard_of(f, total) for f in readers}
+        holding = {conftest.shard_of(f, total, kind) for f in readers}
+        # and the shard that collects a reader is the one that starts the graph (a mismatch would skip it silently)
+        for f in readers:
+            assert conftest.shards_of(conftest._test_files(kind) + [f], total)[f] in holding
         assert said == ["need=true" if i in holding else "need=false" for i in range(1, total + 1)], (said, holding)
         if total > len(readers):                            # a shard without the graph tests starts none
             assert "need=false" in said, said
@@ -585,6 +588,10 @@ def test_the_unit_job_is_skipped_only_when_the_plan_has_no_shard_and_the_verdict
     assert graph["env"]["PYTEST_FILES"] == "${{ !startsWith(matrix.shard, 'g') && needs.changes.outputs.pytests || '' }}"
     verdict = jobs["verdict"]["steps"][0]
     assert verdict["env"]["SHARDS"] == "${{ needs.changes.outputs.shards }}"
+    # the mutant files the gate left to the nightly run are named in the verdict check itself
+    assert verdict["env"]["DEFERRED"] == "${{ needs.changes.outputs.deferred }}"
+    assert jobs["changes"]["outputs"]["deferred"] == "${{ steps.plan.outputs.deferred }}"
+    assert 'os.environ.get("DEFERRED", "")' in verdict["run"] and "GITHUB_STEP_SUMMARY" in verdict["run"]
     assert 'k == "unit" and needs[k] == "skipped" and os.environ.get("SHARDS") == "[]"' in verdict["run"]
     site = jobs["site"]
     assert site["if"] == GUARD + " && needs.changes.outputs.site == 'true'" and "site" in jobs["verdict"]["needs"]
@@ -1573,7 +1580,9 @@ def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
                           "github.event_name == 'pull_request' && needs.changes.outputs.pytests == '')")
     tests = steps[names.index("make test")]
     assert tests["id"] == "tests"                                    # the mark's condition reads its output
-    assert "continue-on-error" not in tests and "continue-on-error" not in unit and tests["run"] == "make test"
+    # a gate shard runs its files in parallel processes (scripts/ci-unit-parallel.py), every other one `make test`
+    assert "continue-on-error" not in tests and "continue-on-error" not in unit
+    assert tests["run"] == 'if [[ "$PYTEST_SHARD" == g* ]]; then python scripts/ci-unit-parallel.py; else make test; fi'
     assert names.index("make test") < names.index("Remember that it passed")
     assert steps[names.index("Keep the mark")]["with"]["key"] == "${{ steps.passed-key.outputs.key }}"
 

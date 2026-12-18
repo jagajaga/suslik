@@ -23,8 +23,8 @@ A change is checked three times, each tier slower and wider than the one before:
    `CI_LOCAL_SKIP='<why>'` set; the reason is logged for the owner (`.git/ci-local-skips.log`).
 2. **On every push to a pull request: the fast tier, check "fast verdict"** (about three minutes,
    on runners kept for it). Lint with shellcheck and actionlint, the publish guards, gitleaks on
-   the new commits, and, on Python 3.12, every unit test but the mutant files (eight shards
-   `g1/8`..`g8/8`) plus the mutant files of the sources the pull request changes that take three
+   the new commits, and, on Python 3.12, every unit test but the mutant files (two shards `g1/2`, `g2/2` of six
+   pytest processes each) plus the mutant files of the sources the pull request changes that take three
    minutes or less (shards `m1/n`..; the longer ones run in the full tier and nightly). It plans from
    the whole pull request's diff, not only the last push. A docs or landing-page change alone runs
    only the tests that read it; a change to what every test loads (`tests/conftest.py`, the locks)

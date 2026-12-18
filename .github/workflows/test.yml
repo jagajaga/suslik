@@ -21,10 +21,12 @@
 # Docker daemon is shared: jobs name their containers by run and prune nothing, and every job keeps
 # its tools and caches in its own RUNNER_TEMP (tests/test_workflows.py, tests/test_ci_containers.py). Each job
 # carries the owner guard: this repository's branches only, never a fork's pull request
-# (scripts/check_workflows.py). Four short jobs of every run, a minute or two each (what changed, lint,
-# gitleaks on the new commits, the verdict) run on three runners of their own (label suslik-quick), so a run's
-# plan and its verdict never queue behind the pool's long jobs: on 14 Dec those two waited 5.7 minutes of a pull
-# request's critical path at the median and 19.1 at p90, with every runner of the pool busy.
+# (scripts/check_workflows.py). The pull request gate (the fast tier: what changed, lint, gitleaks on the new
+# commits, its unit shards, the verdict) runs on runners of its own (label suslik-quick, 14 of them in a CPU slice
+# ahead of the pool's), so a run's plan and its verdict never queue behind the pool's long jobs: on 14 Dec those two
+# waited 5.7 minutes of a pull request's critical path at the median and 19.1 at p90, with every runner of the pool
+# busy. One gate run takes about 5 of them at its peak (2 "g" shards of 6 pytest processes each, an "m" shard when its
+# mutant files need one, the short jobs) and 2 to 4 for most of its 3 minutes: three gates fit side by side.
 name: test
 
 on:
@@ -97,6 +99,7 @@ jobs:
       install: ${{ steps.plan.outputs.install }}
       images: ${{ steps.plan.outputs.images }}
       visual: ${{ steps.plan.outputs.visual }}
+      deferred: ${{ steps.plan.outputs.deferred }}
       weights: ${{ steps.weights.outputs.weights }}
     steps:
       # A setup browsers run from before it ran as the runner's uid left root-owned files in the
@@ -350,9 +353,9 @@ jobs:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
     needs: [changes, shards-once]
     # the gate (the fast tier, scripts/ci-changes.py): its shards on the quick runners: "g" shards (every test but the
-    # mutant files), "m" shards (the changed sources' short mutant files) or a docs change's few files; all eight
-    # shards (a fast run that changed conftest.py or the locks, and the full tier) on the pool, or one run would hold
-    # every quick runner and the next pull request's plan would queue behind it. A shard that passed already (the job
+    # mutant files), "m" shards (the changed sources' short mutant files, and the mutant files it edits) or a docs
+    # change's few files; all eight plain shards (a fast run that changed conftest.py or the locks, and the full tier)
+    # on the pool, whose shards hold the mutant files too and would keep the quick runners far longer. A shard that passed already (the job
     # above) only says so, in seconds, on a quick runner
     runs-on: ${{ (needs.changes.outputs.tier == 'fast' && (needs.changes.outputs.pytests != '' || startsWith(matrix.shard, 'g')) || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.shards != '[]'
@@ -477,10 +480,11 @@ jobs:
       - name: Scratch files and a home of this job, in memory
         if: steps.passed.outputs.cache-hit != 'true'
         run: scripts/ci-tmpfs.sh make "unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}" >> "$GITHUB_ENV"
+      # a gate shard ("g", scripts/ci-changes.py GATE_PROCS) runs its files in several pytest processes side by side
       - name: make test
         id: tests
         if: steps.passed.outputs.cache-hit != 'true'
-        run: make test
+        run: if [[ "$PYTEST_SHARD" == g* ]]; then python scripts/ci-unit-parallel.py; else make test; fi
         env:
           PYTHON: python
           SUSLIK_TEST_RETRIES: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}   # one retry, full tier only (scripts/ci-quarantine.py)
@@ -950,12 +954,20 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           SHARDS: ${{ needs.changes.outputs.shards }}
+          DEFERRED: ${{ needs.changes.outputs.deferred }}
         run: |
           python3 - <<'PY'
           import json, os
           needs = {k: v["result"] for k, v in json.loads(os.environ["NEEDS"]).items()}
           for k, v in sorted(needs.items()):
               print(f"{v:10} {k}")
+          # the gate's mutant files over its time, which this verdict does not cover: named here, in the check itself
+          deferred = os.environ.get("DEFERRED", "").split()
+          if deferred:
+              note = "Not checked by this verdict, left to the nightly run: " + ", ".join(deferred)
+              print(note)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                  f.write(note + "\n")
           bad = [k for k, v in needs.items() if v in ("failure", "cancelled")]
           bad += [k for k in ("changes", "lint", "guard", "history", "unit") if needs[k] != "success"
                   and not (k == "unit" and needs[k] == "skipped" and os.environ.get("SHARDS") == "[]")]   # no Python test reads the change
