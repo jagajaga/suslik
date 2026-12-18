@@ -43,6 +43,14 @@ A change is checked three times, each tier slower and wider than the one before:
    push. A merge waits for a green **CI verdict** (the gate) of the head:
    `gh pr merge --squash --match-head-commit <sha>`. A cancelled run has no verdict ("no verdict
    (cancelled)"), never a red one.
+4. **A red nightly run holds its branch** (`scripts/ci-nightly.py`, the job "nightly alarm"). It
+   opens an issue "Nightly run red: BRANCH" (label `nightly-red`) for the owner, naming the
+   failing tests and the merges since the branch's last green night. It also opens a pull request
+   that reverts those merges (label `nightly-fix`, with a gate run of its own); when they change a
+   workflow file, which the run's token may not push, the issue gives the commands instead. Until
+   a nightly run is green again, the gate fails every pull request into that branch except one
+   labelled `nightly-fix`: the revert, or a fix you label so (then re-run its verdict job). The
+   next green night closes the issue and the revert pull request.
 
 `scripts/ci-local --plan` prints what it would run, and `--json` the report as JSON.
 
@@ -86,7 +94,7 @@ alone runs no unit test, only its own tests and a look at it in Chromium at thre
 | | the setup page's screenshots: the screens a change draws | pull requests and pushes to `main` that touch the page |
 | | every screen of the setup page, at every width; `scripts/pins.py verify` (did a pinned tag move upstream?); `make go-proof`, whose tools a release reuses for the same sources | nightly |
 | `install.yml` | `make e2e` | from `test.yml` (above) |
-| | `make e2e-full` | nightly, and on a release tag |
+| | `make e2e-full` | from `test.yml`'s nightly run, and on a release tag |
 | `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | pushes to `main` that touch an image, nightly, release tags |
 | `release-draft.yml` | builds every asset of a release once (the gate, the setup page, the server tarball, `setup.sh`, `SHA256SUMS`) and publishes a pre-release or leaves a draft | by hand |
 | `release.yml` | the release notes from the commit subjects; never touches assets | a tag `vX.Y.Z` |

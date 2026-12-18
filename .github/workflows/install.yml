@@ -2,10 +2,11 @@
 # nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and
 # the model, `./install --answers`, then the checks listed in docs/INSTALL.md §6.
 #
-#   pull requests, pushes to main   the quick profile (core + auth), called by test.yml: on a
-#                                   pull request only when it touches what the install uses
-#                                   (scripts/ci-changes.py), on main always
-#   nightly, release tags           E2E_FULL=1 (media, sync, the Google service, domain mode)
+#   a pull request's full tier      the quick profile (core + auth), called by test.yml when the pull
+#                                   request touches what the install uses (scripts/ci-changes.py)
+#   nightly, release tags           E2E_FULL=1 (media, sync, the Google service, domain mode): the
+#                                   nightly run of each branch calls it (test.yml, input full), so
+#                                   its verdict and alarm cover the install; there is no second cron
 #
 # The CI runners allow --privileged containers, which is all the nested daemon needs. No secrets: every key in the answers file is a fake.
 name: install
@@ -19,8 +20,6 @@ on:
         default: false
   push:
     tags: ["v*"]
-  schedule:
-    - cron: "41 2 * * *"
   workflow_dispatch:
     inputs:
       full:
