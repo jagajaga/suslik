@@ -6,6 +6,7 @@ import gc
 import os
 import shutil
 import sqlite3
+import types
 
 import frontdesk_kit
 import gate as G
@@ -330,13 +331,31 @@ def test_a_stop_checked_while_the_start_over_happens_is_the_set_up_s_that_signed
 
     def checked(*args):
         out = real(*args)
-        tok.append(_start_over(w, monkeypatch, tmp_path))
+        if len(args) == 3:                   # the check under the set-up it is kept with
+            tok.append(_start_over(w, monkeypatch, tmp_path))
         return out
     with monkeypatch.context() as m:
         m.setattr(w.gate, "_verify_owner", checked)
         w.gate.narrow(w.narrow("stop.all", {"on": True}))
     assert w.gate.store.q("SELECT genesis FROM narrow") == [(was,)] and w.gate.narrowings("stop.all") == []
     _answer_goes(w, tok[0])
+
+
+def test_a_narrowing_is_checked_before_anything_is_read_for_it_then_under_the_set_up_it_is_kept_with():
+    """A post nobody signed is refused on its signature before desk-gate reads the chains for it; one that passes is
+    checked again under the very set-up it is then kept under."""
+    def unsigned(signed, ops, v=None):
+        raise G.Refuse("signature")
+
+    def no_view():
+        raise AssertionError("the chains were read before the signature was checked")
+    with pytest.raises(G.Refuse, match="signature"):
+        G.Gate.narrow(types.SimpleNamespace(_verify_owner=unsigned, view=no_view), {})
+    calls, under = [], object()
+    gate = types.SimpleNamespace(_verify_owner=lambda signed, ops, v=None: calls.append(("check", v)) or [],
+                                 view=lambda: calls.append(("view", None)) or under)
+    assert G.Gate.narrow(gate, {}) == 0
+    assert calls == [("check", None), ("view", None), ("check", under)]
 
 
 # ------------------------------------------------------------------------------------------------ a store from before

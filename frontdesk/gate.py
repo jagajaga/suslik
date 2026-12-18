@@ -1069,6 +1069,9 @@ class Gate:
         return out
 
     def narrow(self, signed, forward: bool = True) -> int:
+        # the owner's signature first, nothing read for a post nobody signed; then the set-up it is kept under, and
+        # the signature checked again under that very one (a start-over between the two reads is refused there)
+        self._verify_owner(signed, NARROW_OPS)
         n, under = 0, self.view()
         for it, page in self._verify_owner(signed, NARROW_OPS, under):
             leaf = it["leaf"]

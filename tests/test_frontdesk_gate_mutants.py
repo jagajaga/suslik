@@ -520,8 +520,11 @@ MUTANTS += [(what, "gate.py", text, repl, RESET) for what, text, repl in [
      "self.store.one(\"SELECT 1 FROM narrow WHERE hash=?\", (row[0],))"),
     ("the narrowings counted under the genesis last noted, not the one read",
      "return v.state.fingerprint if v.state is not None else", "return None or"),
-    ("a narrowing kept under the genesis noted before the chains are read", "n, under = 0, self.view()",
-     "n, under = 0, self._view"),
+    ("the chains read for a narrowing before its signature is checked",
+     "        self._verify_owner(signed, NARROW_OPS)\n        n, under = 0, self.view()",
+     "        n, under = 0, self.view()\n        self._verify_owner(signed, NARROW_OPS)"),
+    ("a narrowing kept under a set-up it was not checked against", "self._verify_owner(signed, NARROW_OPS, under):",
+     "self._verify_owner(signed, NARROW_OPS):"),
     ("the removed devices' rows read under every genesis",
      "\"SELECT hash, body, page, effective, heads FROM narrow WHERE op='approver.revoke' \"\n"
      "                                \"AND \" + OURS, fp)",
