@@ -75,6 +75,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("site/arch.mjs", "COL"): "the landing page's architecture drawing: grid column ids and their positions",
     ("site/arch.mjs", "KIND_LABEL"): "the landing page's architecture drawing: box kinds and the words shown for them (interface text)",
     ("scripts/backup.py", "RESTIC_DIRS"): "restic's repository layout: the format's own fixed folder names",
+    ("scripts/ci-changes.py", "FAST_KEEP"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/check_vocabularies.py", "_PY_CONSUMERS"): "Python function names a table may be handed to",
     ("scripts/check_vocabularies.py", "_PY_RE_FUNCS"): "the names of Python's re functions",
     ("scripts/check_vocabularies.py", "_js_const"): "tree-sitter's JavaScript node types",
