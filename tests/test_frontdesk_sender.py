@@ -1802,19 +1802,27 @@ def test_phase3_none_where_his_days_and_hers_differ(scene):
         assert check(scene, {**item, "hisdays": st}, ledger).code == "auto_blocked", entry
 
 
-def test_the_senders_refuse_a_rendering_outside_the_statement():
-    """By segment, an answer tells only the parts of his date the statement names (a Tokyo Friday drafted at his
-    Friday 08:00: his morning and afternoon); a coarse one is about his whole date; no date outside its dates."""
-    entry = _e(["2027-01-15"], cut={"2027-01-15": ["morning", "afternoon"]})
-    part = {"n": 0, "intent": "availability", "range": {"from": "2027-01-15", "to": "2027-01-15"}, "slot": None,
-            "precision": "segments", "where": "country", "meeting": None, "quotes": [], "cut": dict(entry["cut"]),
-            "name_place": False}
-    assert not S.outside_statement([part], {0: entry})
-    assert S.outside_statement([{**part, "cut": {}}], {0: entry})                       # his evening too
-    assert S.outside_statement([{**part, "cut": {"2027-01-15": ["afternoon", "evening"]}}], {0: entry})
-    assert not S.outside_statement([{**part, "cut": {"2027-01-15": ["afternoon", "afternoon"]}}], {0: entry})
-    assert not S.outside_statement([{**part, "cut": {}, "precision": "free_busy_day"}], {0: entry})
-    assert S.outside_statement([{**part, "range": {"from": "2027-01-15", "to": "2027-01-16"}}], {0: entry})
+def test_a_body_telling_more_than_the_statement_does_not_render_again(scene):
+    """Every sender rebuilds the parts from the statement, so a body desk-core drafted from more of his days (a date
+    the statement leaves out, or by segment a part outside its `cut`) is not the one it renders."""
+    rel = S.release_state(scene.w.state())
+    rows = {r["obj"]["id"]: r["obj"] for r in scene.rows()}
+
+    def drafted(asks, entry):
+        parse = scene.w.parse(scene.ask_sha, asks)
+        parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(PERSON, "ak_1"), {}, TODAY, {0: entry})
+        return R.render(parts, rows, "en", rel.wording, "Alex", ASK["tz"], "en", PERSON)
+
+    two = _avail("2027-01-12", "2027-01-13")
+    one = _e(["2027-01-12"], dropped=["2027-01-13"])
+    assert check(scene, scene.item(asks=two, entries=[one])).ok
+    body, preview = drafted(two, _e(["2027-01-12", "2027-01-13"]))
+    assert check(scene, scene.item(asks=two, entries=[one], body=body, preview=preview)).code == "rerender_mismatch"
+    held = _e(["2027-01-12"], cut={"2027-01-12": ["afternoon", "evening"]})
+    assert check(scene, scene.item(asks=_avail("2027-01-12"), entries=[held])).ok
+    body, preview = drafted(_avail("2027-01-12"), {**held, "cut": {}})
+    assert check(scene, scene.item(asks=_avail("2027-01-12"), entries=[held], body=body,
+                                   preview=preview)).code == "rerender_mismatch"
 
 
 def test_his_name_once_per_date_and_neighbouring_parts_of_one_state_joined():

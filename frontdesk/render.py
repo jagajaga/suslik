@@ -225,8 +225,8 @@ def _places(part: dict, rows: dict, person: str, dates: list[dt.date]) -> dict:
 
 def told_segments(part: dict, d: dt.date) -> tuple[str, ...]:
     """His parts of date `d` a by-segment answer tells: the his-days statement's `cut` for that date, first to last
-    (what is still running, what the asked stretch reaches), else all three. The one rule for render and the senders'
-    check (sender.outside_statement). A coarse answer says the day's own state: his whole date by nature."""
+    (what is still running, what the asked stretch reaches), else all three. A coarse answer says the day's own
+    state: his whole date by nature."""
     c = (part.get("cut") or {}).get(d.isoformat())
     if c is None:
         return SEGMENTS
