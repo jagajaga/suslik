@@ -303,7 +303,7 @@ MUTANTS = [
     ("the day is counted from when it is read", "llmproxy.py", "dt.datetime.fromtimestamp(asked_at / 1000,",
      "dt.datetime.fromtimestamp(self.clock() / 1000,", DAY, "test_a_held_question_keeps_its_day_over_midnight"),
     ("the model is told the weekday short", "llmproxy.py", "({calendar.day_name[today.weekday()]})",
-     '({today.strftime("%a")})', DAY, "test_the_model_is_told_the_weekday_in_english_whatever_the_locale[C]"),
+     "({today.strftime('%a')})", DAY, "test_the_model_is_told_the_weekday_in_english_whatever_the_locale[C]"),
     ("the model is told the day before's weekday", "llmproxy.py", "calendar.day_name[today.weekday()]",
      "calendar.day_name[today.weekday() - 1]", DAY,
      "test_the_model_is_told_the_weekday_in_english_whatever_the_locale[C]"),
