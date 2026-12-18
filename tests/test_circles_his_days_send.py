@@ -68,3 +68,13 @@ def test_a_language_without_names_makes_no_body(monkeypatch):
     assert R.place_name("en", {"country": "DE"}) == "Germany"
     with pytest.raises(R.RenderError):
         R.place_name("ru", {"country": "DE"})
+
+
+def test_the_place_goes_in_brackets_after_his_dates_once_per_run():
+    import datetime as dt
+    d = [dt.date(2026, 12, 18), dt.date(2026, 12, 19), dt.date(2026, 12, 21)]
+    de = {"country": "DE"}
+    assert R._T("en", None).runs(d, False, {x: de for x in d}) == "Fri 18 Dec–Sat 19 Dec (Germany), Mon 21 Dec (Germany)"
+    assert R._T("ru", None).date(d[0], place=de) == "пт, 18 дек (Германия)"
+    assert R._T("en", None).runs(d[:2], False, {d[1]: de}) == "Fri 18 Dec, Sat 19 Dec (Germany)"
+    assert R._T("en", None).runs(d, False) == "Fri 18 Dec–Sat 19 Dec, Mon 21 Dec"
