@@ -39,7 +39,7 @@ HOST_SCRIPTS = ["scripts/ci-image-scan.sh", "scripts/ci-browsers.sh", "scripts/c
                 "scripts/e2e-modules.sh", "setup/gate/wasm/build.sh", "scripts/ci-containers.sh",
                 "telegram-backup/tools/release-build.sh", "scripts/ci-buildkit.sh", "scripts/ci-tmpfs.sh",
                 "scripts/ci-slot.sh", "scripts/ci-images.sh", "scripts/ci-janitor.sh", "tests/federation_kat.sh",
-                "scripts/ci-push-base.sh", "scripts/ci-offline-browser.sh"]
+                "scripts/ci-push-base.sh", "scripts/ci-offline-browser.sh", "scripts/ci-venv.sh"]
 
 # A stop, kill or removal whose target is computed (a filter, a list, a project, a prune) instead of
 # a name the job gave its own container.
@@ -597,7 +597,9 @@ def test_every_python_job_installs_into_its_own_virtualenv_with_its_own_pip_cach
                 before = " ".join(s.get("run", "") for s in steps[:i])
                 assert 'PIP_CACHE_DIR=$RUNNER_TEMP/' in before, f"{where}: pip cache in the shared HOME"
                 after = steps[i + 1].get("run", "") if i + 1 < len(steps) else ""
-                assert 'python -m venv "$RUNNER_TEMP/venv"' in after and '"$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"' in after, \
+                # or the unit job's warm one: made once per lock and interpreter under a lock, only read after
+                assert 'python -m venv "$RUNNER_TEMP/venv"' in after and '"$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"' in after \
+                    or after.startswith("scripts/ci-venv.sh ") and job == "unit", \
                     f"{where}: the step after setup-python must switch to the job's own virtualenv"
     assert seen >= 4
 
@@ -796,3 +798,26 @@ def test_the_janitor_removes_a_killed_jobs_old_builder_and_its_state_only(tmp_pa
     done = calls.read_text().splitlines()
     assert "rm -f -v old1" in done and "volume rm buildx_buildkit_suslik-ci-100-1-backup0_state" in done
     assert not any(c.startswith("rm") and ("new1" in c or "odd1" in c) for c in done), done
+
+
+# The unit job's warm virtualenv (scripts/ci-venv.sh): one per interpreter and requirement files, made once and found
+# again, another for other requirements, and a job's environment pointed at it.
+def test_the_warm_virtualenv_is_made_once_per_lock_and_found_again(tmp_path):
+    import subprocess
+    import sys
+    req = tmp_path / "req.txt"
+    req.write_text("# nothing\n")
+    env = {**os.environ, "SUSLIK_CI_VENVS": str(tmp_path / "venvs"), "PYTHON": sys.executable,
+           "GITHUB_ENV": str(tmp_path / "env"), "GITHUB_PATH": str(tmp_path / "path")}
+
+    def run():
+        subprocess.run([os.path.join(ROOT, "scripts", "ci-venv.sh"), str(req)], env=env, check=True, capture_output=True)
+        venv = (tmp_path / "env").read_text().splitlines()[-1].split("=", 1)[1]
+        assert (tmp_path / "path").read_text().splitlines()[-1] == venv + "/bin"
+        return venv
+    first = run()
+    made = os.stat(os.path.join(first, "pyvenv.cfg")).st_mtime_ns
+    assert os.path.exists(os.path.join(first, ".complete")) and os.path.exists(os.path.join(first, "bin", "python"))
+    assert run() == first and os.stat(os.path.join(first, "pyvenv.cfg")).st_mtime_ns == made   # found, not made again
+    req.write_text("# another lock\n")
+    assert run() != first and len(list((tmp_path / "venvs").glob("*/.complete"))) == 2
