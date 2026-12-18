@@ -76,6 +76,7 @@ TESTS = ["conftest.py", "frontdesk_kit.py"]
 
 
 def run_copy(tmp_path, tests, mutate=None):
+    (tmp_path / "tests").mkdir(parents=True, exist_ok=True)
     for d in COPY:
         shutil.copytree(ROOT / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__", "node_modules", "*.pyc"))
     for t in TESTS + [tests]:
@@ -93,8 +94,7 @@ def run_copy(tmp_path, tests, mutate=None):
 @pytest.mark.parametrize("tests", sorted({m[4] for m in MUTANTS}))
 def test_the_unbroken_copy_passes(tmp_path, tests):
     """The harness itself: the same copy without a mutant passes, so a failing mutant run means the mutant."""
-    r = run_copy(tmp_path, tests)
-    assert r.returncode == 0, r.stdout[-3000:]
+    unbroken_copy_runs(tmp_path, tests)
 
 
 @pytest.mark.parametrize("what, file, text, repl, tests", MUTANTS, ids=[m[0] for m in MUTANTS])
@@ -104,6 +104,19 @@ def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
         src = p.read_text(encoding="utf-8")
         assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
         p.write_text(src.replace(text, repl), encoding="utf-8")
-    r = run_copy(tmp_path, tests, mutate)
+    r = run_copy(tmp_path / "mutant", tests, mutate)
     # 1: a test failed. Not 5 (nothing collected) or an error of the harness, which would catch nothing
-    assert r.returncode == 1 and " failed" in r.stdout, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"
+    if r.returncode == 1 and " failed" in r.stdout:
+        return
+    unbroken_copy_runs(tmp_path / "unbroken", tests)
+    raise AssertionError(f"no test caught the mutant: {what}\n{r.stdout[-2000:]}")
+
+
+def unbroken_copy_runs(tmp_path, tests):
+    """A mutant that seems to survive: first the same copy without it, which must pass at least one test. When it
+    does not, the harness is broken (the copy's pytest stops before its tests, or every test skips), and every
+    mutant of the file would read as a survivor: say that instead."""
+    r = run_copy(tmp_path, tests)
+    assert r.returncode == 0 and " passed" in r.stdout, (
+        f"the unbroken copy of {tests} does not pass (exit {r.returncode}), so no mutant of it can be judged: fix the "
+        f"harness first\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")

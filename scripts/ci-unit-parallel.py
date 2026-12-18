@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""One gate shard's unit tests in GATE_PROCS pytest processes side by side (scripts/ci-changes.py).
+
+A gate shard ("gI/J", tests/conftest.py) holds every test file dealt to it. On the CI box a shard spends most of its
+time waiting (sleeps, subprocesses, sockets: 58 s of CPU in 139 s on 18 Dec), so fewer, fatter jobs that run several
+processes each answer as soon as eight thin ones and hold far fewer of the quick runners: two or three pull requests'
+gates fit beside each other. Each process gets the files of one part (dealt by weight, longest first), a HOME of its
+own and no PYTEST_SHARD (its files are named). TMPDIR stays the job's: pytest numbers its temporary directories under
+a lock, and a longer path breaks the tests' unix sockets (108 bytes at most; a subdirectory per process did, 18 Dec). Every test file that reads the scratch graph goes to the
+first part, so no two processes write to the one Memgraph of the job. The first part also runs the node tests
+(`scripts/dev test`), once per job. Every part's output is printed whole, in order; the exit status is the first
+failing part's.
+
+usage: PYTEST_SHARD=gI/J ci-unit-parallel.py [--plan]   (--plan: print the parts, run nothing)
+"""
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# a module that reads the scratch graph (test.yml's step "Does this shard hold the tests that need the scratch graph")
+READS_GRAPH = re.compile(r'^[A-Z_]+ = os\.environ\.get\("PEOPLE_GRAPH_TEST_BOLT"\)', re.M)
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def parts(spec: str, procs: int) -> list[list[str]]:
+    """The files of the gate shard `spec`, in `procs` parts (fewer when there are fewer files); graph readers first."""
+    conftest = _load("ci_conftest", "tests/conftest.py")
+    kind, index, total = conftest.shard_spec(spec)
+    assert kind == "g", f"not a gate shard: {spec}"
+    every = conftest._test_files(kind)
+    dealt = conftest.shards_of(every, total)
+    files = sorted(f for f in every if dealt[f] == index)
+    weights = conftest.weights()
+
+    def reads_graph(f):
+        with open(os.path.join(ROOT, f), encoding="utf-8", errors="replace") as fh:
+            return bool(READS_GRAPH.search(fh.read()))
+    out = [[] for _ in range(max(1, min(procs, len(files))))]
+    load = [0.0] * len(out)
+    for f in [f for f in files if reads_graph(f)]:
+        out[0].append(f)
+        load[0] += weights.get(f, 1.0)
+    for f in sorted((f for f in files if f not in out[0]), key=lambda f: (-weights.get(f, 1.0), f)):
+        i = min(range(len(out)), key=lambda k: (load[k], k))
+        out[i].append(f)
+        load[i] += weights.get(f, 1.0)
+    return [p for p in out if p]
+
+
+def main(argv: list[str]) -> int:
+    spec = os.environ.get("PYTEST_SHARD", "")
+    procs = _load("ci_changes", "scripts/ci-changes.py").GATE_PROCS
+    plan = parts(spec, procs)
+    if argv[1:] == ["--plan"]:
+        for i, p in enumerate(plan, 1):
+            print(f"part {i}: {' '.join(p)}")
+        return 0
+    python = os.environ.get("PYTHON", sys.executable)
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_SHARD"}
+    home, tmp = env.get("HOME", "/tmp"), env.get("TMPDIR", "/tmp")
+    running = []
+    for i, files in enumerate(plan, 1):
+        own = {**env, "HOME": os.path.join(home, f"p{i}")}
+        os.makedirs(own["HOME"], exist_ok=True)
+        cmd = ["scripts/dev", "test", *files] if i == 1 else [python, "-m", "pytest", "-q", "-p", "no:cacheprovider", *files]
+        log = open(os.path.join(tmp, f"part{i}.log"), "w+", encoding="utf-8")
+        running.append((i, files, log, subprocess.Popen(cmd, cwd=ROOT, env=own, stdout=log, stderr=subprocess.STDOUT)))
+    status = 0
+    for i, files, log, proc in running:
+        rc = proc.wait()
+        log.seek(0)
+        print(f"===== part {i} of {len(running)}: {len(files)} files, exit {rc} =====", flush=True)
+        sys.stdout.write(log.read())
+        sys.stdout.flush()
+        log.close()
+        status = status or rc
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -37,7 +37,19 @@ cd setup/e2e
 # two Chromium pages: a page drew no frame for 22 s, read the provider's answer (sent in 26 ms)
 # after the gate's 15 s timeout and showed "The provider answered 0" (CI, 2026-11-24).
 # The second run keeps its results apart: Playwright empties its output directory first.
+# Each run also writes its results as JSON, and scripts/ci-quarantine.py judges the run by them: a failed test listed
+# in tests/quarantine.yml does not fail the suite, and a test that passed on its retry (SUSLIK_TEST_RETRIES, CI's full
+# tier) is named flaky; both go to the log, the job's summary (GITHUB_STEP_SUMMARY, when it is passed in) and the
+# run's warnings. Anything else that failed fails the suite as before. Both reports are in test-results/, which only
+# the first run empties (at its start; the second empties test-results/browsers/), and go up with the screenshots.
+run() {   # name, then playwright test arguments
+  local name="$1" s=0
+  shift
+  PLAYWRIGHT_JSON_OUTPUT_FILE="test-results/report-$name.json" npx playwright test --reporter=list,json "$@" || s=$?
+  python3 ../../scripts/ci-quarantine.py playwright --title "setup page, Playwright ($name)" \
+    --report "test-results/report-$name.json" --status "$s"
+}
 status=0
-npx playwright test --project=chromium-visual || status=$?
-npx playwright test --project=chromium --project=firefox --project=webkit --output test-results/browsers || status=$?
+run visual --project=chromium-visual || status=$?
+run browsers --project=chromium --project=firefox --project=webkit --output test-results/browsers || status=$?
 exit "$status"

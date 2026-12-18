@@ -9,29 +9,38 @@ A change is checked three times, each tier slower and wider than the one before:
 
 1. **Before every push, on your machine: `scripts/ci-local`** (seconds to about two minutes).
    It takes the files changed since the merge base with the pull request's base branch
-   (`origin/main` when there is none), uncommitted edits included, asks CI's planner
+   (with none open, or no network, the nearer of `origin/main` and `origin/experimental`; the
+   first line says which and why, and `CI_LOCAL_BASE` names another), uncommitted edits included,
+   asks CI's planner
    (`scripts/ci-changes.py`) what they touch, and runs only what can see them: ruff, the
-   vocabulary, pins, docs and workflows checks, gitleaks on the branch's commits, the pytest
-   files and node tests that name or import a changed file, and the tests that walk the whole
-   tree, within a time budget. It needs Python and node, never Docker. The first line is the
+   vocabulary, pins, docs and workflows checks, the language pack's test, gitleaks on the
+   branch's commits, the pytest files and node tests that name or import a changed file, and the
+   tests that walk the whole tree, within a time budget. It needs Python and node, never Docker. The first line is the
    verdict, then each failing test with its first error lines; the full log is in
    `.git/.../ci-local/last.log`. The pre-push hook runs it: `scripts/ci-local --install-hook`
    once per clone (all its worktrees share the hook; the hook that was there keeps running
    first). A failure stops the push. A failure your branch did not cause: push with
    `CI_LOCAL_SKIP='<why>'` set; the reason is logged for the owner (`.git/ci-local-skips.log`).
-2. **On every push to a pull request: the fast tier, check "fast verdict"** (about five minutes,
+2. **On every push to a pull request, and to `main` and `experimental`: the gate (the fast tier), check
+   "CI verdict", the one check a merge waits for** (about three minutes,
    on runners kept for it). Lint with shellcheck and actionlint, the publish guards, gitleaks on
-   the new commits, and the unit tests of the paths the push changed, on Python 3.12: at most four
-   shards, or all eight when a push changes what every test loads (`tests/conftest.py`, the locks).
-   `make compose` (seconds) when the stack changes; nothing else that needs Docker, Lean or a
-   browser.
-3. **The full tier, check "CI verdict"**: everything the change needs (every shard, Python 3.11
-   too when the locks change, compose, Go, the images, the setup page's gate build and browsers,
-   the landing page, the install). It runs when the pull request is given the label `full-ci` or
-   marked ready for review, and on every push to `main` and `experimental`; it runs beside the
-   push's fast run, never cancelling it. A later push cancels both tiers' runs of the heads before
-   it and takes the label off again, unless the label was put on with the push (within a minute
-   before it, or after it). A merge waits for a green **CI verdict** of the head:
+   the new commits, and, on Python 3.12, every unit test but the mutant files (two shards `g1/2`, `g2/2` of six
+   pytest processes each) plus the mutant files of the sources the pull request changes that take three
+   minutes or less (shards `m1/n`..; the longer ones run in the full tier and nightly). It plans from
+   the whole pull request's diff, not only the last push. A docs or landing-page change alone runs
+   only the tests that read it; a change to what every test loads (`tests/conftest.py`, the locks)
+   runs all eight usual shards.
+   The suites of what the change touches that take about two minutes run beside them: `make compose`,
+   Go, the gateway, the meetings service, the landing page, the setup-e2e harness. What else it
+   needs (the setup page's gate and browsers, the install, the images) runs nightly, and the
+   verdict names it.
+3. **The full tier, check "full verdict"**: everything (both Pythons, every mutant file, compose,
+   Go, the images, the setup page's gate build and browsers, the landing page, the install). It runs
+   once a night on `main` and on `experimental` (main's schedule starts experimental's), and on a
+   pull request only when given the label `full-ci` by hand; it never decides a merge. The upstream
+   build and the experimental build follow a green nightly run. A later push cancels both tiers'
+   runs of the heads before it and takes the label off again, unless the label was put on after the
+   push. A merge waits for a green **CI verdict** (the gate) of the head:
    `gh pr merge --squash --match-head-commit <sha>`. A cancelled run has no verdict ("no verdict
    (cancelled)"), never a red one.
 
@@ -62,7 +71,7 @@ make e2e-full      # ... with the media, sync and Google modules and domain mode
 shellcheck and actionlint run from pinned images when they are not installed, so nothing but
 the Python packages above is installed on your machine.
 
-In CI (tiers 2 and 3 above) a merge waits for one check, **CI verdict** (`test.yml`), which passes
+In CI a merge waits for one check, **CI verdict** (`test.yml`, the gate of tier 2 above), which passes
 when every job that ran passed. `scripts/ci-changes.py` decides which jobs a pull request needs from the
 files it changes and lists them in the run's summary; a change of docs runs the guards, lint and,
 in one job, only the unit tests that read the changed docs; a change of the landing page (`site/`)
@@ -109,6 +118,11 @@ so the jobs share it by these rules:
   builder: buildx sets a cgroup parent only on a cgroupfs daemon, so the builder stays in
   `system.slice`, held to 6 cores by a CPU quota (`driver-opts`). A browser draws with Mesa's
   software GL, which starts a thread per core of the box unless `LP_NUM_THREADS` says otherwise.
+- **Browsers never run on the box itself.** Chromium drops the requests it has waiting, localhost's
+  too, whenever a network interface it sees comes or goes (`net::ERR_NETWORK_CHANGED`), and every
+  container another job starts or stops does that. A job runs its browser in the Playwright image;
+  tests that need no network run through `scripts/ci-offline-browser.sh`, with only their own
+  loopback and `/tmp` in memory (the box's disk is shared, and its syncs are slow under load).
 - **Slots** (`scripts/ci-slot.sh`): two browser runs at a time (`setup-browsers`: a setup suite or
   the setup page's e2e harness), three heavy builds (`build`: the go tools, the install test, each
   image build), three Android emulators. A waiter of a lower rank goes first: main's and a release's
@@ -134,8 +148,43 @@ graph and are deselected by `pytest.ini`. A few tests skip themselves when what 
 with is not there (a real `config/instance.env`, a scratch Memgraph named by
 `PEOPLE_GRAPH_TEST_BOLT`); `make test-clean` and CI provide the Memgraph.
 
+CI splits the unit tests into shards by each file's seconds (`tests/conftest.py`). The nightly
+full run times every file. Every later run deals by the median of the last three complete
+nights, which the plan reads once and hands to every shard (`scripts/ci-weights.py`). Where
+a file has no measured time (a new file, a fork, a laptop), `tests/shard-weights.json`
+gives it. The nightly run's summary lists the files that are more than 30% off that json:
+refresh the json from it now and then.
+
+A shard runs once for the same code. When it passes, it leaves a mark in the cache named by the
+tree, Python, shard, test list and weights, and a later run with the same five skips it. When the
+label `full-ci` comes while the push's fast run is still at all eight shards, the full tier waits
+for them on a quick runner (`scripts/ci-shards-once.py`) and then runs only those without a mark:
+a shard that failed, was cancelled or ran for another merge of the pull request runs again. A
+shard in which a test passed only on its retry leaves no mark.
+
 Write paths relative to the checkout and container names through `COMPOSE_PROJECT_NAME`; an
 installation's own values belong in `config/instance.env`, not in tracked code.
+
+### Flaky tests
+
+One flaky test must not fail a whole run, and a real failure must still fail it
+(`scripts/ci-quarantine.py`, which pytest, `node --test` and the setup page's Playwright suite all
+go through):
+
+- **Quarantine.** A test listed in `tests/quarantine.yml` still runs in CI, but its failure is
+  reported (the log, the job's summary, a warning on the run) instead of failing the job. Every
+  entry has a reason, a date and a link to an issue or the failing job, and
+  `tests/test_ci_quarantine.py` fails once an entry is more than 14 days old: fix the test and
+  remove the entry, or renew it with a new date and what was learned.
+- **One retry, in the full tier only.** With `SUSLIK_TEST_RETRIES=1` a failed test runs once more;
+  one that passes then is reported as flaky in the job's summary, never passed silently. Without
+  it (a laptop, the fast tier) nothing runs twice.
+- **Finding them.** `scripts/ci-flakes.py --days 3` reads CI's recent runs through `gh api` and
+  lists the tests that failed and then passed on the same commit, or failed on some runs only,
+  with proposed entries for the list. It never edits the list: a person reads the evidence and
+  adds what holds.
+
+On a laptop quarantine is off (`SUSLIK_QUARANTINE=1` turns it on), so a failure is a failure.
 
 ### Lint
 

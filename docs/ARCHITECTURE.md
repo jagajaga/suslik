@@ -242,9 +242,11 @@ Both apps sign in to a Suslik gateway, have the same features or say why not (`s
   Android app). The Mac app's CI runs on the project's Mac builder (labels `suslik-light`, `suslik-pr`, `suslik-main`). No
   GitHub-hosted runners while the repositories are private, and no self-hosted job runs for a fork's
   pull request (`scripts/check_workflows.py`).
-- **One check.** A pull request waits for one required check, **CI verdict**, the full tier (run on
-  ready for review or the label `full-ci`), which passes when every job that ran passed; a push to
-  it runs the fast tier only (**fast verdict**: lint, guards, the unit tests of the changed paths). `scripts/ci-changes.py` picks the jobs from the files a change touches.
+- **One check.** A pull request waits for one required check, **CI verdict**: the gate (the fast tier: lint, guards,
+  every unit test but the mutant files, and the changed sources' short mutant files, in about three minutes), which
+  every push to a pull request, `main` and `experimental` runs. Everything else (both Pythons, every mutant, the
+  images, the install, the browsers) runs nightly per branch as the full tier ("full verdict"), or on a pull request
+  given the label `full-ci` by hand. `scripts/ci-changes.py` picks the jobs from the files a change touches.
 - **Isolation on shared runners.** Each job keeps its buildx builder, virtualenv, pip cache,
   Playwright browsers, elan and zbar in its own `RUNNER_TEMP`, never in the runners' shared home;
   `tests/test_workflows.py` and `tests/test_ci_containers.py` fail when a workflow does otherwise.
@@ -282,7 +284,7 @@ Every workflow, generated from its header comment and triggers:
 | `cancel-closed-full.yml` | pull_request | The same for the full tier's group of test.yml ("-full": a label or ready for review; see test.yml's concurrency): a workflow is in one group, so each tier's group has its own cancelling run … |
 | `cancel-closed.yml` | pull_request | A pull request that is merged or closed stops its CI at once. |
 | `circles-e2e.yml` | push, workflow_dispatch | The circles front desk end to end, on the CI server (tests/e2e/circles_run.py): the real images from this checkout, compose's own front-desk services with the run's override … |
-| `cla.yml` | issue_comment, pull_request_target | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
+| `cla.yml` | issue_comment | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
 | `experimental.yml` | workflow_run, schedule, workflow_dispatch | The experimental channel (docs/CHANNELS.md): the branch `experimental` is main plus the features under trial. |
 | `federation.yml` | workflow_call, workflow_dispatch | Suslik-to-Suslik over MLS (federation/): its lints and tests, RFC 9420's vectors, two Susliks end to end. |
@@ -296,7 +298,7 @@ Every workflow, generated from its header comment and triggers:
 | `setup-e2e.yml` | schedule, workflow_dispatch | The real end-to-end run of the setup page: creates servers in the dedicated test project, runs the whole flow headless, and deletes everything, however the run ends (the last step runs … |
 | `setup.yml` | workflow_call, workflow_dispatch | The setup page (setup/) and its gate (setup/gate/): the gate's Lean proofs are re-checked, its WebAssembly module is built, and the page is built and tested on every change under setup/. |
 | `suslik.yml` | workflow_call, workflow_dispatch | The Suslik server (suslik/): the gateway's tests and image build, and the meetings service's suite. |
-| `test.yml` | push, pull_request, workflow_dispatch, schedule | Every pull request and push to main: one run, one verdict (the job "CI verdict", which is the only check a merge needs to wait for). |
+| `test.yml` | push, pull_request, workflow_dispatch, schedule | Every pull request and push to main: one run, one verdict (the job "CI verdict", the 3-minute gate, which is the only check a merge needs to wait for; the full tier's verdict is "full verdict"). |
 <!-- /generated:workflows -->
 
 Commands, pins and the jobs of each workflow: [DEVELOPMENT.md](DEVELOPMENT.md).

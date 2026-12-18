@@ -17,6 +17,10 @@ on:
         # scripts/ci-changes.py's plan: "all", or the screens a pull request's changes can move (setup/e2e/visual.spec.mjs)
         type: string
         default: all
+      retries:
+        # SUSLIK_TEST_RETRIES: "1" in test.yml's full tier (one retry, a flaky pass named), "0" otherwise
+        type: string
+        default: "0"
   workflow_dispatch:
 
 permissions:
@@ -158,8 +162,9 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28); plus up to
-    # 90 min waiting for the box's browsers slot (the harness below)
-    timeout-minutes: 140
+    # 90 min waiting for the box's browsers slot (the harness below). The job's limit is 1.5 times its slowest
+    # passing run (p99 70 min, 14 Dec): a stuck page job gives its runner back instead of holding it 2 h
+    timeout-minutes: 105
     permissions:
       contents: read
       pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
@@ -197,7 +202,9 @@ jobs:
       - name: The page can send nothing the gate does not
         run: node setup/check-network.mjs
       - name: node --test setup/test/*.test.mjs
-        run: node --test setup/test/*.test.mjs
+        env:
+          SUSLIK_TEST_RETRIES: ${{ inputs.retries || '0' }}
+        run: python3 scripts/ci-quarantine.py node --title "node --test setup/test" -- setup/test/*.test.mjs
       - name: Build suslik-setup.html
         run: node setup/build.mjs --commit "$GITHUB_SHA"
       - name: Upload suslik-setup.html
@@ -280,9 +287,10 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28), over 40 on
-    # 8 cores (2026-12-07); plus up to 90 min waiting for the box's browsers slot; a full run (every screen) also
-    # the minutes it stood aside for pull requests (below)
-    timeout-minutes: 240
+    # 8 cores (2026-12-07); plus up to 90 min waiting for the box's browsers slot; the nightly full run (every
+    # screen) also the minutes it stood aside for pull requests (below). Any other run: 1.5 times the slowest
+    # passing one (p99 95 min, 14 Dec), so a stuck suite no longer holds a slot and a runner for 2 h (#133)
+    timeout-minutes: ${{ github.event_name == 'schedule' && 240 || 143 }}
     defaults:
       run:
         working-directory: setup/e2e
@@ -316,7 +324,9 @@ jobs:
       # shared: the container is named by run and attempt, removed on exit, nothing is pruned.
       - run: npm ci
       # Held until the end of the job (the last step gives it back; a cancelled job's leftover processes are
-      # ended by the runner, and with them the hold); at most 70 min, past which the suite has timed out.
+      # ended by the runner, and with them the hold); at most 150 min (9000 s), the suite step's own time limit, so a
+      # slow suite never runs on without its slot (the hold once ended at 70 min while the step ran on: on 14 Dec,
+      # suites slowed past 70 minutes went on without a slot, four at once, two of them for over two hours).
       - name: Wait for one of the box's browsers slots (two suites at a time)
         working-directory: .
         timeout-minutes: 92
@@ -326,7 +336,7 @@ jobs:
           RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-slot.sh take setup-browsers 2 5400 4200 "$RANK" >> "$GITHUB_ENV"
+        run: scripts/ci-slot.sh take setup-browsers 2 5400 9000 "$RANK" >> "$GITHUB_ENV"
       # The nightly full run (every screen, rank 6) never keeps a pull request waiting: while it holds a slot it looks every
       # 10 s for a waiter of a lower rank (scripts/ci-slot.sh outranked), and when one waits it stops its suite, gives
       # the slot back, waits its turn again and starts over. Six times at most, then it finishes regardless.
@@ -342,6 +352,7 @@ jobs:
           RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
+          SUSLIK_TEST_RETRIES: ${{ inputs.retries || '0' }}
         run: |
           echo "screens pictured: $SETUP_VISUAL" | tee -a "$GITHUB_STEP_SUMMARY"
           name="setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -350,7 +361,8 @@ jobs:
             docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               --cgroup-parent ghr-browsers.slice --cpus 8 -e LP_NUM_THREADS=2 \
               -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
-              -e SETUP_VISUAL="$SETUP_VISUAL" \
+              -e SETUP_VISUAL="$SETUP_VISUAL" -e SUSLIK_TEST_RETRIES="${SUSLIK_TEST_RETRIES:-0}" -e GITHUB_ACTIONS \
+              -v "$GITHUB_STEP_SUMMARY:/tmp/step-summary.md" -e GITHUB_STEP_SUMMARY=/tmp/step-summary.md \
               "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh &
             suite=$!
             yielded=0
@@ -366,7 +378,7 @@ jobs:
                 wait "$suite" || true
                 scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
                 CI_SLOT_PID=
-                slot="$(scripts/ci-slot.sh take setup-browsers 2 5400 4200 "$RANK")"
+                slot="$(scripts/ci-slot.sh take setup-browsers 2 5400 9000 "$RANK")"
                 export "${slot?}"
                 echo "$slot" >> "$GITHUB_ENV"     # for the step that gives it back
                 break

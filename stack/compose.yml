@@ -275,7 +275,7 @@ services:
 
   graphiti-proxy:
     <<: *hardening
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
     volumes:
       - ./graphiti/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
@@ -363,7 +363,7 @@ services:
 
   graph-tools-proxy:
     <<: *hardening
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
     volumes:
       - ./graph-tools/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
@@ -485,7 +485,7 @@ services:
   # AUTH_MODE=domain  https://DOMAIN with the Authelia portal (password + second factor).
   edge:
     <<: *hardening
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     profiles: ["auth"]
     restart: unless-stopped
     volumes:
@@ -1107,7 +1107,7 @@ services:
   # name scripts/slack_mcp.py gives the assistant on the first host.
   connectors-proxy:
     <<: *hardening
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     profiles: ["suslik"]
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"

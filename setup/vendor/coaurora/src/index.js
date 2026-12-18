@@ -22,7 +22,8 @@ export const DEFAULTS = {
   fps: 30,                 // frame cap
   resolutionCap: 4.2e6,    // max rendered pixels (protects the GPU)
   reducedMotion: 'auto',   // 'auto' | 'reduce' | 'no-preference'
-  saturate: 1,             // CSS saturation boost on the canvas
+  saturate: 1,             // saturation boost (a CSS filter on the canvas; with light, done in the shader)
+  light: false,            // a light page: invert(1) hue-rotate(180deg) saturate(s), done before the dither
   zIndex: -1,
   opacity: 1,
 };
@@ -52,7 +53,7 @@ export function aurora(target, options = {}) {
 
   const host = (typeof target === 'string' ? document.querySelector(target) : target) || document.body;
   const canvas = document.createElement('canvas');
-  const fx = () => { canvas.style.filter = opts.saturate !== 1 ? `saturate(${opts.saturate})` : ''; };
+  const fx = () => { canvas.style.filter = !opts.light && opts.saturate !== 1 ? `saturate(${opts.saturate})` : ''; };
   Object.assign(canvas.style, { position: 'fixed', zIndex: String(opts.zIndex), opacity: String(opts.opacity), pointerEvents: 'none' });
   fx();
 
@@ -73,7 +74,11 @@ export function aurora(target, options = {}) {
   const stop = runGL(canvas, opts, env) || runCPU(canvas, opts, env);
 
   return {
-    set(patch) { Object.assign(opts, patch); if (patch.floor) opts._floor = toRGB(opts.floor); place(); fx(); },
+    set(patch) {
+      Object.assign(opts, patch); if (patch.floor) opts._floor = toRGB(opts.floor); place(); fx();
+      // With reduced motion nothing redraws by itself, and no CSS filter turns the still frame light or dark.
+      if (env.redraw && ('light' in patch || (opts.light && 'saturate' in patch))) env.redraw();
+    },
     stop() { if (stop) stop(); removeEventListener('resize', place); canvas.remove(); },
     canvas,
   };

@@ -2,7 +2,7 @@
 // low resolution to a Canvas-2D image. Used only when WebGL is unavailable.
 
 import { Store, extract, extend, seek } from './store.js';
-import { curtainAt } from './curtains.js';
+import { curtainAt, lighten } from './curtains.js';
 
 export function runCPU(canvas, opts, env) {
   const ctx = canvas.getContext('2d');
@@ -18,6 +18,9 @@ export function runCPU(canvas, opts, env) {
     if (!env.reduced && !stopped) raf = requestAnimationFrame(frame);
     if (now - last < 1000 / opts.fps) return;
     last = now;
+    draw(now);
+  };
+  const draw = (now) => {
     const T = now * 0.0004 * opts.speed;
     const [hc, ha] = env.hue(opts.hue);
 
@@ -35,7 +38,8 @@ export function runCPU(canvas, opts, env) {
 
     let k = 0;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const col = extract(seek([x / W, y / H], field));     // focus the pixel, read its colour
+      const dark = extract(seek([x / W, y / H], field));    // focus the pixel, read its colour
+      const col = opts.light ? lighten(dark, opts.saturate ?? 1) : dark;
       img.data[k++] = Math.min(255, col[0] * 255);
       img.data[k++] = Math.min(255, col[1] * 255);
       img.data[k++] = Math.min(255, col[2] * 255);
@@ -44,6 +48,7 @@ export function runCPU(canvas, opts, env) {
     ctx.putImageData(img, 0, 0);
   };
   raf = requestAnimationFrame(frame);
+  env.redraw = () => { if (env.reduced && last) draw(last); };   // the still frame again, same instant
 
   return () => { stopped = true; cancelAnimationFrame(raf); removeEventListener('resize', resize); };
 }
