@@ -35,6 +35,7 @@ import { registerUpdates } from './updates.js';
 import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
+import { HEADER as ZONE_HEADER, OwnerZone, registerOwnerZone } from './owner-zone.js';
 import { registerLive } from './live.js';
 import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
@@ -201,7 +202,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, ownerZone = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -337,10 +338,12 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
     return reply.code(err.statusCode || 500).send({ error: 'Internal error' });
   });
 
+  const zones = ownerZone || new OwnerZone({ dir: config.ownerZoneDir || path.join(config.dataDir || 'data', 'owner-zone'), fallback: config.timeZone || 'UTC' });
   const requireDevice = async (req) => {
     const device = auth.authenticate(bearer(req));
     if (!device) throw new AuthError(401, 'Not signed in');
     req.device = device;
+    if (req.headers[ZONE_HEADER]) zones.report(device, String(req.headers[ZONE_HEADER]).trim());   // where he is now
   };
 
   // --- public ---
@@ -578,6 +581,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       if (!d) return reply.code(404).send({ error: 'Device not found' });
       auth.revokeDevice(d.id);
       push?.unregister(d.id);
+      try { zones.forget(d.id); } catch {}          // a removed device no longer says where he is
       return {};
     });
     api.get('/api/v1/passkeys', async (req) => ({
@@ -867,6 +871,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     const memorySources = sources || new Sources({ dir: config.sourcesDir, graphs, memoryImport: theImport, transcription });
     if (!sources && fs.existsSync(path.join(config.sourcesDir, 'status.json'))) memorySources.warm();
     registerSources(api, memorySources);
+    registerOwnerZone(api, zones);
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };

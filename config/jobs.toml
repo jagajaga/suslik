@@ -21,6 +21,9 @@
 #   runner      "scheduler" (default) or "host": a job that needs the host itself and is not
 #               started by the scheduler container (whatsapp-graph, maps-graph; docs/PACKAGING.md §8)
 #   systemd     basename of the unit pair in deploy/systemd/, when one exists
+#   zone        "server" (default): the cron lines are in OWNER_TZ. "owner": they are in the owner's current time
+#               zone (scripts/owner_zone.py), for what reaches him in his day; each local time runs at most once
+#               per local date, and a time a change of zone jumped over runs once on arrival. Scheduler only.
 
 # ── core ─────────────────────────────────────────────────────────────────────────────
 [jobs.health-monitor]
@@ -32,9 +35,11 @@ catch_up = true
 on_failure = "notify"
 systemd = "health-monitor"
 
+# His weekly summary: Monday morning where he is.
 [jobs.health-summary]
 module = "core"
 cron = ["15 9 * * 1"]
+zone = "owner"
 run = ["python3 scripts/healthcheck.py --summary"]
 timeout = "10m"
 catch_up = true
@@ -260,9 +265,11 @@ jitter = "1m"
 systemd = "proactive-digest"
 
 # ── people ───────────────────────────────────────────────────────────────────────────
+# The "same person?" questions reach him: his morning (08:30), afternoon and evening, where he is.
 [jobs.people-digest]
 module = "people"
-cron = ["0 11,15,19 * * *"]
+cron = ["30 8 * * *", "0 15,19 * * *"]
+zone = "owner"
 cwd = "openclaw/skills/people-registry"
 run = ["python3 people_digest.py"]
 jitter = "10m"
