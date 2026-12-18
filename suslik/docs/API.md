@@ -168,6 +168,27 @@ that file (setup is then consumed).
 | `POST /api/v1/tidy/hints/:chatId/continue` / `.../dismiss` | answer a chat's `continueHint`: → `{ chat }` (the earlier chat, to open) / → Chat |
 | `GET /api/v1/events` (WebSocket) | live events, below |
 
+### Time zone (Settings ▸ Time zone)
+
+The owner's current time zone, which his morning jobs follow (decided by the host's `scripts/owner_zone.py`: his
+choice, else the device that moved to its zone last while its report is at most 3 days old, else his Google
+Calendar's, else the last known, else the server's). Every app request may carry `X-Suslik-Time-Zone: <Area/City>`,
+the device's zone; the owner's devices' reports are kept, test accounts' are not.
+
+| | |
+|---|---|
+| `GET /api/v1/settings/time-zone` | `Zone` |
+| `PUT /api/v1/settings/time-zone` | `{ override: "<Area/City>" \| null }` → `Zone`: his choice, at once (`null`: back to automatic). 400 for an unknown zone, UTC or an offset; 403 for a test account |
+
+```
+Zone = { zone, source: "manual"|"device"|"calendar"|"last"|"server", device: { id, name } | null, since,
+         override: "<Area/City>" | null, automatic: { zone, source, device }, checkedAt }
+```
+
+**The bot's read** (bot listener, Bearer: the notify token): `GET /internal/time-zone` → the same `Zone`. Read only:
+the bot has no route to set it. The bot's jobs that fire at his local hour (daily reflection, inbox digest) gate on
+`zone` and fall back to his calendar's zone when the listener cannot be reached. 501 on a listener built without it.
+
 ### Tidy up: similar chats
 
 In a folder, chats about one matter ("These 4 chats are all about the Golvik trip") are offered for combining into one

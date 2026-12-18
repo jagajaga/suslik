@@ -36,6 +36,7 @@ import { PanelClient, Secrets } from './secrets.js';
 import { Connect, ConnectClient, LocalPanel, googleCallback, oauthCallback, connectorOp } from './connect.js';
 import { Connectors } from './connectors.js';
 import { buildServer, buildInternalServer, buildBotServer, botNotify } from './server.js';
+import { OwnerZone } from './owner-zone.js';
 import { ApnsSender, FcmSender, PushService, loadApnsKey, loadServiceAccount } from './push.js';
 import { Inbox } from './inbox.js';
 import { Vault } from './notes.js';
@@ -175,7 +176,9 @@ const setupLinks = new SetupLinks({ db });
 // What his records hold for each live question (src/live-memory.js): read-only search and lookup, no model.
 const liveMemory = new LiveMemory({ graphs, vault, meetingsApi: msCall, dossiers, userId: 1, log });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, memory: liveMemory, log });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, contours, taskProfiles, log: { level: 'warn' }, requestLog: log });
+// The owner's current time zone (src/owner-zone.js): the apps report and set it, the bot reads it.
+const ownerZone = new OwnerZone({ dir: config.ownerZoneDir, fallback: config.timeZone || 'UTC' });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, contours, taskProfiles, ownerZone, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const internal = buildInternalServer({ auth, bridge, pairing, setupLinks, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
@@ -199,7 +202,7 @@ if (config.ai.backfill) {
 }
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
-const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, memoryGate, taskProfiles, circlesBearer, log });
+const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, memoryGate, taskProfiles, circlesBearer, ownerZone, log });
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });

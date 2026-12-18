@@ -9,13 +9,15 @@ gates fit beside each other. Each process gets the files of one part (dealt by w
 own, no PYTEST_SHARD (its files are named) and a pytest temporary directory of its own, `--basetemp=$TMPDIR/pI`: with
 one shared, each process cleaned up the numbered directories the others were using. TMPDIR itself stays the job's: a
 longer path breaks the tests' unix sockets (108 bytes at most; a TMPDIR per process did, 18 Dec), and basetemp is
-shorter than pytest's own `pytest-of-USER/pytest-N`. Every test file that reads the scratch graph goes to the
+shorter than pytest's own `pytest-of-USER/pytest-N`. A file longer than SPLIT_S is dealt by its tests (node ids),
+so that one long file does not set the shard's time. Every test file that reads the scratch graph goes to the
 first part, so no two processes write to the one Memgraph of the job. The first part also runs the node tests
 (`scripts/dev test`), once per job. Every part's output is printed whole, in order; the exit status is the first
 failing part's.
 
 usage: PYTEST_SHARD=gI/J ci-unit-parallel.py [--plan]   (--plan: print the parts, run nothing)
 """
+import ast
 import importlib.util
 import os
 import re
@@ -25,6 +27,24 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # a module that reads the scratch graph (test.yml's step "Does this shard hold the tests that need the scratch graph")
 READS_GRAPH = re.compile(r'^[A-Z_]+ = os\.environ\.get\("PEOPLE_GRAPH_TEST_BOLT"\)', re.M)
+# A file measured longer than this is dealt by its tests (its top-level test functions and Test classes, each a pytest
+# node id) instead of whole: one such file alone held a part for 2.5 min on experimental's gate (18 Dec)
+SPLIT_S = 40.0
+
+
+def tests_of(path: str) -> list[str]:
+    """The names of `path`'s top-level tests, or [] when they cannot all be named so (a test imported or made at run
+    time, a module-scoped fixture that splitting would start again in every process)."""
+    with open(os.path.join(ROOT, path), encoding="utf-8", errors="replace") as fh:
+        src = fh.read()
+    if re.search(r"\bimport\b[^\n]*\btest_|\bglobals\(\)|scope=[\"'](module|package|session)[\"']", src):
+        return []
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    return [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")
+            or isinstance(n, ast.ClassDef) and n.name.startswith("Test")]
 
 
 def _load(name, path):
@@ -56,10 +76,14 @@ def parts(spec: str, procs: int) -> list[list[str]]:
     for f in [f for f in files if reads_graph(f)]:
         out[0].append(f)
         load[0] += weight(f)
-    for f in sorted((f for f in files if f not in out[0]), key=lambda f: (-weight(f), f)):
+    units = []                                          # (pytest argument, seconds): a file, or one test of a long one
+    for f in (f for f in files if f not in out[0]):
+        names = tests_of(f) if weight(f) > SPLIT_S else []
+        units += [(f"{f}::{n}", weight(f) / len(names)) for n in names] if len(names) > 1 else [(f, weight(f))]
+    for u, w in sorted(units, key=lambda u: (-u[1], u[0])):
         i = min(range(len(out)), key=lambda k: (load[k], k))
-        out[i].append(f)
-        load[i] += weight(f)
+        out[i].append(u)
+        load[i] += w
     return [p for p in out if p]
 
 
