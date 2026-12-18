@@ -702,6 +702,18 @@ SLICED = re.compile(r'--cgroup-parent (?:ghr-(?:jobs|browsers)\.slice|"\$CGROUP_
 CAPPED = re.compile(r'--cpus (?:[1-8]\b|"\$CPUS"|"\$\{FEDERATION_CPUS:-[1-8]\}")')   # the federation jobs' default
 
 
+def test_the_federation_jobs_cpu_setting_stays_within_the_cap():
+    """CAPPED trusts `--cpus "${FEDERATION_CPUS:-N}"`: a workflow that sets FEDERATION_CPUS must keep it to 1..8 too."""
+    seen = 0
+    for name in NAMES:
+        with open(os.path.join(WF, name), encoding="utf-8") as f:
+            text = f.read()
+        for found in re.findall(r"FEDERATION_CPUS:\s*[\"']?([^\"'\s#]+)", text):
+            seen += 1
+            assert found.isdigit() and 1 <= int(found) <= 8, (name, found)
+    assert seen >= 1
+
+
 def test_every_container_ci_starts_runs_in_a_runners_slice_with_a_cap_on_its_cores():
     found = browsers = 0
     for where, text in _sources():
