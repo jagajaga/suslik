@@ -30,6 +30,7 @@
   "t": {
     "date": "{weekday}, {day} {month}",
     "date_year": "{weekday}, {day} {month} {year}",
+    "date_place": "{date} ({place})",
     "range": "{from} – {to}",
     "time_range": "{start}–{end}",
     "list_sep": "; ",

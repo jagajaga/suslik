@@ -108,19 +108,26 @@ class _T:
             tpl = base
         return _PH.sub(lambda m: str(vals[m.group(1)]) if m.group(1) in vals else m.group(0), tpl)
 
-    def date(self, d: dt.date, year: bool = False) -> str:
+    def date(self, d: dt.date, year: bool = False, place=None) -> str:
+        """`place`: a day row's place, named in brackets after the date (place_name): "Fri 18 Dec (Germany)"."""
         vals = {"weekday": self.p["weekdays"][d.weekday()], "day": d.day, "month": self.p["months"][d.month - 1]}
-        return self("date_year", year=d.year, **vals) if year else self("date", **vals)
+        out = self("date_year", year=d.year, **vals) if year else self("date", **vals)
+        return out if place is None else self("date_place", date=out, place=place_name(self.lang, place))
 
-    def runs(self, dates: list[dt.date], year: bool) -> str:
-        """Consecutive dates joined into ranges: "Mon 12 Jan–Wed 14 Jan, Fri 16 Jan"."""
+    def runs(self, dates: list[dt.date], year: bool, places: dict | None = None) -> str:
+        """Consecutive dates joined into ranges: "Mon 12 Jan–Wed 14 Jan, Fri 16 Jan". `places` (date -> place) names
+        each run's place once, after it, and a run never joins dates of two places or of a place and none."""
+        places = places or {}
         out, i = [], 0
         while i < len(dates):
             j = i
-            while j + 1 < len(dates) and dates[j + 1] - dates[j] == dt.timedelta(days=1):
+            while j + 1 < len(dates) and dates[j + 1] - dates[j] == dt.timedelta(days=1) \
+                    and places.get(dates[j + 1]) == places.get(dates[i]):
                 j += 1
             a = self.date(dates[i], year)
-            out.append(a if i == j else self("range", **{"from": a, "to": self.date(dates[j], year)}))
+            run = a if i == j else self("range", **{"from": a, "to": self.date(dates[j], year)})
+            place = places.get(dates[i])
+            out.append(run if place is None else self("date_place", date=run, place=place_name(self.lang, place)))
             i = j + 1
         return self("list_sep").join(out)
 
