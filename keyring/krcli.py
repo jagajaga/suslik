@@ -123,14 +123,31 @@ def write_escrow(kr: Keyring, pub: str, *, drop_fp: str | None = None) -> str:
     return path
 
 
-def keep_escrow(kr: Keyring, pub: str) -> str:
+def changed_code_before(kr: Keyring, state=None) -> bool:
+    """Whether the recovery code was changed, and that change took effect (a `recovery.rotate` not cancelled whose day
+    has passed), by the verified approvers chain. False without a genesis or a chain that verifies."""
+    if not kr.genesis:
+        return False
+    if state is None:
+        try:
+            state = krchain.verified_state(circles_dir())
+        except krchain.ChainUnavailable:
+            return False
+    if state is None:
+        return False
+    now = int(kr.clock() * 1000)
+    return any(not r["cancelled"] and r["effective_ms"] <= now for r in state.pending_rotations)
+
+
+def keep_escrow(kr: Keyring, pub: str, state=None) -> str:
     """The escrow as the recovery key `pub` needs it; says what it did ("", "escrowed", "relocked").
 
     After the recovery code changed (`pub` is not the key the stored keys were last locked for: meta.relocked_for, or
     before any relock the escrow's own `rp`), every stored key is re-locked first (Keyring.relock): the new master
     key's escrow is written as a kept copy before keyring.db commits to it, so a backup taken at any moment holds an
     escrow that opens its keyring.db; then escrow.json, and the old master key's escrows are removed. A relock that
-    committed but did not finish its escrow (a crash) is finished here first."""
+    committed but did not finish its escrow (a crash) is finished here first. A keyring that never re-locked
+    (no meta.relocked_for: it predates re-locking) re-locks once if the code was already changed by then."""
     rp = recovery_rp(pub)
     done = ""
     pending = kr.pending_rotation_from()
@@ -140,6 +157,8 @@ def keep_escrow(kr: Keyring, pub: str) -> str:
         done = "escrowed"
     _, cur = read_escrow()
     base = kr.relocked_for() or cur.get("rp")
+    if kr.relocked_for() is None and changed_code_before(kr, state):
+        base = "before re-locking"                    # a change from before this keyring re-locked on one
     if base and base != rp:
         old_fp = kr.relock(rp, before_commit=lambda key: keep_copy(kr.escrow(pub, key=key)))
         write_escrow(kr, pub, drop_fp=old_fp)
