@@ -281,7 +281,7 @@ def for_push(p: dict, pushed: list[str] | None) -> dict:
 
 # The fast tier's unit tests (the PR gate, owner 18 Dec 2026: a verdict in about 3 minutes). A change to Python code
 # runs EVERY test file but the mutant files (tests/test_*mutant*.py): about 15 process-minutes, dealt by weight to
-# GATE_SHARDS jobs of GATE_PROCS processes on the quick runners (shards "g1/2", "g2/2", tests/conftest.py), so no test is left out by a guess
+# GATE_SHARDS jobs of GATE_PROCS processes on the quick runners (shards "g1/3".."g3/3", tests/conftest.py), so no test is left out by a guess
 # about what a change can reach. The mutant files of the changed sources (MUTANT_TARGETS) that fit
 # FAST_MUTANT_SECONDS run beside them in shards of their own ("m1/n"); the longer ones wait for the nightly run.
 # A docs or landing-page change alone takes only the tests that read it (fast_tests: the test files the change
@@ -292,9 +292,10 @@ FAST_FILES_PER_SHARD = 12      # the 24 files every run takes (the tree-wide tes
 FAST_SHARDS = 4
 # The gate's non-mutant tests: GATE_SHARDS jobs of GATE_PROCS pytest processes each (scripts/ci-unit-parallel.py). A
 # shard waits more than it computes (58 s of CPU in 139 s, 18 Dec), so 12 processes answer in about 90 s while one gate
-# holds 2 quick runners for its tests, not 8: three pull requests' gates fit in the 14 quick runners side by side
-GATE_SHARDS = 2
-GATE_PROCS = 8                  # 20 cores of the box are the runners' (18 Dec): 16 processes for one gate's tests
+# holds 3 quick runners for its tests, not 8. 18 Dec, experimental's suite: 2 jobs took 3.6 and 4.5 min, so 3 jobs of
+# 8 processes (24 on the box's 20 cores, most of them waiting) and 20 quick runners
+GATE_SHARDS = 3
+GATE_PROCS = 8
 GATE_SPECS = [f"g{i}/{GATE_SHARDS}" for i in range(1, GATE_SHARDS + 1)]
 # the jobs the gate keeps when the change needs them, on the quick runners beside its unit shards: each about 2 minutes
 # on the box (18 Dec: compose 10 s, go 2.1, gateway 1.7, meetings 2.2 at the median, site 1.8, the setup-e2e harness
