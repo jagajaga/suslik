@@ -346,7 +346,14 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
 - **Private keys** are 32-byte seeds. SHAKE256(seed, 96) gives `[0:64]` as ML-KEM-768's d‖z and `[64:96]` as the
   X25519 key. A public key is mlkem_pk (1184 bytes) ‖ x25519_pk (32 bytes).
 - **Purposes:** `audit`, `device`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
-  32-byte master key as `seal(effective_recovery_pub, "keyring", master)` (§4). fed-signer escrows its root key the
+  32-byte master key as `seal(effective_recovery_pub, "keyring", master)` (§4). When a `recovery.rotate` takes effect
+  and changes `effective_recovery_pub`, the keyring re-locks every stored key (keyring/krstore.py `relock`): a new
+  32-byte master key, every KEK in `keyring.db` sealed again under it and a new generation of every contour's KEK, in
+  one transaction, with the new master key's escrow to the new recovery key written beside the old one before it
+  commits; then `escrow.json`, and the old master key's escrows are removed. contour-seal's next pass re-wraps every
+  envelope to the new generations under new data keys, and the keyring retires the old generations once the sealed
+  store's status, written after the re-lock, no longer uses them. An old backup opened with the old recovery code then
+  opens nothing the sealed store holds now; a pending or cancelled rotation changes nothing. fed-signer escrows its root key the
   same way as `seal(effective_recovery_pub, "root", root)`, kept in `DATA_DIR/federation/root-sealed` as
   `{v, fp, root, recovery_sha256, sealed, revocation, at}` and backed up. `revocation` is its pre-signed revocation
   notice (`{kind: "revoked", signed: {v, kind, root, fp, ts}, sig}`, the circles design, §10) as

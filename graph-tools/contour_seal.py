@@ -25,7 +25,10 @@ One pass:
    which deletes every sealed item from the copy, in that Memgraph's memory only, and blanks or deletes the entities
    they touched (sealed_copy.py); `--prune` runs that alone (scripts/experimental.py refresh-graph, after each reload).
 
-`--rewrap` (after `krcli rotate`): every envelope re-wrapped to its contours' current keys; then `krcli retire`.
+`--rewrap` (after `krcli rotate`): every envelope re-wrapped to its contours' current keys; then `krcli retire`. Every
+pass also re-wraps the envelopes still under a generation that is not its contour's current one: after the keyring
+re-locked every key for a new recovery code, the next pass moves the whole store to the new generations (and new data
+keys), and the keyring retires the old ones once this status no longer lists them.
 
 Writes `sealed/sealed.db` (renamed into place) and `sealed/status.json`: counts, and the key generations still in use,
 which `krcli retire` reads. Never a text in a log.
@@ -212,17 +215,7 @@ class Sealer:
                     stats["undone"] += 1
             return stats
         if rewrap:
-            items = [(S.ref(k, key), r["envelope"]) for (k, key), r in have.items()]
-            named = {S.ref(k, key): (k, key) for (k, key) in have}
-            for i in range(0, len(items), BATCH):
-                got = self.kr.rewrap(items[i:i + BATCH])
-                for refx, env in got.items():
-                    kind, key = named[refx]
-                    r = have[(kind, key)]
-                    store.put(kind, key, r["sha256"], r["psha"], r["contours"], gens_of(env), env, r["state"], int(self.clock()))
-                    stats["rewrapped"] += 1
-            if stats["rewrapped"] != len(items):
-                raise SealError(f"only {stats['rewrapped']} of {len(items)} envelopes were re-wrapped")
+            self._rewrap(store, have, stats)
             return stats
         rows = self._labels()
         want = separate_of(rows, defs)
@@ -267,6 +260,8 @@ class Sealer:
             stats["checked"] += sum(1 for k, key, _, _ in part if ok.get(S.ref(k, key)))
         if stats["checked"] != stats["sealed"]:
             raise SealError(f"only {stats['checked']} of {stats['sealed']} sealed items check out: nothing is deleted")
+        # what a rotation or a re-lock left under an old key generation, so the keyring can retire it
+        self._rewrap_stale(store, stats)
         if delete:
             now = store.rows()
             for kind in ("edge", "episode"):
@@ -341,6 +336,31 @@ class Sealer:
                 contours[to] = contours.get(to, frozenset()) | cs
             out.append(key)
         return out
+
+    def _rewrap(self, store, rows: dict, stats: dict) -> None:
+        """Every envelope of `rows` re-wrapped to its contours' current keys (keyring rewrap: a new data key too)."""
+        items = [(S.ref(k, key), r["envelope"]) for (k, key), r in rows.items()]
+        named = {S.ref(k, key): (k, key) for (k, key) in rows}
+        done = 0
+        for i in range(0, len(items), BATCH):
+            got = self.kr.rewrap(items[i:i + BATCH])
+            for refx, env in got.items():
+                kind, key = named[refx]
+                r = rows[(kind, key)]
+                store.put(kind, key, r["sha256"], r["psha"], r["contours"], gens_of(env), env, r["state"], int(self.clock()))
+                done += 1
+        stats["rewrapped"] += done
+        if done != len(items):
+            raise SealError(f"only {done} of {len(items)} envelopes were re-wrapped")
+
+    def _rewrap_stale(self, store, stats: dict) -> None:
+        """The envelopes still under a generation that is no longer its contour's current one (after `krcli rotate`, or
+        the re-lock that follows a change of the recovery code), re-wrapped, so the keyring can retire it."""
+        current = {k["contour"]: k["gen"] for k in (self.kr.status().get("keys") or []) if k.get("current")}
+        rows = {ck: r for ck, r in store.rows().items()
+                if any(current.get(c) != g for c, g in gens_of(r["envelope"]).items())}
+        if rows:
+            self._rewrap(store, rows, stats)
 
     def _status(self, stats: dict) -> None:
         rows = S.Reader(os.path.join(self.dir, "sealed")).rows()

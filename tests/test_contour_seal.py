@@ -2,6 +2,7 @@
 """graph-tools/contour_seal.py and sealed_store.py: moving the owner's separately kept contours out of the main graph
 (docs/CIRCLES.md §11, §18 step 6), with the real keyring over its sockets. Invented data only."""
 import json
+import time
 import os
 import pathlib
 import sqlite3
@@ -170,6 +171,29 @@ def test_rotation_then_rewrap_then_retire(setup, monkeypatch):
     opened = setup["export"].open([(S.ref(*k), r["envelope"]) for k, r in new.items()])
     assert len(opened) == 4
     # an envelope from before the rotation (an old backup of the store) no longer opens
+    assert setup["export"].open([("edge:f-health", old[("edge", "f-health")]["envelope"])]) == {}
+
+
+def test_after_a_relock_the_next_pass_moves_the_store_to_the_new_keys(setup, monkeypatch):
+    """The keyring re-locked every key for a new recovery code: the next ordinary pass re-wraps every envelope to the
+    new generations, its status then lists only those, and the keyring retires the old ones; an envelope from before
+    (an old backup of the store) no longer opens."""
+    s = Sealer(setup["cdir"], setup["graph"], setup["seal"])
+    assert s.run()["rewrapped"] == 0
+    old = S.Reader(os.path.join(setup["cdir"], "sealed")).rows()
+    kr = setup["kr"]
+    kr.relock("a-new-recovery-key")
+    monkeypatch.setenv("KEYRING_SEALED_STATUS", os.path.join(setup["cdir"], "sealed", "status.json"))
+    assert kr.retire_relocked(*krcli.sealed_status()) == []                # the status is from before the relock
+    s = Sealer(setup["cdir"], setup["graph"], setup["seal"], clock=lambda: time.time() + 2)     # a later pass
+    stats = s.run()
+    assert stats["rewrapped"] == 4 and stats["sealed"] == 0 and stats["kept"] == 4
+    status = json.load(open(os.path.join(setup["cdir"], "sealed", "status.json")))
+    assert status["generations"] == {H: [2], M: [2]}
+    assert sorted(kr.retire_relocked(*krcli.sealed_status())) == [[H, 1], [M, 1]]
+    assert s.run()["rewrapped"] == 0                                        # nothing is left under an old key
+    new = S.Reader(os.path.join(setup["cdir"], "sealed")).rows()
+    assert len(setup["export"].open([(S.ref(*k), r["envelope"]) for k, r in new.items()])) == 4
     assert setup["export"].open([("edge:f-health", old[("edge", "f-health")]["envelope"])]) == {}
 
 
