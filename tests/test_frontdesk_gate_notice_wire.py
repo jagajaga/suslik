@@ -99,7 +99,10 @@ def test_a_push_service_gets_the_bare_notice_and_nothing_of_the_question(tmp_pat
         w.gate.tick()
         w.to_slot(ask_id)
         w.gate.tick()
-        until(lambda: "push notice sent" in capsys.readouterr().err and far.got)
+        # each read takes what was printed since the last: kept, or a line read while the service had not yet got the
+        # request is gone, and the wait runs out (gate run 50286725500)
+        err = []
+        until(lambda: err.append(capsys.readouterr().err) or ("push notice sent" in "".join(err) and far.got))
         (raw,) = far.got
         head, _, body = raw.partition(b"\r\n\r\n")
         line, *rest = head.decode("ascii").split("\r\n")
