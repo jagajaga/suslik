@@ -129,7 +129,9 @@ class Kit:
         kind = signature.get("kind")
         obj = {"v": 1, "k": "parse", "ask_sha256": h, "asker": signature.get("asker") if kind != "preview" else None,
                "cred_sha256": AS.cred_sha256(signature["cred_pub"]) if kind == "assertion" else None,
-               "ask_lang": ask["lang"], "ask_tz": ask["tz"], "parse": self.parse, "translations": [],
+               "ask_lang": ask["lang"], "ask_tz": ask["tz"],
+               "asked_at": signature["frame"]["at"] * 60_000 if kind == "peer" else signature["assertion"]["ts"]
+               if kind == "assertion" else signature["signed"]["env"]["ts"], "parse": self.parse, "translations": [],
                "model": "stand-in", "at": self.clock()}
         return compkey.sign_obj(self.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", obj)
 
@@ -254,8 +256,9 @@ class Kit:
         self.person, self.asker, self.circle = person, asker, circle
         return person
 
-    def ask(self, text="Is Alex free on the 21st?", owner_only=False, ts=None, ask_id=None, tamper=None):
-        ask = {"text": text, "owner_only": owner_only, "lang": "en", "tz": "Europe/Lisbon"}
+    def ask(self, text="Is Alex free on the 21st?", owner_only=False, ts=None, ask_id=None, tamper=None,
+            tz="Europe/Lisbon"):
+        ask = {"text": text, "owner_only": owner_only, "lang": "en", "tz": tz}
         a = AS.make(self.cred, ask, HOST, P.b64u(os.urandom(16)), ts or self.clock(), cred=self.cred_id)
         sent = dict(ask)
         if tamper:
@@ -268,6 +271,8 @@ class Kit:
 
     # -- the release store, written by the real writers (frontdesk/daysign.py, frontdesk/export.py) so it cannot drift
     CAL = "cal-mine@example.test"
+
+    home_zone = "UTC"
 
     def _calendar(self, busy: list, until: str, at: int, labelled_by: str = "owner") -> None:
         """The owner's calendar as scripts/calendar-export.py writes it, classified and looked at: an event of his own
@@ -285,7 +290,7 @@ class Kit:
         st = self.owner.state()
         ch = DS.changes_state(st, self.dir)
         if not ch.get("home"):
-            self.owner.commit("changes", "home.set", "home", {"sha": self._content(json.dumps({"tz": "UTC",
+            self.owner.commit("changes", "home.set", "home", {"sha": self._content(json.dumps({"tz": self.home_zone,
                                                                                                  "days": {}}))})
         h = DS.calendar_hash(self.CAL)
         if (ch.get("classes") or {}).get(h) is None:

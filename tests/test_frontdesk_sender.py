@@ -51,7 +51,8 @@ class Scene:
         mark = w.commit("release", "statement.mark", "statement:st_1", {
             "sha": P.hx(self.st_content), "contours": ["ct_open"], "receivers": {"circles": [], "people": [PERSON]}})
         self.st_mark = mark.hash
-        self.asks = {"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR}}
+        self.asks = {"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR + 900,
+                              "asked_at": NOW - 2 * HOUR}}
         self.ask_sha = P.ask_sha256(ASK)
 
     def state(self, heads=None) -> S.SenderState:
@@ -60,7 +61,13 @@ class Scene:
             heads = {"day-signer": self.w.head("day-signer"), "desk-export": self.w.head("desk-export")}
         return S.SenderState(rel=rel, heads=heads, channel="link", asks=self.asks)
 
-    def rows(self, **kw):
+    def tell_city(self):
+        """From now on this circle may hear his city, so the day signer's rows carry hours."""
+        self.policy["intents"]["whereabouts"] = "city"
+        self.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **self.policy})
+
+    def rows(self, hours=None, **kw):
+        hours = self.policy["intents"]["whereabouts"] == "city" if hours is None else hours
         out = []
         for i in range(7):
             d = dt.date(2027, 1, 11) + dt.timedelta(days=i)
@@ -69,7 +76,7 @@ class Scene:
             times = {s: [utc_ms(d, h), utc_ms(d, h + 5)] for s, h in zip(R.SEGMENTS, (8, 13, 18))}
             local = {s: [f"{h:02d}:00", f"{h + 5:02d}:00"] for s, h in zip(R.SEGMENTS, (8, 13, 18))}
             out.append(self.w.day_row(PERSON, d.isoformat(), "busy" if state == "travel" else state, segs,
-                                      times=times, local=local, **kw))
+                                      times=times if hours else None, local=local if hours else None, **kw))
         out.append(self.w.trip_row(PERSON, "tr_1", "2027-01-14", "2027-01-16", "Freedonia", None,
                                    self.trip_record, **kw))
         return out
@@ -125,12 +132,24 @@ def test_a_good_template_answer_passes_and_counts_its_days(scene):
 
 
 def test_segments_carry_the_askers_times_beside_the_owners_words(scene):
+    scene.tell_city()
     item = scene.item(asks=[{"intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"},
                              "slot": None, "topic": None}])
     out = check(scene, item)
     assert out.ok, out.code
     assert out.body == ("Wed 13 Jan: Alex's morning (03:00–08:00 your time) mostly free; Alex's afternoon "
                         "(08:00–13:00 your time) mostly free; Alex's evening (13:00–18:00 your time) busy.")
+
+
+def test_hours_go_only_to_someone_who_may_hear_the_city(scene):
+    """Hours beside the asker's clock tell the time zone, and in a country with several that is finer than the
+    country: no hours in the words, and a row that carries them is refused whatever desk-core made of it."""
+    item = scene.item(asks=[{"intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"},
+                             "slot": None, "topic": None}])
+    out = check(scene, item)
+    assert out.ok and out.body == ("Wed 13 Jan: Alex's morning mostly free; Alex's afternoon mostly free; Alex's "
+                                   "evening busy."), (out.code, out.body)
+    assert check(scene, {**item, "rows": scene.rows(hours=True)}).code == "row_precision"
 
 
 def test_an_item_with_no_valid_envelope_is_refused(scene):
@@ -527,6 +546,19 @@ def test_the_parse_bounds_the_answer(scene):
     other = scene.w.parse("ee" * 32, [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"},
                                        "slot": None, "topic": None}])
     assert check(scene, {**item, "parse": other}).code == "wrong_parse"
+    # the same words asked another day have the same hash: only the time signed with the ask tells their readings apart
+    asks = item["parse"]["obj"]["parse"]["asks"]
+    for at in (NOW - 26 * HOUR, NOW - 2 * HOUR + 1, NOW + 22 * HOUR):
+        assert check(scene, {**item, "parse": scene.w.parse(scene.ask_sha, asks, asked_at=at)}).code == "wrong_parse"
+
+    def before_field(made_at):
+        obj = {k: x for k, x in item["parse"]["obj"].items() if k != "asked_at"}
+        return {**item, "parse": scene.w.signed("desk-llm-proxy", "parse", {**obj, "at": made_at})}
+    assert check(scene, before_field(NOW - HOUR)).ok                    # one open when the server was updated
+    assert check(scene, before_field(NOW - 26 * HOUR)).code == "wrong_parse"
+    kept = scene.asks["ak_1"].pop("asked_at")                           # and an answer its sender had taken already
+    assert check(scene, before_field(NOW - HOUR)).ok
+    scene.asks["ak_1"]["asked_at"] = kept
     about = scene.item(asks=[{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"},
                               "slot": None, "topic": None}])
     about["parse"] = scene.w.parse(scene.ask_sha, [{"intent": "availability", "range": {"from": "2027-01-12",
@@ -766,7 +798,7 @@ def rendered(scene, item):
 
 def two_asks(scene):
     ask2 = dict(ASK, text="Free on Thursday?")
-    scene.asks["ak_2"] = {"asker": ASKER, "ask": ask2, "received_at": NOW - HOUR}
+    scene.asks["ak_2"] = {"asker": ASKER, "ask": ask2, "received_at": NOW - HOUR, "asked_at": NOW - 2 * HOUR}
     return P.ask_sha256(ask2)
 
 
@@ -1184,6 +1216,13 @@ def test_phase3_every_guard_of_an_automatic_answer(scene):
     other = dict(item, parse=scene.w.parse("ee" * 32, [{"intent": "availability", "range": {
         "from": "2027-01-12", "to": "2027-01-14"}, "slot": None, "topic": None}]))
     assert check(scene, other, ledger).code == "wrong_parse"
+    named = {k: item["parse"]["obj"][k] for k in ("asker", "cred_sha256", "ask_lang", "ask_tz")}
+    asks = item["parse"]["obj"]["parse"]["asks"]
+    for drop, at in ((False, NOW - 26 * HOUR), (True, None)):           # of the same words another day, or of no day
+        obj = scene.w.parse(scene.ask_sha, asks, **named, asked_at=at)["obj"]
+        obj = {k: x for k, x in obj.items() if k != "asked_at" or not drop}
+        assert check(scene, dict(item, parse=scene.w.signed("desk-llm-proxy", "parse", obj)), ledger).code == \
+            "wrong_parse", drop
     old = {"day-signer": scene.w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
            "desk-export": scene.w.head("desk-export", heads=item["rows"][0]["obj"]["heads"])}
     scene.w.commit("release", "budgets.set", "budgets:default", {"days_ask": 2})
@@ -1253,7 +1292,7 @@ def test_rows_finer_than_the_policy_now_are_refused(scene):
     scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy,
                                                                   "intents": no_where})
     item = scene.item(body="x", preview="x")
-    assert check(scene, {**item, "rows": days_only(item["rows"])}).code == "row_precision"   # times, no whereabouts
+    assert check(scene, {**item, "rows": days_only(scene.rows(hours=True))}).code == "row_precision"   # no whereabouts
     policy()
     item = scene.item(body="x", preview="x")
     o = dict(next(r for r in item["rows"] if r["obj"]["k"] == "trip")["obj"], precision="city", city="Springfield")

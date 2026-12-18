@@ -106,4 +106,4 @@ def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
         p.write_text(src.replace(text, repl), encoding="utf-8")
     r = run_copy(tmp_path, tests, mutate)
     # 1: a test failed. Not 5 (nothing collected) or an error of the harness, which would catch nothing
-    assert r.returncode == 1, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"
+    assert r.returncode == 1 and " failed" in r.stdout, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"

@@ -14,10 +14,10 @@ COPIED = ("frontdesk/", "stack/public/asker/", "stack/compose.yml",
           "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
 EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late_flag.py", "test_circles_open_list.py",
                             "test_circles_standing.py")
-READ, KEYS = "test_circles_reading.py", "test_circles_own_keys.py"
+READ, KEYS, HOLD = "test_circles_reading.py", "test_circles_own_keys.py", "test_circles_release_hold.py"
 ASKS, PEERS = "test_frontdesk_llm.py", "test_frontdesk_core_peers.py"
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY,
-        LIST, ASKS, PEERS)
+        LIST, ASKS, PEERS, "test_frontdesk_core.py")
 FAST = "test_a_set_up_from_a_device_with_a_fast_clock_is_taken_once_its_time_has_come[90000]"
 GONE = "test_a_reader_whose_marks_are_gone_waits_for_his_signature_however_its_clock_goes"
 POLLS = "test_the_day_signer_computes_no_more_often_once_it_has_looked"
@@ -31,12 +31,31 @@ ONE = "test_questions_are_read_one_at_a_time_and_waiting_holds_up_nothing"
 TRIES = "test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothing"
 PINS = "test_the_set_up_pins_the_key_the_part_signs_with"
 STAYS = "test_a_set_up_done_again_leaves_every_mounted_folder_where_it_is"
+ASKED = "test_a_question_still_open_is_asked_again_under_the_new_set_up"
 HALF = "test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login"
+FIVE = "test_five_in_an_hour_raise_a_hold_and_once_lifted_only_five_more_do"
+ONLY = "test_a_person_only_over_budget_gets_what_waits_read_and_no_count_starts_anew"
 DOCTOR = "test_the_doctor_names_a_part_that_signs_with_another_key"
+DAY = "test_circles_asked_day.py"
+OVER = "test_no_draft_once_the_day_is_over_for_the_asker_and_an_open_card_says_so"
+REMOVED = "test_circles_removed_device.py"
+BACK = "test_an_answer_a_removed_device_approved_is_his_question_again"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
 MUTANTS = [
+    # an answer that a device approved which he has removed since
+    ("desk-gate's word for a removed key is taken for old rows", "core_decide.py", '"no_head", "unknown_head"})',
+     '"no_head", "unknown_head", "gate_key"})', REMOVED, f"{BACK}[gate_key]"),
+    ("the senders' word for a removed key is taken for old rows", "core_decide.py", '"no_head", "unknown_head"})',
+     '"no_head", "unknown_head", "key_not_valid"})', REMOVED, f"{BACK}[key_not_valid]"),
+    ("a refused answer does not bring the question back", "core_decide.py",
+     '        _back_to_owner(desk, r)\n        return {"ok": True, "state": "changed"}',
+     '        return {"ok": True, "state": "changed"}', REMOVED, f"{BACK}[gate_key]"),
+    ("a removed device still approves at desk-core", "core_desk.py",
+     """        if signer is None or not st.key_valid(env["key"], narrowing=True) \\
+                or not st.key_valid(env["key"], ap, narrowing=True):""", "        if signer is None:", REMOVED,
+     f"{BACK}[gate_key]"),
     # each part's own key is the one the set-up pins
     ("desk-gate signs with a key of its own", "gate.py", "        self.key = compkey.load_or_make(cfg.circles_dir, READER)",
      "        self.key = load_or_make_vapid(cfg.key_dir)", KEYS, f"{PINS}[desk-gate-the part]"),
@@ -63,7 +82,11 @@ MUTANTS = [
      "                os.mkdir(folder)\n                os.rmdir(folder + '.old')\n", KEYS, STAYS),
     ("a reset moves the logs before the genesis", "genesis.py",
      '    if anchored(d):\n        _move(os.path.join(anchor, "genesis.cbor"), os.path.join(d, f"anchor-before-{stamp}", '
-     '"genesis.cbor"))\n    for sub in ("anchor", "log"):', '    for sub in ("log", "anchor"):', KEYS, f"{HALF}[plain login]"),
+     '"genesis.cbor"))\n    for sub in ("anchor", "log", "digest"):', '    for sub in ("log", "anchor", "digest"):', KEYS, f"{HALF}[plain login]"),
+    ("the old calendar questions stay", "genesis.py", '("anchor", "log", "digest"):', '("anchor", "log"):', KEYS,
+     f"{ASKED}[day-signer]"),
+    ("the old quote questions stay", "genesis.py", '("anchor", "log", "digest"):', '("anchor", "log", "digest/horizon"):',
+     KEYS, f"{ASKED}[desk-export]"),
     ("a genesis is written beside half-moved logs", "genesis.py",
      '    if unfinished_reset(d) is not None:\n        raise', "    if False:\n        raise", KEYS, f"{HALF}[plain login]"),
     ("the app is offered a set-up beside half-moved logs", "genesis.py",
@@ -73,6 +96,27 @@ MUTANTS = [
      "    stopped = reset and unfinished_reset(d) is not None\n", KEYS, f"{HALF}[plain login]"),
     ("a file that is kept already is written over", "genesis.py", "    while os.path.lexists(kept):", "    while False:", KEYS,
      f"{HALF}[--reset-approvers]"),
+    # "Release hold": what raised a hold raises no other
+    ("a lifted hold comes back with the same days", "core_desk.py",
+     "                       person, self._counts_from(person, now - DAY_MS))", "                       person, now - DAY_MS)",
+     HOLD, "test_four_days_raise_a_hold_and_once_lifted_only_four_more_do"),
+    ("a lifted hold comes back with the same hour", "core_desk.py",
+     "        since = self._counts_from(person, now - 3600_000)", "        since = now - 3600_000", HOLD, FIVE),
+    ("a lifted hold leaves the day's questions counted", "core_desk.py",
+     "        day_from = self._counts_from(person, now - DAY_MS)", "        day_from = now - DAY_MS", HOLD, FIVE),
+    ("the question that raises a hold shows a draft", "core_desk.py",
+     '            if held is None and self.held_now(r) == "hold":', "            if False:", HOLD,
+     "test_four_days_raise_a_hold_and_once_lifted_only_four_more_do"),
+    ("a lift starts the first week's total anew", "core_desk.py", 'or len(times) >= b["first_week_total"]:',
+     'or sum(1 for t in times if t > day_from) >= b["first_week_total"]:', HOLD, "test_the_totals_go_on_after_a_lift"),
+    ("a lift without a hold starts the counts anew", "core_decide.py",
+     '            if db.one("SELECT 1 FROM holds WHERE person=?", r["person"]):', "            if True:", HOLD, ONLY),
+    ("a lift without a hold leaves the questions unread", "core_decide.py",
+     '            db.x("UPDATE asks SET collapsed=0 WHERE person=? AND state=\'open\'", r["person"])\n', "", HOLD, ONLY),
+    ("a refused lift ends the hold", "core_decide.py",
+     "        recs = desk.append(signed, checked)          # his signature, once: refused, it changes nothing here\n"
+     "        with desk.db.tx() as db:\n", "        recs = None\n        with desk.db.tx() as db:\n", HOLD,
+     "test_a_signature_lifts_one_hold_once"),
     # a set-up from a device with a fast clock
     ("desk-gate keeps a view from before the set-up's time", "gate.py",
      " and (self._view.again_at is None or now_ms < self._view.again_at):", ":", STAND, FAST),
@@ -211,7 +255,7 @@ MUTANTS = [
     ("a failed try is audited as read", "core_desk.py", "        if signed is not None:\n            self.audit.append(",
      "        if True:\n            self.audit.append(", READ, LATER),
     ("the card never shows that it was read", "core_desk.py",
-     "            renew = read = lc is not None and self._read_since(r, lc[0])", "            renew = read = False", READ, LATER),
+     "            read = lc is not None and self._read_since(r, lc[0])", "            read = False", READ, LATER),
     ("the card under his hands is renewed", "core_desk.py", 'if o is None or self._writing(r["id"]) or', "if o is None or", READ,
      "test_a_card_he_is_writing_on_stays_and_is_renewed_afterwards"),
     ("an unread question reads as one asked for him alone", "core_desk.py", '                return "unread"\n',
@@ -243,18 +287,47 @@ MUTANTS = [
     ("a peer's unsigned field makes another ask", "llmproxy.py", 'served_name("peer", P.hx(signed))',
      'served_name("peer", P.dhash(f))', PEERS, "test_the_proxy_checks_the_cosignature_against_the_pinned_root"),
     ("an older reading of the same words is taken", "core_desk.py",
-     'obj["at"] < asked_at - AS.MAX_SKEW_MS:', "False:", READ, AGAIN),
+     "        if not SND.read_for(obj, asked_at):", "        if False:", READ, AGAIN),
     ("a reading made before the ask is taken for a peer", "core_desk.py",
      'o["frame"]["at"] * 60_000 if r["channel"]', 'o["frame"]["at"] if r["channel"]', READ,
      "test_a_peers_question_takes_no_reading_from_before_it"),
     ("a preview takes an older reading", "core_decide.py", 'signed["env"]["ts"]):', "0):", READ,
      "test_a_preview_takes_no_reading_from_before_it"),
-    ("a reading is refused when the gate's clock is ahead", "core_desk.py", "asked_at - AS.MAX_SKEW_MS", "asked_at", READ,
+    ("a reading is refused when the gate's clock is ahead", "sender.py", "asked_at - READ_SKEW_MS", "asked_at", READ,
      "test_a_phone_whose_clock_runs_ahead_is_still_read"),
     ("an ask the record has forgotten is read again", "llmproxy.py", "not now - self.ttl_ms <= signed_at <= now", "not signed_at <= now",
      READ, "test_an_ask_older_than_the_record_is_refused_whoever_signed_it"),
     ("a peer's question counts as signed before the start", "llmproxy.py", 'sig["frame"]["at"] * 60_000', 'sig["frame"]["at"]',
      READ, AGAIN),
+    # the day a question is about
+    ("the day is counted from when it is read", "llmproxy.py", "dt.datetime.fromtimestamp(asked_at / 1000,",
+     "dt.datetime.fromtimestamp(self.clock() / 1000,", DAY, "test_a_held_question_keeps_its_day_over_midnight"),
+    ("the model is told the weekday short", "llmproxy.py", "({calendar.day_name[today.weekday()]})",
+     "({today.strftime('%a')})", DAY, "test_the_model_is_told_the_weekday_in_english_whatever_the_locale[C]"),
+    ("the model is told the day before's weekday", "llmproxy.py", "calendar.day_name[today.weekday()]",
+     "calendar.day_name[today.weekday() - 1]", DAY,
+     "test_the_model_is_told_the_weekday_in_english_whatever_the_locale[C]"),
+    ("the reading says when it was read, not when it was asked", "llmproxy.py", '"asked_at": asked_at, "parse"',
+     '"asked_at": self.clock(), "parse"', DAY, "test_a_preview_counts_from_the_time_he_signed_it"),
+    ("a zone that does not exist is read in UTC", "llmproxy.py", """        if P.zone(ask["tz"]) is None:""",
+     "        if False:", DAY, "test_a_zone_that_does_not_exist_is_never_read_as_another[Mars/Olympus]"),
+    ("a day that is over for the asker is drafted", "core_desk.py", '        if self.over(part["range"], tz):',
+     "        if False:", DAY, OVER),
+    ("an open card keeps the answer about a day that is over", "core_desk.py",
+     "            renew = read or lc is not None and self._outlived(r, lc[0])", "            renew = read", DAY, OVER),
+    ("a draft is made from hours the senders refuse", "core_desk.py",
+     '        if not R.hours_ok(policy["where"]) and any(', "        if False and any(", DAY,
+     "test_days_signed_with_hours_this_person_may_not_hear_wait_for_the_next_run"),
+    ("desk-gate does not tell the senders when the question was signed", "gate.py",
+     '"asked_at": json.loads(assertion)["ts"] if assertion else None,', '"asked_at": None,', DAY,
+     "test_desk_gate_holds_a_reading_to_the_time_in_the_question_it_received[when_it_came]"),
+    ("desk-gate forgets the question's time with its text", "gate.py",
+     'json.dumps({"ts": ts}) if ts else None', "None", DAY,
+     "test_an_answer_taken_back_at_its_slot_and_sent_again_keeps_the_questions_time"),
+    ("no reading made before the update counts", "sender.py", "    return before_field and", "    return False and", DAY,
+     "test_a_question_read_before_the_update_is_still_answered"),
+    ("a reading made before the update fits the same words on any day", "sender.py",
+     ' and parse["at"] >= asked_at - READ_SKEW_MS', "", DAY, "test_mondays_old_reading_is_refused_for_thursdays_question"),
 ]
 CHUNK = 6
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]

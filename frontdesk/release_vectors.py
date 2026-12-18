@@ -71,7 +71,7 @@ RENDER_CASES = [
     ("segments without times (no whereabouts)", [part(0, "availability", "segments",
                                                        {"from": "2027-01-12", "to": "2027-01-13"})], "en", {}),
     ("segments with the asker's times", [part(0, "availability", "segments",
-                                               {"from": "2027-01-12", "to": "2027-01-13"}, where="country")], "en",
+                                               {"from": "2027-01-12", "to": "2027-01-13"}, where="city")], "en",
      {}),
     ("whereabouts by country", [part(0, "whereabouts", "country", WEEK)], "en", {}),
     ("whereabouts by city", [part(0, "whereabouts", "city", WEEK)], "en", {}),
@@ -81,12 +81,12 @@ RENDER_CASES = [
     ("plans without whereabouts", [part(0, "plans", "free_busy_day", WEEK)], "en", {}),
     ("quotes", [part(0, "status", "quotable", quotes=[f"q:{PERSON}:st_1", f"q:{PERSON}:fa_1"])], "en", {}),
     ("meeting, availability around the slot", [part(0, "meeting_request", "segments",
-                                                    {"from": "2027-01-13", "to": "2027-01-13"}, where="country",
+                                                    {"from": "2027-01-13", "to": "2027-01-13"}, where="city",
                                                     slot={"start": "2027-01-13T10:00", "minutes": 60})], "en", {}),
     ("meeting accepted", [part(0, "meeting_request", "segments", {"from": "2027-01-13", "to": "2027-01-13"},
                                slot={"start": "2027-01-13T10:00", "minutes": 90}, meeting="accept")], "en", {}),
     ("meeting, another time by segment", [part(0, "meeting_request", "segments",
-                                               {"from": "2027-01-12", "to": "2027-01-17"}, where="country",
+                                               {"from": "2027-01-12", "to": "2027-01-17"}, where="city",
                                                slot={"start": "2027-01-13T10:00", "minutes": 60},
                                                meeting="suggest")], "en", {}),
     ("meeting, another day", [part(0, "meeting_request", "free_busy_day", {"from": "2027-01-12", "to": "2027-01-17"},
@@ -102,6 +102,12 @@ RENDER_CASES = [
      "ru"),
     ("in English, preview in Russian: plans with trips", [part(0, "plans", "free_busy_day", WEEK, where="country")],
      "en", {}, "ru"),
+    # hours beside the asker's clock tell the owner's time zone, which is finer than his country
+    ("segments, only the country allowed", [part(0, "availability", "segments",
+                                                 {"from": "2027-01-12", "to": "2027-01-13"}, where="country")], "en", {}),
+    ("meeting, another time, only the country allowed",
+     [part(0, "meeting_request", "segments", {"from": "2027-01-12", "to": "2027-01-17"}, where="country",
+           slot={"start": "2027-01-13T10:00", "minutes": 60}, meeting="suggest")], "en", {}),
 ]
 
 
@@ -166,7 +172,8 @@ def sender_vectors() -> dict:
                              widen=P.leaf_hash(widen).hex())
             CH.append(d, dec["_signed"], st)
             remember[name] = dec
-        days = day_objs(n=7)
+        # this circle may hear his country, not his city: its rows carry no hours
+        days = {i: {**o, "times": None, "local": None} for i, o in day_objs(n=7).items()}
         rows = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in days.values()]
         rows.append(w.trip_row(PERSON, "tr_1", "2027-01-14", "2027-01-15", "Freedonia", None, trip.hash))
         manifest = w.manifest(PERSON, TODAY, "2027-03-11", [f"t:{PERSON}:tr_1"])
@@ -210,9 +217,14 @@ def sender_vectors() -> dict:
                                                                      ts=NOW - 25 * HOUR)), {}, NOW))
         cases.append(("no verified no-flag statement", {**good, "flag": None}, {}, NOW))
         cases.append(("a left-out trip row", {**good, "rows": rows[:-1]}, {}, NOW))
+        hours = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in day_objs(n=7).values()]
+        cases.append(("hours of the day, for someone who may hear only the country", {**good, "rows": hours + rows[-1:]},
+                      {}, NOW))
         cases.append(("over the month's released days", good,
                       {"released": [{"person": PERSON, "days": 179, "at": NOW - 24 * HOUR}]}, NOW))
         cases.append(("a replayed decision", good, {"asks": {"ak_1": NOW - HOUR}}, NOW))
+        cases.append(("the reading of the same words asked another day",
+                      {**good, "parse": w.parse(ask_sha, asks, asked_at=NOW - 26 * HOUR)}, {}, NOW))
         text = "Happy to, let's talk Friday!"
         v = w.verdict(CN.body_sha256(text))
         cases.append(("asks.decide1: an owner body with its verdict",
@@ -272,7 +284,7 @@ def sender_vectors() -> dict:
         for chain in P.CHAINS:
             for r in st.records[chain]:
                 records.append(open(CH.record_path(d, chain, r.seq), "rb").read().hex())
-        asks = {a: {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "cred": c}
+        asks = {a: {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR, "cred": c}
                 for a, c in (("ak_1", "cd" * 32), ("ak_2", "cd" * 32), ("ak_r", "ef" * 32), ("ak_u", "99" * 32))}
         state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link", asks=asks)
         named = {"asker": ASKER, "cred_sha256": "cd" * 32, "ask_lang": ASK["lang"], "ask_tz": ASK["tz"]}
@@ -299,6 +311,9 @@ def sender_vectors() -> dict:
         cases.append(("phase 3: a bind made before the ask arrived", {**auto, **bind(at=NOW - 3 * HOUR)}, {}, NOW))
         cases.append(("phase 3: a parse naming another asker",
                       {**auto, "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **{**named, "asker": "as_other"})}, {}, NOW))
+        cases.append(("phase 3: the reading of the same words asked another day",
+                      {**auto, "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **named, asked_at=NOW - 26 * HOUR)},
+                      {}, NOW))
         cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {}, NOW))
         cases.append(("phase 3: a range the day signer did not clear for automatic answers",
                       {**auto, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {},

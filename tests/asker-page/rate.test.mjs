@@ -110,8 +110,8 @@ test("the edge's rate limit and desk-gate's show the same line wherever they lan
 // [what, text in app.js (exactly once), replacement]
 const MUTANTS = [
   ["a 429 read as any failure", 'status === 429 ? "rate" : otherwise', "otherwise"],
-  ["the ask's 429 a generic error", 'error === "busy" ? "busy" : why(r.status, "error")',
-   'error === "busy" ? "busy" : r.status === 0 ? "down" : "error"'],
+  ["the ask's 429 a generic error", '.includes(error) ? error : why(r.status, "error")',
+   '.includes(error) ? error : r.status === 0 ? "down" : "error"'],
   ["a sign-in's 429 a dead link", '  const r = await api("POST", "/v1/webauthn/login", { nonce: opt.doc.nonce, ...credJSON(c) });\n  if (r.status !== 200) return fail(why(r.status, "link_dead"));',
    '  const r = await api("POST", "/v1/webauthn/login", { nonce: opt.doc.nonce, ...credJSON(c) });\n  if (r.status !== 200) return fail(r.status === 0 ? "down" : "link_dead");'],
   ["the session's 429 ignored", "s.status >= 500 || s.status === 429", "s.status >= 500"],

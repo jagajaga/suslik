@@ -119,8 +119,7 @@ def test_a_session_ends_after_its_time(w):
 # ---------------------------------------------------------------------------------------------------- an ask's fields
 
 @pytest.mark.parametrize("field,value", [("owner_only", 1), ("owner_only", "false"), ("owner_only", None),
-                                         ("tz", "A" * 65), ("tz", "Mars/Olympus Mons"), ("tz", "/Olympus"),
-                                         ("tz", 3600), ("lang", "e"), ("lang", 5)])
+                                         ("lang", "e"), ("lang", 5)])
 def test_an_ask_field_of_the_wrong_kind_is_refused_however_well_signed(w, field, value):
     """Refused as an ask, never let through to fail further on. A value of the wrong type has no canonical form at all
     (proto.ask_sha256 raises), so its assertion is over the ask with that field as it should be."""
@@ -129,7 +128,40 @@ def test_an_ask_field_of_the_wrong_kind_is_refused_however_well_signed(w, field,
     with pytest.raises(G.Refuse) as e:
         w.ask(auth, sess, **{field: value}, tamper=None if typed else {field: ASK[field]})
     assert e.value.why == "ask"
-    assert w.ask(auth, sess, tz="A" * 64)[0]["state"] == "sent"
+
+
+@pytest.mark.parametrize("tz", ["", None, "missing", "Mars/Olympus", "Etc/Unknown", "Europe", "A" * 64, "/Berlin",
+                                "../UTC", "Europe/Lisbon ", 3600, ["UTC"]])
+def test_an_ask_without_a_time_zone_that_exists_is_refused_and_nothing_is_kept(w, tz):
+    """By a code of its own, so that the page can say what is wrong. The same signed try still counts afterwards."""
+    auth, sess, _ = w.register()
+    c = w.gate.challenge("ask", session=sess["id"])
+    a = auth.assert_(P.webauthn_challenge(c["nonce"], c["ts"], P.ask_sha256(ASK)))
+    body = {"ask": {**ASK, "tz": tz}, "assertion": {**a, "gate_nonce": c["nonce"], "ts": c["ts"]}}
+    if tz == "missing":
+        del body["ask"]["tz"]
+    with pytest.raises(G.Refuse) as e:
+        w.gate.ask(sess, body)
+    assert e.value.why == "tz" and w.gate.asks(sess) == []
+    assert w.gate.store.one("SELECT COUNT(*) FROM inbound WHERE kind='ask'")[0] == 0
+    assert w.gate.ask(sess, {**body, "ask": ASK})["state"] == "sent"
+
+
+@pytest.mark.parametrize("tz", ["Europe/Berlin", "UTC", "Asia/Calcutta", "Europe/Kiev", "Etc/GMT+3", "US/Eastern",
+                                "America/Argentina/Buenos_Aires"])
+def test_every_time_zone_that_exists_is_taken_by_its_old_name_too(w, tz):
+    auth, sess, _ = w.register()
+    assert w.ask(auth, sess, tz=tz)[0]["state"] == "sent"
+
+
+def test_the_refusal_of_a_time_zone_reaches_the_page_by_its_own_code(w):
+    _, _, cookie = w.register()
+    srv = Server(w.gate)
+    try:
+        got = srv.call("POST", "/v1/asks", {"ask": {**ASK, "tz": ""}, "assertion": {}}, cookie=cookie)
+    finally:
+        srv.close()
+    assert got[::2] == (400, {"error": "tz"})
 
 
 # ---------------------------------------------------------------------------------------------------- decisions

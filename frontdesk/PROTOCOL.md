@@ -426,8 +426,9 @@ release objects:
   - `state` is `free | busy | travel`, with `travel` only at `free_busy_travel_day` or finer and only where this
     person may receive the trip. At `segments`, `state` is the day's coarsest state.
   - `segs` is `{morning, afternoon, evening}` at `segments`, otherwise `null`.
-  - `times` is `{segment: [start_ms, end_ms]}` only when this person's whereabouts precision is `country` or finer
-    (the asker's clock times reveal the owner's zone), otherwise `null`; `local` is `{segment: ["HH:MM", "HH:MM"]}` in
+  - `times` is `{segment: [start_ms, end_ms]}` only when this person's whereabouts precision is `city`
+    (the asker's clock times reveal the owner's zone, which is finer than a country with several; a sender refuses a
+    row with hours for anyone else, `row_precision`, and desk-core drafts from none), otherwise `null`; `local` is `{segment: ["HH:MM", "HH:MM"]}` in
     the owner's home zone, for the preview, with the same rule.
 - **Trip row**: `{v, k: "trip", id: "t:<person>:<trip id>", person, precision, trip, from, to, country, city,
   record, export_seq, heads, not_after}`.
@@ -455,13 +456,20 @@ release objects:
     unsorted event or one the owner has not labelled himself, nor from such events' smoothed pattern. A series marked
     "may show" would clear that; no such record exists yet, so these days always fall back to approval.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
-- **Parse**: `{v, k: "parse", ask_sha256, asker, cred_sha256, ask_lang, ask_tz, parse, translations: [{lang, text}]
-  (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's own reading
-  of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
+- **Parse**: `{v, k: "parse", ask_sha256, asker, cred_sha256, ask_lang, ask_tz, asked_at, parse, translations:
+  [{lang, text}] (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's
+  own reading of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
   `ask_tz` are the ask's own, byte for byte. The model's output never sets them. desk-core takes a parse only when all
-  four match the ask it holds (§10), and when its `at` is no more than 5 minutes before the time signed with the ask
-  (the assertion's `ts`, a preview's `env.ts`, a peer frame's `at`): the same person may ask the same words again, and
-  an older reading of "tomorrow" names another day. It never looks a parse up by `ask_sha256`.
+  four match the ask it holds (§10), and when it was made for that very ask (`asked_at`): the same person may ask the
+  same words again, and an older reading of "tomorrow" names another day. It never looks a parse up by `ask_sha256`.
+  - `asked_at` (ms) is the time signed with the ask, as the proxy verified it: the assertion's `ts`, a preview's
+    `env.ts`, a peer frame's `at`. The days in `parse` are counted from the asker's date at that moment, however late
+    the question is read, so nothing desk-core says about when it came moves them. The same words asked on two days
+    have one `ask_sha256`, so desk-core and every sender take a parse only when `asked_at` equals the time signed with
+    the ask as they received it (`sender.read_for`; a sender: `wrong_parse`). A parse signed before this field has
+    none: desk-core and the senders take it by its `at` (not more than 5 minutes before the ask's time), and never
+    for an automatic answer.
+  - A question whose `tz` names no time zone (`proto.zone`) is not read (`zone`); it waits for the owner, unread.
   - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
   - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with
@@ -709,8 +717,8 @@ The sender sends one only when all of these hold:
 - no part tells today (every day is after the day manifest's `from`, which is today in the home zone), a verified
   flag statement with `flag: false` and `auto: true` covers every day it tells, the slices are fresh, and the budgets
   hold;
-- the parse names the ask as the gate received it: its `asker`, `cred_sha256`, `ask_lang` and `ask_tz` equal the
-  gate's record's asker, cred, `ask.lang` and `ask.tz`;
+- the parse names the ask as the gate received it: its `asker`, `cred_sha256`, `ask_lang`, `ask_tz` and `asked_at`
+  equal the gate's record's asker, cred, `ask.lang`, `ask.tz` and the assertion's `ts` (`wrong_parse` for the last);
 - `bind` and `cosig` hold: `bind` = `{obj, sig, by: "desk-core"}` and `cosig` = `{sig, by: "day-signer"}`, both
   verifying with kind `bind` under the two components' keys from the approver chain, over one `obj` of exactly
   `v, k, ask, ask_sha256, to, body_sha256, at` with `v: 1` and `k: "auto"`; `obj.ask` is the item's ask,
@@ -856,6 +864,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   the same 404. The router is one table,
   `ROUTES`; `tests/test_frontdesk_gate_access.py` checks every route in it against every caller state (the circles
   design §14.2, "Who may read what").
+  - `POST /v1/asks` with no time zone, or with one that does not exist, is refused with `400 {"error":"tz"}`, before
+    its assertion is looked at; nothing is stored. Old names that still stand for a zone are taken (`proto.zone`).
   - A device the owner has not confirmed in the current chain sees only the asks it sent itself, on `GET /v1/asks`.
     A reset also voids the nonces relayed under the old genesis. A suspended asker's devices stay confirmed.
   - Both rate limits answer `429 {"error":"rate"}`: the edge's per client address, and desk-gate's per session on

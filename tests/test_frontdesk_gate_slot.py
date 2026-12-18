@@ -189,6 +189,23 @@ def test_an_approver_key_revoked_after_the_fetch_holds_its_decision_back(tmp_pat
     assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_key"}]
 
 
+def test_an_approver_removed_on_the_direct_path_after_the_fetch_holds_its_decision_back(tmp_path):
+    """The removal has reached desk-gate alone: no chain shows it yet. The answer the removed phone signed was already
+    stored for its slot, and the senders' check, which reads only chains, would still let it go."""
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)                # signed by the phone
+    _with_push(w, sess)
+    tablet = P.new_key()
+    w.owner.commit("approvers", "approver.add", f"approver:{P.key_id(P.pub_of(tablet))}",
+                   {"key": P.key_id(P.pub_of(tablet)), "pub": P.pub_of(tablet), "kind": "hardware"})
+    w.accept_heads()
+    phone = P.key_id(P.pub_of(w.owner.phone))
+    assert w.gate.narrow(w.narrow("approver.revoke", {"key": phone}, chain="approvers", key=tablet)) == 1
+    assert w.gate.view().state.key_valid(phone)                # on the chains the phone is still an approver
+    _at_slot(w, deliver_at)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_key"}]
+
+
 def test_a_senders_refusal_at_the_slot_uncounts_the_answer_and_a_decision_sent_again_leaves(tmp_path):
     sender = Yes()
     w = World(tmp_path, sender=sender)

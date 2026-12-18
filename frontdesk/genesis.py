@@ -99,9 +99,12 @@ def _move(p: str, kept: str) -> None:
 
 
 def start_over(d: str) -> str:
-    """Moves the old anchor and logs to anchor-before-<stamp> and log-before-<stamp>, file by file, and returns the
-    stamp. The folders stay: a running container holds each one it has mounted, under whatever name it gets, and would
-    read the old records for good if a folder were moved or replaced.
+    """Moves the old anchor, logs and digest questions to <folder>-before-<stamp>, file by file, and returns the stamp.
+    The folders stay: a running container holds each one it has mounted, under whatever name it gets, and would read
+    the old records for good if a folder were moved or replaced.
+
+    The questions go too: each is sealed to the old audit key, and its writer leaves one that is there as it is
+    (desk_digest.publish). The new app could never open it, and no day is signed before the first two are answered.
 
     Stopped at any point, the next login goes on from there (RESETTING, written first and removed last). Until then no
     genesis is written, and the old one goes first: without one every reader refuses, so nobody reads old and new
@@ -114,7 +117,7 @@ def start_over(d: str) -> str:
     os.makedirs(os.path.join(d, f"anchor-before-{stamp}"), mode=0o755, exist_ok=True)
     if anchored(d):
         _move(os.path.join(anchor, "genesis.cbor"), os.path.join(d, f"anchor-before-{stamp}", "genesis.cbor"))
-    for sub in ("anchor", "log"):
+    for sub in ("anchor", "log", "digest"):
         top = os.path.join(d, sub)
         for folder, _, names in os.walk(top):
             kept = os.path.normpath(os.path.join(d, f"{sub}-before-{stamp}", os.path.relpath(folder, top)))
@@ -336,7 +339,8 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             return 1
     if reset or stopped:
         stamp = start_over(d)
-        say(f"The old anchor and logs are kept beside, as anchor-before-{stamp} and log-before-{stamp}.")
+        say("The old anchor, logs and questions to you are kept beside, in the folders whose names end in "
+            f"-before-{stamp}.")
     comps = published(d, make=True)
     secret = secret or os.urandom(16)
     sid = P.b64u(os.urandom(12))

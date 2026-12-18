@@ -7,3 +7,5 @@ cryptography==51.0.1
 anyascii==0.3.3
 # desk-export reads what carries a quote-ok mark from the graph (export.py); pytz comes with it
 neo4j==5.28.8
+# every time zone name a browser may send, old ones too (Asia/Calcutta): the base image's list leaves them out
+tzdata==2026.2

@@ -189,11 +189,13 @@ class World:
                                             "heads": f["heads"], "at": self.now, "not_after": f["not_after"]})
 
     def parse(self, ask_sha256, asks, lang="en", about="owner", asker=None, cred_sha256=None, ask_lang=None,
-              ask_tz=None):
-        """desk-llm-proxy's parse; `asker`, `cred_sha256`, `ask_lang` and `ask_tz` name the ask it read (§9)."""
+              ask_tz=None, asked_at=None):
+        """desk-llm-proxy's parse; `asker`, `cred_sha256`, `ask_lang`, `ask_tz` and `asked_at` (two hours ago, as the
+        scenes' ask) name the ask it read (§9)."""
         return self.signed("desk-llm-proxy", "parse", {
             "v": 1, "k": "parse", "ask_sha256": ask_sha256, "asker": asker, "cred_sha256": cred_sha256,
-            "ask_lang": ask_lang, "ask_tz": ask_tz, "parse": {"asks": asks, "about": about, "lang": lang},
+            "ask_lang": ask_lang, "ask_tz": ask_tz,
+            "asked_at": self.now - 2 * 3600_000 if asked_at is None else asked_at, "parse": {"asks": asks, "about": about, "lang": lang},
             "translations": [], "model": "stand-in", "at": self.now})
 
     def bind(self, obj: dict) -> tuple[dict, dict]:

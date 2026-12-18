@@ -57,7 +57,7 @@ PYPI = {
     "pytz": "MIT", "pyyaml": "MIT", "readchar": "MIT", "referencing": "MIT", "requests": "Apache-2.0",
     "reuse": "Apache-2.0 AND CC0-1.0 AND CC-BY-SA-4.0 AND GPL-3.0-or-later", "rich": "MIT", "rpds-py": "MIT", "ruff": "MIT", "tree-sitter": "MIT", "tree-sitter-javascript": "MIT", "runs": "MIT", "sherpa-onnx": "Apache-2.0", "sse-starlette": "BSD-3-Clause",
     "starlette": "BSD-3-Clause", "timezonefinder": "MIT", "tomlkit": "MIT", "tqdm": "MPL-2.0 AND MIT", "typing-extensions": "PSF-2.0",
-    "typing-inspection": "MIT", "ua-generator": "Apache-2.0", "urllib3": "MIT", "uvicorn": "BSD-3-Clause", "uvloop": "MIT OR Apache-2.0",
+    "typing-inspection": "MIT", "tzdata": "Apache-2.0", "ua-generator": "Apache-2.0", "urllib3": "MIT", "uvicorn": "BSD-3-Clause", "uvloop": "MIT OR Apache-2.0",
     "wa-crypt-tools": "GPL-3.0-or-later", "wabdd": "Apache-2.0", "watchfiles": "MIT", "wcwidth": "MIT",
     "weasyprint": "BSD-3-Clause",
     "webencodings": "BSD-3-Clause", "websockets": "BSD-3-Clause", "whatsapp-chat-exporter": "MIT",

@@ -228,7 +228,7 @@ IMAGE_ALSO = {"public-edge": ("stack/public/Caddyfile.tmpl", "stack/public/asker
 # and code, the directories stack-init makes for them, and the test itself.
 ISOLATION_PREFIXES = ("frontdesk/", "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
                       "scripts/stack-init.py", "stack/public-edge/", "stack/public/asker-edge.Caddyfile",
-                      "tests/test_circles_isolation_live.py", "scripts/ci-slot.sh")
+                      "tests/test_circles_isolation_live.py", "tests/frontdesk_core_kit.py", "scripts/ci-slot.sh")
 
 
 def area(path: str) -> str:
@@ -312,7 +312,8 @@ MUTANT_TARGETS = {
         "tests/frontdesk_kit.py", "tests/gate_kit.py", "tests/test_circles_e2e.py", "tests/test_circles_undo.py",
         "tests/test_circles_every_question.py", "tests/test_circles_late_flag.py", "tests/test_circles_open_list.py",
         "tests/test_circles_standing.py", "tests/test_circles_reading.py", "tests/test_circles_own_keys.py",
-        "tests/test_frontdesk_llm.py"),
+        "tests/test_circles_release_hold.py", "tests/test_circles_asked_day.py",
+        "tests/test_circles_removed_device.py", "tests/test_frontdesk_core.py", "tests/test_frontdesk_llm.py"),
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
     "tests/test_frontdesk_gate_mutants*.py": ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py",

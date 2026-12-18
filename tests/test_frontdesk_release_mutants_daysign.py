@@ -134,7 +134,7 @@ MUTANTS = [
      '    travel_ok = travel and R.rank("availability", precision) >= R.rank("availability", "free_busy_travel_day")',
      "    travel_ok = travel", ["test_times_need_whereabouts_and_travel_needs_travel_precision"]),
     ("times show without whereabouts (day signer)", "daysign.py",
-     '    if seg_on and R.rank("whereabouts", pol["where"]) >= 1:', "    if seg_on:",
+     '    if seg_on and R.hours_ok(pol["where"]):', "    if seg_on:",
      ["test_times_need_whereabouts_and_travel_needs_travel_precision"]),
     # review #130, round 2
     ("the senders' clamp runs a day past the horizon", "sender.py",
@@ -297,7 +297,7 @@ MUTANTS = [
      ')',
      ['test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take']),
     ('a co-signature spends no budget', 'daysign.py',
-     '        led.ledger.record(outcome, now)\n',
+     '            led.ledger.record(outcome, now)\n',
      '',
      ['test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take']),
     ('the auto ledger is readable by others', 'daysign.py',

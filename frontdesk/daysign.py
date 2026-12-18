@@ -562,7 +562,7 @@ def _day_obj(person, d, row, pol, travel, withheld, tz, segs) -> dict:
     state = "travel" if travel_ok else ("busy" if sum(s != "free" for s in states) >= 2 else "free")
     seg_on = precision == "segments"
     times = local = None
-    if seg_on and R.rank("whereabouts", pol["where"]) >= 1:
+    if seg_on and R.hours_ok(pol["where"]):
         bounds = seg_bounds(d, tz, segs)
         times = {s: [a, b] for s, (a, b) in zip(R.SEGMENTS, bounds)}
         local = {s: [_hm(a), _hm(b)] for s, (a, b) in zip(R.SEGMENTS, segs[d.weekday()])}

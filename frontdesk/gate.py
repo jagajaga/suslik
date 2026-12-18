@@ -86,7 +86,6 @@ RATE_WINDOW_S, RATE_MAX = 600, 120      # one fixed limit per session, above eve
 COOKIE = "__Host-desk"
 NARROW_OPS = frozenset({"asker.revoke", "approver.revoke", "auto_switch.set", "stop.all", "heads.min", "asks.undo"})
 LANG_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}")
-TZ_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}")
 ID_RE = re.compile(r"[A-Za-z0-9_\-:.]{1,80}")
 # PROTOCOL.md §12: the binding of an automatic answer, signed by desk-core and co-signed by the day signer (its
 # fields: P.BIND_FIELDS)
@@ -416,14 +415,21 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, asker TEXT NOT NULL,
   dates TEXT NOT NULL, released_days INTEGER NOT NULL, at REAL NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, sub TEXT NOT NULL, at REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
-  at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT, heads TEXT);
+CREATE TABLE IF NOT EXISTS narrow (hash TEXT NOT NULL, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
+  at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT, heads TEXT, genesis TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (genesis, hash));
 CREATE TABLE IF NOT EXISTS taken (ask TEXT NOT NULL, c TEXT NOT NULL, PRIMARY KEY (ask, c));
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS pending (ask TEXT PRIMARY KEY, kind TEXT NOT NULL, item TEXT NOT NULL, ctx TEXT NOT NULL);
 """
+
+
+# the narrowings that count under a genesis: its own, and any whose genesis is not known (''). Those kept before each
+# was noted are sorted once the chains are read (Gate._place_narrowings): BEFORE is the mark of an earlier set-up's
+OURS = "genesis IN ('', ?)"
+BEFORE = "before"
 
 
 class Store:
@@ -445,6 +451,13 @@ class Store:
         # nor did it keep all the heads a removal was signed at: with none, all its target ever signed came after it
         if "heads" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             self.db.execute("ALTER TABLE narrow ADD COLUMN heads TEXT")
+        # nor the genesis: which one is unknown here (a start-over may have come since), so they count on until the
+        # chains tell (Gate._place_narrowings)
+        if "genesis" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
+            cols = "hash, op, body, page, at, ts, effective, release, heads"
+            self.db.executescript(
+                "BEGIN IMMEDIATE; ALTER TABLE narrow RENAME TO narrow_before;" + SCHEMA
+                + f"INSERT INTO narrow({cols}) SELECT {cols} FROM narrow_before; DROP TABLE narrow_before; COMMIT;")
         # a store from before the sign count: each credential's starts at 0, as a new one's does
         if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
@@ -596,6 +609,13 @@ class Gate:
             self._after_fold(v)
         return v
 
+    def _genesis(self, v: View) -> str:
+        """The genesis whose narrowings count: the one read now, or the last one read while the chains cannot be. Each
+        is kept with the genesis it was verified under, so after a reset none of the old set-up's holds anything (a
+        `heads.min` names heads the new chains never have, and nobody could lift an old `stop.all`), and one of the new
+        set-up's is never lost, whichever comes first, it or the gate's own reading."""
+        return v.state.fingerprint if v.state is not None else self.store.kv("genesis") or ""
+
     def _after_fold(self, v: View) -> None:
         """What a newly read chain changes in the gate's own store. A new genesis (a reset) voids the nonces relayed
         under the old one, and every device registered there is cut off (cut_off): its sessions read as none. A device
@@ -605,7 +625,28 @@ class Gate:
             with self.store.tx():
                 self.store.q("DELETE FROM nonces")
                 self.store.set_kv("genesis", fp)
+        self._place_narrowings(v)
         self.drop_cut_off_push(v)
+
+    def _place_narrowings(self, v: View) -> None:
+        """Give the narrowings kept before each was noted with its genesis the set-up they belong to. One signed at a
+        head these chains have is theirs. One signed at none of them that the gate already had when this set-up was
+        made is an earlier one's, and is looked at again under another genesis. Any other stays unknown, and counts."""
+        rows = self.store.q("SELECT hash, at, heads, genesis FROM narrow WHERE genesis IN ('', ?)", (BEFORE,))
+        if not rows:
+            return
+        st = v.state
+        ours = {st.fingerprint} | {r.hash for rs in st.records.values() for r in rs}
+        try:                             # its signed time (the phone's clock) or its file's, whichever is earlier
+            made = min(st.genesis["ts"] / 1000,
+                       os.stat(os.path.join(self.cfg.circles_dir, "anchor", "genesis.cbor")).st_mtime)
+        except OSError:                  # gone again since it was read: nothing is an earlier one's by its time
+            made = 0.0
+        for h, at, heads, was in rows:
+            signed_at = set(json.loads(heads or "{}").values())
+            to = st.fingerprint if signed_at & ours else BEFORE if signed_at and at < made else was
+            if to != was:
+                self.store.q("UPDATE OR REPLACE narrow SET genesis=? WHERE genesis=? AND hash=?", (to, was, h))
 
     def drop_cut_off_push(self, v: View) -> None:
         for cred, asker in self.store.q("SELECT cred, asker FROM push"):
@@ -816,7 +857,7 @@ class Gate:
     # ── asks ──
     def ask(self, sess: dict, body: dict) -> dict:
         ask = body.get("ask")
-        if not isinstance(ask, dict) or set(ask) != P.ASK_KEYS:
+        if not isinstance(ask, dict) or {*ask, "tz"} != P.ASK_KEYS:
             raise Refuse("ask")
         text = ask.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -824,9 +865,10 @@ class Gate:
         if len(text) > MAX_TEXT:
             raise Refuse("too_long")
         if unicodedata.normalize("NFC", text) != text or not isinstance(ask.get("owner_only"), bool) \
-                or not isinstance(ask.get("lang"), str) or not LANG_RE.fullmatch(ask["lang"]) \
-                or not isinstance(ask.get("tz"), str) or len(ask["tz"]) > 64 or not TZ_RE.fullmatch(ask["tz"]):
+                or not isinstance(ask.get("lang"), str) or not LANG_RE.fullmatch(ask["lang"]):
             raise Refuse("ask")
+        if P.zone(ask.get("tz")) is None:                # none, or one that is not there: no day or hour is ever guessed
+            raise Refuse("tz")
         h = P.ask_sha256(ask)
         self.check_assertion(sess, body.get("assertion"), "ask", h)
         with self.store.lock:
@@ -913,6 +955,8 @@ class Gate:
                         raise Refuse("unknown item")
                     self.handle_outbound(item)
                 except Refuse as r:
+                    if self.waits(self.view()):      # the chains went during the round: it is no refusal of this
+                        return 0                     # item, which is fetched again with what follows it
                     log(f"outbound refused: {r.why}")
                     self.notify_refused(item, r)
                 except sqlite3.Error:
@@ -985,11 +1029,14 @@ class Gate:
             raise Refuse("unknown item")
 
     # ── the direct narrowing path (§8.2) ──
-    def _verify_owner(self, signed, ops: frozenset | None = None) -> list[tuple[dict, dict]]:
+    def _verify_owner(self, signed, ops: frozenset | None = None, v: View | None = None) -> list[tuple[dict, dict]]:
         """An approver-signed envelope {env, leaves, sig}: each leaf checked against a key valid at this reader's
-        current approvers head and not revoked on the narrowing path. Returns [(leaf item, page form)]."""
-        v = self.view()
-        if v.state is None or not isinstance(signed, dict):
+        current approvers head and not revoked on the narrowing path. Returns [(leaf item, page form)]. While no
+        set-up can be read (a start-over puts the chains aside) it is "busy", which the app posts again."""
+        v = v or self.view()
+        if v.state is None:
+            raise Refuse("busy")
+        if not isinstance(signed, dict):
             raise Refuse("unsigned")
         env, leaves, sig = signed.get("env"), signed.get("leaves"), signed.get("sig")
         try:
@@ -1022,8 +1069,11 @@ class Gate:
         return out
 
     def narrow(self, signed, forward: bool = True) -> int:
-        n = 0
-        for it, page in self._verify_owner(signed, NARROW_OPS):
+        # the owner's signature first, nothing read for a post nobody signed; then the set-up it is kept under, and
+        # the signature checked again under that very one (a start-over between the two reads is refused there)
+        self._verify_owner(signed, NARROW_OPS)
+        n, under = 0, self.view()
+        for it, page in self._verify_owner(signed, NARROW_OPS, under):
             leaf = it["leaf"]
             if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:
                 raise Refuse("widens")                 # only "off" travels on the narrowing path
@@ -1035,14 +1085,15 @@ class Gate:
                 # would refuse it; a recovery-key revocation that waits suspends its target here at once, and
                 # revokes nothing until the chain says so
                 try:
-                    rule = CH.approver_rule(self.view().state, signed["env"]["key"], "approver.revoke", leaf["body"],
+                    rule = CH.approver_rule(under.state, signed["env"]["key"], "approver.revoke", leaf["body"],
                                             signed["env"]["ts"], now_ms=int(self.clock() * 1000))
                 except CH.ApproverRefused as e:
                     raise Refuse(e.code) from e
                 if not rule["at_once"]:
                     effective = rule["effective_ms"]
             row = (P.leaf_hash(leaf).hex(), leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
-                   signed["env"]["ts"], effective, signed["env"]["heads"]["release"], json.dumps(signed["env"]["heads"]))
+                   signed["env"]["ts"], effective, signed["env"]["heads"]["release"], json.dumps(signed["env"]["heads"]),
+                   self._genesis(under))
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
                 self._undo(leaf["body"]["ask"], row)
             else:
@@ -1059,9 +1110,10 @@ class Gate:
     def _keep(self, row: tuple) -> bool:
         """Keep a narrowing, once however often it is posted; whether it is new here."""
         with self.store.tx():
-            new = self.store.one("SELECT 1 FROM narrow WHERE hash=?", row[:1]) is None
-            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective, release, heads) "
-                         "VALUES(?,?,?,?,?,?,?,?,?)", row)
+            new = self.store.one("SELECT 1 FROM narrow WHERE hash=? AND " + OURS, (row[0], row[-1])) is None
+            if new:
+                self.store.q("INSERT INTO narrow(hash, op, body, page, at, ts, effective, release, heads, genesis) "
+                             "VALUES(?,?,?,?,?,?,?,?,?,?)", row)
         return new
 
     def _undo(self, ask_id: str, kept: tuple) -> None:
@@ -1133,11 +1185,13 @@ class Gate:
         the chain has the removal the chains' own rules apply, and nothing waits for it here. Read from the chains and
         the narrowings kept, never remembered, so a restart or another order of arrival changes nothing."""
         with self.store.lock:
-            kept = self.store.one("SELECT COUNT(*) FROM narrow WHERE op='approver.revoke'")[0]     # none is ever deleted
+            fp = (self._genesis(v),)
+            kept = self.store.one("SELECT COUNT(*) FROM narrow WHERE op='approver.revoke' AND " + OURS, fp)[0]
             was = self._standing
             if was[0] is v and was[1] == kept:
                 return was[2]
-            rows = self.store.q("SELECT hash, body, page, effective, heads FROM narrow WHERE op='approver.revoke'")
+            rows = self.store.q("SELECT hash, body, page, effective, heads FROM narrow WHERE op='approver.revoke' "
+                                "AND " + OURS, fp)
         st, open_ = v.state, {}                                  # open: kept here, and not in the chain yet
         for h, body, page, effective, heads in rows if st is not None else ():
             n = {"body": json.loads(body), "heads_approvers": json.loads(page).get("heads_approvers"),
@@ -1167,9 +1221,10 @@ class Gate:
         return v.state is None or not v.marks_ok or self.standing(v).held
 
     def narrowings(self, op: str | None = None) -> list[dict]:
-        lifted = self.standing(self.view()).lifted
-        rows = self.store.q("SELECT hash, op, body, page, ts, at, effective, release FROM narrow"
-                            + (" WHERE op=?" if op else ""), (op,) if op else ())
+        v = self.view()
+        lifted = self.standing(v).lifted
+        rows = self.store.q("SELECT hash, op, body, page, ts, at, effective, release FROM narrow WHERE " + OURS
+                            + (" AND op=?" if op else ""), (self._genesis(v), *((op,) if op else ())))
         return [{"hash": h, "op": o, "body": json.loads(b), "heads_approvers": json.loads(p).get("heads_approvers"),
                  "ts": ts, "at": at, "effective": e, "release": r}
                 for h, o, b, p, ts, at, e, r in rows if h not in lifted]
@@ -1445,10 +1500,12 @@ class Gate:
         self._senders_check(item, v, now, recheck=ctx)
 
     def _take_back(self, ask_id: str, ctx: dict) -> None:
-        asked = ((ctx.get("asks") or {}).get(ask_id) or {}).get("ask")    # the text, for the decision sent again
+        kept = (ctx.get("asks") or {}).get(ask_id) or {}    # the text and its signed time, for the decision sent again
+        asked, ts = kept.get("ask"), kept.get("asked_at")
         with self.store.tx():
             self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL, answer=NULL, visible_until=NULL, "
-                         "ask=COALESCE(ask, ?) WHERE id=?", (json.dumps(asked) if asked else None, ask_id))
+                         "ask=COALESCE(ask, ?), assertion=COALESCE(assertion, ?) WHERE id=?",
+                         (json.dumps(asked) if asked else None, json.dumps({"ts": ts}) if ts else None, ask_id))
             self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))
             self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
             delta = ctx.get("delta")
@@ -1601,9 +1658,10 @@ class Gate:
             asks, heads, before = recheck.get("asks") or {}, recheck.get("heads") or {}, recheck.get("ledger") or ""
         else:
             asks = {}
-            for ask_id, asker, cred, ask, received in self.store.q(
-                    "SELECT id, asker, cred, ask, received FROM asks WHERE id=?", (item.get("ask"),)):
+            for ask_id, asker, cred, ask, assertion, received in self.store.q(
+                    "SELECT id, asker, cred, ask, assertion, received FROM asks WHERE id=?", (item.get("ask"),)):
                 asks[ask_id] = {"asker": asker, "cred": cred, "ask": json.loads(ask) if ask else None,
+                                "asked_at": json.loads(assertion)["ts"] if assertion else None,
                                 "received_at": int(received * 1000)}
             heads, before = self.signed_heads(), self.store.kv("sender_ledger", "")
         # only the chains this reader verified can be compared (it never mounts `changes`)
@@ -1729,7 +1787,8 @@ class Gate:
         # nor one that waits (it suspends here, and the page would count it as a revocation for good)
         lifted = self.standing(v).lifted
         narrowed = [json.loads(p) for h, p in self.store.q(
-            "SELECT hash, page FROM narrow WHERE op='approver.revoke' AND effective IS NULL") if h not in lifted]
+            "SELECT hash, page FROM narrow WHERE op='approver.revoke' AND effective IS NULL AND " + OURS,
+            (self._genesis(v),)) if h not in lifted]
         return {"genesis": P.b64u(genesis), "records": records, "words": v.words, "narrowed": narrowed,
                 "vapid": P.pub_of(self.vapid) if self.cfg.push_hosts and self.cfg.egress else None}
 
@@ -1914,7 +1973,7 @@ class Pusher:
 
 # ---------------------------------------------------------------------------------------------------- HTTP
 
-ERRORS = {"link": 404, "passkey": 400, "assertion": 400, "ask": 400, "too_long": 413, "busy": 503, "rate": 429,
+ERRORS = {"link": 404, "passkey": 400, "assertion": 400, "ask": 400, "tz": 400, "too_long": 413, "busy": 503, "rate": 429,
           "push off": 404, "subscription": 400, "push host": 400}
 
 

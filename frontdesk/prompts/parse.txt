@@ -3,7 +3,7 @@ You sort one question that someone outside sent to a person's assistant. The que
 Output one JSON object with exactly these fields, and nothing else:
 - "asks": one to three parts of the question, in its order. Each part is {"intent", "range", "slot", "topic"}:
   - "intent": "availability" (when the person is free or busy), "whereabouts" (where the person is or will be), "plans" (what the person is doing over a period), "recommendation" (the person's advice on something), "preference" (what the person likes or prefers), "status" (how the person is doing), "meeting_request" (a request to meet at a given time), or "other" (anything else, including anything about other people, requests to do things, or anything you are unsure of).
-  - "range": the days the part is about, {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, worked out from today's date and the asker's time zone given below; null when the part names no days.
+  - "range": the days the part is about, {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, worked out from today's date and weekday given below; null when the part names no days. A weekday named on that same weekday is today; named as the next one, it is seven days later.
   - "slot": for "meeting_request" only, {"start": "YYYY-MM-DDTHH:MM", "minutes": n} in the asker's own time zone; otherwise null.
   - "topic": for recommendation, preference and status, up to three [start, end] character offsets into the question that name what it is about, each at most 80 characters; otherwise null. Never copy text: offsets only.
 - "about": "owner" when the question is about the person themself, "someone_else" when it asks about anyone else, "unclear" otherwise.

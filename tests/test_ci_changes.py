@@ -293,7 +293,7 @@ def test_the_front_desk_s_isolation_runs_live_when_what_it_is_built_from_changes
     for f in ("stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml", "scripts/stack-init.py",
               "frontdesk/gate.py", "frontdesk/Dockerfile", "stack/public-edge/Dockerfile",
               "stack/public/asker-edge.Caddyfile", "tests/test_circles_isolation_live.py", "scripts/ci-slot.sh",
-              ".github/workflows/test.yml", "scripts/ci-changes.py"):
+              "frontdesk/requirements.txt", "tests/frontdesk_core_kit.py", ".github/workflows/test.yml", "scripts/ci-changes.py"):
         assert plan(f)["isolation"], f
     for f in ("frontdesk/COMPOSE-NOTES.md", "selfadmin/execute.py", "graph-tools/engine.py", "docs/INSTALL.md"):
         assert not plan(f)["isolation"], f
@@ -308,6 +308,7 @@ def test_the_front_desk_s_isolation_runs_live_when_what_it_is_built_from_changes
     run = "${{ github.run_id }}-${{ github.run_attempt }}"
     assert live["env"] == {"CIRCLES_LIVE": "1", "CIRCLES_LIVE_PROJECT": f"circles-iso-{run}",
                            "CIRCLES_LIVE_EDGE_IMAGE": f"circles-iso/public-edge:ci-{run}",
+                           "CIRCLES_LIVE_FRONT_IMAGE": f"circles-iso/frontdesk:ci-{run}",
                            # the slot the browsers run in: what caps our containers beside the other runners'
                            "CIRCLES_LIVE_CGROUP_PARENT": "ghr-browsers.slice"}
     # one at a time on the box (fixed addresses), the slot given back and the image removed however the job ends
@@ -315,15 +316,18 @@ def test_the_front_desk_s_isolation_runs_live_when_what_it_is_built_from_changes
     take = steps["Wait for the box's isolation slot"]
     assert take["run"].startswith("scripts/ci-slot.sh take circles-isolation 1 ") and take["run"].endswith(' >> "$GITHUB_ENV"')
     assert names.index("Wait for the box's isolation slot") < names.index("The front desk's isolation, live")
-    give, rm = steps["Give the isolation slot back"], steps["Remove this run's edge image"]
+    give, rm = steps["Give the isolation slot back"], steps["Remove this run's images"]
     assert give["if"] == rm["if"] == "always()" and give["run"] == 'scripts/ci-slot.sh give "${CI_SLOT_PID:-}"'
-    assert rm["run"] == 'scripts/ci-images.sh remove "circles-iso/public-edge:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'
+    assert rm["run"] == 'scripts/ci-images.sh remove "circles-iso/public-edge:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ' \
+                        '"circles-iso/frontdesk:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'
     # the test itself caps, labels and places every container, and names the project and image as told
     src = open(os.path.join(ROOT, "tests", "test_circles_isolation_live.py"), encoding="utf-8").read()
     for needle in ('os.environ.get("CIRCLES_LIVE_PROJECT")', 'os.environ.get("CIRCLES_LIVE_EDGE_IMAGE")',
                    'cap["cgroup_parent"] = CGROUP_PARENT', '"suslik.ci": os.environ["GITHUB_RUN_ID"]',
                    '"labels": {"suslik.test": "circles-isolation", **CI_LABEL}', '"image": EDGE_IMAGE',
-                   '"labels": {**CI_LABEL}}', 'sh("docker", "image", "rm", EDGE_IMAGE'):
+                   '"labels": {**CI_LABEL}}', 'sh("docker", "image", "rm", EDGE_IMAGE',
+                   'os.environ.get("CIRCLES_LIVE_FRONT_IMAGE")', 'sh("docker", "image", "rm", FRONT_IMAGE',
+                   '"docker", "build", "-q", *labels', '"docker", "run", "--rm", *labels'):
         assert needle in src, needle
 
 

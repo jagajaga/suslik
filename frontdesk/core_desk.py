@@ -758,7 +758,7 @@ class Desk:
             return False
         if obj.get("ask_lang") != ask["lang"] or obj.get("ask_tz") != ask["tz"]:
             return False
-        if not CH.is_int(obj.get("at")) or obj["at"] < asked_at - AS.MAX_SKEW_MS:
+        if not SND.read_for(obj, asked_at):
             return False
         text_len = len(ask["text"])
         try:
@@ -780,13 +780,11 @@ class Desk:
         return False
 
     def today(self, tz: str | None = None) -> dt.date:
-        z = None
-        try:
-            from zoneinfo import ZoneInfo
-            z = ZoneInfo(tz) if tz else None
-        except Exception:
-            z = None
-        return dt.datetime.fromtimestamp(self.clock() / 1000, z or dt.timezone.utc).date()
+        return dt.datetime.fromtimestamp(self.clock() / 1000, P.zone(tz) or dt.timezone.utc).date()
+
+    def over(self, rng: dict | None, tz: str) -> bool:
+        """The last of these days has ended where the asker is (his own calendar's "today" is the manifest's)."""
+        return rng is not None and dt.date.fromisoformat(rng["to"]) < self.today(tz)
 
     # ---------------------------------------------------------------------------------------------- budgets, probes
 
@@ -801,7 +799,8 @@ class Desk:
                          person, r["id"])
         times = [x["received_at"] for x in rows]
         first = min(times + [r["received_at"]])
-        day = sum(1 for t in times if t > now - DAY_MS)
+        day_from = self._counts_from(person, now - DAY_MS)
+        day = sum(1 for t in times if t > day_from)
         month = sum(1 for t in times if t > now - 30 * DAY_MS)
         if now - first < 7 * DAY_MS:
             if day >= b["first_week_day"] or len(times) >= b["first_week_total"]:
@@ -850,8 +849,15 @@ class Desk:
             "SELECT 1 FROM asks WHERE person=? AND id != ? AND range_key=? AND state='decided' AND decided_at > ?",
             person, r["id"], key, now - b["repeat_days"] * DAY_MS))
 
+    def _counts_from(self, person: str, since: int) -> int:
+        """`since`, or the moment the owner last lifted this person's hold if that is later: what raised that hold
+        raises no other (release_hold writes it down before anything is drafted again)."""
+        lift = self.db.one("SELECT at FROM lifts WHERE person=?", person)
+        return max(since, lift["at"]) if lift else since
+
     def _probe(self, person: str, now: int, times: list) -> bool:
-        hour = sum(1 for t in times if t > now - 3600_000) + 1
+        since = self._counts_from(person, now - 3600_000)
+        hour = sum(1 for t in times if t > since) + 1
         week = [t for t in times if now - 7 * DAY_MS < t <= now - 3600_000]
         avg = len(week) / (7 * 24 - 1)
         if hour >= PROBE_RATE_HOUR and hour > PROBE_RATE_FACTOR * max(avg, 1.0):
@@ -863,7 +869,7 @@ class Desk:
         """Sweeps across ranges and many `other` or `someone_else` parses (weak signals: the asker steers them)."""
         now = self.clock()
         rs = self.db.q("SELECT id, range_key FROM asks WHERE person=? AND received_at > ? AND state != 'preview'",
-                       person, now - DAY_MS)
+                       person, self._counts_from(person, now - DAY_MS))
         keys = {x["range_key"] for x in rs if x["range_key"]}
         others = 0
         for x in rs:
@@ -923,6 +929,8 @@ class Desk:
             CH.write_atomic(self._open_path(ask_id)[:-5] + ".card.cbor", P.dcbor(card), mode=0o600)
             self.audit.append("card.signed", r["person"], ask_id, {"card": sha}, now_ms=self.clock())
             self.probe_after_parse(r["person"])
+            if held is None and self.held_now(r) == "hold":      # this very question raised it: its card says so too
+                return self.draft_and_sign(ask_id, held="hold")
         return {"card": signed, "card_sha256": sha}
 
     @staticmethod
@@ -982,7 +990,7 @@ class Desk:
         circle = v.circle_of(person)
         for n, a in enumerate((parse or {}).get("asks") or []):
             parts.append(self._part(n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day,
-                                    prior, o, rows_used, quotes_by_n, stale))
+                                    prior, o, rows_used, quotes_by_n, stale, r["tz"]))
         if not preview and self._over_release_budget(r, parts, v):
             for p in parts:
                 if p["status"] == "draft":
@@ -1082,10 +1090,11 @@ class Desk:
             if n >= at_most:
                 break
             lc = self.load_card(r["id"])
-            renew = read = lc is not None and self._read_since(r, lc[0])
-            if lc is None or not (read or self._ends(lc[0]) or self._waits(lc[0])):
+            read = lc is not None and self._read_since(r, lc[0])
+            renew = read or lc is not None and self._outlived(r, lc[0])
+            if lc is None or not (renew or self._ends(lc[0]) or self._waits(lc[0])):
                 continue
-            if not read:
+            if not renew:
                 store = store or ReleaseStore(self.dir, self.state().components, self.clock())
                 had = (named, *((h or {}).get("obj", {}).get("export_seq") for h in (store.day_head, store.export_head)))
                 renew = self._ends(lc[0]) and self._later_flag(store, lc[0])
@@ -1121,6 +1130,10 @@ class Desk:
     def _ends(self, card: dict) -> bool:
         """Its flag statement has ended or is about to: the card he sees would soon say what nothing vouches for."""
         return card.get("flag") is not None and card["flag"]["obj"]["not_after"] <= self.clock() + RENEW_MS
+
+    def _outlived(self, r, card: dict) -> bool:
+        """It drafts an answer about days that have ended for the asker since."""
+        return any(p["status"] == "draft" and self.over(p["range"], r["tz"]) for p in card["parts"])
 
     def _later_flag(self, store, card: dict) -> bool:
         """A statement for the same days that holds longer is there, with the rows it is about."""
@@ -1174,7 +1187,7 @@ class Desk:
         return {"text": text, "preview": preview}
 
     def _part(self, n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day, prior, o, rows_used,
-              quotes_by_n, stale) -> dict:
+              quotes_by_n, stale, tz) -> dict:
         intent = a.get("intent")
         part = {"n": n, "intent": intent, "range": None, "slot": a.get("slot"), "precision": "none",
                 "status": "no_draft", "reason": "other", "rows": [], "quotes": []}
@@ -1209,6 +1222,8 @@ class Desk:
             return no({"past": "past", "no_range": "no_match", "policy_intent": "policy_intent",
                        "no_template": "other"}.get(e.code, "other"))
         part["range"], part["quotes"] = res["range"], quotes
+        if self.over(part["range"], tz):
+            return no("past")                  # a hold or an unread question can outlast the day it was about
         if intent in F.QUOTE_INTENTS:
             for q in qs:
                 rows_used[q["obj"]["id"]] = q
@@ -1224,6 +1239,8 @@ class Desk:
                R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
                                           key=lambda p: R.rank("availability", p))) for d in days):
             return no("policy_precision")
+        if not R.hours_ok(policy["where"]) and any(d["obj"].get("times") is not None for d in days):
+            return no("stale")         # signed under a wider rule: the senders would refuse it. The next rows are near
         for d in days:
             date, s = d["obj"]["date"], d["obj"]["state"]
             if date in prior and prior[date] != s:

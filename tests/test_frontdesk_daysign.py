@@ -244,7 +244,10 @@ def test_titles_places_and_attendees_never_reach_a_row(cal):
     assert "Canary-7731" not in rows and "clinic" not in rows
 
 
-def test_times_only_with_whereabouts_and_precision_per_person(cal):
+def test_hours_only_with_the_city_and_precision_per_person(cal):
+    cal.w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False,
+        "intents": {"availability": "segments", "whereabouts": "city"}})
     cal.ready()
     cal.seen_all()
     out = cal.compute()
@@ -785,14 +788,19 @@ def test_times_need_whereabouts_and_travel_needs_travel_precision(cal):
     cal.w.commit("release", "policy.set", "policy:tc_day", {
         "circle": "tc_day", "contours": ["ct_open"], "trip_lead_days": 3,
         "intents": {"availability": "free_busy_day", "whereabouts": "country"}})
+    cal.w.commit("release", "policy.set", "policy:tc_land", {
+        "circle": "tc_land", "contours": ["ct_open"], "trip_lead_days": 3,
+        "intents": {"availability": "segments", "whereabouts": "country"}})
+    cal.w.commit("release", "circle.members", "members:tc_land", {"circle": "tc_land", "people": ["pe_hana"]})
     cal.w.commit("release", "circle.members", "members:tc_seg", {"circle": "tc_seg", "people": ["pe_finn"]})
     cal.w.commit("release", "circle.members", "members:tc_day", {"circle": "tc_day", "people": ["pe_gus"]})
     cal.ready()
     cal.seen_all()
     _trip(cal, "2027-01-25", "2027-01-27")
     out = cal.compute()
-    seg = cal.day(out, "pe_finn", "2027-01-12")
-    assert seg["segs"] is not None and seg["times"] is None and seg["local"] is None
+    for person in ("pe_finn", "pe_hana"):                # nobody's hours without his city: they tell his time zone
+        seg = cal.day(out, person, "2027-01-12")
+        assert seg["segs"] is not None and seg["times"] is None and seg["local"] is None, person
     assert out["people"]["pe_gus"]["trips"]                                  # he may know the trip itself
     assert cal.day(out, "pe_gus", "2027-01-26")["state"] == "busy"           # but his days never say travel
     assert cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
@@ -904,7 +912,8 @@ def test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take(cal):
     item = {**entry["item"], "bind": entry["bind"], "cosig": {"sig": cos["sig"], "by": "day-signer"}}
     state = S.SenderState(rel=rel, heads={"day-signer": _days(cal, "head.json"),
                                           "desk-export": cal.w.head("desk-export")}, channel="link",
-                          asks={"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - HOUR, "cred": CRED}})
+                          asks={"ak_1": {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR,
+                                         "received_at": NOW - HOUR, "cred": CRED}})
     out = S.check_outbound(item, state, S.Ledger(), NOW + HOUR)
     assert out.ok and out.auto and out.bind == entry["bind"]["obj"], out.code
     DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)               # a full run keeps days/auto/

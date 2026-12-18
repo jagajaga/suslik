@@ -2,6 +2,7 @@
 """Each part of circles has one key of its own, and the set-up pins exactly that one (frontdesk/compkey.py): whether
 the part starts first, the set-up comes first or both come at once, after a restart, and when the set-up is done again.
 Every key here is made by the real start-up code and the real set-up; no test puts one in place by hand."""
+import json
 import os
 import random
 import re
@@ -17,6 +18,7 @@ import compkey
 import core_desk
 import core_readers as RDS
 import daysign as DS
+import desk_digest as DG
 import draftcheck as DC
 import export as EX
 import gate as G
@@ -231,6 +233,7 @@ def test_a_set_up_done_again_leaves_every_mounted_folder_where_it_is(tmp_path):
     """A container holds the folder it has mounted, not its name."""
     d, folders = str(tmp_path / "circles"), set().union(*mounts().values())
     assert {"anchor", "log", "log/approvers", "log/askers", "log/release"} <= folders
+    assert {"digest", "digest/horizon", "digest/export"} <= folders
     folders |= {f"log/{c}" for c in (*P.CHAINS, "content", "names")}
     for m in folders:
         os.makedirs(os.path.join(d, m), exist_ok=True)
@@ -263,8 +266,51 @@ def test_a_running_part_follows_a_set_up_done_again(tmp_path, records):
             add_device(new)
 
 
+def ask_day_signer(d, _priv):
+    """Its real run, before he has answered anything: it leaves him its first two questions."""
+    with pytest.raises(RD.NotReady, match="questions waiting"):
+        DS.run(d)
+
+
+def ask_desk_export(d, priv):
+    """What its run does with a quote whose fact has changed."""
+    mark = {"key": "fact", "obj": "quote:one", "contours": ["ct_one"], "receivers": []}
+    DG.lapsed_questions(CH.verify(d), d, [mark], priv, os.path.join(d, "desk-export"), RD.now_ms())
+
+
+@pytest.mark.parametrize("part,ask,sub,count", [("day-signer", ask_day_signer, "horizon", 2),
+                                                ("desk-export", ask_desk_export, "export", 1)], ids=["day-signer", "desk-export"])
+def test_a_question_still_open_is_asked_again_under_the_new_set_up(tmp_path, part, ask, sub, count):
+    """The very same question: sealed to the new audit key, for the new app holds no other."""
+    d = str(tmp_path / "circles")
+    top, now = Path(d, "digest", sub), RD.now_ms()
+    RD.write_json(os.path.join(d, "calendar", "calendars.json"), {"fetched_at": now, "calendars": [
+        {"account": "personal", "id": "one@example.test", "name": "Invented", "access_role": "owner"}]})
+    CH.write_atomic(os.path.join(d, "calendar", "events.jsonl"), b"")
+
+    def asked():
+        o = Owner(d, pubs=genesis.published(d, make=True))
+        sha, row = CH.content_row(json.dumps({"tz": "UTC", "days": {}}))
+        CH.write_atomic(os.path.join(d, "log", "content", f"{sha}.cbor"), row)
+        o.commit("changes", "home.set", "home", {"sha": sha})
+        ask(d, compkey.load_or_make(d, part))
+        return o, {p.name: P.dcbor_decode(p.read_bytes()) for p in top.iterdir() if p.name != "head.cbor"}
+
+    def opened(o, found):
+        return {n: P.dcbor_decode(P.open_sealed(o.audit_seed, "digest", q["sealed"])) for n, q in found.items()}
+    old, first = asked()
+    again(d)
+    assert not list(top.iterdir())
+    new, second = asked()
+    assert len(first) == count and opened(new, second) == opened(old, first)
+    assert min(q["obj"]["seq"] for q in second.values()) > max(q["obj"]["seq"] for q in first.values())
+
+
 class Stopped(BaseException):
     """The machine went off: nothing runs after it, no clean-up either."""
+
+
+MOVED = ("anchor", "log", "digest")
 
 
 def stop_at(m, n):
@@ -291,13 +337,14 @@ def test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login(tmp_
         top = tmp_path / str(n)
         d = str(top / "circles")
         old = Owner(d, pubs=genesis.published(d, make=True))
-        for name in ("anchor/recovery-blob.cbor", "log/content/aa.json", "log/names/one/names.json", "log/changes/x"):
+        for name in ("anchor/recovery-blob.cbor", "log/content/aa.json", "log/names/one/names.json", "log/changes/x",
+                     "digest/horizon/aa.cbor", "digest/horizon/head.cbor", "digest/export/bb.cbor", "digest/summary/1.cbor"):
             CH.write_atomic(os.path.join(d, name), name.encode())
         with Running(d, top) as running:
             for _ in range(2):
                 add_device(old)
             whole = running.read()
-            was = {sub: files(os.path.join(d, sub)) for sub in ("anchor", "log")}
+            was = {sub: files(os.path.join(d, sub)) for sub in MOVED}
             with pytest.MonkeyPatch.context() as m:
                 stop_at(m, n)
                 try:
@@ -324,9 +371,9 @@ def test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login(tmp_
                 CH.write_atomic(os.path.join(d, "log", "content", "aa.json"), b"written again")
             assert "goes on from there" in again(d, reset=flag, ask=lambda q: pytest.fail("he said RESET already"))
             assert genesis.unfinished_reset(d) is None
-            assert not any(files(os.path.join(d, "log")).values()) and not files(os.path.join(d, "anchor"))
-            (logs,) = [x for x in os.listdir(d) if x.startswith("log-before-")]
-            kept = {"anchor": files(os.path.join(d, f"anchor-before-{mark}")), "log": files(os.path.join(d, logs))}
+            assert not any(x for sub in MOVED for x in files(os.path.join(d, sub)).values())
+            assert sorted(x for x in os.listdir(d) if "-before-" in x) == sorted(f"{sub}-before-{mark}" for sub in MOVED)
+            kept = {sub: files(os.path.join(d, f"{sub}-before-{mark}")) for sub in MOVED}
             if moved:
                 assert kept["log"].pop("content/aa.json.again") == b"written again"
             assert kept == was

@@ -122,8 +122,8 @@ MUTANTS = [
     ("an answer to another ask", "gate.py",
      '        if pl.get("ask_sha256") != ask_h or sl.get("ask_sha256") != ask_h:', "        if False:"),
     ("another recipient", "gate.py",
-     '        if to.get("channel") != "link" or to.get("asker") != asker or to.get("person") != v.persons.get(asker) \\',
-     "        if False and \\"),
+     '        if to.get("channel") != "link" or to.get("asker") != asker or to.get("person") != v.persons.get(asker) \\\n'
+     '                or sl.get("to") != pl.get("to"):', "        if False:"),
     ("a body the owner did not sign", "gate.py",
      '        if not isinstance(text, str) or body_sha256(text) != page["leaf"].get("body_sha256"):', "        if False:"),
     ("sender and page leaves binding other bodies", "gate.py",
@@ -223,6 +223,9 @@ SLOT = "test_frontdesk_gate_slot.py"
 MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
     ("no second check at the slot", "gate.py", "                self._recheck(kind, item, ctx, now, v)",
      "                pass"),
+    ("a key removed on the direct path signs", "gate.py",
+     "        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():",
+     "        if not v.state.key_valid(key) or key in self.narrow_suspended_keys():"),
     ("the slot never comes", "gate.py", "        self.release_due()\n        self.view() ", "        self.view() "),
     ("an answer shows before its slot let it go", "gate.py", "if delivered and deliver_at <= now and not held:",
      "if delivered and deliver_at <= now:"),
@@ -414,6 +417,7 @@ MUTANTS += [(what, file, text, repl, FOLD) for what, file, text, repl in [
      "            v.suspended_askers.discard(asker)\n            v.revoked_askers.discard(asker)             # a re-invite"),
 ]]
 CHECKS = "test_frontdesk_gate_checks.py"
+RESET = "test_frontdesk_gate_reset.py"
 BATCH = "test_frontdesk_gate_batch.py"
 REMOVED = "test_frontdesk_gate_removed.py"
 MUTANTS += [(what, file, text, repl, REMOVED) for what, file, text, repl in [
@@ -443,14 +447,15 @@ MUTANTS += [(what, file, text, repl, REMOVED) for what, file, text, repl in [
     ("removed: whom it invited signs in", "gate.py",
      "        if self.cut_off(v, asker, cred) or asker in self.standing(v).askers:", "        if self.cut_off(v, asker, cred):"),
     ("removed: whom it invited stays signed in", "gate.py", " \\\n                or row[0] in self.standing(v).askers:", ":"),
-    ("removed: fetched while it holds", "gate.py", "        if self.waits(self.view()):", "        if not self.view().marks_ok:"),
+    ("removed: fetched while it holds", "gate.py", "        if self.waits(self.view()):\n            return 0 ",
+     "        if not self.view().marks_ok:\n            return 0 "),
     ("removed: taken while it holds", "gate.py", '        if self.waits(v):\n            raise Refuse("chains")',
      '        if v.state is None or not v.marks_ok:\n            raise Refuse("chains")'),
     ("removed: released while it holds", "gate.py", "            if self.waits(v):\n                break",
      "            if v.state is None or not v.marks_ok:\n                break"),
     ("removed: a new removal is not seen", "gate.py", "if was[0] is v and was[1] == kept:", "if was[0] is v:"),
     ("removed: the chain's news is not seen", "gate.py", "if was[0] is v and was[1] == kept:", "if was[1] == kept:"),
-    ("removed: the heads are not kept", "gate.py", 'json.dumps(signed["env"]["heads"]))', "None)"),
+    ("removed: the heads are not kept", "gate.py", 'json.dumps(signed["env"]["heads"]),\n', "None,\n"),
 ]]
 MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
     ("a device record with no key hash folded", "gate.py",
@@ -463,7 +468,8 @@ MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
 ]]
 MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
     ("a record signed in a batch of decisions folded", "gate.py",
-     "        if rec.in_batch:\n            continue                                    # signed in a batch", "        if False:"),
+     "        if rec.in_batch:\n            continue                                    # signed in a batch",
+     "        if False:\n            continue                                    # signed in a batch"),
     ("a key named for two askers kept", "gate.py", "            if len(named[cred]) > 1:", "            if False:"),
     ("a decision op taken on the direct path", "gate.py", '        if env["op"] in P.DECIDE_OPS:', "        if False:"),
 ]]
@@ -494,7 +500,7 @@ MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
 ]]
 MUTANTS += [(what, file, text, repl, TESTS) for what, file, text, repl in [
     ("a lifted approver revoke still served", "gate.py",
-     "AND effective IS NULL\") if h not in lifted]", "AND effective IS NULL\") if True]"),
+     "            (self._genesis(v),)) if h not in lifted]", "            (self._genesis(v),)) if True]"),
 ]]
 MUTANTS.append(('an answer notice to every device of the asker', 'gate.py', '            if cred == ask_cred or (asker, cred) in confirmed:', '            if True:', ACCESS))
 MUTANTS.append(('a registration not one transaction', 'gate.py', "        with self.store.tx():\n            # a key is one asker's", "        with self.store.lock:\n            # a key is one asker's", CHECKS))
@@ -505,7 +511,46 @@ MUTANTS.append(('a waiting approver revoke taken at once', 'gate.py', '         
 MUTANTS.append(('a device suspended on the direct path signs decisions', 'gate.py', '        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():', '        if not v.state.key_valid(key) or key in self.narrow_revoked_keys():', CHECKS))
 MUTANTS.append(('a device suspended in the chain signs decisions', 'gate.py', '        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():', '        if not v.state.key_valid(key, narrowing=True) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():', CHECKS))
 MUTANTS.append(('a suspended device signs any narrowing', 'gate.py', '                (key in self.narrow_suspended_keys() and not narrowing):', '                False:', CHECKS))
-MUTANTS.append(('a waiting approver revoke served to the page', 'gate.py', '"SELECT hash, page FROM narrow WHERE op=\'approver.revoke\' AND effective IS NULL")', '"SELECT hash, page FROM narrow WHERE op=\'approver.revoke\'")', CHECKS))
+MUTANTS.append(('a waiting approver revoke served to the page', 'gate.py', '"SELECT hash, page FROM narrow WHERE op=\'approver.revoke\' AND effective IS NULL AND " + OURS', '"SELECT hash, page FROM narrow WHERE op=\'approver.revoke\' AND " + OURS', CHECKS))
+MUTANTS += [(what, "gate.py", text, repl, RESET) for what, text, repl in [
+    ("every narrowing counts under every genesis", "OURS = \"genesis IN ('', ?)\"", "OURS = \"'' IN ('', ?)\""),
+    ("one whose genesis is not known counts nowhere", "OURS = \"genesis IN ('', ?)\"", "OURS = \"genesis IN ('-', ?)\""),
+    ("a narrowing known under any genesis is not kept for this one",
+     "self.store.one(\"SELECT 1 FROM narrow WHERE hash=? AND \" + OURS, (row[0], row[-1]))",
+     "self.store.one(\"SELECT 1 FROM narrow WHERE hash=?\", (row[0],))"),
+    ("the narrowings counted under the genesis last noted, not the one read",
+     "return v.state.fingerprint if v.state is not None else", "return None or"),
+    ("the chains read for a narrowing before its signature is checked",
+     "        self._verify_owner(signed, NARROW_OPS)\n        n, under = 0, self.view()",
+     "        n, under = 0, self.view()\n        self._verify_owner(signed, NARROW_OPS)"),
+    ("a narrowing kept under a set-up it was not checked against", "self._verify_owner(signed, NARROW_OPS, under):",
+     "self._verify_owner(signed, NARROW_OPS):"),
+    ("the removed devices' rows read under every genesis",
+     "\"SELECT hash, body, page, effective, heads FROM narrow WHERE op='approver.revoke' \"\n"
+     "                                \"AND \" + OURS, fp)",
+     "\"SELECT hash, body, page, effective, heads FROM narrow WHERE op='approver.revoke' \"\n"
+     "                                \"AND ''=? OR 1\", fp)"),
+    ("the page served the old set-up's removals", "AND effective IS NULL AND \" + OURS,\n            (self._genesis(v),))",
+     "AND effective IS NULL\")"),
+    ("a stop refused for good while no set-up can be read", "        if v.state is None:\n            raise Refuse(\"busy\")",
+     "        if v.state is None:\n            raise Refuse(\"unsigned\")"),
+    ("an item refused because the chains went is passed over", "                    if self.waits(self.view()):      # the",
+     "                    if False:                        # the"),
+    ("a store from before: its narrowings never placed", "        self._place_narrowings(v)\n", ""),
+    ("a store from before: an earlier set-up's stay in force", "else BEFORE if signed_at and at < made else was", "else was"),
+    ("a store from before: one that came after the set-up put aside", "BEFORE if signed_at and at < made else",
+     "BEFORE if signed_at else"),
+    ("a store from before: one with no heads kept put aside", "BEFORE if signed_at and at < made else",
+     "BEFORE if at < made else"),
+    ("a store from before: one signed on these chains put aside", "st.fingerprint if signed_at & ours else BEFORE if",
+     "BEFORE if"),
+    ("a store from before: only the phone's clock asked", "made = min(st.genesis[\"ts\"] / 1000,",
+     "made = max(st.genesis[\"ts\"] / 1000,"),
+    ("an earlier set-up's not looked at again when that is back", "WHERE genesis IN ('', ?)\", (BEFORE,))",
+     "WHERE genesis=?\", (\"\",))"),
+    ("a store from before changed outside one transaction", "\"BEGIN IMMEDIATE; ALTER TABLE narrow RENAME",
+     "\"ALTER TABLE narrow RENAME"),
+]]
 MUTANTS.append(("an asker's earlier links kept by a re-invite", "gate.py",
                 "            _drop_invites(v, asker)                     # a re-invite cuts off",
                 "            pass  #", CHECKS))
@@ -591,6 +636,14 @@ MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
 MUTANTS.append(("an undo that meets the slot is told beside the answer it missed", "gate.py",
                 "        with self._slot_lock, self.store.tx():\n            new = self._keep(kept)",
                 "        with self.store.tx():\n            new = self._keep(kept)", SLOT))
+MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
+    ("a question with a zone that does not exist taken", "gate.py", '        if P.zone(ask.get("tz")) is None:',
+     '        if not isinstance(ask.get("tz"), str):'),
+    ("a question with no zone named refused as any other", "gate.py", '{*ask, "tz"} != P.ASK_KEYS', "set(ask) != P.ASK_KEYS"),
+    ("a refused zone told as any other fault", "gate.py", '"ask": 400, "tz": 400,', '"ask": 400,'),
+    ("old names of a zone refused", "proto.py", "if isinstance(name, str) and name in _zones() else",
+     'if isinstance(name, str) and name in _zones() - {"Asia/Calcutta"} else'),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS
@@ -605,7 +658,8 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
+                    RESET):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
     shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
@@ -622,7 +676,8 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT)
+UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
+            RESET)
 # mutants per test, run side by side, each in its own copy and its own pytest process (as tests/frontdesk_mutants.py
 # runs the release path's): one after another, the whole list outgrew a CI shard's time. And dealt to PARTS files
 # (this one, test_frontdesk_gate_mutants_2.py to _6.py), whole files being what CI deals to its shards: side by side
@@ -644,7 +699,8 @@ def _workers(n: int) -> int:
 
 
 def _mutate_and_run(dest: Path, mutant) -> tuple[str, int, str]:
-    """('count', n, '') when the text is not in its file exactly once; else ('ran', returncode, output tail)."""
+    """('count', n, '') when the text is not in its file exactly once; else ('ran', caught, output tail). Caught is a
+    failed test: a copy that does not compile fails its collection instead, and proves nothing."""
     what, file, text, repl, tests = mutant
     dest.mkdir()
     copy_tree(dest)
@@ -655,11 +711,17 @@ def _mutate_and_run(dest: Path, mutant) -> tuple[str, int, str]:
     path.write_text(src.replace(text, repl), encoding="utf-8")
     r = run_copy(dest, tests)
     shutil.rmtree(dest, ignore_errors=True)
-    return "ran", r.returncode, r.stdout[-2000:]
+    return "ran", int(r.returncode == 1 and " failed" in r.stdout), r.stdout[-2000:]
 
 
 def test_mutant_names_are_unique():
     assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
+
+
+def test_a_mutant_that_does_not_compile_is_not_caught(tmp_path):
+    broken = ("no python", "gate.py", "def notice_code(", "def notice_code((", FOLD)
+    kind, caught, out = _mutate_and_run(tmp_path / "m", broken)
+    assert (kind, caught) == ("ran", 0) and "SyntaxError" in out
 
 
 def test_every_unbroken_copy_passes(tmp_path):
