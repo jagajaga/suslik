@@ -258,7 +258,9 @@ def test_every_offline_browser_container_is_removed_by_name_however_its_job_ends
                     continue
                 m = OFFLINE.search(run)
                 assert m and run.count("ci-offline-browser.sh") == 1, (wf, job, run)
-                assert any(s.get("if") == "always()" and 0 < s.get("timeout-minutes", 0) <= 10
+                # always(), or always() under the same condition as the start (a matrix job's own suite)
+                always = {"always()", f"always() && {step['if']}"} if step.get("if") else {"always()"}
+                assert any(s.get("if") in always and 0 < s.get("timeout-minutes", 0) <= 10
                            and s.get("run") == f'{HELPER} remove-own "{m[1]}"' for s in steps[i + 1:]), (wf, job, m[1])
                 names.append(m[1])
     assert names and len(names) == len(set(names))
