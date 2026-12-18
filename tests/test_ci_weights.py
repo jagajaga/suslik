@@ -126,7 +126,9 @@ def test_every_shard_of_a_run_deals_by_the_plans_snapshot():
     assert 'echo "SHARD_WEIGHTS=$RUNNER_TEMP/shard-weights.json" >> "$GITHUB_ENV"' in snap["run"]
     assert names.index("weights") < names.index("plan")
     restore = changes_job["steps"][names.index("The measured shard weights")]
-    assert restore["with"]["restore-keys"] == "shard-weights-measured-" and restore["uses"].startswith("actions/cache/restore@")
+    # this branch's nights first (experimental's are its own), then any branch's
+    assert restore["with"]["restore-keys"].splitlines() == ["shard-weights-measured-${{ github.base_ref || github.ref_name }}-",
+                                                       "shard-weights-measured-"] and restore["uses"].startswith("actions/cache/restore@")
     unit = jobs["unit"]["steps"]
     unames = [s.get("name") or s.get("uses") for s in unit]
     first = unit[unames.index("The plan's shard weights")]
@@ -137,11 +139,13 @@ def test_every_shard_of_a_run_deals_by_the_plans_snapshot():
         assert unames.index("The plan's shard weights") < unames.index(later), later
     assert all("SHARD_WEIGHTS" not in json.dumps(s.get("env", {})) for s in unit), "no step points it elsewhere"
     test = unit[unames.index("make test")]
-    assert test["env"]["PYTEST_FILE_TIMES"] == "${{ github.event_name == 'schedule' && format('{0}/unit-times.json', runner.temp) || '' }}"
+    # every nightly run times its files: main's (scheduled) and experimental's (dispatched with nightly)
+    assert test["env"]["PYTEST_FILE_TIMES"] == ("${{ (github.event_name == 'schedule' || inputs.nightly == true) && "
+                                                "format('{0}/unit-times.json', runner.temp) || '' }}")
     keep = jobs["file-times"]
     assert keep["needs"] == ["changes", "unit"] and "github.event_name == 'schedule'" in keep["if"]
     saves = [s for s in keep["steps"] if str(s.get("uses", "")).startswith("actions/cache/save@")]
-    assert [s["with"]["key"] for s in saves] == ["shard-weights-measured-${{ github.run_id }}"]
+    assert [s["with"]["key"] for s in saves] == ["shard-weights-measured-${{ github.ref_name }}-${{ github.run_id }}"]
     assert "steps.times.outputs.snapshot == 'true'" in saves[0]["if"]
 
 
@@ -156,13 +160,31 @@ def test_the_nightly_job_keeps_only_complete_nights(tmp_path, monkeypatch):
     assert weights.night(str(src), 3, str(tmp_path / "out1"), "o/r", "9", {}, summary) is False
     assert not (tmp_path / "out1").exists()
     before = [{"tests/test_0.py": 6.0, "tests/test_1.py": 8.0}, {"tests/test_0.py": 50.0, "tests/test_1.py": 7.5}]
-    monkeypatch.setattr(weights, "previous_nights", lambda repo, exclude, count: before[:count])
+    monkeypatch.setattr(weights, "previous_nights", lambda repo, exclude, count, branch="main": before[:count])
     assert weights.night(str(src), 2, str(tmp_path / "out2"), "o/r", "9", {}, summary) is True
     assert json.loads((tmp_path / "out2" / "night.json").read_text()) == {"tests/test_0.py": 5.0, "tests/test_1.py": 7.0}
     assert json.loads((tmp_path / "out2" / "measured.json").read_text()) == {"tests/test_0.py": 6.0, "tests/test_1.py": 7.5}
 
-    def down(repo, exclude, count):
+    def down(repo, exclude, count, branch="main"):
         raise OSError("the API is down")
     monkeypatch.setattr(weights, "previous_nights", down)
     assert weights.night(str(src), 2, str(tmp_path / "out3"), "o/r", "9", {}, summary) is True
     assert (tmp_path / "out3" / "night.json").exists() and not (tmp_path / "out3" / "measured.json").exists()
+
+
+# A branch's nights are its own: main's scheduled runs, experimental's dispatched ones (a gate's dispatch keeps no times).
+def test_the_nights_before_are_this_branch_s(monkeypatch):
+    asked = []
+
+    def gh(args):
+        asked.append(args[0])
+        if "/runs?" in args[0]:
+            return json.dumps({"workflow_runs": [{"id": 1 if "schedule" in args[0] else 2,
+                                                  "created_at": "2026-12-1%sT00:00:00Z" % (7 if "schedule" in args[0] else 8)}]}).encode()
+        return json.dumps({"artifacts": []}).encode()
+    monkeypatch.setattr(weights, "_gh", gh)
+    assert weights.previous_nights("o/r", "9", 2, "experimental") == []
+    runs = [a for a in asked if "/runs?" in a]
+    assert all("branch=experimental" in a for a in runs) and {"event=schedule", "event=workflow_dispatch"} <= {
+        p for a in runs for p in a.split("?")[1].split("&")}
+    assert [a.split("/runs/")[1].split("/")[0] for a in asked if "/artifacts?" in a] == ["2", "1"]   # newest first

@@ -193,7 +193,10 @@ jobs:
         with:
           path: .ci-weights/measured.json
           key: shard-weights-measured-none
-          restore-keys: shard-weights-measured-
+          # this branch's nights first (a pull request: its base's), then any
+          restore-keys: |
+            shard-weights-measured-${{ github.base_ref || github.ref_name }}-
+            shard-weights-measured-
       - id: weights
         run: |
           python3 scripts/ci-weights.py snapshot .ci-weights/measured.json > "$RUNNER_TEMP/weights.out"
@@ -427,7 +430,7 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Passed before for exactly this
         id: passed
-        if: github.event_name != 'schedule'
+        if: github.event_name != 'schedule' && !inputs.nightly
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci-marks/unit-passed
@@ -530,9 +533,9 @@ jobs:
           SUSLIK_MUTANT_SCOPE: ${{ startsWith(matrix.shard, 'm') && needs.changes.outputs.scope || '' }}
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
           # the nightly run times every file, for the measured shard weights (the job file-times below)
-          PYTEST_FILE_TIMES: ${{ github.event_name == 'schedule' && format('{0}/unit-times.json', runner.temp) || '' }}
+          PYTEST_FILE_TIMES: ${{ (github.event_name == 'schedule' || inputs.nightly == true) && format('{0}/unit-times.json', runner.temp) || '' }}
       - name: Keep this shard's times (the nightly run)
-        if: steps.passed.outputs.cache-hit != 'true' && success() && github.event_name == 'schedule'
+        if: steps.passed.outputs.cache-hit != 'true' && success() && (github.event_name == 'schedule' || inputs.nightly == true)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-times-${{ matrix.python }}-${{ strategy.job-index }}
@@ -570,7 +573,7 @@ jobs:
   file-times:
     name: unit test times (nightly)
     needs: [changes, unit]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && github.event_name == 'schedule' && needs.unit.result != 'skipped'
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event_name == 'schedule' || inputs.nightly == true) && needs.unit.result != 'skipped'
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 10
     permissions:
@@ -606,7 +609,7 @@ jobs:
         if: github.event_name != 'pull_request' && steps.times.outputs.snapshot == 'true'
         with:
           path: .ci-weights/measured.json
-          key: shard-weights-measured-${{ github.run_id }}
+          key: shard-weights-measured-${{ github.ref_name }}-${{ github.run_id }}
 
   # The tree is scanned by make guard; this scans the commits a push or pull request adds, so a
   # secret committed and removed again in the same branch still fails (history is kept now).

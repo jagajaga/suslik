@@ -1595,7 +1595,8 @@ def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
                           "PYTESTS": "${{ needs.changes.outputs.pytests }}", "WEIGHTS": "${{ needs.changes.outputs.weights }}"}
     assert 'scripts/ci-weights.py passed-key "$(git rev-parse \'HEAD^{tree}\')" "$PYTHON_VERSION" "$SHARD" "$PYTESTS" "$WEIGHTS"' in key["run"]
     look = steps[names.index("Passed before for exactly this")]
-    assert look["with"]["lookup-only"] is True and look["if"] == "github.event_name != 'schedule'"
+    # never on a nightly run, scheduled or dispatched: each times every file (the measured weights)
+    assert look["with"]["lookup-only"] is True and look["if"] == "github.event_name != 'schedule' && !inputs.nightly"
     first = names.index("Passed before for exactly this")
     for step in steps[first + 1:]:
         cond = str(step.get("if", ""))
