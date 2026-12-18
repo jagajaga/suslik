@@ -602,7 +602,7 @@ def test_every_screen_is_pictured_nightly_and_a_full_run_stands_aside_for_shorte
     run = _step(_load("setup.yml"), "npx playwright test (in the Playwright image)")
     assert run["env"]["RANK"] == "${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}"
     assert 'scripts/ci-slot.sh outranked setup-browsers "$RANK"' in run["run"] and '[ "$RANK" -ge 6 ]' in run["run"]
-    # two suites at a time, 8 of the box's 20 CPUs each (three, with the emulators, ran the box at a load of 87)
+    # two suites at a time (three, with the emulators, ran the box at a load of 87); each one's CPUs: below
     assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 2 5400 9000 "$RANK"' in run["run"]
     # a suite's slot is held as long as its step may run, or a slow suite runs on without one (14 Dec: four at once);
     # the first take and the take again after standing aside alike
@@ -610,10 +610,49 @@ def test_every_screen_is_pictured_nightly_and_a_full_run_stands_aside_for_shorte
              and '"$RANK"' in s["run"]]
     holds = [int(h) for s in takes for h in re.findall(r"take setup-browsers \d+ \d+ (\d+) ", s["run"])]
     assert len(holds) == 2 and all(h >= run["timeout-minutes"] * 60 for h in holds), (holds, run["timeout-minutes"])
-    assert "--cpus 8 " in run["run"]
     assert all("take setup-browsers 2 " in s["run"] for _j, s in _steps(_load("setup.yml"))
                if "ci-slot.sh take setup-browsers" in s.get("run", ""))
 
+
+
+# No one job or matrix takes the general runners or the box's CPU (14 Dec: the box at a load of 80 to 140 on its 20
+# CPUs for hours, 38% of its runner-minutes in runs cancelled later): image jobs four at a time, in a pull request's
+# run and in images.yml alike (13 at once had every other job waiting, p90 35 min), and a browser suite on 8 of the
+# 20 CPUs, two suites at a time (on 6, a pull request's screenshots took 50% longer and one ran out of its 120 s).
+def test_no_burst_of_jobs_holds_the_general_runners():
+    for name, job in (("test.yml", "image"), ("images.yml", "build")):
+        strategy = _load(name)["jobs"][job]["strategy"]
+        assert strategy["max-parallel"] == 4, f"{name} {job}: {strategy}"
+        assert "matrix" in strategy and strategy["fail-fast"] is False
+    run = _step(_load("setup.yml"), "npx playwright test (in the Playwright image)")["run"]
+    assert re.findall(r"--cpus (\S+)", run) == ["8"], "the browser suite runs on 8 CPUs"
+    assert "--cgroup-parent ghr-browsers.slice --cpus 8 " in run
+
+
+# Every job of both tiers (test.yml and the workflows it calls) has its own time limit, so no stuck job holds a runner
+# or a browsers slot for hours (#133's browser suite ran 2 h, 14 Dec): the limit is 1.5 times the job's slowest
+# passing run, measured. The browser suite's is 143 min except in the nightly full run, which stands aside for
+# pull requests and so keeps 240.
+def _called(name, seen):
+    if name in seen:
+        return
+    seen.add(name)
+    for job in _load(name)["jobs"].values():
+        uses = job.get("uses", "")
+        if uses.startswith("./.github/workflows/"):
+            _called(uses.rsplit("/", 1)[1], seen)
+
+
+def test_every_job_of_both_tiers_has_a_time_limit():
+    names = set()
+    _called("test.yml", names)
+    assert {"test.yml", "setup.yml", "suslik.yml", "install.yml"} <= names
+    missing = [f"{n}: {j}" for n in sorted(names) for j, job in _load(n)["jobs"].items()
+               if "uses" not in job and not job.get("timeout-minutes")]
+    assert missing == []
+    browsers = _load("setup.yml")["jobs"]["browsers"]["timeout-minutes"]
+    assert browsers == "${{ github.event_name == 'schedule' && 240 || 143 }}"
+    assert _load("setup.yml")["jobs"]["page"]["timeout-minutes"] <= 105
 
 def test_the_publish_guards_run_on_every_pull_request():
     jobs = _load("test.yml")["jobs"]
@@ -682,24 +721,41 @@ def test_the_setup_e2e_browser_tests_run_in_the_harness_job_and_fail_without_chr
     assert not any("setup-e2e" in s.get("run", "") for s in jobs["lint"]["steps"]), "not in lint any more"
     runs = [(s.get("run", ""), s.get("working-directory"), s.get("env", {})) for s in harness["steps"]]
     assert ("npm ci", "tests/setup-e2e", {}) in runs
-    assert any(r[0].startswith("npx playwright install chromium") and r[1] == "tests/setup-e2e" for r in runs)
-    unit = next(r for r in runs if r[0] == "scripts/dev setup-e2e unit")
-    assert unit[2] == {"E2E_REQUIRE_BROWSER": "1", "PLAYWRIGHT_BROWSERS_PATH": "${{ runner.temp }}/ms-playwright",
-                       "SUSLIK_TEST_RETRIES": "${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}"}
+    unit = next(r for r in runs if r[0].endswith(" scripts/dev setup-e2e unit"))
+    assert unit[0].startswith("scripts/ci-offline-browser.sh ")
+    assert unit[2] == {"SUSLIK_TEST_RETRIES": "${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}"}
 
 
-def test_the_harness_job_keeps_chromium_in_its_own_temp_directory():
-    # Every runner on the CI box shares one HOME: a job restoring the cache into ~/.cache/ms-playwright
-    # rewrote the files another job's Chromium was starting from (2026-11-24).
-    steps = _load("test.yml")["jobs"]["harness"]["steps"]
-    own = "${{ runner.temp }}/ms-playwright"
-    cache = next(s for s in steps if s.get("name") == "Restore the Playwright browser cache")
-    assert cache["with"]["path"] == own
-    for s in steps:
-        if "playwright" in s.get("run", "") or "setup-e2e" in s.get("run", ""):
-            if s.get("run") == "npm ci":
-                continue
-            assert s.get("env", {}).get("PLAYWRIGHT_BROWSERS_PATH") == own, s.get("name")
+# Chromium drops its waiting requests, localhost's too, whenever an interface it sees comes or goes
+# (net::ERR_NETWORK_CHANGED), and on the box every container of every job does that: pages never loaded in 3 of 48
+# tests of run 50034485586, and in run 45667015926 before. So no job runs a browser on the box itself: each is in a
+# container, with its own interfaces, and the tests that need no network have none at all.
+def test_no_job_runs_a_browser_on_the_box_itself():
+    for name in NAMES:
+        text = _text(name)
+        assert "playwright install" not in text and "PLAYWRIGHT_BROWSERS_PATH" not in text, name
+        for job, step in _steps(_load(name)):
+            run = step.get("run", "").replace("\\\n", " ")   # a command over two lines is one
+            # what drives a browser: node --test of the pages' browser tests, the harness's tests and dry run
+            for line in re.findall(r".*(?:setup-e2e unit|tests/asker-page/|site/test/browser\.mjs|run\.mjs --dry|playwright test).*", run):
+                assert "ci-offline-browser.sh" in line or re.search(r'docker run [\s\S]*"\$PLAYWRIGHT_IMAGE"', run), (name, job, line)
+            assert "--network host" not in run and "--net=host" not in run and "--net host" not in run, (name, job)
+
+
+def test_the_offline_browser_has_only_its_own_loopback_and_the_jobs_tools():
+    import json
+    with open(os.path.join(ROOT, "scripts", "ci-offline-browser.sh"), encoding="utf-8") as f:
+        text = f.read()
+    run = text[text.index("exec docker run "):]
+    assert "--rm --init" in run and " --network none " in run and run.rstrip().endswith('"$PLAYWRIGHT_IMAGE" "$@"')
+    assert "--cgroup-parent ghr-browsers.slice --cpus 4 " in run and '--user "$(id -u):$(id -g)"' in run
+    assert " -e HOME=/tmp " in run and " --tmpfs /tmp:exec,mode=1777,size=1g " in run     # no test waits for the box's disk
+    assert "-e TMPDIR" not in run and ":/tmp" not in run
+    assert "-e E2E_REQUIRE_BROWSER=1 " in run and "-e SUSLIK_TEST_RETRIES " in run        # no browser: a failure, not a skip
+    # the tests' own Playwright (npm ci'd on the box, mounted) is the image's version, in every workflow the same image
+    version = re.search(r"playwright:v([\d.]+)-", _load("test.yml")["env"]["PLAYWRIGHT_IMAGE"]).group(1)
+    with open(os.path.join(ROOT, "tests", "setup-e2e", "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["dependencies"]["@playwright/test"] == version
 
 
 def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():

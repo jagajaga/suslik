@@ -9,15 +9,16 @@
 
 The changed files are those between the merge base with the base branch and the working tree (commits, staged and
 unstaged edits, new untracked files). The base is --base, else $CI_LOCAL_BASE, else $GITHUB_BASE_REF, else the base
-branch of this branch's open pull request (gh), else the branch it tracks when that is another branch, else the
-nearer of main and experimental (fewer commits from it to HEAD; main on a tie); as origin/<base> when the remote has
-it.
+branch of the open pull request from the branch being pushed (gh), else, with none or no network, the nearer of main
+and experimental (fewer commits from it to HEAD; main on a tie); as origin/<base> when the remote has it. The first
+line printed says which it took and why.
 
 What runs is chosen from the changed files with CI's own planner (scripts/ci-changes.py: which suites a pull request
 needs) and then narrowed to the tests that can see the change, with local tools only and never Docker:
 
-    lint     ruff, the vocabulary check, pins, the docs check, the workflows check (CI's lint job); shellcheck and
-             actionlint when they are installed; gitleaks on the branch's commits (the pinned binary, scripts/dev)
+    lint     ruff, the vocabulary check, pins, the docs check, the workflows check (CI's lint job); the language
+             pack's test (every file with Cyrillic is classified); shellcheck and actionlint when they are installed;
+             gitleaks on the branch's commits (the pinned binary, scripts/dev)
     pytest   the changed test files, the tests that name or import a changed file (or a helper that does), and the
              tests that walk the whole tree, cheapest first, within a budget of wall-clock seconds (each file's time
              here the last time it ran, else CI's tests/shard-weights.json);
@@ -100,41 +101,52 @@ def git(*args: str, root: str | None = None, check: bool = True) -> str:
 BASES = ("main", "experimental")    # the long-lived branches a branch is made from, the default first
 
 
-def pr_base() -> str:
-    """The base branch of this branch's open pull request, or "" (no gh, no pull request, no network)."""
+def pr_base(branches: list[str]) -> tuple[str, str]:
+    """(the base of the open pull request from the first of `branches` that has one, else "", what GitHub said)."""
     if not shutil.which("gh"):
-        return ""
-    try:
-        r = subprocess.run(["gh", "pr", "view", "--json", "baseRefName", "-q", ".baseRefName"], cwd=ROOT,
-                           capture_output=True, text=True, timeout=8)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return r.stdout.strip() if r.returncode == 0 else ""
+        return "", "no gh to ask for a pull request"
+    for branch in branches:
+        try:
+            r = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "baseRefName",
+                                "-q", ".[].baseRefName"], cwd=ROOT, capture_output=True, text=True, timeout=8)
+        except (OSError, subprocess.TimeoutExpired):
+            return "", "GitHub did not answer"
+        if r.returncode:
+            return "", "GitHub did not answer"
+        bases = sorted(set(r.stdout.split()))
+        if len(bases) == 1:
+            return bases[0], f"the base of the open pull request from {branch}"
+        if bases:
+            return "", f"{branch} has open pull requests into {' and '.join(bases)}"
+    return "", "no open pull request"
 
 
-def resolve_base(explicit: str = "", root: str = ROOT, ask_github=pr_base) -> tuple[str, str]:
-    """(the ref the branch is compared with, where it came from)."""
+def head_branches(root: str = ROOT) -> list[str]:
+    """The names this branch may have on GitHub: the one it tracks there, which can differ from the local one, then its own."""
+    up = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", root=root, check=False).strip()
+    own = git("rev-parse", "--abbrev-ref", "HEAD", root=root, check=False).strip()
+    names = [up.split("/", 1)[1] if "/" in up else "", own]
+    return [n for i, n in enumerate(names) if n and n != "HEAD" and n not in BASES and n not in names[:i]]
+
+
+def resolve_base(explicit: str = "", root: str = ROOT, ask_github=pr_base, pushed: str = "") -> tuple[str, str]:
+    """(the ref the branch is compared with, why that one). `pushed` is the remote branch a push goes to."""
     for name, source in ((explicit, "--base"), (os.environ.get("CI_LOCAL_BASE", ""), "CI_LOCAL_BASE"),
                          (os.environ.get("GITHUB_BASE_REF", ""), "GITHUB_BASE_REF")):
         if name:
             return _remote_ref(name, root), source
-    name = ask_github()
+    name, said = ask_github([pushed] if pushed else head_branches(root))
     if name:
-        return _remote_ref(name, root), "the pull request's base"
-    # No pull request yet: the branch it was made from. That is its upstream when it tracks another branch (git
-    # checkout -b x origin/experimental), else whichever of the long-lived branches it has the fewest commits past.
-    up = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", root=root, check=False).strip()
-    own = git("rev-parse", "--abbrev-ref", "HEAD", root=root, check=False).strip()
-    if up and up != "HEAD" and up.split("/", 1)[-1] != own:
-        return up, "the upstream branch"
+        return _remote_ref(name, root), said
     ahead = {}
     for long_lived in BASES:
         ref = _remote_ref(long_lived, root)
         if git("rev-parse", "--verify", "-q", ref + "^{commit}", root=root, check=False).strip():
             ahead[ref] = int(git("rev-list", "--count", f"{ref}..HEAD", root=root, check=False).strip() or 1 << 30)
     if ahead:       # a tie goes to the first: a branch from main stays on main after experimental merges main
-        return min(ahead, key=lambda ref: (ahead[ref], list(ahead).index(ref))), "the nearest of " + ", ".join(BASES)
-    return _remote_ref("main", root), "default"
+        near = min(ahead, key=lambda ref: (ahead[ref], list(ahead).index(ref)))
+        return near, f"{said}; the nearest, by commits from it to HEAD: " + ", ".join(f"{ref} {n}" for ref, n in ahead.items())
+    return _remote_ref("main", root), f"{said}; the default"
 
 
 def _remote_ref(name: str, root: str) -> str:
@@ -504,9 +516,31 @@ def pytest_step(name: str, files: list[str], python: str, cwd: str, tmp: str) ->
     return Result(name, "fail", f"{len(files)} files", fails, out, time.time() - t)
 
 
+def node_too_old(pkg_dir: str, version: str) -> str:
+    """Why this node cannot run a package's tests ("node 20.19.2 found; the gateway needs >= 24"), or "" when it can.
+    Read from the package's own `engines.node` (">=N"): an older node fails every file of the suite, which says nothing
+    about the change. Never a reason to skip: a push relies on ci-local's word, so this is a failure of its own."""
+    try:
+        with open(os.path.join(pkg_dir, "package.json"), encoding="utf-8") as f:
+            want = (json.load(f).get("engines") or {}).get("node", "")
+    except (OSError, ValueError):
+        return ""
+    need, have = re.match(r"\s*>=\s*(\d+)", want), re.match(r"\s*v?(\d+)", version or "")
+    if not need or (have and int(have.group(1)) >= int(need.group(1))):
+        return ""
+    return "node %s found; the %s needs >= %s" % ((version or "none").strip().lstrip("v") or "none",
+                                                  "gateway" if os.path.basename(pkg_dir) == "suslik" else pkg_dir,
+                                                  need.group(1))
+
+
 def node_step(suite: dict, root: str, tmp: str) -> Result:
     t = time.time()
     name = suite["name"]
+    if suite["npm"]:
+        rc, out = run(["node", "--version"], cwd=root)
+        why = node_too_old(os.path.join(root, suite["npm"]), out.strip() if rc == 0 else "")
+        if why:
+            return Result(name, "fail", why, [(name, [why])], why, time.time() - t)
     if suite["npm"] and not os.path.isdir(os.path.join(root, suite["npm"], "node_modules")):
         rc, out = run(["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"], cwd=os.path.join(root, suite["npm"]))
         if rc:
@@ -583,6 +617,9 @@ def steps(plan: dict, mb: str, root: str, python: str, tmp: str) -> list:
            ("pins", lambda: tool_step("pins", [python, "scripts/pins.py", "check"], root)),
            ("docs check", lambda: tool_step("docs check", [python, "scripts/docs_check.py"], root)),
            ("workflows check", lambda: tool_step("workflows check", [python, "scripts/check_workflows.py"], root)),
+           # always: any new file can fail it, the selection below does not see that, and it takes a second or two
+           ("language pack", lambda: pytest_step("language pack", ["tests/test_language_pack.py"], python, root,
+                                                 os.path.join(tmp, "language-pack"))),
            ("gitleaks", lambda: gitleaks_step(mb, root))]
     shell = [c for c in changed if os.path.isfile(os.path.join(root, c)) and (c.endswith(".sh") or re.match(r"#!.*\b(ba)?sh\b", _read(os.path.join(root, c))[:80]))]
     if shell:
@@ -641,7 +678,8 @@ def retry_alone(r: Result, plan: dict, python: str, tmp: str) -> Result:
     return Result(r.name, "fail", r.detail, r.failures, r.log + "\n[ci-local: failed alone too]\n" + again.log, r.secs + again.secs)
 
 
-def report(results: list[Result], plan: dict, base: str, mb: str, secs: float, dirty: bool, log: str) -> tuple[str, int]:
+def report(results: list[Result], plan: dict, base: str, mb: str, secs: float, dirty: bool, log: str,
+           source: str = "") -> tuple[str, int]:
     fails = [r for r in results if r.status == "fail"]
     py = plan["pytest"]
     n_py = len(py["run"])
@@ -686,6 +724,8 @@ def report(results: list[Result], plan: dict, base: str, mb: str, secs: float, d
         lines.append("ok   pytest: no Python test names the change; CI's shards still run them all")
     if plan["ci_only"]:
         lines.append("ci   " + "; ".join(plan["ci_only"]))
+    if source:
+        lines.append(f"base {base} ({source})")
     lines.append(f"log  {log}")
     return "\n".join(lines), 1 if fails else 0
 
@@ -697,9 +737,11 @@ def state_dir() -> str:
     return path
 
 
-def check(base_arg: str = "", as_json: bool = False, plan_only: bool = False) -> int:
+def check(base_arg: str = "", as_json: bool = False, plan_only: bool = False, pushed: str = "") -> int:
     t0 = time.time()
-    base, source = resolve_base(base_arg)
+    base, source = resolve_base(base_arg, pushed=pushed)
+    # first, so that a wrong base is seen before its tests have run; CI_LOCAL_BASE names another
+    print(f"ci-local: comparing with {base} ({source})", file=sys.stderr, flush=True)
     mb, changed = affected(base)
     plan = make_plan(changed)
     if plan_only:
@@ -727,7 +769,7 @@ def check(base_arg: str = "", as_json: bool = False, plan_only: bool = False) ->
     results.sort(key=lambda r: order.get(r.name, 99))
     secs = time.time() - t0
     log = os.path.join(sd, "last.log")
-    text, rc = report(results, plan, base, mb, secs, dirty, log)
+    text, rc = report(results, plan, base, mb, secs, dirty, log, source)
     with open(log, "w", encoding="utf-8") as f:
         f.write(text + "\n\n")
         for r in results:
@@ -812,7 +854,7 @@ def hook(remote: str, url: str, lines: list[str]) -> int:
         print(f"ci-local: SKIPPED: the push ({', '.join(refs)}) is not this worktree's HEAD, and the check runs on the "
               "working tree; CI checks the push", file=sys.stderr)
         return 0
-    rc = check()
+    rc = check(pushed=next(p[2] for p in pushed if p[1] == head and p[2].startswith("refs/heads/")).removeprefix("refs/heads/"))
     if rc:
         print("\npre-push: refused by scripts/ci-local (tier 0). Fix what failed above and push again; "
               "scripts/ci-local reruns the check alone.\nA failure this branch did not cause: push with "
@@ -822,7 +864,7 @@ def hook(remote: str, url: str, lines: list[str]) -> int:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--base", default="", help="the branch to compare with (default: the pull request's base, else main)")
+    ap.add_argument("--base", default="", help="the branch to compare with (default: the pull request's base, else the nearer of main and experimental)")
     ap.add_argument("--json", action="store_true", help="print the JSON report instead of the summary")
     ap.add_argument("--plan", action="store_true", help="print what would run, run nothing")
     ap.add_argument("--hook", nargs="*", metavar="ARG", help="run as the pre-push hook (REMOTE URL; refs on stdin)")

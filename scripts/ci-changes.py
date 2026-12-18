@@ -108,7 +108,7 @@ COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env", "connectors/eng
                     "tests/test_cx_sandbox_live.py", "tests/fixtures/connectors/hostile/")
 GO_PREFIXES = ("telegram-backup/tools/",)
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
-HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json")
+HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/ci-offline-browser.sh", "scripts/release-assets.sh", "suslik/package.json")
 # The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:
 # a page module pictures the screens it draws, a file with no pixels of its own pictures only the smoke screens, and
 # anything else (the look, the layout, the shared UI, the build, the suite itself, a file not listed) every screen.

@@ -281,11 +281,9 @@ jobs:
           PYTHON: python
 
   # The setup-e2e harness's own tests (page driver, dry run, destinations, secrets in the log), only when what
-  # they read changed (scripts/ci-changes.py: harness): Chromium for them takes a minute and they took the rest
-  # of lint's time on every pull request. E2E_REQUIRE_BROWSER=1 fails them instead of skipping when Chromium is
-  # missing. Chromium lives in this job's own runner.temp, never in ~/.cache/ms-playwright: every runner on the
-  # box shares that HOME, and a job untarring the cache there rewrote the files another job's Chromium was
-  # starting from ("Failed to initialize ICU", 2026-11-24).
+  # they read changed (scripts/ci-changes.py: harness). Their Chromium runs in the Playwright image with no network but
+  # its own loopback (scripts/ci-offline-browser.sh): on the box itself it dropped requests whenever another job's
+  # container came or went, and had one runner's share of the CPU beside the browser jobs' containers.
   harness:
     name: setup-e2e harness (unit tests in Chromium)
     needs: changes
@@ -304,31 +302,15 @@ jobs:
       - name: Install the setup-e2e harness
         working-directory: tests/setup-e2e
         run: npm ci
-      - name: Restore the Playwright browser cache
-        id: cache-restore-the-playwright-browser
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
-      - name: Install Chromium for the harness
-        working-directory: tests/setup-e2e
-        timeout-minutes: 5
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
-        run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
       - name: scripts/dev setup-e2e unit
         timeout-minutes: 8
         env:
-          E2E_REQUIRE_BROWSER: "1"
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
           SUSLIK_TEST_RETRIES: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}   # one retry, full tier only; a flaky pass is named (scripts/ci-quarantine.py)
-        run: scripts/dev setup-e2e unit
-      - name: Save the Playwright browser cache (main only; pull requests read main's)
-        if: github.event_name != 'pull_request' && steps.cache-restore-the-playwright-browser.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
+        run: scripts/ci-offline-browser.sh "harness-unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" scripts/dev setup-e2e unit
+      - name: Remove the tests' container however the job ended
+        if: always()
+        timeout-minutes: 4
+        run: scripts/ci-containers.sh remove-own "harness-unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   # The suite split by file into shards (PYTEST_SHARD, tests/conftest.py); on a pull request the newest Python only
   # (both when the locked requirements change), on main both (scripts/ci-changes.py). A pull request of docs and
@@ -869,6 +851,9 @@ jobs:
       pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
     strategy:
       fail-fast: false
+      # four at a time: a change to many images queued 13 of these at once on the box's 15 general runners, and every
+      # other job of every run waited behind them (image jobs waited p90 35 min, 14 Dec); four keep the rest moving
+      max-parallel: 4
       matrix:
         image: ${{ fromJSON(needs.changes.outputs.images) }}
     env:

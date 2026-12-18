@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -407,6 +409,16 @@ def test_sync_says_that_its_upstream_has_no_licence():
     add = src[src.index("    if action == \"add\":"):src.index("    if action == \"remove\":")]
     assert "licence_notices(added)" in add and "Build it anyway?" in add
     assert "licence_notices([m for m in csv(settings[\"MODULES\"])" in src
+
+
+def test_selfadmin_is_the_package_whichever_test_file_runs_first():
+    """In a fresh interpreter with nothing but conftest's paths and the root pytest adds, as for a file run alone."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = (f"import sys, importlib.util as u; sys.path.append({root!r}); s = u.spec_from_file_location('conftest', "
+            f"{os.path.join(root, 'tests', 'conftest.py')!r}); s.loader.exec_module(u.module_from_spec(s)); "
+            "import selfadmin.vaults; print(selfadmin.__file__)")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd="/")
+    assert r.stdout.strip() == os.path.join(root, "selfadmin", "__init__.py"), r.stderr
 
 
 def test_the_logins_module_asks_for_a_password_manager_and_shows_its_steps(tmp_path, monkeypatch, capsys):

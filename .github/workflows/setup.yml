@@ -162,8 +162,9 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28); plus up to
-    # 90 min waiting for the box's browsers slot (the harness below)
-    timeout-minutes: 140
+    # 90 min waiting for the box's browsers slot (the harness below). The job's limit is 1.5 times its slowest
+    # passing run (p99 70 min, 14 Dec): a stuck page job gives its runner back instead of holding it 2 h
+    timeout-minutes: 105
     permissions:
       contents: read
       pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
@@ -286,9 +287,10 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28), over 40 on
-    # 8 cores (2026-12-07); plus up to 90 min waiting for the box's browsers slot; a full run (every screen) also
-    # the minutes it stood aside for pull requests (below)
-    timeout-minutes: 240
+    # 8 cores (2026-12-07); plus up to 90 min waiting for the box's browsers slot; the nightly full run (every
+    # screen) also the minutes it stood aside for pull requests (below). Any other run: 1.5 times the slowest
+    # passing one (p99 95 min, 14 Dec), so a stuck suite no longer holds a slot and a runner for 2 h (#133)
+    timeout-minutes: ${{ github.event_name == 'schedule' && 240 || 143 }}
     defaults:
       run:
         working-directory: setup/e2e
