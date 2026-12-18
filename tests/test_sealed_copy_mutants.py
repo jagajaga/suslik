@@ -232,8 +232,12 @@ def run_copy(tmp_path: Path, mutate=None, only=None, tests=None, dirs=None) -> d
     for k in ("PEOPLE_GRAPH_TEST_BOLT", "PEOPLE_GRAPH_TEST_USER", "PEOPLE_GRAPH_TEST_PASSWORD"):
         if k in os.environ:
             env[k] = os.environ[k]
-    subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore",
-                    f"--junitxml={report}", *ids], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=280)
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore",
+                        f"--junitxml={report}", *ids], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=280)
+    # no report: the copy's pytest stopped before its tests (exit 3, 4: the harness, not a mutant). Say so, or every
+    # mutant reads as a survivor
+    assert report.exists(), (f"the copy's pytest did not run its tests (exit {r.returncode}): the harness is broken, "
+                             f"no mutant can be judged\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
     out = {}
     for case in ET.parse(report).getroot().iter("testcase"):
         tid = f"{Path(case.get('file') or case.get('classname').replace('.', '/') + '.py').name}::{case.get('name')}"
