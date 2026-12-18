@@ -22,11 +22,11 @@
 # its tools and caches in its own RUNNER_TEMP (tests/test_workflows.py, tests/test_ci_containers.py). Each job
 # carries the owner guard: this repository's branches only, never a fork's pull request
 # (scripts/check_workflows.py). The pull request gate (the fast tier: what changed, lint, gitleaks on the new
-# commits, its unit shards, the verdict) runs on runners of its own (label suslik-quick, 14 of them in a CPU slice
+# commits, its unit shards, the verdict) runs on runners of its own (label suslik-quick, 20 of them in a CPU slice
 # ahead of the pool's), so a run's plan and its verdict never queue behind the pool's long jobs: on 14 Dec those two
 # waited 5.7 minutes of a pull request's critical path at the median and 19.1 at p90, with every runner of the pool
-# busy. One gate run takes about 5 of them at its peak (2 "g" shards of 8 pytest processes each, an "m" shard when its
-# mutant files need one, the short jobs) and 2 to 4 for most of its 3 minutes: three gates fit side by side.
+# busy. One gate run takes about 6 to 14 of them at its peak (3 "g" shards of 8 pytest processes each, an "m" shard when its
+# mutant files need one, the short jobs) and 3 to 7 for most of its 3 minutes.
 name: test
 
 on:

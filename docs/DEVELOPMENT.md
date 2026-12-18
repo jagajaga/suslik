@@ -24,7 +24,7 @@ A change is checked three times, each tier slower and wider than the one before:
 2. **On every push to a pull request, and to `main` and `experimental`: the gate (the fast tier), check
    "CI verdict", the one check a merge waits for** (about three minutes,
    on runners kept for it). Lint with shellcheck and actionlint, the publish guards, gitleaks on
-   the new commits, and, on Python 3.12, every unit test but the mutant files (two shards `g1/2`, `g2/2` of six
+   the new commits, and, on Python 3.12, every unit test but the mutant files (three shards `g1/3`..`g3/3` of eight
    pytest processes each) plus the mutant files of the sources the pull request changes that take three
    minutes or less (shards `m1/n`..; the longer ones run in the full tier and nightly). It plans from
    the whole pull request's diff, not only the last push. A docs or landing-page change alone runs
