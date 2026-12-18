@@ -98,7 +98,7 @@ ROWS = {r["id"]: r for r in (_row("2027-01-14", {"morning": "busy", "afternoon":
 def test_by_segment_a_date_is_told_from_the_first_to_the_last_part_the_statement_names():
     body = R.render_one([_part("segments", {"2027-01-14": ["afternoon", "evening"]}, True)], ROWS, "en", {}, "Alex", "pe_kim",
                         "Asia/Tokyo")
-    assert body == ("Thu 14 Jan (Germany): Alex's afternoon mostly free; Alex's evening mostly free.\n"
+    assert body == ("Thu 14 Jan (Germany): Alex's afternoon and evening mostly free.\n"
                     "Fri 15 Jan (Germany): mostly free all day.")
     assert R.told_segments(_part("segments", {"2027-01-14": ["evening", "evening"]}), dt.date(2027, 1, 14)) \
         == ("evening",)

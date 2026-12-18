@@ -164,8 +164,8 @@ def test_segments_carry_the_askers_times_beside_the_owners_words(scene):
                              "slot": None, "topic": None}])
     out = check(scene, item)
     assert out.ok, out.code
-    assert out.body == ("Wed 13 Jan: Alex's morning (03:00–08:00 your time) mostly free; Alex's afternoon "
-                        "(08:00–13:00 your time) mostly free; Alex's evening (13:00–18:00 your time) busy.")
+    assert out.body == ("Wed 13 Jan: Alex's morning and afternoon (03:00–13:00 your time) mostly free; evening "
+                        "(13:00–18:00 your time) busy.")
 
 
 def test_hours_go_only_to_someone_who_may_hear_the_city(scene):
@@ -174,8 +174,8 @@ def test_hours_go_only_to_someone_who_may_hear_the_city(scene):
     item = scene.item(asks=[{"intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"},
                              "slot": None, "topic": None}])
     out = check(scene, item)
-    assert out.ok and out.body == ("Wed 13 Jan: Alex's morning mostly free; Alex's afternoon mostly free; Alex's "
-                                   "evening busy."), (out.code, out.body)
+    assert out.ok and out.body == "Wed 13 Jan: Alex's morning and afternoon mostly free; evening busy.", \
+        (out.code, out.body)
     assert check(scene, {**item, "rows": scene.rows(hours=True)}).code == "row_precision"
 
 
@@ -1815,3 +1815,33 @@ def test_the_senders_refuse_a_rendering_outside_the_statement():
     assert not S.outside_statement([{**part, "cut": {"2027-01-15": ["afternoon", "afternoon"]}}], {0: entry})
     assert not S.outside_statement([{**part, "cut": {}, "precision": "free_busy_day"}], {0: entry})
     assert S.outside_statement([{**part, "range": {"from": "2027-01-15", "to": "2027-01-16"}}], {0: entry})
+
+
+def test_his_name_once_per_date_and_neighbouring_parts_of_one_state_joined():
+    """A date line names him once, on its first part, so the parts read as his day and not the asker's; neighbouring
+    parts in the same state are joined, with hours only where one part's end is the next one's start."""
+    def utc(day, h):
+        return int(dt.datetime(2027, 1, day, h, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+    def row(day, states, hours=None):
+        d = f"2027-01-{day}"
+        return {"k": "day", "id": f"d:{PERSON}:{d}", "person": PERSON, "date": d, "precision": "segments",
+                "state": "busy", "segs": dict(zip(R.SEGMENTS, states)), "local": None,
+                "times": {s: [utc(day, a), utc(day, b)] for s, (a, b) in zip(R.SEGMENTS, hours)} if hours else None}
+    rows = {r["id"]: r for r in (row(13, ("busy", "free", "free")), row(14, ("busy", "free", "busy")),
+                                 row(15, ("free", "free", "busy"), [(8, 13), (13, 18), (18, 23)]),
+                                 row(16, ("busy", "free", "free"), [(8, 12), (12, 17), (18, 23)]))}
+
+    def say(lang, frm, to, where="country"):
+        part = {"n": 0, "intent": "availability", "range": {"from": f"2027-01-{frm}", "to": f"2027-01-{to}"},
+                "slot": None, "precision": "segments", "where": where, "meeting": None, "quotes": [], "cut": {},
+                "name_place": False}
+        return R.render_one([part], rows, lang, {}, "Alex", PERSON, "UTC")
+    assert say("en", 13, 14) == ("Wed 13 Jan: Alex's morning busy; afternoon and evening mostly free.\n"
+                                 "Thu 14 Jan: Alex's morning busy; afternoon mostly free; evening busy.")
+    assert say("ru", 13, 14) == ("ср, 13 янв: у Alex утром занято; днём и вечером в основном свободно.\n"
+                                 "чт, 14 янв: у Alex утром занято; днём в основном свободно; вечером занято.")
+    assert say("en", 15, 16, "city") == (
+        "Fri 15 Jan: Alex's morning and afternoon (08:00–18:00 your time) mostly free; evening (18:00–23:00 your "
+        "time) busy.\nSat 16 Jan: Alex's morning (08:00–12:00 your time) busy; afternoon (12:00–17:00 your time) "
+        "mostly free; evening (18:00–23:00 your time) mostly free.")
