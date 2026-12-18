@@ -379,8 +379,8 @@ def test_every_test_file_lands_in_exactly_one_shard():
 # The gate's shards (scripts/ci-changes.py GATE_SPECS): "g" shards hold every test file but the mutant files, each once;
 # "m" shards only the mutant files the run names, dealt among themselves; a plain shard every file, as before.
 class _Item:
-    def __init__(self, f):
-        self.nodeid = f"{f}::test_x"
+    def __init__(self, f, name="test_x"):
+        self.nodeid = f"{f}::{name}"
 
 
 class _Config:
@@ -395,6 +395,23 @@ def _kept(monkeypatch, spec, files):
     items = [_Item(f) for f in files]
     conftest.pytest_collection_modifyitems(_Config, items)
     return [i.nodeid.split("::")[0] for i in items]
+
+
+# A long mutant file's tests (its chunks) are dealt one by one over the "m" shards, so they run side by side: every
+# test in exactly one shard, and one file with as many tests as shards in all of them.
+def test_the_mutant_shards_deal_tests_not_files(monkeypatch, tmp_path):
+    (tmp_path / "w.json").write_text(json.dumps({"tests/test_long_mutants.py": 80.0, "tests/test_a_mutants.py": 5.0}))
+    monkeypatch.setenv("SHARD_WEIGHTS", str(tmp_path / "w.json"))
+
+    def kept(spec, nodes):
+        monkeypatch.setenv("PYTEST_SHARD", spec)
+        items = [_Item(f, n) for f, n in nodes]
+        conftest.pytest_collection_modifyitems(_Config, items)
+        return [i.nodeid for i in items]
+    nodes = [("tests/test_long_mutants.py", f"test_caught[{i}]") for i in range(8)] + [("tests/test_a_mutants.py", "test_y")]
+    got = [kept(f"m{i}/4", nodes) for i in range(1, 5)]
+    assert sorted(n for g in got for n in g) == sorted(f"{f}::{n}" for f, n in nodes)
+    assert all(any(n.startswith("tests/test_long_mutants.py::") for n in g) for g in got)
 
 
 def test_the_gate_deals_every_non_mutant_file_once_and_the_named_mutant_files_apart(monkeypatch):
