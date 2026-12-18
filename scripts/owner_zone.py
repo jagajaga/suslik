@@ -137,8 +137,7 @@ def current(write: bool = True, now: float | None = None, account: str = "", fal
     last = prev.get("automatic") or {}             # the last automatic decision: "last known" when nothing says more
     cal = _read(Path(calendar_path) if calendar_path else ROOT / "data" / "calendar-settings.json")
     out = decide(reports, calendar_zone(cal, account), last, fallback or settings.get("OWNER_TZ", "UTC"), now)
-    changed = {k: out.get(k) for k in ("zone", "source", "device", "automatic")} != \
-              {k: prev.get(k) for k in ("zone", "source", "device", "automatic")}
+    changed = out != {k: v for k, v in prev.items() if k != "checked_at"}
     out["checked_at"] = int(now)
     if write and (changed or now - float(prev.get("checked_at") or 0) >= 3600):
         try:
