@@ -165,7 +165,7 @@
 "tests/test_federation_wiring.py": 4.5,
 "tests/test_feeder_lanes.py": 4.4,
 "tests/test_front_desk_reach.py": 4.7,
-"tests/test_front_desk_setup.py": 33.2,
+"tests/test_front_desk_setup.py": 110.7,
 "tests/test_front_desk_ship.py": 7.7,
 "tests/test_frontdesk_approver_rules.py": 8.8,
 "tests/test_frontdesk_bind_fields.py": 0.1,
