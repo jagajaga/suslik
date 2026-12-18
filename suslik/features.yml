@@ -980,6 +980,13 @@ features:
     mac: done
     ios: done
     gateway: "GET /api/v1/devices, DELETE /api/v1/devices/:id"
+  - id: settings.time_zone
+    title: "Time zone: the one his morning messages follow, where it came from, and his own choice"
+    android: done
+    mac: done
+    ios: done
+    gateway: "GET /api/v1/settings/time-zone, PUT /api/v1/settings/time-zone"
+    notes: "every app request carries X-Suslik-Time-Zone (the device's zone); the server decides: his choice, else the device that moved last (3 days), else his calendar's, else the last known (scripts/owner_zone.py)"
   - id: settings.notifications
     title: "Notification settings and push status"
     android: done

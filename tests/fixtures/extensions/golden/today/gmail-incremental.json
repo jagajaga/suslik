@@ -57,5 +57,6 @@
   "catch_up": true,
   "on_failure": "health",
   "runner": "scheduler",
-  "systemd": "gmail-incremental"
+  "systemd": "gmail-incremental",
+  "zone": "server"
 }

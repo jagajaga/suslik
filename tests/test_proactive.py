@@ -13,6 +13,7 @@ _TMP = tempfile.mkdtemp(prefix="proactive-test-")
 os.environ["PROACTIVE_DIR"] = _TMP
 os.environ["PEOPLE_DB"] = os.path.join(_TMP, "people.db")
 os.environ["BOT_ROOT"] = _TMP
+os.environ["SUSLIK_OWNER_ZONE_DIR"] = os.path.join(_TMP, "owner-zone")
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "proactive")))
 
 import brief as B  # noqa: E402

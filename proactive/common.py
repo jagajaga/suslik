@@ -31,9 +31,11 @@ os.environ.setdefault("PROACTIVE_DIR", str(HOME_DIR / "proactive"))
 os.environ.setdefault("PEOPLE_DB", str(HOME_DIR / "people-registry" / "people.db"))
 for _d in ("promises", "proactive", "people-registry"):
     sys.path.insert(0, str(SKILLS / _d))
+sys.path.insert(0, str(CODE / "scripts"))
 
 import promises_store  # noqa: E402
 import proactive_config  # noqa: E402
+import owner_zone  # noqa: E402
 
 STATE = Path(os.environ["PROACTIVE_DIR"])
 VAULT = Path(os.environ.get("VAULT_DIR") or settings.get("VAULT_HOST_DIR"))
@@ -91,20 +93,21 @@ def job_lock(name: str):
 
 # --------------------------------------------------------------------------- time zone
 def resolve_tz(cfg: dict | None = None) -> str:
-    """Config override, else the owner's Google Calendar time zone setting, else the fallback."""
+    """Config override, else the owner's current time zone (scripts/owner_zone.py: his override in the apps, the
+    zone his devices report, his Google Calendar's, the last known), else the fallback."""
     cfg = cfg or config()
     tz = cfg.get("tz") or "auto"
+    fallback = cfg.get("fallback_tz") or settings.get("OWNER_TZ", "UTC")
     if tz == "auto":
-        zones = read_json(DATA / "calendar-settings.json", {}).get("time_zones") or {}
-        tz = zones.get(cfg.get("tz_account", "")) or ""
-        if not tz and zones:
-            vals = [z for z in zones.values() if z]
-            tz = max(set(vals), key=vals.count) if vals else ""
-        tz = tz or cfg.get("fallback_tz") or settings.get("OWNER_TZ", "UTC")
+        try:
+            tz = owner_zone.current(account=cfg.get("tz_account", ""), fallback=fallback,
+                                    calendar_path=DATA / "calendar-settings.json")["zone"]
+        except Exception:  # noqa: BLE001 - a broken file must not stop the brief
+            tz = fallback
     try:
         ZoneInfo(tz)
     except Exception:
-        tz = cfg.get("fallback_tz") or settings.get("OWNER_TZ", "UTC")
+        tz = fallback
     rt = read_json(STATE / "runtime.json", {})
     if rt.get("tz") != tz:                       # lets the bot's skills use the same "today"
         write_json(STATE / "runtime.json", {**rt, "tz": tz})
