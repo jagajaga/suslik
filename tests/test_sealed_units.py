@@ -234,7 +234,7 @@ def every_reader(v, ix, w):
     """What the copy would serve now: the index's passages and every line of the vault's notes."""
     ix.update()
     view = VS.View(str(v), lambda: w)
-    return bodies(ix, "vexlorn", "brindle ferry", "quarry") + "\n".join(view.read(p) for p in sorted(v.rglob("*.md")))
+    return bodies(ix, "vexlorn", "brindle ferry", "quarry") + "\n".join(view.read(p) for p in sorted(v.rglob("*")) if p.suffix == ".md")
 
 
 def test_a_sealed_text_is_withheld_in_whatever_note_it_is_now(tmp_path, notes):
