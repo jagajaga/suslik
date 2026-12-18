@@ -319,6 +319,10 @@ MUTANTS = [
     ("desk-gate forgets the question's time with its text", "gate.py",
      'json.dumps({"ts": ts}) if ts else None', "None", DAY,
      "test_an_answer_taken_back_at_its_slot_and_sent_again_keeps_the_questions_time"),
+    ("no reading made before the update counts", "sender.py", "    return before_field and", "    return False and", DAY,
+     "test_a_question_read_before_the_update_is_still_answered"),
+    ("a reading made before the update fits the same words on any day", "sender.py",
+     ' and parse["at"] >= asked_at - READ_SKEW_MS', "", DAY, "test_mondays_old_reading_is_refused_for_thursdays_question"),
 ]
 CHUNK = 6
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]

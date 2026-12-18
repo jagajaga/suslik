@@ -195,6 +195,59 @@ def test_a_question_read_before_the_field_came_is_drafted_and_answered(kit):
     assert part(kit, a) == ("draft", "ok", "2027-01-16") and len(kit.model.systems) == 1
 
 
+def unstamped(front) -> None:  # noqa: F811
+    """desk-llm-proxy as it was before the update: its readings name no time of the question."""
+    real = front.desk.llm
+
+    def before(ask_, sig):
+        obj = {k: x for k, x in real(ask_, sig)["obj"].items() if k != "asked_at"}
+        return compkey.sign_obj(front.kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", obj)
+    front.desk.llm = before
+
+
+def test_a_question_read_before_the_update_is_still_answered(front):  # noqa: F811
+    """Read before the update, approved and sent after it: desk-core, desk-gate and the senders all take it."""
+    unstamped(front)
+    a, _ = front.ask("Is Alex free on the 21st?")
+    front.gate_round()
+    assert "asked_at" not in front.desk.read_open(a)["parse"]["obj"]
+    decide(front, a)
+    pass_the_slot(front, fetched(front, a))
+    assert front.page_asks()[a]["state"] == "answered"
+
+
+def test_mondays_old_reading_is_refused_for_thursdays_question(front):  # noqa: F811
+    """A reading made before the update for Monday's question, handed over for the same words on Thursday: desk-core
+    refuses it and reads the question again; put into Thursday's approved answer, desk-gate refuses that answer."""
+    unstamped(front)
+    monday, _ = front.ask("Is Alex free on the 21st?")
+    front.gate_round()
+    old = front.desk.read_open(monday)["parse"]
+    assert "asked_at" not in old["obj"]
+    front.at(front.now_ms + 3 * 24 * HOUR)
+    front.release_store()
+    fresh, front.desk.llm = front.desk.llm, lambda *_: old
+    thursday, _ = front.ask("Is Alex free on the 21st?")
+    front.gate_round()
+    assert front.desk.read_open(thursday)["parse"] is None
+    front.desk.llm = fresh
+    front.at(front.now_ms + 2 * MIN)
+    assert front.desk.read_again()
+    new = front.desk.read_open(thursday)["parse"]
+    assert new["obj"]["ask_sha256"] == old["obj"]["ask_sha256"] and new["obj"]["at"] > old["obj"]["at"] + 2 * 24 * HOUR
+    front.gate_round()
+    decide(front, thursday)
+    cursor = json.loads(front.desk.db.one("SELECT payload FROM decisions WHERE ask=?", thursday)["payload"])["cursor"]
+    item = D.outbound_item(front.desk, cursor)
+    item["parse"] = old
+    CH.write_atomic(D._out_path(front.desk, cursor), json.dumps(item).encode(), mode=0o600)
+    front.gate.push_inbound()
+    front.gate.poll_outbound(wait_s=0)
+    assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (thursday,))[0] == 0
+    assert [json.loads(i)["code"] for k, i in front.gate.store.q("SELECT kind, item FROM inbound")
+            if k == "refused"] == ["wrong_parse"]
+
+
 def asked_slowly(front) -> str:  # noqa: F811
     """A question whose passkey took two seconds: signed at the gate's time, received two seconds later."""
     real = front.auth.assert_

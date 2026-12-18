@@ -61,6 +61,12 @@ def arrive(kit, text="Is Alex free on the 21st?", **kw) -> str:
     return a
 
 
+def unstamped(kit, signed: dict) -> dict:
+    """The same reading as desk-llm-proxy signed it before the update: without the time of the ask it was made for."""
+    obj = {k: x for k, x in signed["obj"].items() if k != "asked_at"}
+    return compkey.sign_obj(kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", obj)
+
+
 def reason(kit, a) -> str:
     return kit.card(a)[0]["ready_reason"]
 
@@ -192,25 +198,30 @@ def test_an_ask_older_than_the_record_is_refused_whoever_signed_it(kit, kind, ag
 
 @pytest.mark.parametrize("early,taken", [(AS.MAX_SKEW_MS, True), (AS.MAX_SKEW_MS + 1, False)])
 def test_a_phone_whose_clock_runs_ahead_is_still_read(kit, early, taken):
-    """The time in an ask is the gate's own, checked to 5 minutes; a reading may be that much older, and no more."""
+    """The time in an ask is the gate's own, checked to 5 minutes. A reading names that time and is taken for it alone;
+    one made before the update named none, and may be that much older than the ask, and no more."""
     a, s, _ = kit.ask()
     o, r = kit.desk.read_open(a), kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
     signed = kit.client(o["ask"], {"kind": "assertion", "asker": kit.asker, "assertion": o["assertion"], "cred_pub": kit.cred_pub})
     who = {"asker": kit.asker, "cred_sha256": AS.cred_sha256(kit.cred_pub)}
-    assert kit.desk._parse_ok(signed, r["ask_sha256"], o["ask"], who, signed["obj"]["at"] + early) is taken
+    assert kit.desk._parse_ok(signed, r["ask_sha256"], o["ask"], who, o["assertion"]["ts"])
+    assert not kit.desk._parse_ok(signed, r["ask_sha256"], o["ask"], who, o["assertion"]["ts"] + 1)
+    old = unstamped(kit, signed)
+    assert kit.desk._parse_ok(old, r["ask_sha256"], o["ask"], who, old["obj"]["at"] + early) is taken
 
 
 @pytest.mark.parametrize("behind,taken", [(4, True), (6, False)])
 def test_a_peers_question_takes_no_reading_from_before_it(kit, behind, taken):
-    """The proxy's own reading of this very frame, all of it right but its time, as from a clock that is behind: more
-    than 5 minutes before the frame's time (whole minutes, not ms) it is refused, and the ask is read again."""
+    """The proxy's own reading of this very frame as it signed it before the update (no time of the frame in it), all of
+    it right but its time, as from a clock that is behind: more than 5 minutes before the frame's time (whole minutes,
+    not ms) it is refused, and the ask is read again."""
     peer = Peer()
     f = peer.frame(bind(kit, peer), at=NOW // MIN + 1)
     kit.clock.t, given = f["at"] * MIN, []
 
     def early(ask, signature):
         obj = {**kit.client(ask, signature)["obj"], "at": f["at"] * MIN - behind * MIN}
-        given.append(compkey.sign_obj(kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", obj))
+        given.append(unstamped(kit, {"obj": obj}))                  # a reading part of before the update
         return given[-1]
     kit.desk.llm = early
     PeerCtx(kit.desk).inbound_peer(f["id"], peer.fp, GROUP, f, kit.clock(), peer.pub)
