@@ -36,6 +36,13 @@ async function open(stand, { width = WIDTHS[0], reduced = false, init } = {}) {
     ...it, bad, loads: () => loads,
     go: (path = stand.fragment) => page.goto(`${stand.base}/${path}`, { waitUntil: "commit" }),
     lose: (path, times) => page.route(`**/${path}`, (r) => r.abort("internetdisconnected"), times ? { times } : {}),
+    // the page's own reloads, counted as they reach the stand: the line's 5 seconds run from the last of them. Waiting on
+    // the count, not on the clock: a lost file's error comes back through this process's route, which on a busy box took
+    // longer than the line's 5 seconds, and the line of the first load showed before its reload (gate runs of 18 Dec)
+    reloaded: async (what, n, timeout = 20000) => {
+      for (const end = Date.now() + timeout; loads < n && Date.now() < end;) await new Promise((x) => setTimeout(x, 100));
+      if (loads < n) bad.push(`${what}: loaded ${loads} times in ${timeout / 1000} s, not ${n}`);
+    },
     want: async (what, sel, timeout = 9000) =>
       (await page.locator(sel).first().waitFor({ timeout }).then(() => true, () => false))
         || (bad.push(`${what}: ${sel} not shown`), false),
@@ -75,6 +82,7 @@ const CASES = {
     const t = await open(stand, { width });
     await t.lose(name);
     await t.go();
+    await t.reloaded(`${name} never there`, 4);
     await t.want(`${name} never there`, "#stuck > p[lang=en]", 15000);
     await t.line(`${name} never there`, true);
     if (t.loads() !== 4) t.bad.push(`${name} never there: loaded ${t.loads()} times, not 4`);
@@ -146,6 +154,7 @@ const CASES = {
       await r.fulfill({ response: real, body: `document.title = "forged";\n${await real.text()}` });
     });
     await t.go();
+    await t.reloaded("a forged app.js", 4);
     await t.want("a forged app.js", "#stuck > p[lang=en]", 15000);
     if (t.loads() !== 4) t.bad.push(`a forged app.js: loaded ${t.loads()} times, not 4`);
     if ((await t.page.title()) === "forged" || await t.page.locator("#create").isVisible()) t.bad.push("a forged app.js ran");
