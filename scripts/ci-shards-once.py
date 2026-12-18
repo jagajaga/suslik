@@ -31,7 +31,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 POLL = 45               # seconds between two looks: one API call each, of the 1000 an hour the repository's runs share
 LIMIT = 40 * 60         # a fast run with shards still queued after this: the rest run here
-SHARD_JOB = re.compile(r"^unit tests \(python (\S+), shard (\d+/\d+)\)$")
+SHARD_JOB = re.compile(r"^unit tests \(python (\S+), shard ([gm]?\d+/\d+)\)$")   # the gate's "g" and "m" shards too
 
 
 def passed_key(*args: str) -> str:

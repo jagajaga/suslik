@@ -750,6 +750,9 @@ def test_a_failing_part_fails_the_gate_shard_and_every_part_is_printed(monkeypat
     assert len(homes) == 3 and all("PYTEST_SHARD" not in env for _, env in calls)
     # the job's TMPDIR, unchanged: a longer one broke the unix sockets of tests/test_dockerproxy.py (AF_UNIX path too long)
     assert {env["TMPDIR"] for _, env in calls} == {str(tmp_path / "t")}
+    # each its own pytest basetemp: with one shared, a process cleaned up the numbered directories of the others
+    assert sorted(env["PYTEST_ADDOPTS"].split()[-1] for _, env in calls) == sorted(
+        f"--basetemp={tmp_path / 't'}/p{i}" for i in range(1, len(calls) + 1))
 
 
 # Nothing a change needs falls through the gate (reviewer, #200): for a real file of every top-level directory of the
@@ -783,3 +786,13 @@ def test_every_path_s_jobs_are_run_by_the_gate_or_named_in_its_verdict():
     assert cc.for_fast(cc.plan(["site/index.html"], images, images), ["site/index.html"])["site"] is True
     setup = cc.for_fast(cc.plan(["setup/index.html"], images, images), ["setup/index.html"])
     assert setup["setup"] is False and "job:setup" in setup["deferred"].split()
+
+
+def test_a_push_of_a_tree_the_gate_passed_plans_nothing(capsys):
+    p = cc.tested(cc.for_fast(cc.plan(None, IMAGES), ["scripts/ci-changes.py"]))
+    assert p["shards"] == [] and p["pytests"] == "" and p["images"] == [] and p["deferred"] == ""
+    assert not [k for k, v in p.items() if v is True]
+    assert cc.main(["--event", "push", "--tier", "fast", "--tested"]) == 0
+    out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert out["shards"] == "[]" and out["pytests"] == "" and out["deferred"] == ""
+    assert all(out[k] == "false" for k in ("compose", "go", "gateway", "meetings", "site", "harness", "install"))

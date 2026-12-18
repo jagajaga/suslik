@@ -6,8 +6,10 @@ A gate shard ("gI/J", tests/conftest.py) holds every test file dealt to it. On t
 time waiting (sleeps, subprocesses, sockets: 58 s of CPU in 139 s on 18 Dec), so fewer, fatter jobs that run several
 processes each answer as soon as eight thin ones and hold far fewer of the quick runners: two or three pull requests'
 gates fit beside each other. Each process gets the files of one part (dealt by weight, longest first), a HOME of its
-own and no PYTEST_SHARD (its files are named). TMPDIR stays the job's: pytest numbers its temporary directories under
-a lock, and a longer path breaks the tests' unix sockets (108 bytes at most; a subdirectory per process did, 18 Dec). Every test file that reads the scratch graph goes to the
+own, no PYTEST_SHARD (its files are named) and a pytest temporary directory of its own, `--basetemp=$TMPDIR/pI`: with
+one shared, each process cleaned up the numbered directories the others were using. TMPDIR itself stays the job's: a
+longer path breaks the tests' unix sockets (108 bytes at most; a TMPDIR per process did, 18 Dec), and basetemp is
+shorter than pytest's own `pytest-of-USER/pytest-N`. Every test file that reads the scratch graph goes to the
 first part, so no two processes write to the one Memgraph of the job. The first part also runs the node tests
 (`scripts/dev test`), once per job. Every part's output is printed whole, in order; the exit status is the first
 failing part's.
@@ -70,7 +72,8 @@ def main(argv: list[str]) -> int:
     home, tmp = env.get("HOME", "/tmp"), env.get("TMPDIR", "/tmp")
     running = []
     for i, files in enumerate(plan, 1):
-        own = {**env, "HOME": os.path.join(home, f"p{i}")}
+        own = {**env, "HOME": os.path.join(home, f"p{i}"),
+               "PYTEST_ADDOPTS": f"{env.get('PYTEST_ADDOPTS', '')} --basetemp={os.path.join(tmp, f'p{i}')}".strip()}
         os.makedirs(own["HOME"], exist_ok=True)
         cmd = ["scripts/dev", "test", *files] if i == 1 else [python, "-m", "pytest", "-q", "-p", "no:cacheprovider", *files]
         log = open(os.path.join(tmp, f"part{i}.log"), "w+", encoding="utf-8")
