@@ -251,6 +251,10 @@ def test_after_a_restore_nothing_counts_until_the_app_accepts_the_heads(kr, tmp_
     _grant(owner, "component:desk-export", H)
     _first_run(kr, owner, cdir)
     assert kr.open("component:desk-export", "edge:m", env) == CANARY
+    # the restore comes after the last heads.accept: _accept signs it a few ms ahead of the clock, and one that is still
+    # ahead when the keyring looks again would count as signed after that look
+    while time.time() * 1000 <= owner.now_ms:
+        time.sleep(0.002)
     shutil.rmtree(os.path.join(cdir, "marks"))             # marks are never backed up
     logs = []
     krchain.sync(kr, cdir, logs.append)
