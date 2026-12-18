@@ -2384,6 +2384,8 @@ def cmd_secret(args: list[str]) -> int:
     value = sys.stdin.readline().rstrip("\n") if not sys.stdin.isatty() else getpass.getpass(f"{args[0]}: ")
     if not value:
         raise Stop("empty value; nothing changed")
+    if settings_now().get("EXPERIMENTAL_OF_DATA_DIR") and args[0] in FRONT_DESK_SECRETS:
+        return front_desk_secret(args[0], value, "--no-start" not in args)
     set_secrets({args[0]: value})
     say(f"{args[0]} stored in secrets.env.")
     graph_changed = update_graph_state()
@@ -2393,6 +2395,31 @@ def cmd_secret(args: list[str]) -> int:
             # SUSLIK_GRAPH_STATE is the gateway's environment: recreate it so /graphs and its notice follow
             stack("up", "-d", "--no-deps", "suslik-gateway", quiet=True, check=False)
     return 0
+
+
+# The front desk's own keys, each read by its own scope's file alone (stack-init.py SCOPES; the circles design §13
+# "Secrets"). On an experimental instance (docs/CHANNELS.md) secrets.env is not the way: there is no assistant and no
+# model key of its own, so sync-secrets.sh stops before any file is written, and stack-init's --secrets would write
+# every scope's file again from secrets.env alone, emptying the ones set by hand (graph.env, contour labelling's key).
+FRONT_DESK_SECRETS = {"DESK_LLM_API_KEY": "desk-llm"}
+
+
+def front_desk_secret(key: str, value: str, start: bool) -> int:
+    """An experimental instance: `key` into its scope's file only (STATE_DIR/secrets/<scope>.env, mode 600, other
+    lines kept), never secrets.env; then the front desk again (experimental.py front-desk), which recreates the one
+    service that reads it, where the front desk is on. Its exit status is this command's."""
+    if "\n" in value or "\r" in value:
+        raise Stop(f"{key}: a secret cannot contain a line break")
+    settings = settings_now()
+    path = os.path.join(settings.get("STATE_DIR") or os.path.join(ROOT, "state"), "secrets", f"{FRONT_DESK_SECRETS[key]}.env")
+    write_file(path, merge_env(read_file(path), {key: value}, quote=lambda v: v), 0o600)
+    say(f"{key} stored in {path} (this experimental instance's front desk reads it from there; secrets.env is not used).")
+    if not start:
+        return 0
+    if "experimental-circles" not in settings.get("COMPOSE_PROFILES", "").replace(",", " ").split():
+        say("  the front desk is off here; it reads the key when it starts.")
+        return 0
+    return run([sys.executable, os.path.join(ROOT, "scripts", "experimental.py"), "front-desk"], check=False).returncode
 
 
 def update_graph_state() -> bool:

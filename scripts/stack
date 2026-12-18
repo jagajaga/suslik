@@ -181,6 +181,39 @@ cd "$ROOT"
 project=("${COMPOSE[@]}" --project-directory "$ROOT" -f "$ROOT/stack/compose.yml" ${fragments[@]+"${fragments[@]}"} \
   "${env_files[@]}" "${profiles[@]}")
 
+# `run --pull`: a docker-compose before 2.29 has no such flag for `run` (2.28.0 says "unknown flag: --pull", exit 16,
+# and nothing runs: the experimental host's graph refresh, circles' jobs and `./install module login circles`). There
+# the flag is taken out and its result kept here: the service's images are looked for first, and one that is not here
+# is pulled (missing, always) or refused (never). An image that is here is never pulled or built by `run` itself.
+# (`up` and `create` have known --pull for longer.) The probe matches the option itself, never --quiet-pull.
+if [ "${1:-}" = run ] && ! grep -qE '^[[:space:]]+--pull[[:space:]]' <<< "$("${COMPOSE[@]}" run --help 2>/dev/null)"; then
+  run_args=() pull_policy='' service=''
+  for ((i = 2; i <= $#; i++)); do
+    arg="${!i}"
+    if [ -n "$service" ]; then run_args+=("$arg"); continue; fi
+    case "$arg" in
+      --pull) i=$((i + 1)); pull_policy="${!i:-}" ;;
+      --pull=*) pull_policy="${arg#--pull=}" ;;
+      -e|--env|-l|--label|--name|-p|--publish|-u|--user|-v|--volume|-w|--workdir|--entrypoint|--cap-add|--cap-drop|--env-from-file)
+        run_args+=("$arg"); i=$((i + 1)); run_args+=("${!i:-}") ;;
+      -*) run_args+=("$arg") ;;
+      *) service="$arg"; run_args+=("$arg") ;;
+    esac
+  done
+  if [ -n "$pull_policy" ] && [ -n "$service" ]; then
+    images="$("${project[@]}" config --images "$service")" || exit 1
+    for image in $images; do
+      if [ "$pull_policy" != always ] && docker image inspect "$image" >/dev/null 2>&1; then continue; fi
+      if [ "$pull_policy" = never ]; then
+        echo "stack: $image is not on this machine, and this run may not pull it (--pull never)" >&2; exit 1
+      fi
+      "${project[@]}" pull --quiet "$service" || exit 1
+      break
+    done
+  fi
+  set -- run ${run_args[@]+"${run_args[@]}"}
+fi
+
 # A build that may replace the gateway's image is checked (scripts/openclaw_version.py): the image under its name
 # must hold the OpenClaw its tag names and no older one than the state was written by, and a name OPENCLAW_IMAGE gives
 # is never rebuilt here. Otherwise the old image goes back under the name and this fails. (2026-12-09: a rebuild put

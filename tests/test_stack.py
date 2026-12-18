@@ -835,6 +835,8 @@ def _stack(tmp_path, settings, *args):
     fake = tmp_path / "bin"
     fake.mkdir(exist_ok=True)
     (fake / "docker").write_text('#!/bin/sh\n[ "$1 $2" = "compose version" ] && exit 0\n'
+                                 # a compose whose `run` knows --pull (tests/test_stack_run_pull.py: one that does not)
+                                 '[ "$*" = "compose run --help" ] && { echo "      --pull string   Pull image"; exit 0; }\n'
                                  'echo "PREFIX=$IMAGE_PREFIX TAG=$IMAGE_TAG ARGS=$*"\n', encoding="utf-8")
     (fake / "docker").chmod(0o755)
     env_file = tmp_path / "instance.env"
