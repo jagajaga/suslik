@@ -539,3 +539,20 @@ def test_the_finder_marks_what_is_already_quarantined_and_proposes_it_not_again(
                        {("setup/e2e/flow.spec.mjs::x", None)})
     assert len(cands) == 1 and cands[0]["quarantined"]
     assert "Proposed entries" not in cf.render(cands, "header", TODAY)
+
+
+# A mutant harness copies tests/conftest.py into a tree without scripts/ci-quarantine.py or tests/quarantine.yml: the
+# copy's pytest still runs in CI (CI=true, SUSLIK_TEST_RETRIES set), with neither retries nor quarantine.
+@pytest.mark.parametrize("script", [True, False])
+def test_a_copy_of_the_tree_without_the_quarantine_still_runs(tmp_path, script):
+    (tmp_path / "tests").mkdir()
+    shutil.copy(os.path.join(ROOT, "tests", "conftest.py"), tmp_path / "tests" / "conftest.py")
+    if script:
+        (tmp_path / "scripts").mkdir()
+        shutil.copy(os.path.join(ROOT, "scripts", "ci-quarantine.py"), tmp_path / "scripts" / "ci-quarantine.py")
+    (tmp_path / "tests" / "test_x.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "SUSLIK_"))}
+    env.update(CI="true", SUSLIK_TEST_RETRIES="1")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_x.py"],
+                       cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout + r.stderr

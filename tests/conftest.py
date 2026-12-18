@@ -156,8 +156,14 @@ def socket_dir():
 def pytest_configure(config):
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
-    spec = importlib.util.spec_from_file_location(
-        "ci_quarantine", os.path.join(os.path.dirname(here), "scripts", "ci-quarantine.py"))
+    script = os.path.join(os.path.dirname(here), "scripts", "ci-quarantine.py")
+    # A mutant harness's copy of the tree (tests/test_sealed_copy_mutants.py and others) holds this file but not the
+    # script or its list: no retries and no quarantine there. Both only ever let a failure pass, so the copy is the
+    # stricter for it.
+    if not (os.path.exists(script) and os.path.exists(os.environ.get("SUSLIK_QUARANTINE_LIST")
+                                                      or os.path.join(here, "quarantine.yml"))):
+        return
+    spec = importlib.util.spec_from_file_location("ci_quarantine", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
