@@ -371,7 +371,10 @@ jobs:
     # shards (a fast run that changed conftest.py or the locks, and the full tier) on the pool, or one run would hold
     # every quick runner and the next pull request's plan would queue behind it. A shard that passed already (the job
     # above) only says so, in seconds, on a quick runner
-    runs-on: ${{ (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
+    # The pool's shards ask for `suslik-unit`, not `suslik-linux`: the build server's general runners carry both labels,
+    # and extra runners on rented servers carry only `suslik-unit` (docs/DEVELOPMENT.md "Runners"), so they take unit
+    # shards and nothing else
+    runs-on: ${{ (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-unit"]') }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:

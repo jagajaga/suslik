@@ -43,7 +43,7 @@ QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "
 # the unit tests: the fast tier's chosen files (pytests set, at most four shards) on the quick runners, all eight
 # shards on the pool (tests/test_ci_changes.py pins that a fast plan without pytests is the whole suite), but a shard
 # that passed already for this tree, which only says so (the job shards-once)
-TIERED = "${{ (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+TIERED = "${{ (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-unit\"]') }}"
 # a job the fast tier keeps (scripts/ci-changes.py FAST_KEEP): on the quick runners in the fast tier, the pool's in the full
 KEPT = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
@@ -526,6 +526,16 @@ def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
                     else KEPT if (name, job_name) == ("test.yml", "compose") else POOL)
             assert job["runs-on"] == want, (name, job_name)
             assert str(job.get("if", "")).startswith(GUARD), (name, job_name)
+
+
+def test_only_the_unit_shards_run_on_the_rented_runners():
+    # Extra runners on rented servers carry only `suslik-unit`: no Android emulator (/dev/kvm), no browser slots, no
+    # warm image cache. Any other job asking for that label could land there.
+    for name in NAMES:
+        for job_name, job in _load(name)["jobs"].items():
+            if "suslik-unit" in str(job.get("runs-on", "")):
+                assert (name, job_name) == ("test.yml", "unit"), (name, job_name)
+    assert "suslik-unit" in str(_load("test.yml")["jobs"]["unit"]["runs-on"])
 
 
 def test_one_verdict_waits_for_every_job_of_a_pull_request():

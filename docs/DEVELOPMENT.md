@@ -98,6 +98,12 @@ its own `RUNNER_TEMP`, never in the shared home; `tests/test_workflows.py` and
 `tests/test_ci_containers.py` fail when a workflow does otherwise. The install test pulls Docker
 Hub images through a pull-through mirror kept in the job's cache.
 
+The unit test shards of the pool ask for the label `suslik-unit`, which the build server's general
+runners carry beside `suslik-linux`. A rented server added for busy days carries only `suslik-unit`,
+so it takes unit shards and nothing else: it has no Android emulator, no browser slots and no warm
+image cache. Its runners are removed from the repository before the server is deleted, so no shard
+waits for a label nobody serves.
+
 The box has 20 cores and other tenants (another project's runners, long proofs), and one busy hour of
 this repository alone once asked for 150 to 200 runnable threads (a load of 100 to 180; 14 Dec 2026),
 so the jobs share it by these rules:
