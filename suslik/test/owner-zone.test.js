@@ -11,7 +11,7 @@ import path from 'node:path';
 import { openDb, Store } from '../src/db.js';
 import { Auth } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
-import { buildServer } from '../src/server.js';
+import { buildServer, buildBotServer } from '../src/server.js';
 import { OwnerZone, validZone } from '../src/owner-zone.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -33,7 +33,7 @@ async function setup (ctx) {
     method, url, payload, headers: { authorization: `Bearer ${who.token}`, ...(zone ? { 'x-suslik-time-zone': zone } : {}) },
   });
   const reports = () => JSON.parse(fs.readFileSync(path.join(dir, 'reports.json'), 'utf8'));
-  return { dir, app, db, auth, phone, laptop, call, reports, tick: (s) => { clock += s; }, now: () => clock };
+  return { dir, app, db, auth, ownerZone, phone, laptop, call, reports, tick: (s) => { clock += s; }, now: () => clock };
 }
 
 test('only region zones count: offsets, UTC, Etc and made-up names do not', () => {
@@ -100,4 +100,35 @@ test('removing a device forgets its report', async (ctx) => {
   assert.ok(t.reports().devices[t.laptop.deviceId]);
   assert.equal((await t.call(t.phone, 'DELETE', `/api/v1/devices/${t.laptop.deviceId}`)).statusCode, 200);
   assert.equal(t.reports().devices[t.laptop.deviceId], undefined);
+});
+
+test('the bot reads the same zone and source on its own listener, with its secret, and cannot set it', async (ctx) => {
+  const t = await setup(ctx);
+  const bot = buildBotServer({ inbox: null, token: 'bot-secret', deliver: async () => {}, ownerZone: t.ownerZone });
+  ctx.after(() => bot.close());
+  const read = (auth = 'Bearer bot-secret') => bot.inject({ method: 'GET', url: '/internal/time-zone', headers: auth ? { authorization: auth } : {} });
+  const app = async () => (await t.call(t.phone, 'GET', '/api/v1/settings/time-zone')).json();
+  assert.equal((await read(null)).statusCode, 401);
+  assert.equal((await read('Bearer wrong-secr')).statusCode, 401);
+  let r = await read();
+  assert.equal(r.statusCode, 200);
+  assert.deepEqual([r.json().zone, r.json().source], ['America/Denver', 'server'], 'before the host decided: the server zone');
+  fs.writeFileSync(path.join(t.dir, 'current.json'), JSON.stringify({
+    checked_at: 9, automatic: { zone: 'Pacific/Auckland', source: 'device', device: { id: t.phone.deviceId, name: 'Phone' }, since: 5 },
+  }));
+  r = (await read()).json();
+  assert.deepEqual([r.zone, r.source, r.device, r.since], ['Pacific/Auckland', 'device', { id: t.phone.deviceId, name: 'Phone' }, 5]);
+  assert.deepEqual(r, await app(), 'the same answer as the apps get');
+  await t.call(t.laptop, 'PUT', '/api/v1/settings/time-zone', { override: 'Asia/Tokyo' });
+  r = (await read()).json();
+  assert.deepEqual([r.zone, r.source, r.override, r.automatic.zone], ['Asia/Tokyo', 'manual', 'Asia/Tokyo', 'Pacific/Auckland'], 'his override at once');
+  assert.deepEqual(r, await app());
+  for (const method of ['PUT', 'POST', 'DELETE']) {
+    const w = await bot.inject({ method, url: '/internal/time-zone', headers: { authorization: 'Bearer bot-secret' }, payload: { override: 'Europe/Lisbon' } });
+    assert.equal(w.statusCode, 404, `${method}: read only`);
+  }
+  assert.equal(t.reports().override.zone, 'Asia/Tokyo', 'the bot changed nothing');
+  const bare = buildBotServer({ inbox: null, token: 'bot-secret', deliver: async () => {} });
+  ctx.after(() => bare.close());
+  assert.equal((await bare.inject({ method: 'GET', url: '/internal/time-zone', headers: { authorization: 'Bearer bot-secret' } })).statusCode, 501);
 });
