@@ -323,8 +323,14 @@ jobs:
   # they read changed (scripts/ci-changes.py: harness). Their Chromium runs in the Playwright image with no network but
   # its own loopback (scripts/ci-offline-browser.sh): on the box itself it dropped requests whenever another job's
   # container came or went, and had one runner's share of the CPU beside the browser jobs' containers.
+  # Its two suites side by side, each in a job of its own (18 Dec: one after the other they took 58 s + 98 s, the
+  # gate's longest job)
   harness:
-    name: setup-e2e harness (unit tests in Chromium)
+    name: ${{ matrix.suite == 'asker-page' && 'asker page (in Chromium)' || 'setup-e2e harness (unit tests in Chromium)' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [setup-e2e, asker-page]
     needs: changes
     runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}   # the gate keeps it (scripts/ci-changes.py FAST_KEEP)
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.harness == 'true'
@@ -342,28 +348,33 @@ jobs:
         working-directory: tests/setup-e2e
         run: npm ci
       - name: scripts/dev setup-e2e unit
+        if: matrix.suite == 'setup-e2e'
         timeout-minutes: 8
         env:
           SUSLIK_TEST_RETRIES: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}   # one retry, full tier only; a flaky pass is named (scripts/ci-quarantine.py)
         run: scripts/ci-offline-browser.sh "harness-unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" scripts/dev setup-e2e unit
       - name: Remove the tests' container however the job ended
-        if: always()
+        if: always() && matrix.suite == 'setup-e2e'
         timeout-minutes: 4
         run: scripts/ci-containers.sh remove-own "harness-unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       # The asker page (tests/asker-page): its checks against the protocol's vectors, and the page in Chromium with a
       # virtual authenticator against a real desk-gate on a stand, which needs the front desk's locked requirements.
       # pip's cache of this job alone: the CI server's runners share one HOME.
       - name: A pip cache of this job
+        if: matrix.suite == 'asker-page'
         run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.suite == 'asker-page'
         with:
           python-version: "3.12"
       - name: A virtualenv for the asker page's stand
+        if: matrix.suite == 'asker-page'
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/python" -m pip install -q --require-hashes -r frontdesk/requirements.txt
       - name: node --test tests/asker-page
+        if: matrix.suite == 'asker-page'
         timeout-minutes: 5
         env:
           ASKER_SHOTS: ${{ runner.temp }}/asker-shots
@@ -374,7 +385,7 @@ jobs:
           ASKER_PYTHON="$RUNNER_TEMP/venv/bin/python" scripts/ci-offline-browser.sh "asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             node --test --test-concurrency=8 tests/asker-page/*.test.mjs
       - name: Remove the asker page's container however the job ended
-        if: always()
+        if: always() && matrix.suite == 'asker-page'
         timeout-minutes: 4
         run: scripts/ci-containers.sh remove-own "asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 

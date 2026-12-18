@@ -776,6 +776,12 @@ def test_the_setup_e2e_browser_tests_run_in_the_harness_job_and_fail_without_chr
     unit = next(r for r in runs if r[0].endswith(" scripts/dev setup-e2e unit"))
     assert unit[0].startswith("scripts/ci-offline-browser.sh ")
     assert unit[2] == {"SUSLIK_TEST_RETRIES": "${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}"}
+    # its two suites side by side, a job each: each step that runs or cleans up a suite only in that suite's job
+    assert harness["strategy"] == {"fail-fast": False, "matrix": {"suite": ["setup-e2e", "asker-page"]}}
+    for s in harness["steps"]:
+        for suite, mark in (("setup-e2e", "harness-unit-"), ("asker-page", "asker-page")):
+            if mark in s.get("run", "") or suite == "asker-page" and "venv" in s.get("run", ""):
+                assert s["if"] in (f"matrix.suite == '{suite}'", f"always() && matrix.suite == '{suite}'"), s.get("name")
 
 
 # Chromium drops its waiting requests, localhost's too, whenever an interface it sees comes or goes
