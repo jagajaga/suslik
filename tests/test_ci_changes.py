@@ -759,14 +759,16 @@ def test_a_gate_shard_s_processes_split_its_files_exactly_and_keep_the_graph_in_
     # a long file is dealt by its tests, so it does not set the shard's time alone; one whose tests cannot all be
     # named so (imported, or a module-scoped fixture) stays whole
     spec = cc.GATE_SPECS[0]
+    named = {k.split("::")[0] for k in conftest.weights() if "::" in k}          # files whose tests have weights
     long = next(f for f in _kept(monkeypatch, spec, conftest._test_files("g")) if len(par.tests_of(f)) >= cc.GATE_PROCS
-                and not par.READS_GRAPH.search(open(os.path.join(ROOT, f), encoding="utf-8").read()))
-    zero.write_text(json.dumps({long: 1000.0}))
+                and f not in named and not par.READS_GRAPH.search(open(os.path.join(ROOT, f), encoding="utf-8").read()))
+    rest = {f: 0.0 for f in conftest._test_files("g")}                          # every other file a second at most
+    zero.write_text(json.dumps({**rest, long: 1000.0}))
     got = par.parts(spec, cc.GATE_PROCS)
     assert all(any(n.startswith(long + "::") for n in p) for p in got) and long not in [n for p in got for n in p]
     # a test's own measured time ("file::test" in the weights) counts instead of an equal share of the file's
     first = f"{long}::{par.tests_of(long)[0]}"
-    zero.write_text(json.dumps({long: 1000.0, first: 900.0}))
+    zero.write_text(json.dumps({**rest, long: 1000.0, first: 900.0}))
     assert [first] in par.parts(spec, cc.GATE_PROCS)
     mod = tmp_path / "m.py"
     mod.write_text("import pytest\n@pytest.fixture(scope='module')\ndef s(): pass\ndef test_a(s): pass\ndef test_b(s): pass\n")
