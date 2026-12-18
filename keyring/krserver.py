@@ -193,7 +193,7 @@ def ensure_escrow(kr: Keyring, state=None) -> None:
         if pub is None:
             kr.escrow_problem = ""
             return
-        did = krcli.keep_escrow(kr, pub)
+        did = krcli.keep_escrow(kr, pub, state)
         if did == "relocked":
             log("keyring: the recovery code changed: re-locked every stored key and escrowed the new master key")
         elif did:

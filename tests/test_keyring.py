@@ -933,3 +933,61 @@ def test_a_relock_killed_at_any_step_leaves_the_old_keys_or_the_new_whole(tmp_pa
     assert opens_from_backup() == final
     for ref, env in envs.items():
         assert restarted.open("component:desk-export", ref, env) == plain[ref]
+
+
+def test_a_running_keyring_follows_a_relock_made_by_hand(escrowed):
+    """`krcli escrow` by hand re-locks while the keyring runs: the running keyring takes the new master key before it
+    opens or makes anything, so it neither fails until a restart nor seals a new key under the old master key."""
+    running = escrowed.keyring()
+    running.init_master()
+    for c in (H, M):
+        running.set_grant("component:contour-seal", c, False)
+        running.set_grant("component:desk-export", c, True)
+    env = running.seal("component:contour-seal", "edge:run", [H], CANARY)
+    krserver.ensure_escrow(running)
+    m0 = running.master()
+    seed1 = os.urandom(32)
+    escrowed.pub = P.xwing_pub(seed1)
+    assert krcli.main(["escrow"]) == 0                                     # another process: the host's terminal
+    # a contour's first key, made before anything else is opened: under the new master key
+    later = running.seal("component:contour-seal", "edge:new", [M], b"a contour's first key, after the relock")
+    assert running.open("component:desk-export", "edge:run", env) == CANARY
+    assert running.master() != m0
+    restarted = escrowed.keyring()
+    restarted.check_master(every=True)
+    assert restarted.open("component:desk-export", "edge:new", later) == b"a contour's first key, after the relock"
+    assert escrowed.recovers(seed1) == restarted.master()
+
+
+def test_a_code_changed_before_re_locking_existed_re_locks_once(tmp_path, monkeypatch):
+    """The recovery code was changed while the keyring did not re-lock yet (it predates it): the escrow already went to
+    the new code, under the old keys. The first tick of a keyring that re-locks does it once, and then never again."""
+    import chains as CH
+    from frontdesk_core_kit import Kit
+    from krstore import recovery_rp
+
+    kit = Kit(tmp_path / "desk")
+    cdir, owner = kit.desk.dir, kit.owner
+    kdir = tmp_path / "kr"
+    monkeypatch.setenv("KEYRING_DIR", str(kdir))
+    monkeypatch.setenv("CIRCLES_DIR", cdir)
+    kr = Keyring(str(kdir), defs_path=defs(tmp_path), clock=lambda: kit.clock() / 1000)
+    kr.init_master()
+    kr.genesis = True
+    _grant(owner, "component:contour-seal", H, unwrap=False)
+    _grant(owner, "component:desk-export", H, unwrap=True)
+    kr.replace_chain_grants(krchain.chain_grants(owner.state()))
+    env = kr.seal("component:contour-seal", "edge:before", [H], CANARY)
+    _, seed1, blob1 = _code_and_blob()
+    _rotate_code(kit, owner, seed1, blob1)
+    kit.clock.t += CH.RECOVERY_DELAY_MS + 1
+    krcli.write_escrow(kr, P.xwing_pub(seed1))                            # what the keyring before re-locking did
+    m0 = kr.master()
+    assert kr.relocked_for() is None
+    krserver.ensure_escrow(kr, owner.state())
+    m1 = kr.master()
+    assert m1 != m0 and kr.relocked_for() == recovery_rp(P.xwing_pub(seed1))
+    assert [k["gen"] for k in kr.keys() if k["current"]] == [2]
+    assert kr.open("component:desk-export", "edge:before", env) == CANARY
+    krserver.ensure_escrow(kr, owner.state())
+    assert kr.master() == m1 and [k["gen"] for k in kr.keys() if k["current"]] == [2]

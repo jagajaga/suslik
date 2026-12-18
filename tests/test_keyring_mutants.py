@@ -94,6 +94,13 @@ MUTANTS = [
      "    if drop_fp:\n        drop_escrows(os.path.dirname(path), drop_fp)\n", "", "test_keyring.py"),
     ("a pass leaves envelopes under an old generation", "graph-tools/contour_seal.py",
      "        self._rewrap_stale(store, stats)\n", "", "test_contour_seal.py"),
+    ("a running keyring keeps its master key after a re-lock by hand", "keyring/krstore.py",
+     "            self._follow_relock()\n            if self._read_master()", "            if self._read_master()",
+     "test_keyring.py"),
+    ("an open keeps the running keyring's master key after a re-lock by hand", "keyring/krstore.py",
+     "            if self._follow_relock():", "            if False:", "test_keyring.py"),
+    ("a code changed before re-locking existed is never re-locked", "keyring/krcli.py",
+     'base = "before re-locking"', "pass", "test_keyring.py"),
     # graph-tools's task profiles
     ("unsorted facts reach a restricted task", "graph-tools/profiles.py",
      "return sorted_ and bool(contours) and contours <= profile.allowed", "return bool(contours) and contours <= profile.allowed",

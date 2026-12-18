@@ -284,6 +284,22 @@ class Keyring:
             self._master = self._read_master()
         return self._master
 
+    def _follow_relock(self) -> bool:
+        """Takes the master key on disk when another process (`krcli escrow` by hand) re-locked this keyring while it
+        ran: only when keyring.db says that key is the one its keys are sealed under now (meta.master_fp, written in the
+        relock's own transaction) and every sealed key opens with it. True if it did."""
+        with self._lock:
+            try:
+                disk = self._read_master()
+            except KeyringError:
+                return False
+            if self._master is None or disk == self._master or self._meta("master_fp") != fingerprint(disk):
+                return False
+            if self._unopened(self.db, disk)[0]:
+                return False
+            self._master = disk
+            return True
+
     def _relock_db(self, old_key: bytes, new_key: bytes, rp: str) -> None:
         """One transaction: every stored KEK sealed again under `new_key`, a new generation for every contour that has a
         key, the old generations queued to be retired once nothing uses them, and the recovery key it was all for."""
@@ -436,6 +452,8 @@ class Keyring:
         try:
             return AESGCM(self.master()).decrypt(sealed[:12], sealed[12:], self._kek_aad(contour, gen))
         except InvalidTag as e:
+            if self._follow_relock():                   # re-locked by another process meanwhile
+                return self._kek(contour, gen)
             raise KeyringError(503, "a sealed key does not open with this master key") from e
 
     def current_gen(self, contour: str, create: bool = False) -> int:
@@ -673,6 +691,7 @@ class Keyring:
         a new key is made: under a wrong master key it would be lost, or keep the right one from being restored."""
         path = os.path.join(self.dir, "keyring.db")
         with self._lock:
+            self._follow_relock()
             if self._read_master() != self.master():
                 raise KeyringError(409, "master.key is not the one this keyring started with: restart the keyring")
             try:
