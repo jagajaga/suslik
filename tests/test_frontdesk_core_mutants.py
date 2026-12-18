@@ -1337,10 +1337,13 @@ def run_copy(tmp_path, tests, k=None, only=()):
 # The control runs, by part file: (a test file, which group of its tests, how many groups). A whole file is one run,
 # except the review file: one run of it took 206 s alone on CI's box and 488 s at a load of 90, past the 300 s
 # pytest.ini gives a test, so its tests are dealt to REVIEW_GROUPS runs, every REVIEW_GROUPS-th one to each.
-REVIEW_GROUPS = 4
+REVIEW_GROUPS = 8
 CONTROLS = (((CORE, 0, 1),), ((PEERS, 0, 1),), ((GEN, 0, 1),),
-            ((REVIEW, 1, REVIEW_GROUPS), (REVIEW, 2, REVIEW_GROUPS)), ((ENTRY, 0, 1), (REVIEW, 3, REVIEW_GROUPS)),
-            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1)), ((REVIEW, 0, REVIEW_GROUPS),))
+            ((REVIEW, 2, REVIEW_GROUPS), (REVIEW, 3, REVIEW_GROUPS),
+             (REVIEW, 4, REVIEW_GROUPS), (REVIEW, 5, REVIEW_GROUPS)),
+            ((ENTRY, 0, 1), (REVIEW, 6, REVIEW_GROUPS), (REVIEW, 7, REVIEW_GROUPS)),
+            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1)),
+            ((REVIEW, 0, REVIEW_GROUPS), (REVIEW, 1, REVIEW_GROUPS)))
 # mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
 # runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its
 # shards: one after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py

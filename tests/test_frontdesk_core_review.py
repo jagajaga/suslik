@@ -1306,31 +1306,50 @@ def _later(kit, minutes: int, signer=True) -> None:
     S.tick(kit.desk)
 
 
+def _peer_ask(kit) -> str:
+    """One verified peer's open ask: drafted with a flag statement and no his-days statement."""
+    from core_routes import PeerCtx
+    from test_frontdesk_core_peers import GROUP, PEER_ASKER, Peer, verify
+    peer, ours = Peer(), "ab" * 32
+    kit.owner.commit("askers", "root.pin", ours, {})
+    kit.owner.commit("askers", "asker.peer", PEER_ASKER, {"person": kit.person, "root": peer.fp})
+    verify(kit, peer)
+    f = peer.frame(ours, at=kit.clock() // 60_000)
+    assert PeerCtx(kit.desk).inbound_peer(f["id"], peer.fp, GROUP, f, kit.clock(), peer.pub)["ok"]
+    kit.desk.process_pending()
+    card, _ = kit.card(f["id"])
+    assert card["body"] and card["flag"] and card["hisdays"] is None
+    return f["id"]
+
+
 def test_a_card_is_drafted_again_before_its_flag_statement_ends(kit):
     """Statements hold two hours, and a new one comes every 15 minutes: the card takes a new one near its end, once,
-    and only then. The one he is writing on stays while he is: a text at the draft check half an hour ago, checked or
-    not, is no reason any more."""
+    and only then (also a peer card, which carries a flag statement alone). The one he is writing on stays while he is:
+    a text at the draft check half an hour ago, checked or not, is no reason any more."""
     kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
-    ask_id, writes = _ready(kit), kit.ask()[0]
+    ask_id, peer_id, writes = _ready(kit), _peer_ask(kit), kit.ask()[0]
     kit.desk.process_pending()
     S.tick(kit.desk)
-    (card, was), other, old = kit.card(ask_id), kit.card(writes)[1], kit.decision_leaves(ask_id)
+    (card, was), (peer_card, peer_was) = kit.card(ask_id), kit.card(peer_id)
+    other, old = kit.card(writes)[1], kit.decision_leaves(ask_id)
     assert kit.card(writes)[0]["flag"]
     _later(kit, 80)
-    assert kit.card(ask_id)[1] == was
+    assert kit.card(ask_id)[1] == was and kit.card(peer_id)[1] == peer_was
     text = "I will tell you on Monday."
     s, out = kit.call("POST", f"/v1/asks/{writes}/check", {**kit.text_signed("draft.check", D.body_sha256(text)),
                                                            "text": text, "lang": "en"})
     assert s == 200, out
     _later(kit, 15)
-    new, sha = kit.card(ask_id)
+    (new, sha), (peer_new, peer_sha) = kit.card(ask_id), kit.card(peer_id)
     assert sha != was and new["flag"]["obj"]["not_after"] == card["flag"]["obj"]["not_after"] + 95 * 60_000
+    assert peer_sha != peer_was \
+        and peer_new["flag"]["obj"]["not_after"] == peer_card["flag"]["obj"]["not_after"] + 95 * 60_000
     S.tick(kit.desk)
-    assert kit.card(ask_id)[1] == sha and kit.card(writes)[1] == other
+    assert kit.card(ask_id)[1] == sha and kit.card(peer_id)[1] == peer_sha and kit.card(writes)[1] == other
     _later(kit, 16)
     again = kit.card(writes)
     assert again[1] != other and again[0]["flag"]["obj"]["not_after"] > kit.clock.t + core_desk.RENEW_MS
-    assert kit.card(ask_id)[1] == sha
+    assert kit.card(ask_id)[1] == sha and kit.card(peer_id)[1] == peer_sha
     (s, out), _ = kit.decide(old)                             # signed over the card he had open
     assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card"), out
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
@@ -1355,18 +1374,19 @@ def test_a_text_that_comes_while_the_cards_are_drafted_again_keeps_its_card(kit,
 def test_a_card_whose_rows_ended_says_that_it_waits_for_the_day_signer(kit):
     """The day signer has stopped. The card is not touched until he answers it; then it has no draft any more."""
     kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
-    ask_id = _ready(kit)
+    ask_id, peer_id = _ready(kit), _peer_ask(kit)
 
-    def listed():
+    def listed(aid=ask_id):
         s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
-        (x,) = out["cards"]
+        (x,) = [c for c in out["cards"] if c["card"]["obj"]["ask"] == aid]
         return x["card_sha256"], "day-signer" in x["waits_for"], x["waits_line"] == "Waiting for the calendar check"
-    was = kit.card(ask_id)[1]
-    assert listed() == (was, False, False)
+    was, peer_was = kit.card(ask_id)[1], kit.card(peer_id)[1]
+    assert listed() == (was, False, False) and listed(peer_id) == (peer_was, False, False)
     _later(kit, 95, signer=False)
-    assert listed() == (was, False, False), "drafted again with no later statement"
+    assert listed() == (was, False, False) and listed(peer_id) == (peer_was, False, False), \
+        "drafted again with no later statement"
     _later(kit, 85, signer=False)
-    assert listed() == (was, True, True)
+    assert listed() == (was, True, True) and listed(peer_id) == (peer_was, True, True)
     marks = os.path.join(kit.dir, "marks", "day-signer")
     os.rename(marks, marks + ".away")
     assert listed() == (was, True, True), "its marks are gone too, and the line names another"
