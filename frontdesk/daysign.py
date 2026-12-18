@@ -874,11 +874,11 @@ def _cosign(circles_dir: str, now: int, state_dir: str) -> dict:
 # ------------------------------------------------------------------------------------------------ the service
 
 def _watch_key(circles_dir: str, cal_dir: str | None = None) -> tuple:
-    """What a change in `log/` or `calendar/`, or a new request of desk-core's for a flag statement (a question is
-    waiting for it), changes: each file's name, size and mtime."""
+    """What a change in `log/` or `calendar/`, or a new request of desk-core's for a flag or his-days statement (a
+    question is waiting for it), changes: each file's name, size and mtime."""
     key = []
     for d in (os.path.join(circles_dir, "log"), cal_dir or os.path.join(circles_dir, "calendar"),
-              os.path.join(circles_dir, "check-in", "flags")):
+              os.path.join(circles_dir, "check-in", "flags"), os.path.join(circles_dir, "check-in", "hisdays")):
         for root, _dirs, files in os.walk(d):
             for n in files:
                 try:

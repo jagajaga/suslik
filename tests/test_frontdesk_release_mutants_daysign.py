@@ -385,6 +385,10 @@ MUTANTS = [
      '    kept_until = int(dt.datetime(today.year, today.month, today.day, tzinfo=tz).timestamp() * 1000) + KEPT_MS',
      '    kept_until = midnight_after(now - 24 * 3600 * 1000, tz) + KEPT_MS',
      ['test_the_kept_slot_counts_from_his_midnight_after_a_short_day']),
+    ('a his-days request waits for the next recompute', 'daysign.py',
+     ', os.path.join(circles_dir, "check-in", "hisdays")):',
+     '):',
+     ['test_a_his_days_request_wakes_the_day_signer']),
 ]
 
 test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)

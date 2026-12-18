@@ -1521,3 +1521,10 @@ def test_the_statement_is_signed_fresh_like_every_row(cal):
     assert {k: obj[k] for k in ("export_seq", "heads", "not_after")} == {k: m[k] for k in
                                                                          ("export_seq", "heads", "not_after")}
     assert obj["id"] == f"h:{PERSON}:{ASK_ID}" and obj["at"] == NOW
+
+
+def test_a_his_days_request_wakes_the_day_signer(cal):
+    """desk-core's request is answered at the next poll, not at the next recompute a quarter of an hour on."""
+    key = DS._watch_key(cal.dir)
+    _request(cal, _parse(cal))
+    assert DS._watch_key(cal.dir) != key
