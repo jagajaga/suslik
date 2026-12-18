@@ -700,7 +700,6 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
         his = check_hisdays(item, dec, asked, ask_hash, person, [a["intent"] for a in parse["asks"]], rel,
                             head_days, now, state.chains)
     parts = resolve_parts(parse, snd.get("parts"), policy, item.get("quotes") or {}, manifest["from"], his)
-    _need(his is None or not outside_statement(parts, his), "outside_statement")
     for p in parts:
         if day_bound(p["intent"]):
             _need(not passed(asker_range(parse["asks"][p["n"]]), asked["ask"]["tz"], now), "passed")
@@ -893,25 +892,6 @@ def his_part_code(entry: dict, adjusted) -> str:
     if not set(got) <= set(entry["dates"]):
         return "widens_range"
     return "one_of_two_days" if entry["whole"] and got != entry["dates"] else "ok"
-
-
-def outside_statement(parts: list, his: dict) -> bool:
-    """Whether an answer tells more of his days than the his-days statement does: a date not among its dates, or by
-    segment, a part of a date outside its `cut` (render.told_segments, read here against the entry itself). A coarse
-    answer is about his whole date by nature, and a meeting's slot and suggestions are said in the asker's time."""
-    for p in parts:
-        entry = his.get(p["n"])
-        if entry is None or p["range"] is None or p["meeting"] in ("accept", "suggest"):
-            continue
-        for d in R.dates_of(p["range"]):
-            iso = d.isoformat()
-            if iso not in entry["dates"]:
-                return True
-            c = entry["cut"].get(iso)
-            allowed = R.SEGMENTS if c is None else R.SEGMENTS[R.SEGMENTS.index(c[0]):R.SEGMENTS.index(c[1]) + 1]
-            if p["precision"] == "segments" and not set(R.told_segments(p, d)) <= set(allowed):
-                return True
-    return False
 
 
 def asker_range(ask: dict):

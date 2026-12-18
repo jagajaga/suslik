@@ -511,10 +511,11 @@ release objects:
     `ask_sha256`, `asked_at`, `asker_tz`, `person` and `reading` equal to its own (`wrong_statement`; none:
     `no_statement`), one well-formed entry for exactly the parts that tell days (`wrong_statement`). A part whose
     `reason` is not `null` does not go (`not_answerable`). Adjust's `range` is in his dates, within the entry's
-    (`widens_range`), and all of them when `whole` (`one_of_two_days`). An answer names no date outside `dates`
-    and, by segment, no part outside `cut` (`sender.outside_statement`: `outside_statement`); where `name_place`,
-    each of its dates is followed by the day row's country in brackets (`render.place_name`, CLDR's name in the
-    body's language), and a row with no `place` gives `no_place`. A day row's `place` is null or `{country}`, and null
+    (`widens_range`), and all of them when `whole` (`one_of_two_days`). Every sender rebuilds the answer's parts
+    from the statement (`sender.resolve_parts`), so a body that names a date outside `dates`, or by segment a part
+    outside `cut`, does not render again (`rerender_mismatch`); where `name_place`, each of its dates is followed
+    by the day row's country in brackets (`render.place_name`, CLDR's name in the body's language), and a row with
+    no `place` gives `no_place`. A day row's `place` is null or `{country}`, and null
     where the policy's `where` is `none` (`row_precision`). The senders also refuse a part whose last asked date is
     over in the asker's zone and 14 hours more have gone by (`passed`); the precise "period over" is desk-core's and
     the day signer's.
@@ -745,7 +746,7 @@ It names no time: the sender draws it (§12, `slot`).
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
   `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
-  `one_of_two_days`, `outside_statement`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
+  `one_of_two_days`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
   `auto_blocked`, `auto_bind`.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
   which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
