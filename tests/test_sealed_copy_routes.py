@@ -372,7 +372,9 @@ def copy(tmp_path_factory):
     c.live_tools = {name: c.tool(name) for name in TOOLS}
     yield c
     import profiles
+    import vault_search
     profiles.copy_gate = None
+    vault_search.VIEW = None
     sys.modules.pop("server", None)
     with driver.session() as s:
         s.execute_write(_clear)
