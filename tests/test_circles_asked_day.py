@@ -263,14 +263,17 @@ def asked_slowly(front) -> str:  # noqa: F811
     return a
 
 
-def test_desk_gate_holds_a_reading_to_the_time_in_the_question_it_received(front):  # noqa: F811
+@pytest.mark.parametrize("shift", [-24 * HOUR, 2000], ids=["a_day_before", "when_it_came"])
+def test_desk_gate_holds_a_reading_to_the_time_in_the_question_it_received(front, shift):  # noqa: F811
+    """The senders compare a reading with the time signed in the question that desk-gate kept, not with when the question
+    reached desk-gate (two seconds later here)."""
     a = asked_slowly(front)
     decide(front, a)
     cursor = json.loads(front.desk.db.one("SELECT payload FROM decisions WHERE ask=?", a)["payload"])["cursor"]
     item = D.outbound_item(front.desk, cursor)
     obj = item["parse"]["obj"]
     item["parse"] = compkey.sign_obj(front.kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse",
-                                     {**obj, "asked_at": obj["asked_at"] - 24 * HOUR})
+                                     {**obj, "asked_at": obj["asked_at"] + shift})
     CH.write_atomic(D._out_path(front.desk, cursor), json.dumps(item).encode(), mode=0o600)
     front.gate.poll_outbound(wait_s=0)
     assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (a,))[0] == 0

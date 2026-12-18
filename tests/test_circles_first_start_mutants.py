@@ -315,7 +315,7 @@ MUTANTS = [
      "test_days_signed_with_hours_this_person_may_not_hear_wait_for_the_next_run"),
     ("desk-gate does not tell the senders when the question was signed", "gate.py",
      '"asked_at": json.loads(assertion)["ts"] if assertion else None,', '"asked_at": None,', DAY,
-     "test_desk_gate_holds_a_reading_to_the_time_in_the_question_it_received"),
+     "test_desk_gate_holds_a_reading_to_the_time_in_the_question_it_received[when_it_came]"),
     ("desk-gate forgets the question's time with its text", "gate.py",
      'json.dumps({"ts": ts}) if ts else None', "None", DAY,
      "test_an_answer_taken_back_at_its_slot_and_sent_again_keeps_the_questions_time"),
