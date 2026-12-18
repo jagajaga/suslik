@@ -21,7 +21,8 @@ A change is checked three times, each tier slower and wider than the one before:
    once per clone (all its worktrees share the hook; the hook that was there keeps running
    first). A failure stops the push. A failure your branch did not cause: push with
    `CI_LOCAL_SKIP='<why>'` set; the reason is logged for the owner (`.git/ci-local-skips.log`).
-2. **On every push to a pull request: the fast tier, check "fast verdict"** (about three minutes,
+2. **On every push to a pull request, and to `main` and `experimental`: the gate (the fast tier), check
+   "CI verdict", the one check a merge waits for** (about three minutes,
    on runners kept for it). Lint with shellcheck and actionlint, the publish guards, gitleaks on
    the new commits, and, on Python 3.12, every unit test but the mutant files (two shards `g1/2`, `g2/2` of six
    pytest processes each) plus the mutant files of the sources the pull request changes that take three
@@ -31,13 +32,13 @@ A change is checked three times, each tier slower and wider than the one before:
    runs all eight usual shards.
    `make compose` (seconds) when the stack changes; nothing else that needs Docker, Lean or a
    browser.
-3. **The full tier, check "CI verdict"**: everything the change needs (every shard, Python 3.11
-   too when the locks change, compose, Go, the images, the setup page's gate build and browsers,
-   the landing page, the install). It runs when the pull request is given the label `full-ci` or
-   marked ready for review, and on every push to `main` and `experimental`; it runs beside the
-   push's fast run, never cancelling it. A later push cancels both tiers' runs of the heads before
-   it and takes the label off again, unless the label was put on with the push (within a minute
-   before it, or after it). A merge waits for a green **CI verdict** of the head:
+3. **The full tier, check "full verdict"**: everything (both Pythons, every mutant file, compose,
+   Go, the images, the setup page's gate build and browsers, the landing page, the install). It runs
+   once a night on `main` and on `experimental` (main's schedule starts experimental's), and on a
+   pull request only when given the label `full-ci` by hand; it never decides a merge. The upstream
+   build and the experimental build follow a green nightly run. A later push cancels both tiers'
+   runs of the heads before it and takes the label off again, unless the label was put on after the
+   push. A merge waits for a green **CI verdict** (the gate) of the head:
    `gh pr merge --squash --match-head-commit <sha>`. A cancelled run has no verdict ("no verdict
    (cancelled)"), never a red one.
 
@@ -68,7 +69,7 @@ make e2e-full      # ... with the media, sync and Google modules and domain mode
 shellcheck and actionlint run from pinned images when they are not installed, so nothing but
 the Python packages above is installed on your machine.
 
-In CI (tiers 2 and 3 above) a merge waits for one check, **CI verdict** (`test.yml`), which passes
+In CI a merge waits for one check, **CI verdict** (`test.yml`, the gate of tier 2 above), which passes
 when every job that ran passed. `scripts/ci-changes.py` decides which jobs a pull request needs from the
 files it changes and lists them in the run's summary; a change of docs runs the guards, lint and,
 in one job, only the unit tests that read the changed docs; a change of the landing page (`site/`)

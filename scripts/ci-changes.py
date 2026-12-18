@@ -476,8 +476,8 @@ def main(argv: list[str]) -> int:
             print(f"ci-changes: cannot read the base {a.base} ({e.stderr.strip()}); running everything", file=sys.stderr)
             changed = None
     p = plan(changed, head_images, base_images)
+    pushed = None
     if a.event == "push" and changed is None:
-        pushed = None
         if a.push_base and not set(a.push_base) <= {"0"}:
             try:
                 pushed = changed_files(a.push_base, a.head)
@@ -487,8 +487,9 @@ def main(argv: list[str]) -> int:
     if a.tier == "fast":
         # the gate decides the merge: the whole pull request's diff against its base, never only this push's (a push
         # touching only docs after one that changed code would leave that code's mutants out). --fast-since is read
-        # no more; kept so that a run of an older workflow file still parses
-        p = for_fast(p, changed)
+        # no more; kept so that a run of an older workflow file still parses. A push to main or experimental: what it
+        # changed since the branch's last passing push run (scripts/ci-push-base.sh); unreadable, the whole suite
+        p = for_fast(p, pushed if a.event == "push" else changed)
     for key, value in p.items():
         print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests', 'deferred') else str(value).lower()}")
     if a.summary:

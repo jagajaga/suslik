@@ -11,7 +11,7 @@ through the health monitor (`scripts/healthcheck.py`), and whatever is merely be
 
 Every release is on one of two channels, and the GitHub release kind says which:
 
-- **upstream**: every push to main that CI passed is released at once (`test.yml`'s `upstream` job runs
+- **upstream**: main, once its nightly full run passed (`test.yml`'s `upstream` job runs
   `release-draft.yml` with `upstream=true`): the server's images by digest, `images.lock`, `setup.sh` and the setup
   page, as for any release, published as a **pre-release** that never becomes "latest". Only what changed is built:
   an image, the Telegram tools or the setup page's gate whose inputs are those of an earlier build is reused

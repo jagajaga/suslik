@@ -9,7 +9,7 @@
 #   advance  that test run passed: experimental moves to the merged commit (a fast forward, never forced), if it
 #            has not moved meanwhile; the build follows in the same run (a push made with this run's token starts
 #            no workflow).
-#   build    a green push to experimental (test.yml's run on it), or advance, or by hand: every image of the stack
+#   build    a green nightly full run of experimental (test.yml, workflow_dispatch nightly), or advance, or by hand: every image of the stack
 #            for linux/amd64, scanned and pushed by digest (images.yml with release exp-N; an image unchanged since the
 #            previous exp-N keeps its digest), and the pre-release exp-N at that commit with images.lock, images.inputs,
 #            experimental.json and SHA256SUMS. Never "latest"; no updater of a
@@ -78,7 +78,9 @@ jobs:
             workflow_run)
               # only this repository's own runs, only green ones
               if [ "$RUN_REPO" = "$GITHUB_REPOSITORY" ] && [ "$RUN_RESULT" = success ]; then
-                if [ "$RUN_BRANCH" = experimental ] && [ "$RUN_EVENT" = push ]; then action=build sha="$RUN_SHA"; fi
+                # the nightly full run (or a full run by hand) of experimental: a push runs only the gate, so builds
+                # follow the night's green full run, or a build by hand (workflow_dispatch, build)
+                if [ "$RUN_BRANCH" = experimental ] && [ "$RUN_EVENT" = workflow_dispatch ]; then action=build sha="$RUN_SHA"; fi
                 if [ "$RUN_BRANCH" = experimental-sync ] && [ "$RUN_EVENT" = workflow_dispatch ]; then action=advance sha="$RUN_SHA"; fi
                 # main's own push: a sync once the oldest commit of main that experimental lacks is MIN_LAG_HOURS old
                 # (committer time: when it reached main); the compare lists them oldest first
