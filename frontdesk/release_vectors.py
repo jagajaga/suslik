@@ -61,10 +61,10 @@ def render_rows() -> dict:
     return rows
 
 
-def part(n, intent, precision, rng=None, where="none", slot=None, meeting=None, quotes=(), left=None,
+def part(n, intent, precision, rng=None, where="none", slot=None, meeting=None, quotes=(), cut=None,
          name_place=False):
     return {"n": n, "intent": intent, "range": rng, "slot": slot, "precision": precision, "where": where,
-            "meeting": meeting, "quotes": list(quotes), "left": left or {}, "name_place": name_place}
+            "meeting": meeting, "quotes": list(quotes), "cut": cut or {}, "name_place": name_place}
 
 
 WEEK = {"from": "2027-01-11", "to": "2027-01-17"}
@@ -119,13 +119,13 @@ RENDER_CASES = [
      [part(0, "availability", "segments", {"from": "2027-01-13", "to": "2027-01-14"}, where="country",
            name_place=True)], "en", {}, "ru"),
     ("what is left of his day", [part(0, "availability", "segments", {"from": "2027-01-13", "to": "2027-01-14"},
-                                      left={"2027-01-13": "afternoon"})], "en", {}),
+                                      cut={"2027-01-13": ["afternoon", "evening"]})], "en", {}),
     ("what is left of his day, with the asker's times", [part(
         0, "availability", "segments", {"from": "2027-01-13", "to": "2027-01-13"}, where="city",
-        left={"2027-01-13": "evening"})], "ru", {}),
+        cut={"2027-01-13": ["evening", "evening"]})], "ru", {}),
     ("a coarse circle on a day half over: the day's own state",
      [part(0, "availability", "free_busy_day", {"from": "2027-01-13", "to": "2027-01-13"},
-           left={"2027-01-13": "evening"})], "en", {}),
+           cut={"2027-01-13": ["evening", "evening"]})], "en", {}),
     ("no trips on his dates, named", [part(0, "whereabouts", "country", {"from": "2027-01-18", "to": "2027-01-19"},
                                            name_place=True)], "en", {}),
 ]
@@ -405,7 +405,7 @@ def sender_vectors() -> dict:
 
 
 def _entry(dates, n=0, **over) -> dict:
-    return {"n": n, "dates": dates, "left": {}, "dropped": [], "name_place": False, "whole": False, "reason": None,
+    return {"n": n, "dates": dates, "cut": {}, "dropped": [], "name_place": False, "whole": False, "reason": None,
             **over}
 
 
@@ -464,7 +464,7 @@ def his_days_cases(w, rel, item, good, auto, rows, manifest, ask_sha, to) -> lis
          answer([_entry(["2027-01-12", "2027-01-13"], dropped=["2027-01-14"])], asks("2027-01-12", "2027-01-14")),
          NOW),
         ("his days: drafted for what was left of his day, sent after that part began",
-         answer([_entry([TODAY], left={TODAY: "evening"})], asks(TODAY)), NOW + HOUR),
+         answer([_entry([TODAY], cut={TODAY: ["evening", "evening"]})], asks(TODAY)), NOW + HOUR),
         ("his days: the asker's last date over 14 hours ago", answer([_entry([TODAY])], asks("2027-01-09")), NOW),
         ("his days: his yesterday, kept past his midnight",
          answer([_entry(["2027-01-10"])], asks("2027-01-10"), yesterday, manifest=kept,
@@ -473,23 +473,27 @@ def his_days_cases(w, rel, item, good, auto, rows, manifest, ask_sha, to) -> lis
          answer([_entry(["2027-01-10"])], asks("2027-01-10"), yesterday, manifest=kept,
                 flag=w.flags(PERSON, "2027-01-10", "2027-03-11")), NOW + 30 * 60_000),
     ]
-    # an asker in Tokyo asks on his Monday "Are you free on Friday?": her Friday runs from his Thursday 16:00 to his
-    # Friday 16:00 (Berlin, January), so the answer tells his whole dates (the shared cases, v7): his Thursday from
-    # the afternoon on, and his Friday
+    # an asker in Tokyo asks "Are you free on Friday?": her Friday runs from his Thursday 16:00 to his Friday 16:00
+    # (Berlin, January). The shared cases (v7) answer it two ways. Asked as a whole day and named, the answer is about
+    # his whole Friday (tomorrow-tokyo-berlin: his Thursday touched, left out). Drafted at his Friday 08:00 and not
+    # named, it tells the part left of her day on his: his Friday morning and afternoon (held-and-two-zones).
     tokyo = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in (
         {**day_objs(n=4)[f"d:{PERSON}:2027-01-14"], "state": "busy", "times": None, "local": None,
          "segs": {"morning": "busy", "afternoon": "free", "evening": "free"}, "place": {"country": "DE"}},
         {**day_objs(n=5)[f"d:{PERSON}:2027-01-15"], "state": "free", "times": None, "local": None,
-         "segs": {s: "free" for s in R.SEGMENTS}, "place": {"country": "DE"}})]
+         "segs": {"morning": "free", "afternoon": "free", "evening": "busy"}, "place": {"country": "DE"}})]
     home = w.manifest(PERSON, TODAY, "2027-03-11")            # no trip that week
-    fri = _entry(["2027-01-14", "2027-01-15"], name_place=True, whole=True, left={"2027-01-14": "afternoon"})
+    whole = _entry(["2027-01-15"], name_place=True, dropped=["2027-01-14"])
+    held = _entry(["2027-01-15"], cut={"2027-01-15": ["morning", "afternoon"]})
     her = asks("2027-01-15")
+    tk = {"tz": "Asia/Tokyo", "ask": "ak_tokyo", "the_ask": ASK_TOKYO, "manifest": home}
     cases += [
-        ("his days: a Tokyo Friday, his Thursday from the afternoon and his Friday",
-         answer([fri], her, tokyo, tz="Asia/Tokyo", ask="ak_tokyo", the_ask=ASK_TOKYO, manifest=home), NOW),
-        ("his days: a Tokyo Friday drafted from his whole Thursday",
-         answer([fri], her, tokyo, tz="Asia/Tokyo", ask="ak_tokyo", the_ask=ASK_TOKYO, manifest=home,
-                drafted=[{**fri, "left": {}}]), NOW),
+        ("his days: a Tokyo Friday asked as a day, his whole Friday named",
+         answer([whole], her, tokyo, **tk), NOW),
+        ("his days: a Tokyo Friday drafted at his Friday 08:00, his morning and afternoon",
+         answer([held], her, tokyo, **tk), NOW),
+        ("his days: a Tokyo Friday drafted at his Friday 08:00, answered with his evening too",
+         answer([held], her, tokyo, drafted=[{**held, "cut": {}}], **tk), NOW),
     ]
     reading = {"kind": "proxy", "sha256": P.dhash(auto["parse"]["obj"])}
     for name, entry in (("named", _entry(["2027-01-12", "2027-01-13", "2027-01-14"], name_place=True)),
@@ -1283,7 +1287,7 @@ def hisdays_vectors() -> dict:
     question = {"ask": "ak_TOKYOFRIDAY", "ask_sha256": "ab" * 32, "asked_at": _ms("2027-01-13T09:00:00+00:00"),
                 "tz": "Asia/Tokyo"}
     reading = {"kind": "proxy", "sha256": "cd" * 32}
-    entry = {"n": 0, "dates": ["2027-01-14", "2027-01-15"], "left": {}, "dropped": [], "name_place": True,
+    entry = {"n": 0, "dates": ["2027-01-14", "2027-01-15"], "cut": {}, "dropped": [], "name_place": True,
              "whole": True, "reason": None}
     good = {"v": 1, "k": "hisdays", "id": "h:pe_kim:ak_TOKYOFRIDAY", "ask": question["ask"],
             "ask_sha256": question["ask_sha256"], "asked_at": question["asked_at"], "asker_tz": "Asia/Tokyo",
@@ -1315,11 +1319,17 @@ def hisdays_vectors() -> dict:
         ("a quote part, then a part that tells days", obj(parts=[{**entry, "n": 1}]), ["recommendation", "availability"],
          "ok"),
         ("an entry with a field of its own", part(over_at=good["at"]), ["availability"], "wrong_statement"),
-        ("what is left of a date it does not answer", part(left={"2027-01-16": "evening"}), ["availability"],
+        ("parts of a date it does not answer", part(cut={"2027-01-16": ["evening", "evening"]}), ["availability"],
          "wrong_statement"),
-        ("what is left, by a segment that does not exist", part(left={"2027-01-14": "night"}), ["availability"],
+        ("parts of a date, by a segment that does not exist", part(cut={"2027-01-14": ["night", "evening"]}), ["availability"],
          "wrong_statement"),
-        ("the part still running on his Thursday", part(left={"2027-01-14": "evening"}), ["availability"], "ok"),
+        ("the part still running on his Thursday", part(cut={"2027-01-14": ["evening", "evening"]}), ["availability"], "ok"),
+        ("his Friday up to the part her Friday reaches", part(cut={"2027-01-15": ["morning", "afternoon"]}),
+         ["availability"], "ok"),
+        ("parts out of order", part(cut={"2027-01-15": ["afternoon", "morning"]}), ["availability"], "wrong_statement"),
+        ("a date told whole, given as cut", part(cut={"2027-01-15": ["morning", "evening"]}), ["availability"],
+         "wrong_statement"),
+        ("one part, not a pair", part(cut={"2027-01-15": "morning"}), ["availability"], "wrong_statement"),
         ("an edge date both left out and answered", part(dropped=["2027-01-15"]), ["availability"], "wrong_statement"),
         ("dates out of order", part(dates=["2027-01-15", "2027-01-14"]), ["availability"], "wrong_statement"),
         ("a reason no reader knows", part(reason="far"), ["availability"], "wrong_statement"),

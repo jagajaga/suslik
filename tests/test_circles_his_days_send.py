@@ -85,9 +85,9 @@ def _row(date, segs, state):
             "state": state, "segs": segs, "times": None, "local": None, "place": {"country": "DE"}}
 
 
-def _part(precision, left=None, name_place=False):
+def _part(precision, cut=None, name_place=False):
     return {"n": 0, "intent": "availability", "range": {"from": "2027-01-14", "to": "2027-01-15"}, "slot": None,
-            "precision": precision, "where": "country", "meeting": None, "quotes": [], "left": left or {},
+            "precision": precision, "where": "country", "meeting": None, "quotes": [], "cut": cut or {},
             "name_place": name_place}
 
 
@@ -95,18 +95,18 @@ ROWS = {r["id"]: r for r in (_row("2027-01-14", {"morning": "busy", "afternoon":
                              _row("2027-01-15", {s: "free" for s in R.SEGMENTS}, "free"))}
 
 
-def test_by_segment_a_date_is_told_from_the_part_still_running():
-    body = R.render_one([_part("segments", {"2027-01-14": "afternoon"}, True)], ROWS, "en", {}, "Alex", "pe_kim",
+def test_by_segment_a_date_is_told_from_the_first_to_the_last_part_the_statement_names():
+    body = R.render_one([_part("segments", {"2027-01-14": ["afternoon", "evening"]}, True)], ROWS, "en", {}, "Alex", "pe_kim",
                         "Asia/Tokyo")
     assert body == ("Thu 14 Jan (Germany): Alex's afternoon mostly free; Alex's evening mostly free.\n"
                     "Fri 15 Jan (Germany): mostly free all day.")
-    assert R.told_segments(_part("segments", {"2027-01-14": "evening"}), dt.date(2027, 1, 14)) \
+    assert R.told_segments(_part("segments", {"2027-01-14": ["evening", "evening"]}), dt.date(2027, 1, 14)) \
         == ("evening",)
     with pytest.raises(R.RenderError):
-        R.render_one([_part("segments", {"2027-01-14": "night"})], ROWS, "en", {}, "Alex", "pe_kim", None)
+        R.render_one([_part("segments", {"2027-01-14": ["night", "evening"]})], ROWS, "en", {}, "Alex", "pe_kim", None)
 
 
 def test_a_coarse_answer_says_the_days_own_state_even_on_a_day_half_over():
     whole = R.render_one([_part("free_busy_day")], ROWS, "ru", {}, "Alex", "pe_kim", None)
-    assert R.render_one([_part("free_busy_day", {"2027-01-14": "evening"})], ROWS, "ru", {}, "Alex", "pe_kim",
+    assert R.render_one([_part("free_busy_day", {"2027-01-14": ["evening", "evening"]})], ROWS, "ru", {}, "Alex", "pe_kim",
                         None) == whole == "Alex: в основном свободно — пт, 15 янв.\nAlex: занято — чт, 14 янв."

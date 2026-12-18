@@ -910,10 +910,13 @@ def test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take(cal):
     rel = S.release_state(cal.w.state())
     assert S._signed(cos, "bind", rel, "day-signer") == entry["bind"]["obj"]
     item = {**entry["item"], "bind": entry["bind"], "cosig": {"sig": cos["sig"], "by": "day-signer"}}
-    state = S.SenderState(rel=rel, heads={"day-signer": _days(cal, "head.json"),
-                                          "desk-export": cal.w.head("desk-export")}, channel="link",
-                          asks={"ak_1": {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR,
-                                         "received_at": NOW - HOUR, "cred": CRED}})
+    head = _days(cal, "head.json")
+    asked = {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR, "received_at": NOW - HOUR, "cred": CRED}
+    item["hisdays"] = cal.w.plain_hisdays(PERSON, "ak_1", P.ask_sha256(ASK), S._asked_at(asked), ASK["tz"],
+                                          item["parse"], item["manifest"]["obj"]["from"],
+                                          export_seq=head["obj"]["export_seq"], heads=head["obj"]["heads"])
+    state = S.SenderState(rel=rel, heads={"day-signer": head, "desk-export": cal.w.head("desk-export")},
+                          channel="link", asks={"ak_1": asked})
     out = S.check_outbound(item, state, S.Ledger(), NOW + HOUR)
     assert out.ok and out.auto and out.bind == entry["bind"]["obj"], out.code
     DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)               # a full run keeps days/auto/

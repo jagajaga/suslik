@@ -224,14 +224,16 @@ def _places(part: dict, rows: dict, person: str, dates: list[dt.date]) -> dict:
 
 
 def told_segments(part: dict, d: dt.date) -> tuple[str, ...]:
-    """His parts of date `d` a by-segment answer tells: from the first one still running on it (the his-days
-    statement's `left`) on, else all three. A coarse answer says the day's own state: his whole date by nature."""
-    s = (part.get("left") or {}).get(d.isoformat())
-    if s is None:
+    """His parts of date `d` a by-segment answer tells: the his-days statement's `cut` for that date, first to last
+    (what is still running, what the asked stretch reaches), else all three. The one rule for render and the senders'
+    check (sender.outside_statement). A coarse answer says the day's own state: his whole date by nature."""
+    c = (part.get("cut") or {}).get(d.isoformat())
+    if c is None:
         return SEGMENTS
-    if s not in SEGMENTS:
-        raise RenderError("a part of the day is morning, afternoon or evening")
-    return SEGMENTS[SEGMENTS.index(s):]
+    if not isinstance(c, list) or len(c) != 2 or any(s not in SEGMENTS for s in c) \
+            or SEGMENTS.index(c[0]) > SEGMENTS.index(c[1]):
+        raise RenderError("parts of a day are [first, last] of morning, afternoon and evening")
+    return SEGMENTS[SEGMENTS.index(c[0]):SEGMENTS.index(c[1]) + 1]
 
 
 def _availability(t: _T, part: dict, rows: dict, person: str, owner: str, asker_tz, preview: bool) -> list[str]:
