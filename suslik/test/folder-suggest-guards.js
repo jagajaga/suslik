@@ -57,7 +57,7 @@ export const guards = {
     const { folders, ids, f } = setup(m, {
       review: () => ({ chats: [
         { id: ids.glaze, ref: ref(f.business), confidence: 0.8, why: 'a cost question' },
-        { id: ids.glaze, ref: ref(f.pottery), confidence: 0.95, why: 'Glazes, like your kiln chat' },
+        { id: ids.glaze, ref: ref(f.pottery), confidence: 0.88, why: 'Glazes, like your kiln chat' },
       ] }),
     });
     await folders.review(1, [ids.glaze]);
@@ -99,7 +99,7 @@ export const guards = {
 
   /** A dated digest is never sent to the model for topic filing: it would land in whatever it mentions. */
   async 'a digest series is never filed by topic' (m) {
-    const { folders, ids, calls } = setup(m, { assign: () => ({ folders: [] }), organise: { folders: [], merge: [] }, similar: { chats: [] } });
+    const { folders, ids, calls } = setup(m, { assign: () => ({ folders: [] }), organise: { folders: [] }, similar: { chats: [] } });
     await folders.organise(1).catch(() => {}); // no folders in the answer: it throws after the prompt is sent
     await folders.similar(1, folders.rows(1)[0].id);
     await folders.review(1, null);
@@ -115,16 +115,17 @@ export const guards = {
     const { folders, ids, f } = setup(m);
     folders.addChat(1, f.home, ids.inbox1);
     folders.addChat(1, f.home, ids.inbox2);
+    const filed = [];
+    folders.onFiled = (...a) => filed.push(a);
     await folders.review(1, null);
-    const s = open(folders);
-    assert.deepEqual(s.map((x) => [x.chatIds, x.folderId]), [[[ids.inbox3], f.home]]);
-    assert.match(s[0].why, /other "Inbox" chats/);
+    assert.deepEqual(filed.map((x) => [x[1], x[2]]), [[ids.inbox3, f.home]], 'filed there at once');
+    assert.match(filed[0][3], /other "Inbox" chats/);
   },
 
   /** A dismissed chat is never suggested again, for any folder, by the review or by a re-sort. */
   async 'a dismissed chat is never suggested again' (m) {
     const { folders, ids, f } = setup(m, {
-      review: () => ({ chats: [{ id: ids.glaze, ref: ref(f.business), confidence: 0.9, why: 'costs' }] }),
+      review: () => ({ chats: [{ id: ids.glaze, ref: ref(f.business), confidence: 0.85, why: 'costs' }] }),
     });
     folders.suggest(1, 'add', { folderId: f.home, chatIds: [ids.glaze], score: 0.8, why: 'x' });
     folders.decide(1, open(folders)[0].id, false);
@@ -141,14 +142,13 @@ export const guards = {
     assert.match(t, /🏺 Pottery[^\n]*His ceramics practice: clay, glazes, firing/, 'the description');
     assert.match(t, new RegExp(`f${f.business}: [^\\n]*\\n[^\\n]*"Studio lease renewal"; "Invoice for the gallery"`), 'the chats in it, his own picks first');
     assert.match(t, /Glaze recipe test\n {2}first: Why did my glaze crawl\?/, 'the chat\'s own words, not only its title');
-    assert.match(t, /now in: no folder/);
     assert.ok(!t.includes('Someone else'), 'never another account\'s chats');
   },
 
   /** Every suggestion carries one short line of reason, which the apps show. */
   async 'each suggestion carries its reason' (m) {
     const { folders, ids, f } = setup(m, {
-      review: () => ({ chats: [{ id: ids.glaze, ref: ref(f.pottery), confidence: 0.9, why: 'Glaze trouble,\nlike your kiln chat' }] }),
+      review: () => ({ chats: [{ id: ids.glaze, ref: ref(f.pottery), confidence: 0.85, why: 'Glaze trouble,\nlike your kiln chat' }] }),
     });
     await folders.review(1, null);
     assert.deepEqual(open(folders).map((s) => s.why), ['Glaze trouble, like your kiln chat']);
@@ -157,7 +157,7 @@ export const guards = {
   /** A new folder the re-sort proposes that an existing folder already means is not made or offered: its chats go there. */
   async 'a new folder that means an existing one files into it' (m) {
     const { folders, ids, f, calls } = setup(m, {
-      organise: (t, ids) => ({ folders: [{ ref: 'new1', kind: 'area', title: 'Ceramics', emoji: '🏺', description: 'clay and glazes', chats: [{ id: ids.glaze, score: 0.9 }, { id: ids.kiln, score: 0.9 }] }], merge: [] }),
+      organise: (t, ids) => ({ folders: [{ ref: 'new1', kind: 'area', title: 'Ceramics', emoji: '🏺', description: 'clay and glazes', chats: [{ id: ids.glaze, score: 0.9 }, { id: ids.kiln, score: 0.9 }] }] }),
       same: (t) => ({ folders: [{ ref: 'new1', same: t.match(/^(f\d+): 🏺 Pottery/m)[1] }] }),
     });
     await folders.organise(1);
@@ -168,20 +168,27 @@ export const guards = {
     assert.ok(folders.members(f.pottery).includes(ids.glaze), 'its chat is filed into the existing folder');
   },
 
-  /** A merge is offered only for folders that hold the same chats, and says so. */
+  /** An old merge question stays only while the folders share their chats, and says so. */
   async 'a merge only of folders that share their chats' (m) {
-    const { folders, ids, f } = setup(m, {
-      organise: () => ({ folders: [{ ref: ref(f.business), kind: 'area', title: 'Studio business', emoji: '🧾', description: '', chats: [] }], merge: [{ from: ref(f.home), into: ref(f.business) }] }),
-    });
-    folders.db.prepare('UPDATE folders SET created_at = created_at - 8 * 86400').run();
-    await folders.organise(1);
-    assert.equal(folders.suggestionsJson(1).filter((s) => s.kind === 'merge').length, 0, 'no shared chats: no merge');
+    const { folders, ids, f } = setup(m);
+    const merges = () => folders.suggestionsJson(1).filter((s) => s.kind === 'merge');
+    folders.record(1, 'merge', { fromId: f.home, intoId: f.business });
     folders.link(ids.tide, f.business, 0.9, 'auto');
-    await folders.organise(1);
-    const merge = folders.suggestionsJson(1).filter((s) => s.kind === 'merge');
-    assert.deepEqual(merge.map((s) => [s.fromId, s.intoId, s.why]), [[f.home, f.business, 'Its only chat is already in Studio business']]);
+    assert.deepEqual(merges().map((s) => s.why), ['Its only chat is already in Studio business']);
     folders.removeChat(1, f.business, ids.tide);
-    assert.equal(folders.suggestionsJson(1).filter((s) => s.kind === 'merge').length, 0, 'no longer sharing: the merge goes');
+    assert.equal(merges().length, 0, 'no longer sharing: the merge goes');
+  },
+
+  /** One folder per chat: a chat that has one is not asked about, and gets no second by itself. */
+  async 'a chat that has its folder is left there' (m) {
+    const { folders, ids, f, calls } = setup(m, {
+      review: () => ({ chats: [{ id: ids.kiln, ref: ref(f.home), confidence: 0.95, why: 'x' }] }),
+      assign: () => ({ folders: [{ ref: ref(f.home), score: 0.95 }] }),
+    });
+    await folders.review(1, null);
+    await folders.assign(ids.kiln);
+    assert.deepEqual(folders.foldersOf(ids.kiln).map((x) => x.id), [f.pottery]);
+    assert.ok(!calls.some((c) => c.text.includes(`#${ids.kiln} `)), 'nor sent to the model');
   },
 
   /** Every suggestion the apps get carries a reason, whatever its kind and however old. */

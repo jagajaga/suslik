@@ -24,6 +24,7 @@ Environment:
     SUSLIK_QUARANTINE    1: a quarantined test's failure does not fail the run; 0: it does. Unset: on in CI (CI=true,
                          which every GitHub Actions job has), off on a laptop, where a failure is a failure
     GITHUB_STEP_SUMMARY  the job's summary, where the report is added (only when there is something to report)
+    GITHUB_OUTPUT        pytest only: gets flaky=true when a test passed on its retry
 
 The list is a small, fixed subset of YAML (below), read without PyYAML: the Playwright image and the runners'
 own python3 have no PyYAML. tests/test_ci_quarantine.py holds this reader to PyYAML's reading of the real file.
@@ -374,6 +375,12 @@ class PytestPlugin:
         if self.report:
             terminalreporter.section("flaky and quarantined tests")
             self.report.publish(terminalreporter.write_line)
+        # A shard that passed on a retry leaves no mark (test.yml, "Remember that it passed"): the fast tier, which
+        # gives no second try, would take the mark for a first-time pass.
+        output = os.environ.get("GITHUB_OUTPUT")
+        if self.report.flaky and output:
+            with open(output, "a", encoding="utf-8") as f:
+                f.write("flaky=true\n")
 
 
 def pytest_plugin(env=os.environ) -> PytestPlugin | None:

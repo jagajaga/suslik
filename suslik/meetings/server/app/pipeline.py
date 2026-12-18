@@ -25,7 +25,7 @@ from typing import Callable
 
 import httpx
 
-from . import asking, context, llm, looks, match, meetingdate, people, render, scribe, speakers, summarize, vault, voices
+from . import asking, channels, context, llm, looks, match, meetingdate, people, render, scribe, speakers, summarize, vault, voices
 from .config import Settings
 from .jobs import STAGE_REASONS, UNEXPECTED, JobStore
 from .merge import link_new as link_live
@@ -231,7 +231,8 @@ def when_and_where(meta: dict, settings: Settings, deps: Deps, audio: Path | Non
                                 "fireflies", name)
     else:
         when = meetingdate.resolve(meta["filename"], meta.get("recorded_at"), settings.meeting_tz,
-                                   embedded_end=embedded, duration_s=duration, tz_at=tz_at)
+                                   embedded_end=embedded, duration_s=duration, tz_at=tz_at,
+                                   starts=bool(meta.get("channels")))
     place = None
     if timeline is not None and when.utc is not None:
         place = timeline.place_at(when.utc + timedelta(seconds=min(duration, 3600) / 2))  # mid-meeting
@@ -262,6 +263,20 @@ def probe_duration(audio: Path) -> float | None:
         return None
 
 
+def as_m4a(store: JobStore, meta: dict, audio: Path) -> tuple[dict, Path]:
+    """A CAF upload (Apple's container) as .m4a: no browser, player but Apple's, or Telegram opens a CAF, and the vault
+    keeps what everything opens. Always encoded: ffmpeg copies an Apple CAF's AAC into an .m4a without any sound in it,
+    and reports no error. Returns the job and its new audio."""
+    dest = audio.with_suffix(".m4a")
+    if audio.exists():  # not there: an earlier attempt got as far as removing it
+        tmp = audio.with_name("audio.part.m4a")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(audio), "-map", "0:a:0", "-map_metadata", "0",
+                        "-c:a", "aac", "-b:a", "128k", str(tmp)], capture_output=True, timeout=3600, check=True)
+        tmp.replace(dest)
+        audio.unlink()
+    return store.update(meta["id"], audio_ext=".m4a"), dest
+
+
 def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dict:
     d = store.dir(job_id)
     meta = store.read(job_id)
@@ -269,6 +284,9 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
     # A live transcript (source "live") never has audio: its scribe.json, voices.json (and summary.json when
     # the Mac sent one) were written when it was created, so the stages that need audio are skipped.
     audio = d / f"audio{ext}" if ext else None
+    if ext == ".caf":
+        meta, audio = as_m4a(store, meta, audio)
+        ext = audio.suffix
     placed_before = _load(d / "vault.json")
     rerun = bool(meta.get("retranscribe")) and placed_before is not None
     # A finished meeting being re-run: the upload is gone, the vault holds the audio.
@@ -286,6 +304,12 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
         store.update(job_id, stage="transcribing")
         raw = deps.transcribe(source)
         _save(d / "scribe.json", raw)
+    if meta.get("channels") and has_audio and "channels" not in raw:  # a call recording: the sides say who spoke
+        try:
+            raw = channels.apply(raw, source)
+            _save(d / "scribe.json", raw)
+        except Exception:  # noqa: BLE001 - then the speakers are told apart by ear, as in any recording
+            log.exception("could not read the two sides of %s", job_id)
     turns = build_turns(raw)
     if not turns:
         raise RecordingProblem("transcript is empty (no speech detected)", NO_SPEECH)
@@ -314,13 +338,20 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
         try:
             voices.refresh_owner(deps.bank, settings.owner_voice_dir, settings.data_dir / "voices" / voices.OWNER_CACHE,
                                  deps.embedders)
-            raw, vectors, merge = merge_voices(raw, deps.load_audio(source), deps.embedders, deps.bank,
-                                               speakers.VOICE_LOCK)
+            own, side = {}, {}
+            if (me := owner_speaker(raw)) is not None:  # each side's voices from its own channel, without the other's
+                own = voices.speaker_vectors(deps.load_audio(source, channel=channels.ME_CHANNEL),
+                                             [t for t in turns if t.speaker == me], deps.embedders)
+                side = {"channel": channels.THEM_CHANNEL}
+            raw, vectors, merge = merge_voices(raw, deps.load_audio(source, **side), deps.embedders, deps.bank,
+                                               speakers.VOICE_LOCK, apart=channels.ME if side else None)
             _save(d / "scribe.json", raw)
             turns = build_turns(raw)
+            me = owner_speaker(raw)  # merging may have renumbered
+            vectors |= {me: vec for vec in own.values()}
             with speakers.VOICE_LOCK:
-                assigned = voices.assign_speakers(deps.bank, job_id, vectors)
-                v = {"speakers": assigned, "overrides": {}, "written": {}, **merge}
+                assigned = voices.assign_speakers(deps.bank, job_id, vectors, owner=me)
+                v = {"speakers": assigned, "overrides": owner_name(settings, me, assigned), "written": {}, **merge}
                 if placed_before is not None:  # re-run: what the existing note says is not the user naming anyone
                     v.update(speakers.note_state(placed_before))
                 speakers.restore_lines(d, v, raw, deps.bank)  # the user's per-line corrections survive a re-run
@@ -328,11 +359,13 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
                 speakers.apply_bank_merges(store, settings, deps.bank, deps.write_pdf)
         except Exception as exc:  # noqa: BLE001 - recognition is a bonus; never block the meeting
             log.exception("voice recognition failed for %s", job_id)
-            v = {"speakers": {}, "overrides": {}, "written": {}, "error": str(exc)}
+            v = {"speakers": {}, "overrides": owner_name(settings, owner_speaker(raw)), "written": {}, "error": str(exc)}
             if placed_before is not None:
                 v.update(speakers.note_state(placed_before))
             speakers.restore_lines(d, v, raw, deps.bank)
             speakers.save_voices(d, v)
+    elif (me := owner_speaker(raw)) is not None and speakers.load_voices(d) is None:  # no voice models: still him
+        speakers.save_voices(d, {"speakers": {}, "overrides": owner_name(settings, me), "written": {}})
     v = speakers.load_voices(d)
     turns = speakers.meeting_turns(d, v, raw)  # with the user's per-line corrections, if any
     counts = speakers.meeting_counts(store) if deps.bank else {}
@@ -439,6 +472,18 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
     return store.update(job_id, status="done", stage="done", error=None, reason=None, result=placed, finished_at=time.time())
 
 
+def owner_speaker(raw: dict) -> int | None:
+    """The number of the speaker the channels say is the owner (None: they don't, or he said nothing)."""
+    if not channels.separated(raw):
+        return None
+    return next((n for n, sid in speaker_ids(raw).items() if sid == channels.ME), None)
+
+
+def owner_name(settings: Settings, me: int | None, assigned: dict | None = None) -> dict[int, str]:
+    """voices.json overrides naming the owner's speaker when no voiceprint links it to him (too little speech)."""
+    return {me: settings.owner_name} if me is not None and me not in (assigned or {}) else {}
+
+
 def request_summary(deps: Deps, turns, names: dict, v: dict | None, meta: dict, start: datetime,
                     duration: float) -> dict:
     """One summary request for a meeting's transcript (a fresh run and a retry ask the same). The summary keeps
@@ -459,10 +504,10 @@ def with_look(summary: dict, meta: dict) -> dict:
 
 
 def fallback_title(meta: dict) -> str:
-    """A title for a meeting whose summary has none: the Fireflies call's, the live session's, the calendar
-    event's, in that order; "" when none of them has one."""
+    """A title for a meeting whose summary has none: the Fireflies call's, the live session's, the one it
+    was uploaded with, the calendar event's, in that order; "" when none of them has one."""
     for title in ((meta.get("fireflies") or {}).get("title"), (meta.get("live") or {}).get("title"),
-                  (meta.get("calendar") or {}).get("title")):
+                  meta.get("given_title"), (meta.get("calendar") or {}).get("title")):
         if isinstance(title, str) and title.strip():
             return title.strip()
     return ""
@@ -619,17 +664,19 @@ def retry_summaries(store: JobStore, settings: Settings, deps: Deps, state: dict
     return done
 
 
-def merge_voices(raw: dict, samples, embedders: dict, bank, lock=None) -> tuple[dict, dict[int, dict], dict]:
+def merge_voices(raw: dict, samples, embedders: dict, bank, lock=None, apart: str | None = None) -> tuple[dict, dict[int, dict], dict]:
     """Voiceprints of Scribe's speakers, and Scribe speakers that are one voice folded together.
 
     Returns (scribe payload with `speaker_merges`, voiceprints numbered like build_turns(payload),
     voices.json log: {"merged_speakers": [...], "kept_separate": [...]}). Speaker ids in the log are
     Scribe's (stable); "speaker" is the number in the final transcript. `lock` guards the voice bank
-    while it is read (embedding happens outside it).
+    while it is read (embedding happens outside it). `apart`: a speaker id that is nobody else (a call recording's
+    owner, on his own channel): never merged, and no voiceprint of it is made here.
     """
     raw = {k: val for k, val in raw.items() if k != "speaker_merges"}  # decided afresh from Scribe's own speakers
     split_turns = build_turns(raw)
-    vectors = voices.speaker_vectors(samples, split_turns, embedders)
+    alone = next((n for n, sid in speaker_ids(raw).items() if sid == apart), None)
+    vectors = voices.speaker_vectors(samples, [t for t in split_turns if t.speaker != alone], embedders)
     with lock or contextlib.nullcontext():
         result = voices.merge_speakers(vectors, bank, split_turns)
     ids = speaker_ids(raw)
@@ -730,6 +777,8 @@ def context_lines(meta: dict) -> str:
                          + ", ".join(ff["speakers"]) + ".")
         if ff.get("participants"):
             lines.append("Call participants (emails): " + ", ".join(ff["participants"]) + ".")
+    if meta.get("given_title"):
+        lines.append(f"The app that recorded it calls it «{meta['given_title']}» (may be just the call app's name).")
     live = meta.get("live")
     if live:
         lines.append("Transcribed live on the owner's Mac by on-device speech recognition (the owner's microphone "

@@ -182,8 +182,8 @@ checked; `ask` chats (a pinned chat, an automation that will move to the new cha
 confirms: send their `confirm` tokens. A group with fewer than two usable chats is left out until they are free.
 
 Combine makes one new chat named `title`, whose first message is a compact digest per source chat (summary, decided,
-open, files, a `suslik://chat/<id>` link to the original; not the transcripts), in `folderId` and every folder holding
-all its sources. The digests also go to the bot ahead of his first message there. The originals are archived (never
+open, files, a `suslik://chat/<id>` link to the original; not the transcripts), in `folderId`, else in the first
+folder holding all its sources. The digests also go to the bot ahead of his first message there. The originals are archived (never
 deleted; pinned ones unpinned); automations bound to them by `session:<key>` move to the new chat first (OpenClaw
 disables jobs bound to an archived session). `TidyCombine`: `{ id, chatId, title, sourceIds, text, undo: { question,
 text, removeLabel, keepLabel }, createdAt }`, listed in `recent` for 14 days until undone.
@@ -358,16 +358,34 @@ arrives in it.
 
 `GET /api/v1/organiser` → `{ enabled, approved, level, levels: [{ id, title, detail }], archiving, preview, note, today,
 reasons: { chatId: reason }, keepVisible: [chatId], undoRun }`.
-- `level`: `gentle` (only what is clearly done; the model judges the rest), `normal` or `aggressive` (rules from his
-  own engagement, the chat's rhythm and its kind). Settings ▸ Chats ▸ Auto-archive shows `levels` as they come.
+- `level`: `gentle` (only what is clearly done; the model judges the rest), `normal` (rules from his own engagement, the
+  chat's rhythm and its kind) or `aggressive` (the list keeps only what he used in the last 7 days, what he marked, and
+  what waits for him). Settings ▸ Chats ▸ Auto-archive shows `levels` as they come.
 - `preview`: `{ count, manual, title ("Archive N chats?"), text, items: [{ chatId, title, reason, kind, code,
-  reference, lastOpened }] }` or null. `manual` is a "Tidy chats now" preview. `code` is the reason's kind
-  (`feed`, `muted`, `oneOff`, `faded`, `quiet`, `series`, `model`); `reference` marks a chat he keeps to look things up
-  (offered only in a manual Tidy).
+  reference, lastOpened }], folders }` or null. `manual` is a "Tidy chats now" preview. `code` is the reason's kind
+  (`feed`, `muted`, `oneOff`, `faded`, `quiet`, `unused`, `series`, `model`); `reference` marks a chat he keeps to look
+  things up (offered only in a manual Tidy, at Normal).
+- `preview.folders`: what approving would do to his folders, or null: `{ before, after, moved, closed, text ("19 folders
+  become 8"), detail, rows: [{ id, title, emoji, chats, yours, was, from: [{ title, emoji }] }] }`. `rows` are the
+  folders as they would be, in their order: `chats` the number in it, `yours` one he made or named (never merged, renamed
+  or deleted), `was` its title now when that changes ("" when not), `from` the folders merged into it. `moved` chats get
+  another set of folders, `closed` open folder questions are closed. With no chats to archive `items` is empty, `count`
+  0 and `title` "Tidy your folders?".
+- `note`: `{ run, at, count, kind, text, detail }`, what Suslik did in the last day, with Undo for the whole run. `kind`:
+  `archived` (and the folders tidied with it, when `text` says so), `folders` or `filed` (chats it filed by itself).
 - `archiving`: `{ count, done, archived, failed, reason, text }` while an approval is being carried out.
 - `undoRun`: the run of his last approval (what Undo after a Tidy puts back).
 
-Never archived, at any level: pinned, the main chat, a favourite message, an unsent draft, running work, younger than
+When the rules change what an existing user's list or folders would look like, that is one preview (chats and folders):
+nothing is done, and at Aggressive no daily run archives, before he approves it.
+
+At Aggressive a chat stays when: he opened it or wrote in it in the last 7 days he used Suslik, it was made or (not in a
+feed) got a message in them; it is pinned, the main chat, kept, marked unread, has a draft or running work; or something
+waits for him there, for at most 14 days: an open Inbox item, an open card he has not answered, a question of the bot's.
+Being in a folder, naming a person or being long does not keep it. It comes back on a new message (a feed or a muted
+chat only on a question, a card or his own message).
+
+Never archived at Gentle and Normal: pinned, the main chat, a favourite message, an unsent draft, running work, younger than
 3 days, Keep visible, marked unread, in a folder he made himself, the newest of a dated series, and every open loop
 (the bot's last message waits for his answer, his own promise or last word, an open card or send card, an open Inbox
 item, an unread reply to him).
@@ -375,9 +393,11 @@ item, an unread reply to him).
 `POST /api/v1/organiser/tidy` → the view with a fresh preview at his level (`preview: null`: nothing to tidy).
 Nothing is archived before approve.
 
-`POST /api/v1/organiser/approve { exclude: [chatId] }` → 202 and the view; the chats are archived in the background
-(`organiser` events follow). An excluded chat is kept: its reason is never used for it again, and no unattended run
-archives it any more.
+`POST /api/v1/organiser/approve { exclude: [chatId], folders?: bool }` → 202 and the view; the chats are archived in the
+background (`organiser` events follow). `folders`: send it only when the preview's `folders` was shown: `true` does it
+(at once, in the same run as the archiving, so one Undo takes both back), `false` drops it for good. Without it the
+folders stay as they are and stay offered. An excluded chat is kept: its reason is never used for it again, and no
+unattended run archives it any more.
 
 `POST /api/v1/organiser/undo { run } | { chatId } | { job: true } | { filed }` → the view. `job: true` puts back the
 run of his last approval, stopping it if it is still archiving; it never touches another run.
@@ -1463,6 +1483,26 @@ GoogleSetup = {
   removes one by linking again without it. An account with full Drive keeps it unless `drive: false`; Drive itself is
   added with the Google Drive row's Allow with Google and removed with its account's Remove
   (`DELETE /api/v1/connect/ext/google-drive/accounts/:label`).
+
+## Uploading a recording
+
+`POST /api/v1/meetings/v1/uploads` (owner only) starts a resumable upload, tus 1.0.0; the chunks go with `PATCH` to the
+`Location` it answers (`meetings/server/app/resumable.py`). `Upload-Metadata` holds `key base64(value)` pairs:
+
+| Key | |
+|---|---|
+| `sha256` | required: the file's SHA-256, 64 hex characters. It is the upload's id, so sending a file again never makes a second meeting |
+| `filename` | required, with the file's extension: m4a, mp3, wav, ogg, oga, opus, aac, amr, 3gp, flac, webm, mp4, wma or caf; anything else is `415`. A CAF is kept as .m4a |
+| `recorded_at` | ISO-8601 with the device's UTC offset (`2026-12-17T14:30:20+01:00`): when the recording ended, or when it **started** if `channels` is sent. A date in the file name is its local start. With a time in UTC (`…Z`) the zone is worked out from the name's local time |
+| `source_sha256` | the original's SHA-256 when the app shrank the file before sending it |
+| `title` | optional: what to call the meeting until its summary gives it a title, and if the summary fails ("Zoom call"). One line of text: white space is collapsed, control and invisible characters are dropped, and it is cut to 120 characters. Recording objects carry it as `title` |
+| `channels` | optional: `me,them` says that this is a call recording with the owner's microphone on the left channel and the call's sound on the right. The left is then the owner, and only the voices on the right are told apart. The other side's echo in the microphone (a call on speakers) is not taken for the owner. If one channel is silent or the file is not stereo, the speakers are told apart by voice, as in any recording. Without the key nothing is concluded from a file being stereo; any other value is ignored |
+
+An app that sends neither `title` nor `channels` gets what it always got, and an older server ignores both.
+
+A call recorded while Live listened makes one meeting, whichever arrives first: the recording is listed, with
+`merged_live` and the Live notes in its detail. They are the same call when the recording covers at least half of what
+Live heard, from its first word to its last (`meetings/server/app/merge.py`).
 
 ## Naming a voice (progress)
 

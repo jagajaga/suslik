@@ -333,14 +333,46 @@ jobs:
   # The suite split by file into shards (PYTEST_SHARD, tests/conftest.py); on a pull request the newest Python only
   # (both when the locked requirements change), on main both (scripts/ci-changes.py). A pull request of docs and
   # site/ alone runs the test files that read its docs (PYTEST_FILES), in one job, or none.
+  # The full tier of a head whose fast run takes the whole suite too: each shard runs once. This waits on a quick
+  # runner while that run still has shards to finish, and names the ones that passed for exactly this tree
+  # (scripts/ci-shards-once.py); only then does the unit job ask for runners. It judges nothing: each shard looks its
+  # own mark up again and runs when there is none, and the unit job runs whatever becomes of this one.
+  shards-once:
+    name: which unit shards passed already
+    needs: changes
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name == 'pull_request' && needs.changes.outputs.tier == 'full' && needs.changes.outputs.shards != '[]' && needs.changes.outputs.pytests == ''
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
+    timeout-minutes: 50           # the script stops waiting after 40
+    permissions:
+      contents: read
+      actions: read               # the other run's jobs, and the marks in the cache
+    outputs:
+      passed: ${{ steps.once.outputs.passed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2          # the merge's first parent: the base it was made on
+      - id: once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PYTHONS: ${{ needs.changes.outputs.pythons }}
+          SHARDS: ${{ needs.changes.outputs.shards }}
+          PYTESTS: ${{ needs.changes.outputs.pytests }}
+          WEIGHTS: ${{ needs.changes.outputs.weights }}
+        run: python3 scripts/ci-shards-once.py | tee -a "$GITHUB_OUTPUT"
+
   unit:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
-    needs: changes
+    needs: [changes, shards-once]
     # the fast tier's chosen test files (at most four shards, scripts/ci-changes.py) on the quick runners; all eight
     # shards (a fast run that changed conftest.py or the locks, and the full tier) on the pool, or one run would hold
-    # every quick runner and the next pull request's plan would queue behind it
-    runs-on: ${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.shards != '[]'
+    # every quick runner and the next pull request's plan would queue behind it. A shard that passed already (the job
+    # above) only says so, in seconds, on a quick runner
+    runs-on: ${{ (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -361,10 +393,11 @@ jobs:
         run: |
           printf '%s\n' "${WEIGHTS:-"{}"}" > "$RUNNER_TEMP/shard-weights.json"
           echo "SHARD_WEIGHTS=$RUNNER_TEMP/shard-weights.json" >> "$GITHUB_ENV"
-      # Skip what already passed: a push run of main or experimental that passed this shard for exactly this tree,
-      # Python, shard, test list and weights left a mark (actions/cache, which a pull request reads and never
-      # writes: a merged pull request's tree is often main's next one). The weights deal the shard its files, so
-      # they are in the key: a mark is never read for files that did not pass. The nightly run always runs.
+      # Skip what already passed: a run that passed this shard for exactly this tree, Python, shard, test list and
+      # weights left a mark in the cache. A pull request reads main's and experimental's marks (a merged pull
+      # request's tree is often main's next one) and its own runs'; its own no other branch reads, so its two tiers
+      # run a shard of the same head once. The weights deal the shard its files, so they are in the key: a mark is
+      # never read for files that did not pass. The nightly run always runs.
       - name: What this shard checks
         id: passed-key
         env:
@@ -455,6 +488,7 @@ jobs:
         if: steps.passed.outputs.cache-hit != 'true'
         run: scripts/ci-tmpfs.sh make "unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}" >> "$GITHUB_ENV"
       - name: make test
+        id: tests
         if: steps.passed.outputs.cache-hit != 'true'
         run: make test
         env:
@@ -492,10 +526,10 @@ jobs:
           echo "This shard passed before for exactly this tree, Python and test list (\`$KEY\`): not run again." >> "$GITHUB_STEP_SUMMARY"
       - name: Remember that it passed
         id: mark
-        if: success() && steps.passed.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && github.event_name == 'push'
+        if: success() && steps.passed.outputs.cache-hit != 'true' && steps.tests.outputs.flaky != 'true' && (github.event_name == 'push' || github.event_name == 'pull_request' && needs.changes.outputs.pytests == '')
         run: mkdir -p .ci-marks/unit-passed && echo "$GITHUB_SHA" > .ci-marks/unit-passed/commit
       - name: Keep the mark
-        if: github.event_name != 'pull_request' && steps.mark.outcome == 'success'
+        if: steps.mark.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci-marks/unit-passed

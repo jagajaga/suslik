@@ -418,7 +418,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/find.js", "ACTIONS"): "interface text shown to the user (i18n output)",
     ("suslik/src/folders.js", "ORGANISE_SCHEMA.properties.folders.items.properties.chats"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/folders.js", "ORGANISE_SCHEMA.properties.folders.items.required"): "JSON schema of a model's structured output or a tool's parameters",
-    ("suslik/src/folders.js", "ORGANISE_SCHEMA.properties.merge"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/folders.js", "TIDY_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/folders.js", "RETITLE_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/folders.js", "SIMILAR_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/folders.js", "ASSIGN_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",

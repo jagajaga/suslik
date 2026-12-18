@@ -258,7 +258,7 @@ class Importer:
             return None
         when = meetingdate.resolve(meta.get("filename") or "", meta.get("recorded_at"), self.settings.meeting_tz,
                                    embedded_end=meetingdate.parse_embedded(meta.get("embedded_end") or created),
-                                   duration_s=duration)
+                                   duration_s=duration, starts=bool(meta.get("channels")))
         if when.utc is None or when.source == "received":
             return None
         start = when.utc.timestamp()

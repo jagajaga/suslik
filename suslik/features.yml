@@ -118,7 +118,7 @@ features:
     mac: done
     ios: done
     gateway: "GET /api/v1/organiser, POST /api/v1/organiser/approve, POST /api/v1/organiser/undo, PUT /api/v1/organiser/keep/:chatId, DELETE /api/v1/organiser/keep/:chatId"
-    notes: "gateway GET /api/v1/organiser, POST approve {exclude} / undo {run|chatId|filed}, PUT/DELETE keep/:chatId, live event organiser; folder suggestions carry wouldFile"
+    notes: "gateway GET /api/v1/organiser, POST approve {exclude, folders} / undo {run|chatId|filed}, PUT/DELETE keep/:chatId, live event organiser; preview.folders is the folder part of the preview (which folders merge), approved with the chats by folders: true, one Undo for both"
     mac_notes: "the sidebar's organiser card (SidebarView)"
     ios_notes: "the chat list's organiser rows (ChatsScreen)"
   - id: chats.actions
@@ -712,10 +712,9 @@ features:
   - id: meetings.call_record
     title: "Record calls by themselves: both sides of a call, uploaded as a meeting recording"
     android: platform_specific
-    mac: missing
+    mac: done
     ios: platform_specific
     platform_specific: "phones can't record another app's call"
-    mac_deferred: "jagajaga/suslik-mac#88 Mac: record calls automatically, offer Live"
     gateway: "POST /api/v1/meetings/v1/uploads, HEAD /api/v1/meetings/v1/uploads/:sha, PATCH /api/v1/meetings/v1/uploads/:sha"
     mac_notes: "a call app or browser holding the microphone for 10 s while it plays; sent as Upload Recording sends a file"
   - id: meetings.upload.settings
