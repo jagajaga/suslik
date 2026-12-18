@@ -286,7 +286,7 @@ def test_reset_approvers_says_everything_the_chains_held_is_gone(tmp_path):
     d = str(tmp_path / "circles")
     publish_all(d)
     g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
-    G.write_anchor(d, P.dcbor(g), P.unb64u(blob))
+    G.write_anchor(d, P.dcbor(g), P.unb64u(blob), G.agree_rows(d, g, agree_pubs(g)))
     CH.write_atomic(CH.record_path(d, "release", 1), b"a signed record")
     asked = []
     G.login(d, say=lambda s: None, ask=lambda q: (asked.append(q), "RESET")[1], reset=True, wait_s=0, poll_s=0.01)

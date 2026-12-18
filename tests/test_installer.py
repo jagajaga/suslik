@@ -975,7 +975,7 @@ def test_the_circles_login_takes_the_two_flags_its_help_names(tmp_path, monkeypa
     ran = []
     monkeypatch.setattr(ins, "take_ownership", lambda settings: None)
     monkeypatch.setattr(ins, "stack", lambda *a, **kw: ran.append(a[-1]) or types.SimpleNamespace(returncode=0))
-    settings = {"DATA_DIR": str(tmp_path)}
+    settings = {"DATA_DIR": str(tmp_path), "MODULES": "suslik,circles"}
     for flag in ("--reset-approvers", "--new-recovery-code"):
         assert ins.circles_login(settings, [flag]) == 0
     assert ran == ["--reset-approvers", "--new-recovery-code"]
