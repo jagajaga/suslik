@@ -1141,6 +1141,98 @@ def approvers_fold_vectors() -> dict:
                 "names": {n: kid[n] for n in sorted(keys)}, "steps": out}
 
 
+def _ms(iso: str) -> int:
+    return int(dt.datetime.fromisoformat(iso).timestamp() * 1000)
+
+
+def hisdays_vectors() -> dict:
+    """The his-days statement (PROTOCOL.md §9): the country of a home zone, whether a statement is the one for a
+    question (apart from its signature and freshness), whether a part may go with its Adjust, and the senders' coarse
+    "period over". A Tokyo asker's "Friday" is the owner's Thursday evening and Friday in Berlin."""
+    zones = [{"tz": z, "country": P.zone_country(z)} for z in (
+        "Europe/Berlin", "Europe/Busingen", "Europe/Vaduz", "Europe/Zurich", "Asia/Calcutta", "Europe/Kiev",
+        "Asia/Tokyo", "America/New_York", "Atlantic/Canary", "Europe/Madrid", "Pacific/Auckland", "UTC", "Etc/GMT+3",
+        "GMT", "Nowhere/Else")]
+    question = {"ask": "ak_TOKYOFRIDAY", "ask_sha256": "ab" * 32, "asked_at": _ms("2027-01-13T09:00:00+00:00"),
+                "tz": "Asia/Tokyo"}
+    reading = {"kind": "proxy", "sha256": "cd" * 32}
+    entry = {"n": 0, "dates": ["2027-01-14", "2027-01-15"], "left": {}, "dropped": [], "name_place": True,
+             "whole": True, "reason": None}
+    good = {"v": 1, "k": "hisdays", "id": "h:pe_kim:ak_TOKYOFRIDAY", "ask": question["ask"],
+            "ask_sha256": question["ask_sha256"], "asked_at": question["asked_at"], "asker_tz": "Asia/Tokyo",
+            "reading": reading, "person": "pe_kim", "parts": [entry], "at": question["asked_at"] + 60_000,
+            "export_seq": 7, "heads": {c: "00" * 32 for c in P.CHAINS}, "not_after": question["asked_at"] + 3_600_000}
+
+    def obj(**over):
+        o = copy.deepcopy(good)
+        o.update(over)
+        return o
+
+    def part(**over):
+        return obj(parts=[{**entry, **over}])
+
+    cases = [
+        ("the statement for this question", good, ["availability"], "ok"),
+        ("a Tokyo asker's Friday with the asker's zone given as Berlin", obj(asker_tz="Europe/Berlin"), ["availability"],
+         "wrong_statement"),
+        ("another time the question was signed at", obj(asked_at=good["asked_at"] + 1), ["availability"], "wrong_statement"),
+        ("another question", obj(ask_sha256="ef" * 32), ["availability"], "wrong_statement"),
+        ("another person", obj(person="pe_lee"), ["availability"], "wrong_statement"),
+        ("an id of another person", obj(id="h:pe_lee:ak_TOKYOFRIDAY"), ["availability"], "wrong_statement"),
+        ("another reading of the same question", obj(reading={"kind": "proxy", "sha256": "ef" * 32}), ["availability"],
+         "wrong_statement"),
+        ("the owner's substitute named where the proxy's reading goes", obj(reading={**reading, "kind": "substitute"}),
+         ["availability"], "wrong_statement"),
+        ("a part that tells days with no entry", good, ["availability", "plans"], "wrong_statement"),
+        ("an entry for a quote part", obj(parts=[{**entry, "n": 0}]), ["recommendation"], "wrong_statement"),
+        ("a quote part, then a part that tells days", obj(parts=[{**entry, "n": 1}]), ["recommendation", "availability"],
+         "ok"),
+        ("an entry with a field of its own", part(over_at=good["at"]), ["availability"], "wrong_statement"),
+        ("what is left of a date it does not answer", part(left={"2027-01-16": "evening"}), ["availability"],
+         "wrong_statement"),
+        ("what is left, by a segment that does not exist", part(left={"2027-01-14": "night"}), ["availability"],
+         "wrong_statement"),
+        ("the part still running on his Thursday", part(left={"2027-01-14": "evening"}), ["availability"], "ok"),
+        ("an edge date both left out and answered", part(dropped=["2027-01-15"]), ["availability"], "wrong_statement"),
+        ("dates out of order", part(dates=["2027-01-15", "2027-01-14"]), ["availability"], "wrong_statement"),
+        ("a reason no reader knows", part(reason="far"), ["availability"], "wrong_statement"),
+        ("no dates and no reason", part(dates=[]), ["availability"], "wrong_statement"),
+        ("no dates, at night for him", part(dates=[], whole=False, reason="night"), ["availability"], "ok"),
+    ]
+    parts = [
+        ("a reason the day signer gave", {**entry, "reason": "two_days"}, None, "not_answerable"),
+        ("the whole part", entry, None, "ok"),
+        ("one asked day touches two of his, and Adjust keeps one", entry, {"from": "2027-01-15", "to": "2027-01-15"},
+         "one_of_two_days"),
+        ("both of his dates kept", entry, {"from": "2027-01-14", "to": "2027-01-15"}, "ok"),
+        ("days of their own, one kept", {**entry, "whole": False}, {"from": "2027-01-15", "to": "2027-01-15"}, "ok"),
+        ("a date the statement does not answer", entry, {"from": "2027-01-15", "to": "2027-01-16"}, "widens_range"),
+    ]
+    fri_over = _ms("2027-01-16T00:00:00+09:00") + S.PASSED_AFTER_MS
+    passed = [{"what": what, "range": {"from": "2027-01-15", "to": "2027-01-15"}, "tz": "Asia/Tokyo", "now": now,
+               "passed": S.passed({"from": "2027-01-15", "to": "2027-01-15"}, "Asia/Tokyo", now)}
+              for what, now in (("14 hours after her Friday, less a millisecond", fri_over - 1),
+                                ("14 hours after her Friday", fri_over))]
+    m = {"from": "2027-01-15", "to": "2027-03-15", "kept": {"date": "2027-01-14", "until": _ms("2027-01-15T00:35:00+01:00")}}
+    manifest = [{"what": what, "manifest": mm, "date": d, "now": now, "in": S.in_manifest(mm, d, now)} for what, mm, d, now in (
+        ("his today", m, "2027-01-15", _ms("2027-01-15T00:20:00+01:00")),
+        ("his yesterday, kept, at a slot 20 minutes after his midnight", m, "2027-01-14", _ms("2027-01-15T00:20:00+01:00")),
+        ("his yesterday, once it is no longer kept", m, "2027-01-14", m["kept"]["until"]),
+        ("the day before his yesterday", m, "2027-01-13", _ms("2027-01-15T00:20:00+01:00")),
+        ("his yesterday, with nothing kept", {**m, "kept": None}, "2027-01-14", _ms("2027-01-15T00:20:00+01:00")))]
+    return {"about": "PROTOCOL.md §9, the his-days statement. `zones`: zone_country, by zone.tab (never zone1970.tab) "
+                     "and tzdata's links; null for no country. `statements`: hisdays_code(obj, question, person, "
+                     "reading, intents) for a statement whose signature and freshness are good. `parts`: "
+                     "his_part_code(entry, Adjust's range in his dates or null). `passed`: the senders' coarse check. `manifest`: in_manifest, his today from `from` and his yesterday's "
+                     "row while `kept` lasts.",
+            "zones": zones, "question": question, "person": "pe_kim", "reading": reading,
+            "statements": [{"what": w, "obj": o, "intents": i, "code": S.hisdays_code(o, question, "pe_kim", reading, i),
+                            "want": c} for w, o, i, c in cases],
+            "parts": [{"what": w, "entry": e, "range": r, "code": S.his_part_code(e, r), "want": c} for w, e, r, c in parts],
+            "passed": passed, "manifest": manifest}
+
+
 def vectors() -> dict:
     return {"render.json": render_vectors(), "sender-checks.json": sender_vectors(),
-            "askers-fold.json": askers_fold_vectors(), "approvers-fold.json": approvers_fold_vectors()}
+            "askers-fold.json": askers_fold_vectors(), "approvers-fold.json": approvers_fold_vectors(),
+            "hisdays.json": hisdays_vectors()}

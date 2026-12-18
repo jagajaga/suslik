@@ -406,7 +406,7 @@ release objects:
 
 | Object | kind | Signer | Directory |
 |---|---|---|---|
-| day row, trip row, flag statement, days head | `row`, `row`, `flags`, `head` | `day-signer` | `days/` (the head also, byte for byte, in `days-head/`, the only part desk-gate mounts) |
+| day row, trip row, flag statement, his-days statement, days head | `row`, `row`, `flags`, `hisdays`, `head` | `day-signer` | `days/` (the head also, byte for byte, in `days-head/`, the only part desk-gate mounts) |
 | quote row, manifest, release head | `row`, `manifest`, `head` | `desk-export` | `release/`, `release-head/` |
 | parse | `parse` | `desk-llm-proxy` | (returned to desk-core) |
 | verdict | `verdict` | `draft-check` | `check-out/` |
@@ -421,7 +421,13 @@ release objects:
 **The objects**:
 
 - **Day row**: `{v, k: "day", id: "d:<person>:<YYYY-MM-DD>", person, precision, date, state, segs, times, local,
-  export_seq, heads, not_after}`.
+  place, export_seq, heads, not_after}`.
+  - `place` is `null` or `{country}`, the ISO 3166-1 alpha-2 code of his home zone by tzdata's `zone.tab` (never
+    `zone1970.tab`, which gives one zone to several countries), an old zone name through its link
+    (`proto.zone_country`). It is `null` where whereabouts is `none` for this person, on a day with a trip he told or
+    one that is hidden, when no country has his zone, and when his country has more than one UTC offset on that date.
+    It never names a city in this version. An answer names it in brackets after his date, by CLDR's name of the
+    country (`territories.json`), only where the his-days statement says `name_place`.
   - `precision` is the person's availability precision.
   - `state` is `free | busy | travel`, with `travel` only at `free_busy_travel_day` or finer and only where this
     person may receive the trip. At `segments`, `state` is the day's coarsest state.
@@ -445,6 +451,10 @@ release objects:
     manifest is today's: a sender takes "today" as the manifest's `from`. No row, manifest or head names the zone,
     which stays in `log/content` for the day signer alone.
   - `trips` and `quotes` list ids; a left-out row shows.
+  - `kept` is `null` or `{date, until}`: his yesterday's row, still covered until `until` (ms), one slot (35 minutes)
+    after his midnight, so an answer approved just before it leaves at its slot as approved. `from` stays his today. A
+    sender takes a date from `from` to `to`, or `kept.date` before `kept.until` (`sender.in_manifest`); an automatic
+    answer takes nothing before `from`.
   - Each signer signs a manifest of its own rows: the day signer's carries `from`, `to` and `trips` (with `quotes: []`,
     `quote_stats: {}`), desk-export's carries `quotes` and `quote_stats` (with `from` and `to` null, `trips: []`).
     Senders take only the day signer's; desk-core ranks quotes with desk-export's.
@@ -455,6 +465,40 @@ release objects:
   - `auto: true` says the range may also go out automatically (phase 3): no flag, and no day in it is busy from an
     unsorted event or one the owner has not labelled himself, nor from such events' smoothed pattern. A series marked
     "may show" would clear that; no such record exists yet, so these days always fall back to approval.
+- **His-days statement**: `{v, k: "hisdays", id: "h:<person>:<ask>", ask, ask_sha256, asked_at, asker_tz, reading,
+  person, parts, at, export_seq, heads, not_after}`, kind `hisdays`, by `day-signer`.
+  - It turns the asker's dates into HIS dates: a question's part is a stretch of real time in the asker's zone, and
+    the day signer, which alone knows his zone, compares it with his parts of the day. A sender never uses the asker's
+    date as his date.
+  - `ask`, `ask_sha256` and `asked_at` are the question's as received, `asker_tz` its `tz`. `reading` is the reading
+    the day signer worked from, which it verified itself: `{kind: "proxy", sha256: dhash(the proxy-signed parse obj)}`
+    or `{kind: "substitute", sha256: hex(leaf_hash(the owner's parse.substitute leaf))}`.
+  - `parts` has one entry per part that tells days (`availability`, `plans`, `meeting_request`, `whereabouts`), in
+    the parse's order, and none for any other part: `{n, dates, left, dropped, name_place, whole, reason}`.
+    - `n` is the part's index in the parse's `asks`, as in Adjust.
+    - `dates` are his ISO dates in order, and the only dates an answer of the part names. `dropped` are edge dates
+      the asked stretch only grazes (it touches none of his parts there, or only his night): never named, never
+      counted.
+    - `left` is `{date: segment}`, the first of his segments (`morning`, `afternoon`, `evening`) still running on a
+      date the asked stretch has partly passed; a date not in `left` is answered whole.
+    - `name_place`: the answer names where these dates lie (the day row's `place`), because the asked day reaches
+      into his parts on two dates or on another date.
+    - `whole`: one asked day or slot touches two of his dates, so the part is answered for all of them or not at all.
+    - `reason` is `null`, or why there is no draft: `night` (only his night), `two_days` (the wording cannot keep
+      his two dates apart, or must name a place it may not), `other_day` (one other date of his, and no place may be
+      named), `away` (a place to name on a day he is away), `past` (his date is over for him).
+  - desk-core asks for it on each card that tells days and drafts only from it. The card names it, `hisdays_sha256`
+    = dhash(obj), so the body hash the owner signs binds it. It rides on the outbound item as `hisdays`, shaped as the
+    flag statement; the sender leaf gets no new field.
+  - Every sender checks it (`sender.check_hisdays`, `hisdays_code`): signed by the day signer, fresh, `id`, `ask`,
+    `ask_sha256`, `asked_at`, `asker_tz`, `person` and `reading` equal to its own (`wrong_statement`; none:
+    `no_statement`), one well-formed entry for exactly the parts that tell days (`wrong_statement`). A part whose
+    `reason` is not `null` does not go (`not_answerable`). Adjust's `range` is in his dates, within the entry's
+    (`widens_range`), and all of them when `whole` (`one_of_two_days`). The senders also refuse a part whose last
+    asked date is over in the asker's zone and 14 hours more have gone by (`passed`); the precise "period over" is
+    desk-core's and the day signer's.
+  - `vectors/hisdays.json` has the cases: a zone's country, a statement for a question, a part with its Adjust,
+    `passed`, and the manifest's `kept`.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
 - **Parse**: `{v, k: "parse", ask_sha256, asker, cred_sha256, ask_lang, ask_tz, asked_at, parse, translations:
   [{lang, text}] (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's
@@ -679,7 +723,8 @@ It names no time: the sender draws it (§12, `slot`).
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
-  `wrong_widen`, `asker_suspended`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
+  `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
+  `one_of_two_days`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
   `auto_blocked`, `auto_bind`.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
   which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
