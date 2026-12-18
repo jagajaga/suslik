@@ -113,7 +113,7 @@ name="federation-kat-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}"
 log="$work/kat.log"
 filters=(read_test_vectors passive_client::test_read_vectors welcome::test_read_vectors)
 set +e
-docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm --name "$name" --cpus "${FEDERATION_CPUS:-4}" --memory "${FEDERATION_MEMORY:-8g}" \
+docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice} --rm --name "$name" --cpus "${FEDERATION_CPUS:-4}" --memory "${FEDERATION_MEMORY:-8g}" \
   --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo/home -e CARGO_TARGET_DIR=/cargo/target -e CARGO_TERM_COLOR=never \
   -e CARGO_BUILD_JOBS="${FEDERATION_CPUS:-4}" -v "$work/openmls:/src:ro" -v "$work/cargo:/cargo" -w /src "$RUST_IMAGE" \
   cargo test --locked -p openmls --lib --features "$FEATURES" -- "${filters[@]}" 2>&1 | tee "$log"

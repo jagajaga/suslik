@@ -322,7 +322,7 @@ cmd_federation() {
     [ -n "$image" ] || { echo "dev: no pinned rust builder in federation/Dockerfile" >&2; exit 1; }
     mkdir -p "$cache/home" "$cache/target"
     step "federation: clippy -D warnings and cargo test, in $image"
-    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm --name "federation-rust-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}" \
+    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice} --rm --name "federation-rust-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}" \
       --cpus "${FEDERATION_CPUS:-4}" --memory "${FEDERATION_MEMORY:-8g}" --user "$(id -u):$(id -g)" -e HOME=/tmp \
       -e CARGO_HOME=/cargo/home -e CARGO_TARGET_DIR=/cargo/target -e CARGO_BUILD_JOBS="${FEDERATION_CPUS:-4}" -e CARGO_TERM_COLOR=never \
       -v "$ROOT/federation:/w/federation:ro" -v "$ROOT/frontdesk:/w/frontdesk:ro" -v "$cache:/cargo" -w /w/federation "$image" sh -ec '

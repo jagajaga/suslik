@@ -699,7 +699,7 @@ def test_every_attestation_pushed_to_a_registry_reads_its_jobs_own_login():
 # "Runners"). In Docker's default place, system.slice, none of the runners' weights or limits held: on 14 Dec the go
 # tools' build kept 55 threads runnable and the install test's nested daemon 22, on the box's 20 cores.
 SLICED = re.compile(r'--cgroup-parent (?:ghr-(?:jobs|browsers)\.slice|"\$CGROUP_PARENT")[\s}]')
-CAPPED = re.compile(r'--cpus (?:[1-8]\b|"\$CPUS")')
+CAPPED = re.compile(r'--cpus (?:[1-8]\b|"\$CPUS"|"\$\{FEDERATION_CPUS:-[1-8]\}")')   # the federation jobs' default
 
 
 def test_every_container_ci_starts_runs_in_a_runners_slice_with_a_cap_on_its_cores():
@@ -719,7 +719,7 @@ def test_every_container_ci_starts_runs_in_a_runners_slice_with_a_cap_on_its_cor
             if "ghr-browsers.slice" in code:
                 browsers += 1
                 assert "-e LP_NUM_THREADS=2 " in code, (where, code.strip())
-    assert found >= 18 and browsers == 4
+    assert found >= 18 and browsers == 5   # with the asker page's browser (test.yml harness)
     with open(os.path.join(ROOT, "scripts", "ci-buildkit.sh"), encoding="utf-8") as f:
         text = f.read()
     assert "\nCGROUP_PARENT=ghr.slice\n" in text and re.search(r"\nCPUS=[1-8]\n", text)
