@@ -949,6 +949,7 @@ def front_desk_alone(get, modules, docker_version=docker_server_version) -> int:
     # the ones every installation has, which the front desk's services mount too (its logs, labels and definitions)
     owner = int(get("PUID") or 1000), int(get("PGID") or 1000)
     made += make_circles_dirs(get("DATA_DIR"), *owner)
+    made.append(make_subcap_dir(ROOT, *owner))
     if get("EXPERIMENTAL_OF_DATA_DIR"):
         made.append(make_setup_bearer(get("DATA_DIR"), *owner))
     print(f"circles: {len(set(made))} front-desk directories and their bearers in place")
@@ -1037,6 +1038,19 @@ def own_private_dir(d: str, uid: int, gid: int) -> str:
                 f"or: sudo chown {uid}:{gid} {d}")
     os.chmod(d, 0o700)
     return ""
+
+
+def make_subcap_dir(root: str, uid: int, gid: int) -> str:
+    """`<checkout>/data/graph-subcap`: the state of the cap every caller of the owner's Claude subscription shares
+    (graphiti-feeder/subscription_cap.py). desk-llm-proxy, which runs as the installation's user, writes it too, so it
+    is made here before Docker makes it as root, and as root one Docker made is handed to uid:gid (the feeders run as
+    root and write it all the same). What is in it is left as it is: a file root made is replaced, never written in
+    place, and its lock is taken read-only."""
+    d = os.path.join(root, "data", "graph-subcap")
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    if os.getuid() == 0 and os.stat(d).st_uid == 0:
+        os.chown(d, uid, gid)
+    return d
 
 
 def make_roster_dir(state: str, uid: int, gid: int, root: str) -> str:
@@ -1276,6 +1290,7 @@ def main(argv: list[str]) -> int:
             print(f"stack-init: {why}", file=sys.stderr)
         return 1
     if made:
+        make_subcap_dir(ROOT, int(get("PUID") or 1000), int(get("PGID") or 1000))
         print(f"circles: {len(made)} front-desk directories and their bearers in place")
     # federation: its MLS directories and its bearers, only with the module on (make_federation_dirs)
     if "federation" in modules:

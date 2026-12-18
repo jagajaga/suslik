@@ -1,19 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """desk-llm-proxy (docs/CIRCLES.md §4, §6.3, §16.2): the only holder of the front desk's model key.
 
+Its key is the owner's Claude subscription when the installation runs on it (AI_PROVIDER or GRAPH_LLM_PROVIDER is
+claude-subscription, the setting every other Claude caller of the stack keys on): the token OpenClaw keeps, read
+read-only from its state and again whenever it changes (suslik/meetings/server/app/claude_subscription.py), under the
+cap every caller of the subscription shares (graphiti-feeder/subscription_cap.py). DESK_LLM_API_KEY, when set, is used
+instead. No other desk container gets either.
+
 It accepts only desk-llm's bearer and builds every provider request itself:
   - one of three system prompts pinned by hash in the image (frontdesk/prompts/: the parse, and two independent
     translations), followed by a fixed-format preamble it writes from its own clock, the signed ask's `tz` and `lang`,
-    and the owner's language from a signed `owner.name` record in log/release/;
+    and the owner's language from a signed `owner.name` record in log/release/. On the subscription the Claude Code
+    identity goes before it as a block of its own, as the subscription requires, pinned by hash too (IDENTITY_SHA256);
   - exactly one user message, byte-equal to a text that carries a valid asker assertion (checked against log/askers/)
     or an owner `preview` signature (checked against log/approvers/);
-  - the pinned model, fixed limits, thinking off, a structured output for the parse; no tools, no files, no betas.
+  - the pinned model, fixed limits, thinking off, a structured output for the parse; no tools, no files, no betas but
+    the subscription's own oauth one (OAUTH_BETA), which only lets its token in.
 It refuses `owner_only` asks and serves at most one parse and two translations per signed ask, whatever its text: two
 people may ask the same question, and one person twice. The record on disk holds one hash per signed ask (served_name),
 pruned once its signature is too old to be taken; an ask the provider gave no answer to was not served, and may be asked
-again. It schema-checks the parse and signs it bound to the ask's hash and to who asked. The record is not backed up:
-when the proxy starts with none (first start, or after a restore), it refuses every ask signed before that start, so a
-replay a fresh record could not see is refused all the same. Its only way out is desk-egress, to the provider's host.
+again. So is one the subscription's cap held back (its 429 back-off, its hard stop, a rejected status): it is not sent,
+never tried again in a loop. It schema-checks the parse and signs it bound to the ask's hash and to who asked. The
+record is not backed up: when the proxy starts with none (first start, or after a restore), it refuses every ask signed
+before that start, so a replay a fresh record could not see is refused all the same. Its only way out is desk-egress,
+to the provider's host.
 """
 from __future__ import annotations
 
@@ -51,6 +61,18 @@ REQUEST_KEYS = {"text_obj", "signature"}
 SIG_KEYS = {"assertion": {"kind", "asker", "assertion", "cred_pub"}, "preview": {"kind", "signed"},
             "peer": {"kind", "asker", "frame", "group", "root_pub"}}
 FRAME_KEYS = {"v", "type", "id", "re", "to", "at", "body", "cosig"}
+# The owner's Claude subscription: the module every Claude caller of the stack reads OpenClaw's token with, and the
+# cap they all share, from the checkout (stack/compose.yml mounts each read-only at the same path under /). What the
+# subscription adds to a request is pinned here, so the code mounted beside the image cannot change what is sent.
+SUBSCRIPTION = "claude-subscription"
+SUBSCRIPTION_CODE = {
+    "claude_subscription": os.path.join(os.path.dirname(HERE), "suslik", "meetings", "server", "app",
+                                        "claude_subscription.py"),
+    "subscription_cap": os.path.join(os.path.dirname(HERE), "graphiti-feeder", "subscription_cap.py")}
+IDENTITY_SHA256 = "2719b7a469d904b3281d8488976f33103944211279bddf04c05bca44d184dae6"
+OAUTH_BETA = "oauth-2025-04-20"
+HELD_429_S = 1800                          # a 429 whose hold the shared cap could not keep, and that named no time
+H_STATUS = "anthropic-ratelimit-unified-status"         # subscription_cap.H_STATUS: an answer the cap counts
 COSIG_LABEL = b"suslik-cosig-v1\x00"
 SERVED_LABEL = b"suslik-served-ask-v1\x00"
 
@@ -152,29 +174,110 @@ PROVIDER_TIMEOUT_S = 18
 
 
 class Provider:
-    """The one HTTPS client: CONNECT through desk-egress, TLS to the provider's host, POST /v1/messages."""
+    """The one HTTPS client: CONNECT through desk-egress, TLS to the provider's host, POST /v1/messages. On a key."""
 
-    def __init__(self, key: str, egress: str | None, egress_bearer: str | None):
+    def __init__(self, key: str | None, egress: str | None, egress_bearer: str | None):
         self.key, self.egress, self.egress_bearer = key, egress, egress_bearer
 
-    def __call__(self, body: dict) -> dict:
+    def _post(self, body: dict, auth: dict):
+        """(the response, its bytes) of one POST with these authorisation headers."""
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         ctx = ssl.create_default_context()
         if self.egress:
             host, _, port = self.egress.rpartition(":")
             conn = http.client.HTTPSConnection(host, int(port), timeout=PROVIDER_TIMEOUT_S, context=ctx)
-            auth = base64.b64encode(f"desk-llm-proxy:{self.egress_bearer}".encode()).decode()
-            conn.set_tunnel(PROVIDER_HOST, 443, headers={"Proxy-Authorization": f"Basic {auth}"})
+            proxy_auth = base64.b64encode(f"desk-llm-proxy:{self.egress_bearer}".encode()).decode()
+            conn.set_tunnel(PROVIDER_HOST, 443, headers={"Proxy-Authorization": f"Basic {proxy_auth}"})
         else:
             conn = http.client.HTTPSConnection(PROVIDER_HOST, 443, timeout=PROVIDER_TIMEOUT_S, context=ctx)
         conn.request("POST", "/v1/messages", body=data, headers={
-            "content-type": "application/json", "x-api-key": self.key, "anthropic-version": API_VERSION})
+            "content-type": "application/json", **auth, "anthropic-version": API_VERSION})
         r = conn.getresponse()
-        raw = r.read()
+        return r, r.read()
+
+    @staticmethod
+    def _answer(r, raw: bytes) -> dict:
         if r.status != 200:                     # its limits, its faults, the credit or the key
             H._log(f"desk-llm-proxy: the provider answered {r.status} {error_kind(raw)}")
             raise Refused("provider")
         return json.loads(raw or b"{}")
+
+    def __call__(self, body: dict) -> dict:
+        return self._answer(*self._post(body, {"x-api-key": self.key}))
+
+
+def subscription_body(body: dict, identity: str) -> dict:
+    """The same request on the subscription: the Claude Code identity first, as a block of its own, then the pinned
+    prompt and its preamble byte for byte as the second; every other field as it was."""
+    return {**body, "system": [{"type": "text", "text": identity}, {"type": "text", "text": body["system"]}]}
+
+
+class SubscriptionProvider(Provider):
+    """The same client on the owner's Claude subscription: OpenClaw's token as a Bearer (read again when OpenClaw
+    changes it), the oauth beta, the identity block, and the cap every caller of the subscription shares. Before each
+    call: none while the cap holds (a 429's back-off, the hard stop, a rejected status; the graph's own share of the
+    week is not the desk's to keep), nor before a 429's time is up. After it: the answer's rate-limit headers go to
+    the cap, a 429 holds every caller. A hold, a 429 or no token is the provider's refusal: the ask is not served and
+    may be asked again; nothing is tried again here."""
+
+    def __init__(self, tokens, cap, identity: str, egress: str | None, egress_bearer: str | None, clock=None):
+        super().__init__(None, egress, egress_bearer)
+        self.tokens, self.cap, self.identity = tokens, cap, identity
+        self.clock = clock or time.time
+        self.held_until = 0.0                   # this process's own 429 hold, should the shared state not keep it
+        self.waiting, self.unwritable = "", False
+
+    def _refuse(self, why: str):
+        if why != self.waiting:                 # said once until it changes: an ask a minute must not fill the log
+            self.waiting = why
+            H._log(f"desk-llm-proxy: {why}; the question waits")
+        raise Refused("provider")
+
+    def hold(self) -> str | None:
+        """Why no call may go out now, or None."""
+        if self.clock() < self.held_until:
+            return "the subscription answered 429"
+        held = self.cap.paused(share=False)
+        return held[0] if held else None
+
+    def __call__(self, body: dict) -> dict:
+        why = self.hold()
+        if why:
+            self._refuse(f"the subscription's cap holds: {why}")
+        token = self.tokens.token()
+        if not token:
+            self._refuse("no Claude subscription token in OpenClaw's state (profile anthropic:manual)")
+        self.waiting = ""
+        r, raw = self._post(subscription_body(body, self.identity),
+                            {"authorization": f"Bearer {token}", "anthropic-beta": OAUTH_BETA})
+        self.account(r.status, getattr(r, "headers", None) or {})
+        return self._answer(r, raw)
+
+    def account(self, status: int, headers) -> None:
+        """The answer's rate-limit headers to the shared cap, and a 429's hold kept here too. A cap it cannot write
+        (its directory another user's) is said; its holds are still read."""
+        try:
+            if status == 429:
+                until = self.cap.record_429(headers).get("backoff_until")
+                self.held_until = max(self.held_until, float(until or 0))
+            elif status == 200 or headers.get(H_STATUS):
+                self.cap.record(headers)
+        except OSError as e:
+            if not self.unwritable:
+                self.unwritable = True
+                H._log(f"desk-llm-proxy: the subscription's cap cannot be written ({type(e).__name__}); its holds "
+                       "are still read")
+            if status == 429:
+                self.held_until = max(self.held_until, self.clock() + retry_after(headers))
+
+
+def retry_after(headers) -> float:
+    """A 429's own wait in seconds, else HELD_429_S."""
+    try:
+        wait = float(headers.get("retry-after") or 0)
+    except (TypeError, ValueError):
+        wait = 0.0
+    return wait if 0 < wait < 7 * 86400 else HELD_429_S
 
 
 def error_kind(raw: bytes) -> str:
@@ -386,7 +489,18 @@ def router(proxy: Proxy) -> H.Router:
 SETTINGS = {
     "env": {
         "CIRCLES_DIR": {"required": False, "default": "/circles", "about": "the circles directory (read-only)"},
-        "DESK_LLM_API_KEY": {"required": True, "default": None, "about": "the model provider's key"},
+        "DESK_LLM_API_KEY": {"required": False, "default": None,
+                             "about": "a model provider's key of its own: when set, used instead of the subscription"},
+        "AI_PROVIDER": {"required": False, "default": "",
+                        "about": "the installation's AI provider: claude-subscription reads on the owner's subscription"},
+        "GRAPH_LLM_PROVIDER": {"required": False, "default": "",
+                               "about": "the graph's model: claude-subscription (an installation before AI_PROVIDER)"},
+        "OPENCLAW_DB": {"required": False, "default": "/oc-state/openclaw.sqlite",
+                        "about": "OpenClaw's state (read-only), where the subscription's token is"},
+        "SUBSCRIPTION_CAP_STATE": {"required": False, "default": "/subcap/state.json",
+                                   "about": "the cap every caller of the subscription shares"},
+        "SUBSCRIPTION_HARD_STOP": {"required": False, "default": "0.95",
+                                   "about": "the share of the subscription's week at which nothing more is sent"},
         "DESK_EGRESS": {"required": False, "default": None,
                         "about": "desk-egress (host:port), its only way out; unset: straight to the provider"},
         "ASKER_HOST": {"required": False, "default": "", "about": "the asker host (the passkeys' RP ID)"},
@@ -403,6 +517,48 @@ SETTINGS = {
 }
 
 
+def model_access(key: str | None, ai_provider: str | None, graph_provider: str | None) -> str:
+    """What reads the questions: 'key' when DESK_LLM_API_KEY is set (the owner's override), else 'subscription' when
+    the installation runs on the owner's Claude subscription, by the settings ./install writes for it (AI_PROVIDER;
+    GRAPH_LLM_PROVIDER, which every other caller of the subscription keys on, in an installation from before
+    AI_PROVIDER). Neither: nothing starts, and it says what would do."""
+    if key:
+        return "key"
+    if SUBSCRIPTION in ((ai_provider or "").strip().lower(), (graph_provider or "").strip().lower()):
+        return "subscription"
+    raise SystemExit("desk-llm-proxy: nothing to read questions with: this installation does not run on a Claude "
+                     "subscription (AI_PROVIDER) and DESK_LLM_API_KEY is not set (./install secret DESK_LLM_API_KEY)")
+
+
+def subscription_code():
+    """(claude_subscription, subscription_cap), loaded by their paths (SUBSCRIPTION_CODE): their directories are not
+    put on sys.path, where the meetings server's other modules (its llm.py) would shadow this image's."""
+    import importlib.util
+    mods = []
+    for name, path in SUBSCRIPTION_CODE.items():
+        spec = importlib.util.spec_from_file_location(f"desk_{name}", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mods.append(mod)
+    return tuple(mods)
+
+
+def check_subscription_code(sub) -> None:
+    """What the mounted module adds to a request is what this image pinned, or nothing starts."""
+    if hashlib.sha256(sub.IDENTITY.encode()).hexdigest() != IDENTITY_SHA256 or sub.OAUTH_BETA != OAUTH_BETA:
+        raise SystemExit("the subscription's identity or beta is not the pinned one (llmproxy.IDENTITY_SHA256, "
+                         "OAUTH_BETA)")
+
+
+def subscription_provider(s, egress: str | None, egress_bearer: str | None) -> SubscriptionProvider:
+    sub, capmod = subscription_code()
+    check_subscription_code(sub)
+    cfg = capmod.Config({"SUBSCRIPTION_CAP_STATE": s("SUBSCRIPTION_CAP_STATE"),
+                         "SUBSCRIPTION_HARD_STOP": s("SUBSCRIPTION_HARD_STOP")})
+    cap = capmod.Cap(cfg, log=lambda m: H._log(f"desk-llm-proxy: {m}"))
+    return SubscriptionProvider(sub.TokenStore(s("OPENCLAW_DB")), cap, sub.IDENTITY, egress, egress_bearer)
+
+
 def check() -> int:
     """`--check`: the listener answers, or 1. Starts no server and reads no key."""
     return H.check_listener(*H.own_listen(SETTINGS, "PROXY_LISTEN"))
@@ -411,9 +567,14 @@ def check() -> int:
 def main() -> None:
     host, port = H.own_listen(SETTINGS, "PROXY_LISTEN")
     s = lambda n: H.setting(SETTINGS, n)               # noqa: E731
-    key, egress = s("DESK_LLM_API_KEY"), s("DESK_EGRESS")
+    egress = s("DESK_EGRESS")
     eb = H.read_bearer(H.setting_file(SETTINGS, "egress_bearer")) if egress else None
-    proxy = Proxy(s("CIRCLES_DIR"), s("ASKER_HOST"), Provider(key, egress, eb), s("PROXY_STATE"),
+    if model_access(s("DESK_LLM_API_KEY"), s("AI_PROVIDER"), s("GRAPH_LLM_PROVIDER")) == "key":
+        provider, on = Provider(s("DESK_LLM_API_KEY"), egress, eb), "DESK_LLM_API_KEY"
+    else:
+        provider, on = subscription_provider(s, egress, eb), "the owner's Claude subscription"
+    H._log(f"desk-llm-proxy: questions are read on {on}")
+    proxy = Proxy(s("CIRCLES_DIR"), s("ASKER_HOST"), provider, s("PROXY_STATE"),
                   ttl_ms=int(s("ASK_TTL_DAYS")) * 86400_000)
     H.serve(router(proxy), host, port, H.read_bearer(H.setting_file(SETTINGS, "llm_bearer")), "desk-llm-proxy")
     H._log("desk-llm-proxy: listening")

@@ -1303,8 +1303,12 @@ services:
       retries: 3
       start_period: 10s
 
-  # The only holder of the front desk's model key (its own scope, desk-llm.env): pinned prompts, one signed text,
-  # out only through desk-egress to the provider's host.
+  # The only holder of the front desk's model key: the owner's Claude subscription when the installation runs on it
+  # (AI_PROVIDER, or GRAPH_LLM_PROVIDER from before it, is claude-subscription), else DESK_LLM_API_KEY, its own scope
+  # (desk-llm.env), which wins when set. Pinned prompts, one signed text, out only through desk-egress to the provider's
+  # host. For the subscription: the module that reads OpenClaw's token and the cap every caller of the subscription
+  # shares, read-only at their checkout paths; OpenClaw's state read-only (an experimental instance, which has no
+  # assistant of its own, reads the main instance's); the cap's state, this checkout's (stack-init makes it).
   desk-llm-proxy:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
@@ -1330,6 +1334,11 @@ services:
       ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
       PROXY_STATE: /circles/llm-proxy
       ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+      AI_PROVIDER: ${AI_PROVIDER:-}
+      GRAPH_LLM_PROVIDER: ${GRAPH_LLM_PROVIDER:-}
+      OPENCLAW_DB: /oc-state/openclaw.sqlite
+      SUBSCRIPTION_CAP_STATE: /subcap/state.json
+      SUBSCRIPTION_HARD_STOP: ${SUBSCRIPTION_HARD_STOP:-0.95}
     volumes:
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
@@ -1342,6 +1351,10 @@ services:
       - ${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/circles/keys/desk-llm-proxy-desk-egress:ro
       - ${DATA_DIR}/circles/marks/desk-llm-proxy:/circles/marks/desk-llm-proxy
       - ${DATA_DIR}/circles/llm-proxy:/circles/llm-proxy
+      - ./suslik/meetings/server/app/claude_subscription.py:/suslik/meetings/server/app/claude_subscription.py:ro
+      - ./graphiti-feeder/subscription_cap.py:/graphiti-feeder/subscription_cap.py:ro
+      - ${EXPERIMENTAL_OF_ASSISTANT_DIR:-${OPENCLAW_CONFIG_DIR:-./openclaw}}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
     networks:
       desk-llm:
         ipv4_address: ${STACK_NET:-10.213.7}.252

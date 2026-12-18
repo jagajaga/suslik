@@ -14,7 +14,16 @@ Needs module `suslik`, and refuses to start without these:
 
 ```bash
 ./install module add circles
-./install secret DESK_LLM_API_KEY      # the model key that reads questions; only desk-llm-proxy holds it
+```
+
+Questions are read on your Claude subscription, the one the rest of Suslik already uses, when Suslik runs on it
+(`AI_PROVIDER=claude-subscription`): there is no key to make or paste. desk-llm-proxy alone reads its token, from the
+assistant's own state, read-only, and every question it reads counts toward the same week as everything else and stops
+with it (the same hard stop, and no question is sent while the subscription says 429). On an API key instead, or to
+keep the front desk on a key of its own, set one; it then wins:
+
+```bash
+./install secret DESK_LLM_API_KEY      # optional on a Claude subscription; only desk-llm-proxy holds it
 ```
 
 Set `ASKER_PUBLIC_NAME` to a host name of its own (not `SUSLIK_PUBLIC_NAME`) and point it at this machine: the
@@ -22,7 +31,7 @@ public edge then serves the asker page there, with its own headers on `/v1/*`. W
 site.
 
 What it adds: desk-gate (passkeys, asks, the last check before an answer leaves), desk-core (policy and cards),
-desk-llm (reads a question; no data, no key), desk-llm-proxy (adds the key), desk-egress (the only way out: Web Push
+desk-llm (reads a question; no data, no key), desk-llm-proxy (adds the model key: your subscription or its own), desk-egress (the only way out: Web Push
 hosts and the model's API host), on four internal networks of their own, and the day signer. The day signer is a
 long-running service with no network at all: it signs the day table, trips and flags from your calendar into `days/`,
 and co-signs each automatic answer it rendered itself (it reads `check-in/` and writes `days/`, which desk-core reads;
