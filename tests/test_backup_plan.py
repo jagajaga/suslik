@@ -225,8 +225,11 @@ SETTINGS = {"PROJECT_ROOT": "/opt/example", "DATA_DIR": "/srv/example/data", "VA
 
 
 # ── the keyring's directories (docs/CIRCLES.md §11, §4's directory table; connectors/platform/keyring) ─────────────
-KEYRING_KEPT = ("circles/keyring/keyring.db", "circles/keyring/escrow.json", "circles/sealed/sealed.db",
-                "circles/pub/keyring/key.pub")
+KEYRING_KEPT = ("circles/keyring/keyring.db", "circles/keyring/escrow.json",
+                "circles/keyring/escrow.0f3a0f3a0f3a0f3a.json", "circles/sealed/sealed.db",
+                "circles/pub/keyring/key.pub",
+                # the recovery codes' blobs: without a code's blob, the code opens no escrow
+                "circles/anchor/recovery-blob.cbor", "circles/desk/recovery/0f3a.cbor")
 KEYRING_LEFT_OUT = ("circles/keyring/master.key", "circles/keyring/master.key.tmp",
                     "circles/keyring-sock/graph-tools/sock", "circles/keyring-sock/graph-tools/token",
                     "circles/keys/keyring/key.pem", "circles/marks/keyring/release.json")

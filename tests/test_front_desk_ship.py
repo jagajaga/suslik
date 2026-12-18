@@ -50,7 +50,7 @@ case "$*" in
 esac
 echo "$*" >> "$SHIP_FAKE/docker.log"
 case "$*" in *" up "*" -d "*)
-  echo "$last $(git rev-parse HEAD) $(cd "$SHIP_DATA" && ls circles/*/ suslik/keys 2>/dev/null | wc -l)" >> "$SHIP_FAKE/up.log" ;;
+  echo "$last $(git rev-parse HEAD) $(cd "$SHIP_DATA" && find circles suslik/keys -type f 2>/dev/null | wc -l)" >> "$SHIP_FAKE/up.log" ;;
 esac
 """
 SSH = '#!/bin/sh\necho "ssh" >> "$SHIP_FAKE/ssh.log"\nshift\nif [ "$1" = bash ]; then exec "$@"; fi\nexec sh -c "$*"\n'
@@ -173,8 +173,11 @@ def test_ship_starts_the_front_desk_after_its_directories_and_the_gateway(machin
     assert m.started() == ["suslik-gateway", *exp.FRONT_DESK]
     rows = [x.split() for x in (m.fake / "up.log").read_text().splitlines()]
     assert {commit for _, commit, _ in rows} == {m.commits["exp-2"]}
+    # the files (keys, bearers) there as each started: none for the gateway, every one for the whole front desk. Not
+    # directories: the ship makes the installation's missing circles directories before anything starts
     made = {name: int(n) for name, _, n in rows}
-    assert made["suslik-gateway"] == 0 and len({made[s] for s in exp.FRONT_DESK}) == 1 and made["desk-egress"] > 20
+    assert made["suslik-gateway"] == 0 and len({made[s] for s in exp.FRONT_DESK}) == 1
+    assert made["desk-egress"] >= len(init.CIRCLES_BEARERS) + 4
     assert len(m.graph) == 1 and "shipped exp-2" in m.said
     assert "frontdesk@sha256" in m.asked()                        # its image came with the release
     # again: the same keys and bearers, and none of them anywhere in what ship printed or asked of docker

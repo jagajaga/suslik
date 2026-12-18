@@ -2077,6 +2077,8 @@ services:
       - ${DATA_DIR}/circles/keyring-sock:/sockets
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log:/circles/log:ro
+      # the blobs of the recovery codes that replaced the first (its own is in anchor/): a restore needs their salts
+      - ${DATA_DIR}/circles/desk/recovery:/circles/desk/recovery:ro
       # it verifies component.add against every component's published key, and publishes only its own
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/keyring:/circles/pub/keyring

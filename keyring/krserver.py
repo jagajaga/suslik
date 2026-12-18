@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler
 
 import krchain
 import krprofile
-from krstore import Keyring, KeyringError, b64d, b64e
+from krstore import Keyring, KeyringError, b64d, b64e, fingerprint
 
 MAX_BODY = 16 * 1024 * 1024
 MAX_BATCH = 500
@@ -173,24 +173,37 @@ def serve_caller(service: Service, sockets_dir: str, caller: str) -> _Server:
 
 
 def ensure_escrow(kr: Keyring, state=None) -> None:
-    """The master key escrowed to the newest recovery public key (§8.2): written when there is none yet, or when the
-    recovery key changed (a rotation). Without a recovery key (no genesis yet) nothing is written, and the backup holds
-    sealed keys that only this machine's master key opens."""
+    """The master key escrowed to the newest recovery public key (§8.2): written when there is none yet, when the
+    recovery key changed (a rotation), or when it holds another master key (a backup from before anything was sealed,
+    restored without `krcli restore`: this keyring then made a new one). Never while keyring.db holds a key that this
+    master key does not open (krcli.write_escrow): the escrow there may be what opens it. Without a recovery key (no
+    genesis yet) nothing is written, and the backup holds sealed keys that only this machine's master key opens. What
+    stops it is logged, once, and never stops the keyring."""
     import hashlib
 
     import krcli
-    pub = krcli.recovery_public(kr, state)
-    if pub is None or not kr.has_master():
+    if not kr.has_master():
         return
+    why = ""
     try:
-        with open(krcli.escrow_path(), encoding="utf-8") as f:
-            cur = json.load(f)
-    except (OSError, ValueError):
-        cur = {}
-    if cur.get("rp") == hashlib.sha256(pub.encode()).hexdigest()[:32] and cur.get("fp"):
-        return
-    krcli.write_escrow(kr, pub)
-    log("keyring: escrowed the master key to the recovery key")
+        # also when the escrow is this key's (it may not be the one needed), and before the recovery key is known: after
+        # a restore that is when the owner accepts the heads, and a wrong master key must be heard of sooner
+        kr.check_master()
+        pub = krcli.recovery_public(kr, state)
+        if pub is None:
+            kr.escrow_problem = ""
+            return
+        _, cur = krcli.read_escrow()
+        if (cur.get("rp"), cur.get("fp")) != (hashlib.sha256(pub.encode()).hexdigest()[:32], fingerprint(kr.master())):
+            krcli.write_escrow(kr, pub)
+            log("keyring: escrowed the master key to the recovery key")
+    except KeyringError as e:
+        why = e.message
+    except OSError as e:
+        why = f"{type(e).__name__}: {e}"
+    if why and why != getattr(kr, "escrow_problem", ""):
+        log(f"keyring: the escrow is left as it is: {why}")
+    kr.escrow_problem = why
 
 
 def publish_key(cdir: str) -> None:

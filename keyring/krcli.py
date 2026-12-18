@@ -7,13 +7,16 @@ need no signature; what they may do is still narrow:
     revoke <principal> <contour>            the same, the other way
     rotate <contour>                        a new key generation; run the re-wrap (contour-seal --rewrap), then retire
     retire <contour> <gen> [--shred]        erase an old generation once nothing sealed uses it; --shred: the current
-                                            one too, so nothing of the contour ever opens again
+                                            one too, so nothing of the contour ever opens again (also the way out
+                                            for a key that is damaged and in no backup)
     escrow                                  (re)write escrow.json: the master key sealed to the newest effective
                                             recovery public key of the approvers chain
     restore                                 take the master key back from escrow.json into a restored keyring: the
                                             owner types his recovery code (stdin; never an argument, so never in a
-                                            shell history), which with anchor/recovery-blob.cbor's salt gives the
-                                            recovery seed (frontdesk/PROTOCOL.md §6)
+                                            shell history), the first one or the one that replaced it, which with
+                                            its recovery blob's salt gives the recovery seed (frontdesk/PROTOCOL.md §6)
+                                            Stop the keyring first, and start it after. What this host sealed
+                                            before the backup's keyring.db was put here cannot be opened any more
     restore --seed-file F                   the same with the recovery seed itself (hex), for tests and dev
     dev-recovery --out F                    a throwaway recovery seed, for tests and dev instances without a genesis
                                             only: a real instance escrows to the recovery key its genesis made
@@ -29,7 +32,7 @@ import secrets
 import sys
 
 import krchain
-from krstore import Keyring, KeyringError
+from krstore import Keyring, KeyringError, fingerprint
 
 
 def circles_dir() -> str:
@@ -65,26 +68,110 @@ def recovery_public(kr: Keyring, state=None) -> str | None:
         return None
 
 
+def kept_escrows() -> list[str]:
+    """The escrows that write_escrow kept, the newest first."""
+    import glob
+    return sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(escrow_path())), "escrow.*.json")),
+                  key=os.path.getmtime, reverse=True)
+
+
+def read_escrow() -> tuple[bytes, dict]:
+    """(escrow.json as it is, what it says: {} when there is none or it is damaged)."""
+    try:
+        with open(escrow_path(), "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return b"", {}
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        d = None
+    return raw, d if isinstance(d, dict) else {}
+
+
 def write_escrow(kr: Keyring, pub: str) -> str:
+    """Escrows the master key to `pub`, only when it is the one keyring.db needs (Keyring.check_master). An escrow
+    of another master key, or a damaged one, is kept beside the new one, as escrow.<its hash>.json: `restore` tries
+    those too."""
+    import hashlib
+
+    def write(path: str, data: bytes) -> None:
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(path + ".tmp", 0o640)
+        os.replace(path + ".tmp", path)
+    kr.check_master()
     path = escrow_path()
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(kr.escrow(pub))
-    os.chmod(tmp, 0o640)
-    os.replace(tmp, path)
+    old, cur = read_escrow()
+    if old and cur.get("fp") != fingerprint(kr.master()):
+        write(os.path.join(os.path.dirname(path), f"escrow.{hashlib.sha256(old).hexdigest()[:16]}.json"), old)
+    write(path, kr.escrow(pub))
     return path
 
 
-def recovery_seed(code: str) -> bytes:
-    """The recovery X-Wing seed from the owner's recovery code (frontdesk/PROTOCOL.md §6): Argon2id over the code's 16
-    bytes with the salt of anchor/recovery-blob.cbor, t = 3, m = 256 MiB, p = 1, 64 bytes; the first 32 are the seed."""
+def recovery_blobs() -> tuple[list[dict], list[str]]:
+    """Every recovery blob of this instance (frontdesk/PROTOCOL.md §6), the first code's, written with the genesis, and
+    one for each code that replaced it, which desk-core keeps under desk/recovery/; and what could not be read."""
     import proto as P
+    first, later = os.path.join("anchor", "recovery-blob.cbor"), os.path.join("desk", "recovery")
+    names, out, bad = [first], [], []
+    try:
+        names += [os.path.join(later, n) for n in sorted(os.listdir(os.path.join(circles_dir(), later))) if n.endswith(".cbor")]
+    except FileNotFoundError:
+        pass
+    except OSError:
+        bad.append(later)
+    for name in names:
+        try:
+            with open(os.path.join(circles_dir(), name), "rb") as f:
+                blob = P.dcbor_decode(f.read(1 << 16))
+            salt, nonce, ct = (P.unb64u(blob[k]) for k in ("salt", "nonce", "ct"))
+            if len(salt) != 16:
+                raise ValueError("salt")
+        except (OSError, ValueError, KeyError, TypeError):
+            bad.append(name)
+            continue
+        out.append({"salt": salt, "nonce": nonce, "ct": ct})
+    return out, bad
+
+
+def recovery_seed(code: str, escrow: bytes) -> bytes:
+    """The recovery X-Wing seed from the owner's recovery code (frontdesk/PROTOCOL.md §6): Argon2id over the code's 16
+    bytes with its blob's salt, t = 3, m = 256 MiB, p = 1, 64 bytes; the first 32 are the seed, the rest the blob's key.
+    Each code has its own salt, and nothing says which blob a typed code belongs to: each is tried, and the right one
+    gives the public key the escrow was sealed to (`rp`)."""
+    import hashlib
+
+    import proto as P
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
-    with open(os.path.join(circles_dir(), "anchor", "recovery-blob.cbor"), "rb") as f:
-        blob = P.dcbor_decode(f.read())
-    salt = P.unb64u(blob["salt"]) if isinstance(blob.get("salt"), str) else bytes(blob["salt"])
-    out = Argon2id(salt=salt, length=64, iterations=3, lanes=1, memory_cost=262144).derive(P.untyped_code(code.strip()))
-    return out[:32]
+    secret = P.untyped_code(code.strip())
+    try:
+        rp = json.loads(escrow)["rp"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise KeyringError(422, "escrow.json is damaged: take it from the backup again") from e
+    blobs, bad = recovery_blobs()
+    unread = f" (not readable here: {', '.join(bad)})" if bad else ""
+    if not blobs:
+        raise KeyringError(422, f"no recovery blob{unread}: restore circles/anchor and circles/desk from the backup first")
+    another = False
+    for blob in blobs:
+        out = Argon2id(salt=blob["salt"], length=64, iterations=3, lanes=1, memory_cost=262144).derive(secret)
+        if hashlib.sha256(P.xwing_pub(out[:32]).encode()).hexdigest()[:32] == rp:
+            return out[:32]
+        try:
+            AESGCM(out[32:]).decrypt(blob["nonce"], blob["ct"], b"suslik-recovery-blob-v1")
+            another = True
+        except (InvalidTag, ValueError):
+            pass
+    if another:
+        raise KeyringError(422, "this is a recovery code of this instance, but the escrow was made for another one: "
+                                "a new code counts a day after the change, so try the code from before or after it")
+    raise KeyringError(422, "the escrow does not open with this recovery code. If the code is right, its recovery blob is "
+                            "missing here: restore circles/anchor and circles/desk/recovery from the backup" + unread)
 
 
 def in_use() -> dict:
@@ -152,14 +239,25 @@ def main(argv=None) -> int:
                 return 2
             print(write_escrow(kr, pub))
         elif a.cmd == "restore":
+            if kr.has_master():
+                raise KeyringError(409, "this keyring already has a master key")
             if a.seed_file:
                 with open(a.seed_file, encoding="utf-8") as f:
                     seed = bytes.fromhex(f.read().strip())
             else:
-                seed = recovery_seed(sys.stdin.readline())
-            with open(escrow_path(), "rb") as f:
-                kr.restore(f.read(), seed)
-            print("restored")
+                code = sys.stdin.readline()
+            why = None
+            for path in [escrow_path(), *kept_escrows()]:
+                try:
+                    with open(path, "rb") as f:
+                        escrow = f.read()
+                    kr.restore(escrow, seed if a.seed_file else recovery_seed(code, escrow))
+                except (KeyringError, FileNotFoundError) as e:
+                    why = why or e                  # what is wrong with escrow.json itself is what he is told
+                    continue
+                print(f"restored from {os.path.basename(path)}")
+                return 0
+            raise why
         elif a.cmd == "dev-recovery":
             if kr.genesis:
                 print("This instance has a genesis: its recovery key is the one to escrow to.", file=sys.stderr)

@@ -360,3 +360,261 @@ def test_the_host_restores_from_the_owners_recovery_code(kr, tmp_path, monkeypat
     k2 = Keyring(str(restored), defs_path=kr.defs_path)
     k2.set_grant("component:desk-export", H, True)
     assert k2.open("component:desk-export", "edge:rc", env) == CANARY
+
+
+def _code_and_blob():
+    """A recovery code as the app makes it (PROTOCOL.md §6): the typed code, its X-Wing seed, and its blob."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    secret, salt, nonce = os.urandom(16), os.urandom(16), os.urandom(12)
+    out = Argon2id(salt=salt, length=64, iterations=3, lanes=1, memory_cost=262144).derive(secret)
+    ct = AESGCM(out[32:]).encrypt(nonce, P.dcbor({"audit_seeds": []}), b"suslik-recovery-blob-v1")
+    return P.typed_code(secret), out[:32], P.dcbor({"v": 1, "salt": P.b64u(salt), "nonce": P.b64u(nonce), "ct": P.b64u(ct)})
+
+
+def test_the_host_restores_with_the_code_that_replaced_the_first(kr, tmp_path, monkeypatch, capsys):
+    """The owner changes the recovery code (recovery.rotate, through desk-core's own route); the keyring escrows to the
+    new key once it counts, a day later. The host restores from that escrow with the new code, and from one made
+    before that day with the first code; the other code of the two is refused in words that say why."""
+    import io
+
+    import chains as CH
+    from frontdesk_core_kit import Kit
+    kit = Kit(tmp_path / "desk")
+    cdir, owner = kit.desk.dir, kit.owner
+    code0, seed0, blob0 = _code_and_blob()
+    CH.write_atomic(os.path.join(cdir, "anchor", "recovery-blob.cbor"), blob0)
+    code1, seed1, blob1 = _code_and_blob()
+    new = P.new_key()
+    signed = kit.signed([("approvers", "recovery.rotate", "recovery", {          # with its audit key and wraps
+        "new": {"key": P.key_id(P.pub_of(new)), "pub": P.pub_of(new)}, "recovery_pub": P.xwing_pub(seed1),
+        "blob_sha256": P.hx(blob1)})], key=owner.recovery)
+    s, out = kit.call("POST", "/v1/approvers/recovery/rotate", {**signed, "blob": P.b64u(blob1)})
+    assert s == 200, out
+    later = pathlib.Path(cdir) / "desk" / "recovery"
+    (later / "0.cbor").write_bytes(b"not a blob")                                        # a damaged one stops nothing
+    (later / "1.cbor").write_bytes(P.dcbor({"v": 1, "salt": 10 ** 12, "nonce": "", "ct": ""}))
+    now = kit.desk.clock()
+    assert krchain.recovery_pub(owner.state(), now) != P.xwing_pub(seed1)                # pending: not escrowed to yet
+    assert krchain.recovery_pub(owner.state(), now + CH.RECOVERY_DELAY_MS + 1) == P.xwing_pub(seed1)
+    monkeypatch.setenv("CIRCLES_DIR", cdir)
+
+    def restore(name, seed, code):
+        d = tmp_path / name
+        d.mkdir(exist_ok=True)
+        (d / "escrow.json").write_bytes(kr.escrow(P.xwing_pub(seed)))
+        monkeypatch.setenv("KEYRING_DIR", str(d))
+        monkeypatch.setattr("sys.stdin", io.StringIO(code + "\n"))
+        rc = krcli.main(["restore"])
+        return rc, capsys.readouterr().err, Keyring(str(d), defs_path=kr.defs_path)
+
+    for name, seed, code, other in (("after", seed1, code1, code0), ("before", seed0, code0, code1)):
+        rc, err, k = restore(name, seed, other)
+        assert rc == 1 and "another one" in err and not k.has_master()
+        rc, err, k = restore(name, seed, code)
+        assert rc == 0, err
+        assert k.master() == kr.master()
+    rc, err, k = restore("wrong", seed1, P.typed_code(os.urandom(16)))
+    assert rc == 1 and "does not open" in err and not k.has_master()
+    # the right code without its blob: the owner must not think that the code is lost
+    (later / f"{P.hx(blob1)}.cbor").write_bytes(blob1[:-3])
+    rc, err, k = restore("damaged", seed1, code1)
+    assert rc == 1 and "If the code is right" in err and P.hx(blob1) in err and not k.has_master()
+
+
+@pytest.mark.parametrize("escrow", [b"[]", b"null", b"{", b'{"fp": "x"}'])
+def test_a_damaged_escrow_is_said_to_be_damaged(tmp_path, monkeypatch, capsys, escrow):
+    import io
+    (tmp_path / "escrow.json").write_bytes(escrow)
+    monkeypatch.setenv("KEYRING_DIR", str(tmp_path))
+    monkeypatch.setenv("CIRCLES_DIR", str(tmp_path / "circles"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(P.typed_code(os.urandom(16)) + "\n"))
+    assert krcli.main(["restore"]) == 1
+    assert "escrow.json is damaged" in capsys.readouterr().err
+
+
+@pytest.fixture
+def escrowed(tmp_path, monkeypatch):
+    """A keyring directory's life around its escrow: the owner's recovery seed, and the backup of a keyring that has
+    sealed something (keyring.db and escrow.json, never master.key)."""
+    class Life:
+        seed, dir, old = os.urandom(32), tmp_path / "here", tmp_path / "old"
+
+        def keyring(self, d=None):
+            monkeypatch.setenv("KEYRING_DIR", str(d or self.dir))
+            return Keyring(str(d or self.dir), defs_path=defs(tmp_path))
+
+        def backup_restored(self):
+            for n in ("keyring.db", "escrow.json"):
+                shutil.copy(self.old / n, self.dir / n)
+
+        def escrow(self):
+            return (self.dir / "escrow.json").read_bytes()
+
+        def kept(self):
+            return sorted(p.read_bytes() for p in self.dir.glob("escrow.*.json"))
+
+        def recovers(self, seed=None):
+            """The master key that the escrow gives back beside the keyring.db that is there."""
+            d = tmp_path / f"again{os.urandom(4).hex()}"
+            d.mkdir()
+            shutil.copy(self.dir / "keyring.db", d / "keyring.db")
+            k = Keyring(str(d), defs_path=defs(tmp_path))
+            k.restore(self.escrow(), seed or self.seed)
+            return k.master()
+    life = Life()
+    life.pub = P.xwing_pub(life.seed)
+    monkeypatch.setattr(krcli, "recovery_public", lambda kr, state=None: life.pub)
+    a = life.keyring(life.old)
+    a.init_master()
+    a.set_grant("component:contour-seal", H, False)
+    a.seal("component:contour-seal", "edge:1", [H], CANARY)
+    krserver.ensure_escrow(a)
+    life.a = a.master()
+    return life
+
+
+def test_the_escrow_follows_the_master_key_this_keyring_has(escrowed):
+    """A backup from before anything was sealed, restored without `krcli restore`: the keyring makes a new master key,
+    and the escrow that came with the backup holds the old one. What is sealed from now on must be recoverable."""
+    first = escrowed.keyring()
+    first.init_master()
+    krserver.ensure_escrow(first)
+    was = escrowed.escrow()
+    krserver.ensure_escrow(first)
+    assert escrowed.escrow() == was and escrowed.kept() == []              # the same key: not written again
+    os.unlink(first.master_path)
+    new = escrowed.keyring()
+    assert new.init_master()
+    krserver.ensure_escrow(new)
+    assert escrowed.recovers() == new.master()
+    assert escrowed.kept() == [was]                                        # and the one it replaced is kept
+    escrowed.pub = P.xwing_pub(os.urandom(32))
+    krserver.ensure_escrow(new)
+    assert json.loads(escrowed.escrow())["rp"] != json.loads(was)["rp"]
+    assert escrowed.kept() == [was]                                        # a rotation replaces the same key's escrow
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_a_backup_restored_over_a_keyring_with_its_own_master_key_keeps_its_escrow(escrowed, capsys, rotated):
+    """keyring.db is the backup's, master.key this host's own: the escrow is the only copy of the key that opens it.
+    Running since before (its files replaced under it) or started after, also after a change of the recovery code."""
+    running = escrowed.keyring()
+    running.init_master()
+    running.set_grant("component:contour-seal", M, False)
+    running.seal("component:contour-seal", "edge:2", [M], CANARY)
+    krserver.ensure_escrow(running)
+    running.db.execute("SELECT 1").fetchall()
+    for n in ("keyring.db", "escrow.json"):
+        os.unlink(escrowed.dir / n)                                        # as a restore puts a file in another's place
+    escrowed.backup_restored()
+    was = escrowed.escrow()
+    if rotated:
+        escrowed.pub = P.xwing_pub(os.urandom(32))
+    started = escrowed.keyring()
+    assert started.init_master() is False
+    pub, escrowed.pub = escrowed.pub, None                                 # said before the recovery key is known, too
+    krserver.ensure_escrow(escrowed.keyring())
+    said = capsys.readouterr()
+    assert "opens none of the sealed keys" in said.out + said.err
+    escrowed.pub = pub
+    for k, why in ((running, "keyring.db was replaced"), (started, "opens none of the sealed keys")):
+        capsys.readouterr()
+        krserver.ensure_escrow(k)
+        krserver.ensure_escrow(k)
+        assert escrowed.escrow() == was and escrowed.kept() == []
+        said = capsys.readouterr()
+        assert (said.out + said.err).count(why) == 1           # said once, not every minute
+    assert krcli.main(["escrow"]) == 1 and escrowed.escrow() == was                    # nor by hand
+    assert "krcli restore" in capsys.readouterr().err
+    # nor is a key made that only the wrong master key opens: after it no master key would open all of keyring.db
+    started.set_grant("component:contour-seal", M, False)
+    for make in (lambda: started.seal("component:contour-seal", "edge:3", [M], CANARY), lambda: started.rotate(H),
+                 lambda: running.rotate(M)):
+        with pytest.raises(KeyringError) as e:
+            make()
+        assert e.value.status == 409
+    assert escrowed.recovers() == escrowed.a
+    # and the advice works
+    os.rename(escrowed.dir / "master.key", escrowed.dir / "master.key.old")
+    seed = escrowed.dir / "seed"
+    seed.write_text(escrowed.seed.hex())
+    assert krcli.main(["restore", "--seed-file", str(seed)]) == 0
+    assert escrowed.keyring().master() == escrowed.a
+
+
+def test_a_restore_beside_a_running_keyring_keeps_the_escrow(escrowed, tmp_path, capsys):
+    running = escrowed.keyring()
+    running.init_master()
+    escrowed.backup_restored()
+    was = escrowed.escrow()
+    os.unlink(running.master_path)
+    seed = tmp_path / "seed"
+    seed.write_text(escrowed.seed.hex())
+    assert krcli.main(["restore", "--seed-file", str(seed)]) == 0
+    assert running.master() != escrowed.a                                  # it still works with the key it started with
+    krserver.ensure_escrow(running)
+    said = capsys.readouterr()
+    assert escrowed.escrow() == was and "restart the keyring" in said.out + said.err
+    running.set_grant("component:contour-seal", M, False)
+    with pytest.raises(KeyringError) as e:                                 # a key under a master key that is nowhere else
+        running.seal("component:contour-seal", "edge:3", [M], CANARY)
+    assert e.value.status == 409
+    again = escrowed.keyring()
+    krserver.ensure_escrow(again)
+    assert again.master() == escrowed.a and escrowed.escrow() == was
+
+
+def test_a_kept_escrow_is_found_by_the_restore(escrowed, tmp_path, capsys):
+    """The backup's escrow.json came first, its keyring.db a pass later: the keyring had already replaced the escrow."""
+    k = escrowed.keyring()
+    k.init_master()
+    shutil.copy(escrowed.old / "escrow.json", escrowed.dir / "escrow.json")
+    was = escrowed.escrow()
+    krserver.ensure_escrow(k)
+    assert escrowed.kept() == [was]
+    escrowed.backup_restored()
+    (escrowed.dir / "escrow.json").write_bytes(k.escrow(escrowed.pub))
+    capsys.readouterr()
+    krserver.ensure_escrow(escrowed.keyring())                             # its own key's escrow, and still said
+    said = capsys.readouterr()
+    assert "opens none of the sealed keys" in said.out + said.err
+    os.rename(escrowed.dir / "master.key", escrowed.dir / "master.key.old")
+    seed = tmp_path / "seed"
+    seed.write_text(os.urandom(32).hex())
+    assert krcli.main(["restore", "--seed-file", str(seed)]) == 1
+    seed.write_text(escrowed.seed.hex())
+    assert krcli.main(["restore", "--seed-file", str(seed)]) == 0
+    again = escrowed.keyring()
+    krserver.ensure_escrow(again)
+    assert again.master() == escrowed.a == escrowed.recovers()             # and the next pass puts the escrow right
+
+
+def test_one_damaged_key_is_not_taken_for_another_master_key(escrowed, capsys):
+    k = escrowed.keyring()
+    k.init_master()
+    k.set_grant("component:contour-seal", H, False)
+    k.set_grant("component:contour-seal", M, False)
+    for c in (H, M):
+        k.seal("component:contour-seal", f"edge:{c}", [c], CANARY)
+    k.db.execute("UPDATE kek SET sealed = x'00' WHERE contour = ?", (H,))
+    krserver.ensure_escrow(k)
+    said = capsys.readouterr()
+    assert "1 of the 2 sealed keys" in said.out + said.err and "leave master.key where it is" in said.out + said.err
+    assert f"{H} 1" in said.out + said.err and f"{M} 1" not in said.out + said.err
+    assert k.rotate(M) == 2                                                # the rest of the keyring goes on
+
+
+def test_a_damaged_master_key_or_escrow_does_not_stop_the_keyring(escrowed, capsys):
+    k = escrowed.keyring()
+    k.init_master()
+    for damaged in (b"[]", b"null", b"{"):
+        (escrowed.dir / "escrow.json").write_bytes(damaged)
+        krserver.ensure_escrow(k)
+        assert escrowed.recovers() == k.master() and damaged in escrowed.kept()
+    was = escrowed.escrow()
+    (escrowed.dir / "master.key").write_bytes(b"short")
+    capsys.readouterr()
+    krserver.ensure_escrow(escrowed.keyring())
+    said = capsys.readouterr()
+    assert escrowed.escrow() == was and "master key is damaged" in said.out + said.err

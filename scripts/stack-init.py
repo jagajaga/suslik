@@ -6,6 +6,8 @@ the rendered config of the auth proxy, the login portal, CouchDB and the gateway
     stack-init.py            create what is missing; never overwrites a secret or a password
     stack-init.py --secrets  only rewrite the per-service secret files from secrets.env + .env;
                              prints `restart: SERVICE ...` for the services whose file changed
+    stack-init.py --circles-dirs  only make DATA_DIR/circles' missing directories (make_circles_dirs): a ship to an
+                             experimental instance runs it, as a release may mount one that is not there yet
     stack-init.py --front-desk  only the front desk's directories, keys and bearers (module circles), each made once
                              and kept; says why and exits 1 where the front desk may not run
 
@@ -726,13 +728,15 @@ OPEN_DIR = proto_constant("OPEN_DIR")
 # the gateway makes again; the rest is the owner's. Phase 5 (§11): keyring/ (the keyring's master key and sealed keys,
 # 700, only it mounts), keyring-sock/<caller>/ (a Unix socket and its token per caller; each caller mounts only its
 # own), sealed/ (contour-seal's store), and the keyring's own key, published key and marks as a reader of the owner's
-# chains. keys/ and marks/ are not backed up, as for the front desk's (CIRCLES_DIRS).
+# chains. keys/ and marks/ are not backed up, as for the front desk's (CIRCLES_DIRS). desk/ is desk-core's (there too);
+# the keyring mounts its recovery/ (the recovery codes' blobs) read-only for a restore.
 CIRCLES_BASE_DIRS = (("", 0o755, True), ("core", 0o700, True), ("defs", 0o755, True), ("labels", 0o755, True),
                      ("bearer", 0o750, False),
                      ("keyring", 0o700, True), ("keyring-sock", 0o750, True), ("keyring-sock/graph-tools", 0o750, True),
                      ("keyring-sock/contour-seal", 0o750, True), ("sealed", 0o750, True), ("anchor", 0o755, True),
                      ("log", 0o755, True), ("pub", 0o755, True), ("pub/keyring", 0o755, True), ("keys", 0o700, False),
-                     ("keys/keyring", 0o700, False), ("marks", 0o755, False), ("marks/keyring", 0o700, False))
+                     ("keys/keyring", 0o700, False), ("marks", 0o755, False), ("marks/keyring", 0o700, False),
+                     ("desk", 0o700, True), ("desk/recovery", 0o700, True))
 # circles' directories beyond phase 1's, and who writes each (the circles design, §4): (path, mode, backed up). Every
 # one belongs to the installation's user, as the services that write them run as PUID (desk-llm, which writes nothing,
 # runs as nobody with the installation's group and reads only its bearer's directory). Reader-only directories are
@@ -950,20 +954,25 @@ def front_desk_alone(get, modules, docker_version=docker_server_version) -> int:
     return 0
 
 
-def make_circles_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
+def make_circles_dirs(data_dir: str, uid: int, gid: int, missing_only: bool = False) -> list[str]:
     """`<DATA_DIR>/circles` (docs/CIRCLES.md §4): one writer per directory, made here before Docker makes them as root.
     core/ (700) and defs/ are the gateway's, labels/ the labelling job's, bearer/ holds the token graph-tools's
     /circles routes take from the gateway (made once, 0640; the assistant never mounts it). Every installation has
-    them: the gateway and graph-tools mount them whether circles is on or not. As root they are handed to uid:gid."""
+    them: the gateway and graph-tools mount them whether circles is on or not. As root they are handed to uid:gid.
+    `missing_only`: what is there is left as it is, whoever owns it, and no token is made (a ship's use)."""
     out = []
     root = os.path.join(data_dir, "circles")
     for sub, mode, _ in CIRCLES_BASE_DIRS:
         path = os.path.join(root, sub) if sub else root
+        if missing_only and os.path.isdir(path):
+            continue
         os.makedirs(path, mode=mode, exist_ok=True)
         os.chmod(path, mode)
         if os.getuid() == 0:
             os.chown(path, uid, gid)
         out.append(path)
+    if missing_only:
+        return out
     token = os.path.join(root, "bearer", "token")
     try:
         with open(token, encoding="utf-8") as f:
@@ -1165,6 +1174,14 @@ def main(argv: list[str]) -> int:
         print("stack-init: STACK_LAYOUT is not 'hardened' in config/instance.env — this host "
               "runs the legacy layout; nothing done.", file=sys.stderr)
         return 1
+    if "--circles-dirs" in argv:
+        try:
+            made = make_circles_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000), missing_only=True)
+        except OSError as e:
+            print(f"stack-init: a circles folder could not be made: {e}", file=sys.stderr)
+            return 1
+        print("".join(f"made {d}\n" for d in made), end="")
+        return 0
     if "--front-desk" in argv:
         return front_desk_alone(get, modules)
     state = get("STATE_DIR") or os.path.join(ROOT, "state")

@@ -353,9 +353,10 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
   `seal(effective_recovery_pub, "revocation", notice)`, so the owner can revoke the root with the recovery code alone.
 - **The recovery code and its keys.** The recovery code is 128 random bits, typed as 26 base32 characters (§4). The
   app keeps the recovery blob on the server as `{v, salt, nonce, ct}`: `anchor/recovery-blob.cbor`, written with the
-  genesis, and for each `recovery.rotate` a new one, `desk/recovery/<blob_sha256>.cbor`. desk-core serves the blob in
-  force: the newest rotation's once it has taken effect (§4), else the genesis's. It throws a cancelled rotation's blob
-  away. So the code whose recovery key is in force always opens the blob served.
+  genesis and not changed by a rotation, and for each `recovery.rotate` a new one, `desk/recovery/<blob_sha256>.cbor`.
+  desk-core serves the blob in force: the newest rotation's once it has taken effect (§4), else the genesis's. It throws
+  a cancelled rotation's blob away, and keeps the blob of every code that took effect: a code works only with its own
+  blob's salt, and the escrow in an older backup is sealed to the key from before the last rotation.
   - **Derivation.** `out = Argon2id(password = the 16 code bytes, salt = blob.salt (16 bytes), t = 3,
     m = 262144 KiB, p = 1, length = 64)`.
   - **The two keys.** `out[0:32]` is the recovery X-Wing seed; its public key is `recovery_pub`. `out[32:64]` is the
@@ -363,7 +364,8 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
   - **The ciphertext.** `ct` = AES-256-GCM(blob key, nonce (12 bytes), dCBOR({recovery_approver: hex P-256 scalar,
     audit_seeds: [hex], pins: {fingerprint}}), aad = "suslik-recovery-blob-v1").
   - **Restoring.** Anything that must restore from the code (the app, or the host with `--new-recovery-code`) reads
-    the blob's salt, derives `out`, and so holds the recovery seed.
+    the blob's salt, derives `out`, and so holds the recovery seed. The host tries each blob, and takes the one whose
+    public key the escrow names (`rp` in the keyring's `escrow.json`: the first 32 hex of SHA-256 of the key's text).
 - Vectors: `vectors/seal.json`, a seed and a sealed text that every implementation must open.
 
 ## 7. Askers

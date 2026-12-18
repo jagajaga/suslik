@@ -38,6 +38,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -130,6 +131,11 @@ class Envelope:
         return [c for c, _ in self.layers]
 
 
+def _file_id(path: str) -> tuple:
+    st = os.stat(path)
+    return st.st_dev, st.st_ino
+
+
 def _wrap_aad(header: bytes, i: int) -> bytes:
     return WRAP_LABEL + b"|" + header + b"|" + str(i).encode()
 
@@ -147,6 +153,7 @@ class Keyring:
         self.db.execute("PRAGMA journal_mode=DELETE")
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.executescript(SCHEMA)
+        self._db_id = _file_id(os.path.join(directory, "keyring.db"))
         self._master = None
         self.genesis = False          # set by the owner of the process: an anchor exists, so only chain grants count
 
@@ -179,16 +186,19 @@ class Keyring:
         os.replace(tmp, self.master_path)
         self._master = key
 
+    def _read_master(self) -> bytes:
+        try:
+            with open(self.master_path, "rb") as f:
+                key = f.read()
+        except FileNotFoundError as e:
+            raise KeyringError(503, "the keyring has no master key") from e
+        if len(key) != 32:
+            raise KeyringError(503, "the master key is damaged")
+        return key
+
     def master(self) -> bytes:
         if self._master is None:
-            try:
-                with open(self.master_path, "rb") as f:
-                    key = f.read()
-            except FileNotFoundError as e:
-                raise KeyringError(503, "the keyring has no master key") from e
-            if len(key) != 32:
-                raise KeyringError(503, "the master key is damaged")
-            self._master = key
+            self._master = self._read_master()
         return self._master
 
     # ── KEKs ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -196,6 +206,7 @@ class Keyring:
         return KEK_LABEL + b"|" + contour.encode() + b"|" + str(gen).encode()
 
     def _new_kek(self, contour: str) -> int:
+        self.check_master(every=False)
         row = self.db.execute("SELECT max(gen) FROM kek WHERE contour = ?", (contour,)).fetchone()
         gen = int(row[0] or 0) + 1
         key = secrets.token_bytes(32)
@@ -427,6 +438,48 @@ class Keyring:
         return canonical({"v": V, "fp": fingerprint(self.master()), "rp": hashlib.sha256(recovery_pub.encode()).hexdigest()[:32],
                           "sealed": P.seal(recovery_pub, ESCROW_PURPOSE, self.master())})
 
+    def _unopened(self, db, key: bytes) -> tuple[list[str], int]:
+        """(the sealed KEKs in `db` that do not open with the master key `key`, as "contour generation"; how many
+        sealed ones there are)."""
+        bad, total = [], 0
+        for c, g, sealed in db.execute("SELECT contour, gen, sealed FROM kek WHERE sealed IS NOT NULL"):
+            total += 1
+            sealed = bytes(sealed)
+            try:
+                AESGCM(key).decrypt(sealed[:12], sealed[12:], self._kek_aad(c, g))
+            except (InvalidTag, ValueError):
+                bad.append(f"{c} {g}")
+        return bad, total
+
+    def check_master(self, every: bool = True) -> None:
+        """Raises unless the master key this process uses is the one in master.key and opens the sealed keys in
+        keyring.db (`every` one; else it is enough that some open), both as they are on disk now: a backup restored
+        over this keyring, or `krcli restore` beside a running one, changes the files and not what this process holds.
+        Asked before the escrow is replaced, which may be the only copy of the master key those keys need, and before
+        a new key is made: under a wrong master key it would be lost, or keep the right one from being restored."""
+        path = os.path.join(self.dir, "keyring.db")
+        with self._lock:
+            if self._read_master() != self.master():
+                raise KeyringError(409, "master.key is not the one this keyring started with: restart the keyring")
+            try:
+                if _file_id(path) != self._db_id:
+                    raise KeyringError(409, "keyring.db was replaced while this keyring ran: restart the keyring")
+                db = sqlite3.connect(f"file:{quote(os.path.abspath(path))}?mode=ro", uri=True)
+                try:
+                    bad, total = self._unopened(db, self.master())
+                finally:
+                    db.close()
+            except (sqlite3.Error, OSError) as e:
+                raise KeyringError(503, f"keyring.db cannot be read: {e}") from e
+            if total and len(bad) == total:
+                raise KeyringError(409, "master.key opens none of the sealed keys in keyring.db (a backup restored over this "
+                                        "keyring?): stop the keyring, rename master.key to master.key.old and run `krcli "
+                                        "restore`; if that fails, rename it back")
+            if every and bad:
+                raise KeyringError(409, f"{len(bad)} of the {total} sealed keys in keyring.db do not open, the rest do: leave "
+                                        f"master.key where it is. Damaged (contour generation): {', '.join(sorted(bad))}. A "
+                                        "backup's keyring.db may still have them, but lacks every key made after it")
+
     def restore(self, escrow: bytes, recovery_seed: bytes) -> None:
         """Takes the master key back from an escrow, with the recovery key's 32-byte seed: only into a keyring that has
         none, and only if every sealed KEK in the restored keyring.db opens with it."""
@@ -441,12 +494,9 @@ class Keyring:
                 raise KeyringError(422, "the escrow does not open with this recovery key") from e
             if len(key) != 32 or fingerprint(key) != d.get("fp"):
                 raise KeyringError(422, "the escrow does not open with this recovery key")
-            for c, g, sealed in self.db.execute("SELECT contour, gen, sealed FROM kek WHERE sealed IS NOT NULL"):
-                sealed = bytes(sealed)
-                try:
-                    AESGCM(key).decrypt(sealed[:12], sealed[12:], self._kek_aad(c, g))
-                except InvalidTag as e:
-                    raise KeyringError(422, "the escrow is from another keyring") from e
+            bad, _ = self._unopened(self.db, key)
+            if bad:
+                raise KeyringError(422, "the escrow is from another keyring")
             self._write_master(key)
             self._audit("host", "restore", [], True)
 
