@@ -34,15 +34,21 @@ SPLIT_S = 40.0
 
 def tests_of(path: str) -> list[str]:
     """The names of `path`'s top-level tests, or [] when they cannot all be named so (a test imported or made at run
-    time, a module-scoped fixture that splitting would start again in every process)."""
+    time, a fixture of a wider scope than a test, which splitting would start again in every process)."""
     with open(os.path.join(ROOT, path), encoding="utf-8", errors="replace") as fh:
         src = fh.read()
-    if re.search(r"\bimport\b[^\n]*\btest_|\bglobals\(\)|scope=[\"'](module|package|session)[\"']", src):
-        return []
     try:
         tree = ast.parse(src)
     except SyntaxError:
         return []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and any(a.name.startswith("test") for a in n.names):
+            return []
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "globals":
+            return []
+        if isinstance(n, ast.keyword) and n.arg == "scope" and not (isinstance(n.value, ast.Constant)
+                                                                     and n.value.value == "function"):
+            return []
     return [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")
             or isinstance(n, ast.ClassDef) and n.name.startswith("Test")]
 
