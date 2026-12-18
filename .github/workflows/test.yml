@@ -476,6 +476,18 @@ jobs:
           path: .ci-marks/unit-passed
           key: ${{ steps.passed-key.outputs.key }}
           lookup-only: true
+      - name: A pip cache of this job
+        if: steps.passed.outputs.cache-hit != 'true'
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.passed.outputs.cache-hit != 'true'
+        with:
+          python-version: ${{ matrix.python }}
+      # A warm virtualenv of the locked requirements on the runner's machine, made once per lock and interpreter and
+      # only read after (scripts/ci-venv.sh): making one and installing into it took 15 s of each shard (18 Dec)
+      - name: The locked test requirements, in a virtualenv of their own (the toolcache's interpreter is shared)
+        if: steps.passed.outputs.cache-hit != 'true'
+        run: scripts/ci-venv.sh requirements-dev.txt stack/scheduler/requirements.txt
       - name: Does this shard hold the tests that need the scratch graph
         if: steps.passed.outputs.cache-hit != 'true'
         id: graph
@@ -483,7 +495,7 @@ jobs:
           PYTEST_SHARD: ${{ matrix.shard }}
           PYTEST_FILES: ${{ !startsWith(matrix.shard, 'g') && needs.changes.outputs.pytests || '' }}
         run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          python - <<'PY' >> "$GITHUB_OUTPUT"
           import importlib.util, os, pathlib, re
           spec = importlib.util.spec_from_file_location("ci_conftest", "tests/conftest.py")
           conftest = importlib.util.module_from_spec(spec)
@@ -517,23 +529,11 @@ jobs:
           echo "PEOPLE_GRAPH_TEST_BOLT=bolt://$(docker port "$name" 7687/tcp | head -1)" >> "$GITHUB_ENV"
       # The tests' scratch files (tmp_path, SQLite files) in memory: on the build server's shared disk
       # every file sync waited seconds (scripts/ci-tmpfs.sh).
-      - name: A pip cache of this job
-        if: steps.passed.outputs.cache-hit != 'true'
-        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.passed.outputs.cache-hit != 'true'
-        with:
-          python-version: ${{ matrix.python }}
-      # A warm virtualenv of the locked requirements on the runner's machine, made once per lock and interpreter and
-      # only read after (scripts/ci-venv.sh): making one and installing into it took 15 s of each shard (18 Dec)
-      - name: The locked test requirements, in a virtualenv of their own (the toolcache's interpreter is shared)
-        if: steps.passed.outputs.cache-hit != 'true'
-        run: scripts/ci-venv.sh requirements-dev.txt stack/scheduler/requirements.txt
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.passed.outputs.cache-hit != 'true'
         with:
           node-version: "22"
-      # started before the job's Python and packages, so that it comes up while they are set up
+      # started before Node and the job's scratch files are set up, waited for only now
       - name: Wait for the scratch Memgraph
         if: steps.passed.outputs.cache-hit != 'true' && (steps.graph.outputs.need == 'true')
         run: |
