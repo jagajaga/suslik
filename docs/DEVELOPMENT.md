@@ -49,8 +49,9 @@ A change is checked three times, each tier slower and wider than the one before:
    that reverts those merges (label `nightly-fix`, with a gate run of its own); when they change a
    workflow file, which the run's token may not push, the issue gives the commands instead. Until
    a nightly run is green again, the gate fails every pull request into that branch except one
-   labelled `nightly-fix`: the revert, or a fix you label so (then re-run its verdict job). The
-   next green night closes the issue and the revert pull request.
+   labelled `nightly-fix`: the revert, or a fix you label so (then re-run its verdict job). A red
+   night runs again the green verdicts of the pull requests already open, so they turn red too.
+   The next green night closes the issue and the revert pull request, and runs the verdicts it held again.
 
 `scripts/ci-local --plan` prints what it would run, and `--json` the report as JSON.
 

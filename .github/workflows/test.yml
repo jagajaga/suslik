@@ -1030,7 +1030,8 @@ jobs:
 
   # A branch's nightly run (main's schedule; experimental's, which main's starts) runs what the gate leaves out. Red:
   # an issue for the owner naming the failing tests and the merges since the last green night, a pull request that
-  # reverts them, and the hold above until it is green; green again: the issue and the revert are closed
+  # reverts them, and the hold above until it is green (the open pull requests' green verdicts run again, and turn
+  # red); green again: the issue and the revert are closed, and the verdicts it held run again
   # (scripts/ci-nightly.py). always(): a red or cancelled run is the one this is for.
   nightly-alarm:
     name: nightly alarm
@@ -1042,7 +1043,7 @@ jobs:
       contents: write           # the revert's branch (nightly-revert/BRANCH-RUN), never the branch itself
       issues: write             # the issue, its comments, the labels nightly-red and nightly-fix
       pull-requests: write      # the revert's pull request
-      actions: write            # the failed jobs' logs, and the gate run of the revert (a token's push starts none)
+      actions: write            # the failed jobs' logs, the revert's gate run (a token's push starts none), the re-run verdicts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

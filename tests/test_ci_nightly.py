@@ -117,8 +117,12 @@ def test_the_revert_undoes_the_merges_on_the_branch_tip(repo, monkeypatch):
     assert posted[2][2] == {"ref": "nightly-revert/main-99", "inputs": {"base": later}}      # its gate, onto the tip
 
 
+FULL_GREEN = [{"id": 900, "name": "full verdict", "conclusion": "success"}]
+
+
 class FakeGitHub:
-    """The API calls ci-nightly.py makes, answered from a few lists; every write is recorded."""
+    """The API calls ci-nightly.py makes, answered from a few lists; every write is recorded. `runs`: test.yml's runs
+    ({id, head_sha, event, status, jobs}); `jobs`: the jobs of the nightly run itself (any run not in `runs`)."""
 
     def __init__(self, issues=(), pulls=(), runs=(), jobs=(), logs=None):
         self.issues, self.pulls, self.runs, self.jobs, self.logs = list(issues), list(pulls), list(runs), list(jobs), logs or {}
@@ -130,14 +134,16 @@ class FakeGitHub:
             if path == "repos/o/r/issues":
                 return {"html_url": "https://x/issues/1", "number": 1}
             return {}
+        query = dict(q.split("=", 1) for q in path.split("?", 1)[1].split("&")) if "?" in path else {}
         if path.startswith("repos/o/r/issues?labels=nightly-red"):
             return self.issues
         if path.startswith("repos/o/r/actions/workflows/test.yml/runs?"):
-            return {"workflow_runs": [r for r in self.runs if f"event={r['event']}" in path]}
+            return {"workflow_runs": [r for r in self.runs if query.get("event", r.get("event")) == r.get("event")
+                                      and query.get("head_sha", r["head_sha"]) == r["head_sha"]]}
         if path.startswith("repos/o/r/actions/runs/"):
-            return {"jobs": self.jobs}
+            run = path.split("/")[5]
+            return {"jobs": next((r.get("jobs", FULL_GREEN) for r in self.runs if str(r["id"]) == run), self.jobs)}
         if path.startswith("repos/o/r/pulls?"):
-            query = dict(q.split("=", 1) for q in path.split("?", 1)[1].split("&"))
             return [p for p in self.pulls if query.get("head", f"o:{p['head']['ref']}") == f"o:{p['head']['ref']}"
                     and query.get("base", p["base"]["ref"]) == p["base"]["ref"]]
         if path.startswith("repos/o/r/pulls/"):
@@ -161,9 +167,14 @@ def env(monkeypatch, tmp_path):
     return install
 
 
-def _pr(number, base, labels=(), head="topic"):
-    return {"number": number, "base": {"ref": base}, "head": {"ref": head}, "labels": [{"name": n} for n in labels],
-            "html_url": f"https://x/pull/{number}"}
+def _pr(number, base, labels=(), head="topic", sha=None):
+    return {"number": number, "base": {"ref": base}, "head": {"ref": head, "sha": sha or f"head{number}"},
+            "labels": [{"name": n} for n in labels], "html_url": f"https://x/pull/{number}"}
+
+
+def _gate(run, sha, conclusion, job, status="completed"):
+    return {"id": run, "head_sha": sha, "event": "pull_request", "status": status,
+            "jobs": [{"id": job, "name": "CI verdict", "conclusion": conclusion}]}
 
 
 RED_ISSUE = {"number": 5, "title": "Nightly run red: main", "html_url": "https://x/issues/5"}
@@ -192,9 +203,16 @@ def test_the_hold_fails_when_it_cannot_tell(env, monkeypatch, capsys):
     assert "cannot tell whether merges are held" in capsys.readouterr().err
 
 
+def _body(fake):
+    """The issue's text as the run left it: the body it was opened with, then its edit, or the comment."""
+    issue = next(d for m, p, d in fake.writes if p == "repos/o/r/issues")
+    edits = [d["body"] for m, p, d in fake.writes if m == "PATCH" and p == "repos/o/r/issues/1"]
+    return issue, (edits[-1] if edits else issue["body"])
+
+
 def test_a_red_night_opens_the_issue_for_the_owner_with_the_tests_and_the_merges(env, monkeypatch):
     fake = env(FakeGitHub(
-        runs=[{"id": 99, "head_sha": "night", "event": "schedule"}, {"id": 98, "head_sha": "green", "event": "schedule"}],
+        runs=[{"id": 98, "head_sha": "green", "event": "schedule"}],
         jobs=[{"id": 11, "name": "unit (3.12, 2/8)", "html_url": "https://x/job/11", "conclusion": "failure"},
               {"id": 12, "name": "lint", "html_url": "https://x/job/12", "conclusion": "success"},
               {"id": 13, "name": "install", "html_url": "https://x/job/13", "conclusion": "timed_out"}],
@@ -204,9 +222,8 @@ def test_a_red_night_opens_the_issue_for_the_owner_with_the_tests_and_the_merges
     monkeypatch.setattr(cn, "touches_workflows", lambda m: False)
     monkeypatch.setattr(cn, "push_revert", lambda branch, run, m: "https://x/pull/8")
     assert cn.red("main", "99", "night") == 0
-    issue = next(d for m, p, d in fake.writes if p == "repos/o/r/issues")
+    issue, body = _body(fake)
     assert issue["title"] == "Nightly run red: main" and issue["labels"] == ["nightly-red"] and issue["assignees"] == ["o"]
-    body = issue["body"]
     for part in ("https://github.com/o/r/actions/runs/99", "[unit (3.12, 2/8)](https://x/job/11)", "[install](https://x/job/13)",
                  "`tests/test_a.py::test_one`", "feat(x): a change (#210)", "Only one merge since the last green night",
                  "Opened: https://x/pull/8", "label `nightly-fix`"):
@@ -223,25 +240,66 @@ def test_a_red_night_opens_the_issue_for_the_owner_with_the_tests_and_the_merges
     assert "still open: https://x/pull/8" in fake.writes[-1][2]["body"]
 
 
-def test_experimental_s_last_green_night_is_its_dispatched_run(env, monkeypatch):
-    env(FakeGitHub(runs=[{"id": 1, "head_sha": "sched", "event": "schedule"},
-                         {"id": 2, "head_sha": "disp", "event": "workflow_dispatch"}]))
-    assert cn.last_green("experimental", "3") == "disp" and cn.last_green("main", "3") == "sched"
-    assert cn.last_green("main", "1") is None                  # never the run itself
+# A pull request whose gate went green before the night turned red would still merge (branch protection reads the
+# head's "CI verdict", not the issue): its verdict runs again, reads the issue and turns red. Green again: the ones
+# it held run again too.
+def test_a_red_night_turns_the_green_verdicts_of_the_branch_s_pull_requests_red(env, monkeypatch):
+    monkeypatch.setattr(cn, "details", lambda *a: "details\n")
+    fake = env(FakeGitHub(
+        pulls=[_pr(1, "main"), _pr(2, "main", ["nightly-fix"]), _pr(3, "experimental"), _pr(4, "main"), _pr(5, "main"),
+               _pr(6, "main")],
+        runs=[_gate(41, "head1", "success", 401), _gate(40, "head1", "failure", 400),   # the newest decides
+              _gate(42, "head2", "success", 402),
+              _gate(43, "head3", "success", 403),
+              _gate(44, "head4", "failure", 404), _gate(39, "head4", "success", 399),     # red already
+              _gate(45, "head5", "success", 405, status="in_progress"),                   # its verdict is to come
+              {"id": 46, "head_sha": "head6", "event": "pull_request", "status": "completed",
+               "jobs": [{"id": 406, "name": "full verdict", "conclusion": "success"}]},
+              _gate(47, "head6", "success", 407)]))
+    assert cn.red("main", "99", "night") == 0
+    assert [p for m, p, d in fake.writes if p.endswith("/rerun")] == [
+        "repos/o/r/actions/jobs/401/rerun", "repos/o/r/actions/jobs/407/rerun"]
+    assert "Held now (their gate's verdict runs again): #1, #6" in _body(fake)[1]
+    fake = env(FakeGitHub(issues=[RED_ISSUE], pulls=[_pr(1, "main"), _pr(2, "main", ["nightly-fix"]), _pr(4, "main")],
+                          runs=[_gate(41, "head1", "failure", 401), _gate(42, "head2", "failure", 402),
+                                _gate(44, "head4", "success", 404)]))
+    assert cn.green("main", "101") == 0
+    assert [p for m, p, d in fake.writes if p.endswith("/rerun")] == ["repos/o/r/actions/jobs/401/rerun"]
+
+
+def test_the_issue_is_opened_first_and_says_what_failed_after_it(env, monkeypatch):
+    def broken(*a):
+        raise subprocess.CalledProcessError(1, ["gh", "api", "jobs"])
+    monkeypatch.setattr(cn, "details", broken)
+    fake = env(FakeGitHub())
+    with pytest.raises(subprocess.CalledProcessError):
+        cn.red("main", "99", "night")
+    issue, body = _body(fake)
+    assert issue["labels"] == ["nightly-red"]                 # the hold is on, whatever failed
+    assert "could not be gathered" in body and "CalledProcessError" in body
+
+
+def test_the_last_green_night_is_a_full_run_s_never_a_gate_s(env, monkeypatch):
+    gate = [{"id": 1, "name": "CI verdict", "conclusion": "success"}]
+    env(FakeGitHub(runs=[{"id": 4, "head_sha": "gate", "event": "workflow_dispatch", "jobs": gate},
+                         {"id": 3, "head_sha": "disp", "event": "workflow_dispatch"},
+                         {"id": 2, "head_sha": "sched", "event": "schedule"}]))
+    assert cn.last_green("experimental", "5") == "disp" and cn.last_green("main", "5") == "sched"
+    assert cn.last_green("main", "2") is None                  # never the run itself
 
 
 def test_no_revert_when_there_is_nothing_to_compare_or_the_token_cannot_push_it(env, monkeypatch):
     monkeypatch.setattr(cn, "push_revert", lambda *a: 1 / 0)
     fake = env(FakeGitHub())
     assert cn.red("main", "99", "night") == 0
-    body = next(d for m, p, d in fake.writes if p == "repos/o/r/issues")["body"]
+    body = _body(fake)[1]
     assert "No green nightly run of this branch" in body and "nothing to revert" in body
     fake = env(FakeGitHub(runs=[{"id": 98, "head_sha": "green", "event": "schedule"}]))
     merges = [("d" * 40, 2, "chore(experimental): merge main")]
     monkeypatch.setattr(cn, "merges_since", lambda green, sha: merges)
     monkeypatch.setattr(cn, "touches_workflows", lambda m: True)
     assert cn.red("main", "99", "night") == 0
-    body = next(d for m, p, d in fake.writes if p == "repos/o/r/issues")["body"]
+    body = _body(fake)[1]
     assert "change a workflow file" in body and f"git revert --no-edit -m 1 {'d' * 40}" in body
 
 

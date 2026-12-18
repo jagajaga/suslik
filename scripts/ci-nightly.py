@@ -150,10 +150,17 @@ def ensure_labels():
 
 
 def last_green(branch, run):
-    """The commit of the branch's newest green nightly run but this one."""
+    """The commit of the branch's newest green nightly run but this one: a run whose "full verdict" passed (on
+    experimental, a dispatch with a base runs only the gate, and one without the input nightly is no nightly run)."""
     runs = api(f"repos/{repo()}/actions/workflows/test.yml/runs?branch={branch}&event={nightly_event(branch)}"
                "&status=success&per_page=30")["workflow_runs"]
-    return next((r["head_sha"] for r in runs if str(r["id"]) != str(run)), None)
+    for r in runs:
+        if str(r["id"]) == str(run):
+            continue
+        jobs = api(f"repos/{repo()}/actions/runs/{r['id']}/jobs?per_page=100")["jobs"]
+        if any(j["name"] == "full verdict" and j.get("conclusion") == "success" for j in jobs):
+            return r["head_sha"]
+    return None
 
 
 def failed_jobs(run):
@@ -201,9 +208,67 @@ def push_revert(branch, run, merges) -> str:
     return pr["html_url"]
 
 
+def rerun_verdicts(branch, conclusion) -> list:
+    """Runs again the gate's verdict ("CI verdict") of each open pull request into `branch` whose newest one ended in
+    `conclusion` and that has no label nightly-fix: a red night turns the green ones red (the hold reads the issue),
+    a green night the ones it held green again. Branch protection reads the head's check, which a verdict computed
+    before the issue opened would otherwise keep green. The pull requests' numbers."""
+    out = []
+    for pr in api(f"repos/{repo()}/pulls?state=open&base={branch}&per_page=100"):
+        if FIX in [label["name"] for label in pr["labels"]]:
+            continue
+        runs = api(f"repos/{repo()}/actions/workflows/test.yml/runs?head_sha={pr['head']['sha']}&per_page=20")
+        for r in runs["workflow_runs"]:
+            if r["status"] != "completed":
+                continue                                     # its verdict is still to come, and reads the issue then
+            verdict = next((j for j in api(f"repos/{repo()}/actions/runs/{r['id']}/jobs?per_page=100")["jobs"]
+                            if j["name"] == "CI verdict"), None)
+            if verdict is None:
+                continue                                     # a full run, or one with no verdict: an older one
+            if verdict.get("conclusion") == conclusion:
+                api(f"repos/{repo()}/actions/jobs/{verdict['id']}/rerun", "POST", {})
+                out.append(pr["number"])
+            break                                            # the head's newest verdict decides
+    return out
+
+
 def red(branch, run, sha) -> int:
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo()}/actions/runs/{run}"
     ensure_labels()
+    # the issue first: it is the hold. Whatever fails after it, merges are held and the owner is told
+    issue = open_issue(branch)
+    first = f"The nightly run of `{branch}` is red: {run_url}. Merges into `{branch}` are held; details follow."
+    if issue is None:
+        issue = api(f"repos/{repo()}/issues", "POST", {"title": title(branch), "body": first, "labels": [RED],
+                                                       "assignees": [os.environ["GITHUB_REPOSITORY_OWNER"]]})
+        fresh = True
+    else:
+        fresh = False
+    url = issue["html_url"]
+    try:
+        held_now = rerun_verdicts(branch, "success")
+        body = details(branch, run, sha, run_url)
+        if held_now:
+            body += "\nHeld now (their gate's verdict runs again): " + ", ".join(f"#{n}" for n in held_now) + "\n"
+    except Exception as e:         # the issue says what failed, and the job fails
+        body = f"The nightly run of `{branch}` is red: {run_url}. Its details could not be gathered: {e!r}\n"
+        note(issue, fresh, body)
+        raise
+    note(issue, fresh, body)
+    summary(f"The nightly run is red: {url}. Merges into {branch} are held until it is green.\n\n" + body)
+    print(f"red: {url}")
+    return 0
+
+
+def note(issue, fresh, body):
+    if fresh:
+        api(f"repos/{repo()}/issues/{issue['number']}", "PATCH", {"body": body})
+    else:
+        api(f"repos/{repo()}/issues/{issue['number']}/comments", "POST", {"body": "Red again.\n\n" + body})
+
+
+def details(branch, run, sha, run_url) -> str:
+    """The issue's body: the failed jobs and tests, the merges since the last green night, and their revert."""
     jobs, tests = [], []
     for job in failed_jobs(run):
         jobs.append((job["name"], job["html_url"]))
@@ -227,17 +292,7 @@ def red(branch, run, sha) -> int:
             revert = (f"Could not be opened automatically ({' '.join(map(str, e.cmd[:3]))} failed). By hand, on "
                       f"`{branch}`'s tip, then a pull request with the label `{FIX}`:\n\n```\n" + "\n".join(commands)
                       + "\n```")
-    body = issue_body(branch, run_url, jobs, tests, green, merges, revert)
-    issue = open_issue(branch)
-    if issue:
-        api(f"repos/{repo()}/issues/{issue['number']}/comments", "POST", {"body": "Red again.\n\n" + body})
-        url = issue["html_url"]
-    else:
-        url = api(f"repos/{repo()}/issues", "POST", {"title": title(branch), "body": body, "labels": [RED],
-                                                     "assignees": [os.environ["GITHUB_REPOSITORY_OWNER"]]})["html_url"]
-    summary(f"The nightly run is red: {url}. Merges into {branch} are held until it is green.\n\n" + body)
-    print(f"red: {url}")
-    return 0
+    return issue_body(branch, run_url, jobs, tests, green, merges, revert)
 
 
 def green(branch, run) -> int:
@@ -247,6 +302,7 @@ def green(branch, run) -> int:
         api(f"repos/{repo()}/issues/{issue['number']}/comments", "POST",
             {"body": f"Green again: {run_url}. Merges into `{branch}` are no longer held."})
         api(f"repos/{repo()}/issues/{issue['number']}", "PATCH", {"state": "closed", "state_reason": "completed"})
+        rerun_verdicts(branch, "failure")                  # the ones it held: their verdict reads the closed issue
     for pr in open_reverts(branch):
         api(f"repos/{repo()}/issues/{pr['number']}/comments", "POST",
             {"body": "The nightly run is green again without this revert: closing it."})
