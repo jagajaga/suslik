@@ -374,14 +374,14 @@ SCOPE_MAX_FILES = 300          # a gate's change of more files runs every mutant
 UNKNOWN_MUTANT_SECONDS = 60
 
 
-def mutant_tests(changed: list[str] | None, root: str = None) -> list[str]:
-    """The mutant test files whose sources (MUTANT_TARGETS) a change touches, sorted; every one for None."""
+def mutant_tests(changed: list[str], root: str = None) -> list[str]:
+    """The mutant test files whose sources (MUTANT_TARGETS) a change touches, sorted."""
     root = root or ROOT
     out = set()
     for path in glob.glob(os.path.join(root, MUTANT_FILES)):
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         prefixes = [t for k, v in MUTANT_TARGETS.items() if fnmatch.fnmatchcase(rel, k) for t in v]
-        if changed is None or any(p == t or p.startswith(t if t.endswith("/") else t + "/") for p in changed for t in prefixes):
+        if any(p == t or p.startswith(t if t.endswith("/") else t + "/") for p in changed for t in prefixes):
             out.add(rel)
     return sorted(out)
 
@@ -400,7 +400,7 @@ def _weights(root: str) -> dict:
     return out
 
 
-def fast_mutants(changed: list[str] | None, root: str = None) -> tuple[list[str], list[str]]:
+def fast_mutants(changed: list[str], root: str = None) -> tuple[list[str], list[str]]:
     """(taken, left to the full tier): the changed sources' mutant files, those of FAST_MUTANT_SECONDS or less taken."""
     root = root or ROOT
     weights = _weights(root)
@@ -449,15 +449,11 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
         return out                                          # no Python test reads what changed
     tests = None if changed is None else fast_tests(changed, root)
     if tests is None:
-        # what every test loads changed (or no base to diff): every non-mutant test in the gate's shards, and every
-        # mutant file that fits the gate (fast_mutants), all of their mutants; the rest wait for the nightly run.
-        # Not the full tier's plain shards: one process each, they ran 5 to 8 minutes (18 Dec)
-        taken, left = fast_mutants(None, root)
-        return _gate(out, jobs, taken, left, "", root)
+        return {**out, "shards": SHARD_SPECS, "pytests": ""}   # what every test loads changed: all of it, as usual
     if p["pytests"]:                                        # docs or the landing page alone: the tests that read them
         tests = sorted(set(tests) | set(p["pytests"].split()))
         if len(tests) > FAST_SHARDS * FAST_FILES_PER_SHARD:
-            return _gate(out, jobs, [], [], "", root)        # too many for a few jobs: the gate's shards
+            return {**out, "shards": SHARD_SPECS, "pytests": ""}
         if not tests:
             return {**out, "shards": [], "pytests": ""}
         seconds = sum(_weights(root or ROOT).get(t, 1.0) for t in tests)
@@ -467,18 +463,13 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     # every mutant file the change edits itself, however long: no other shard of the gate runs a mutant file
     own = [x for x in changed if fnmatch.fnmatchcase(x, MUTANT_FILES) and os.path.exists(os.path.join(root or ROOT, x))]
     taken, left = fast_mutants(changed, root)
-    # the changed files, for the mutant files that run only the mutants a change can reach (tests/mutant_scope.py);
-    # too many, and every mutant runs
-    return _gate(out, jobs, sorted(set(taken) | set(own)), left,
-                 " ".join(sorted(changed)) if len(changed) <= SCOPE_MAX_FILES else "", root)
-
-
-def _gate(out: dict, jobs: list[str], mutants: list[str], left: list[str], scope: str, root: str = None) -> dict:
-    """The gate's unit shards: GATE_SPECS for every non-mutant test, and "m" shards of MUTANT_SHARD_SECONDS for the
-    mutant files it takes; the ones it leaves named in the verdict (deferred)."""
-    out = {**out, "deferred": " ".join(jobs + sorted(set(left) - set(mutants))), "scope": scope}
+    mutants = sorted(set(taken) | set(own))
+    out["deferred"] = " ".join(jobs + sorted(set(left) - set(mutants)))
     seconds = sum(_weights(root or ROOT).get(t, UNKNOWN_MUTANT_SECONDS) for t in mutants)
     m = min(MUTANT_SHARDS, max(len(mutants) and 1, -(-int(seconds) // MUTANT_SHARD_SECONDS)))
+    # the changed files, for the mutant files that run only the mutants a change can reach (tests/mutant_scope.py);
+    # too many, and every mutant runs
+    out["scope"] = " ".join(sorted(changed)) if len(changed) <= SCOPE_MAX_FILES else ""
     return {**out, "shards": GATE_SPECS + [f"m{i}/{m}" for i in range(1, m + 1)], "pytests": " ".join(mutants)}
 
 

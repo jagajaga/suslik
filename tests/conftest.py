@@ -88,8 +88,7 @@ def shards_of(paths, total):
 
 
 # The PR gate's shards (scripts/ci-changes.py GATE_SPECS): "gN/T" deals every test file but the mutant files, which
-# it does not even collect; "mN/T" deals only the tests of the mutant files the run names (PYTEST_ADDOPTS), among
-# themselves, test by test (_mutant_items).
+# it does not even collect; "mN/T" deals only the mutant files the run names (PYTEST_ADDOPTS), among themselves.
 # A plain "N/T" deals every file, as the full tier always has.
 MUTANT_FILE = re.compile(r"(^|/)test_[^/]*mutant[^/]*\.py$")
 
@@ -122,22 +121,6 @@ def pytest_ignore_collect(collection_path, config):
     return None
 
 
-def _mutant_items(nodes, total):
-    """The "m" shards' tests: (node id, file) pairs dealt by test, not by file, each an equal share of its file's
-    weight, so that one long mutant file's chunks run in several shards side by side (18 Dec: one file held its
-    shard 158 s). Every shard collects the same tests, so each deals them the same way."""
-    w = weights()
-    count = {}
-    for _, f in nodes:
-        count[f] = count.get(f, 0) + 1
-    out, load = [[] for _ in range(total)], [0.0] * total
-    for node, f in sorted(nodes, key=lambda n: (-w.get(n[1], 1.0) / count[n[1]], n[0])):
-        i = min(range(total), key=lambda k: (load[k], k))
-        out[i].append(node)
-        load[i] += w.get(f, 1.0) / count[f]
-    return out
-
-
 def pytest_collection_modifyitems(config, items):
     spec = os.environ.get("PYTEST_SHARD", "")
     if not spec:
@@ -147,15 +130,10 @@ def pytest_collection_modifyitems(config, items):
     for item, f in of.items():                   # "m": only the named mutant files, dealt among themselves; "g": none
         if kind == "m" and not MUTANT_FILE.search(f) or kind == "g" and MUTANT_FILE.search(f):
             of[item] = None
-    if kind == "m":
-        mine = set(_mutant_items([(item.nodeid, of[item]) for item in items if of[item]], total)[index - 1])
-        keep = [item for item in items if item.nodeid in mine]
-        drop = [item for item in items if item.nodeid not in mine]
-    else:
-        dealt = shards_of(_test_files(kind) + [f for f in of.values() if f], total)
-        keep, drop = [], []
-        for item in items:
-            (keep if of[item] and dealt[of[item]] == index else drop).append(item)
+    dealt = shards_of(_test_files(kind) + [f for f in of.values() if f], total)
+    keep, drop = [], []
+    for item in items:
+        (keep if of[item] and dealt[of[item]] == index else drop).append(item)
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
