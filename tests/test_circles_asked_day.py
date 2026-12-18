@@ -7,6 +7,8 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
+import sys
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -103,6 +105,18 @@ def test_the_day_is_the_askers_when_he_signed_it_however_late_it_is_read(kit, zo
     assert obj["asked_at"] == signed_at and obj["at"] == kit.clock()
     want = (dt.date.fromisoformat(today[:10]) + dt.timedelta(days=1)).isoformat()
     assert obj["parse"]["asks"][0]["range"] == {"from": want, "to": want}
+
+
+@pytest.mark.parametrize("lc", ["C", "de_DE.UTF-8", "ru_RU.UTF-8"])
+def test_the_model_is_told_the_weekday_in_english_whatever_the_locale(lc):
+    """A week of days in a fresh desk-llm-proxy process, whatever locale the container was given."""
+    code = ("import datetime as dt, json, llmproxy; print(json.dumps([llmproxy.preamble(dt.date(2027, 1, 11) + "
+            "dt.timedelta(days=i), {'tz': 'UTC', 'lang': 'en'}, 'en').splitlines()[0] for i in range(7)]))")
+    env = {**os.environ, "LC_ALL": lc, "LANG": lc, "LC_TIME": lc,
+           "PYTHONPATH": os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontdesk")}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True, timeout=60)
+    assert json.loads(out.stdout) == [f"Today: 2027-01-{11 + i} ({d})" for i, d in enumerate(
+        ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))]
 
 
 def test_a_held_question_keeps_its_day_over_midnight(kit):

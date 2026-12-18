@@ -18,6 +18,7 @@ replay a fresh record could not see is refused all the same. Its only way out is
 from __future__ import annotations
 
 import base64
+import calendar
 import datetime as dt
 import hashlib
 import http.client
@@ -135,11 +136,9 @@ def load_prompts() -> dict:
     return out
 
 
-WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")      # for the prompt
-
-
 def preamble(today: dt.date, ask: dict, owner_lang: str, target: str | None = None) -> str:
-    lines = [f"Today: {today.isoformat()} ({WEEKDAYS[today.weekday()]})", f"Asker's time zone: {ask['tz']}",
+    # the weekday in English from the stdlib (this process never sets a locale, so its names stay C's)
+    lines = [f"Today: {today.isoformat()} ({calendar.day_name[today.weekday()]})", f"Asker's time zone: {ask['tz']}",
              f"Asker's language tag: {ask['lang']}", f"Owner's language: {owner_lang}",
              f"Language tags: {', '.join(LANGS)}"]
     if target:
