@@ -231,6 +231,13 @@ def push_visual(changed: list[str] | None) -> str:
     return " ".join(sorted(VISUAL_SMOKE)) if v == "all" else v
 
 
+def tested(p: dict) -> dict:
+    """A push of a tree whose pull request's gate passed (the merge commit it tested is this push's tree, byte for byte):
+    nothing runs again, not a suite, a shard or an image. The nightly run takes the rest, as after any gate."""
+    return {**{k: False for k, v in p.items() if isinstance(v, bool)}, "pythons": p["pythons"], "shards": [],
+            "pytests": "", "images": [], "visual": p["visual"], "deferred": ""}
+
+
 def for_push(p: dict, pushed: list[str] | None) -> dict:
     """A push's plan from the everything-plan: the screens its own diff draws, and the page (setup.yml) only when that
     diff touched it (its pull request ran it already). `pushed` is None when the push's base cannot be read: all."""
@@ -467,6 +474,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--fast-since", default="", help="unused (the gate plans from the whole diff); still accepted")
     ap.add_argument("--pr-head", default="", help="fast tier: the pull request's head")
     ap.add_argument("--summary")
+    ap.add_argument("--tested", action="store_true",
+                    help="a push whose tree a pull request's gate passed already (test.yml): nothing to run again")
     a = ap.parse_args(argv)
     pins = _pins()
     head_images = pins.build_matrix(ROOT)
@@ -495,6 +504,8 @@ def main(argv: list[str]) -> int:
         # no more; kept so that a run of an older workflow file still parses. A push to main or experimental: what it
         # changed since the branch's last passing push run (scripts/ci-push-base.sh); unreadable, the whole suite
         p = for_fast(p, pushed if a.event == "push" else changed)
+    if a.tested:
+        p = tested(p)
     for key, value in p.items():
         print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests', 'deferred') else str(value).lower()}")
     if a.summary:

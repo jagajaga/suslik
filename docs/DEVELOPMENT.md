@@ -29,7 +29,8 @@ A change is checked three times, each tier slower and wider than the one before:
    minutes or less (shards `m1/n`..; the longer ones run in the full tier and nightly). It plans from
    the whole pull request's diff, not only the last push. A docs or landing-page change alone runs
    only the tests that read it; a change to what every test loads (`tests/conftest.py`, the locks)
-   runs all eight usual shards.
+   runs all eight usual shards. A push to `main` or `experimental` whose tree a pull request's gate
+   passed already (the merge commit it tested, when the base did not move since) runs nothing again.
    The suites of what the change touches that take about two minutes run beside them: `make compose`,
    Go, the gateway, the meetings service, the landing page, the setup-e2e harness. What else it
    needs (the setup page's gate and browsers, the install, the images) runs nightly, and the
