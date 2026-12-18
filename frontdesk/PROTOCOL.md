@@ -481,7 +481,10 @@ release objects:
     date as his date.
   - `ask`, `ask_sha256` and `asked_at` are the question's as received, `asker_tz` its `tz`. `reading` is the reading
     the day signer worked from, which it verified itself: `{kind: "proxy", sha256: dhash(the proxy-signed parse obj)}`
-    or `{kind: "substitute", sha256: hex(leaf_hash(the owner's parse.substitute leaf))}`.
+    or `{kind: "substitute", sha256: hex(leaf_hash(the owner's parse.substitute leaf))}`. The second is reserved: the
+    app makes that leaf, salt and all, in the envelope of the decision itself, so no statement can name it before the
+    owner signs, and the body he signs is drafted before that. In this version a decision with a substitute reading
+    gets no statement, and its parts that tell days do not go (`no_statement`); he can still send his own words.
   - `parts` has one entry per part that tells days (`availability`, `plans`, `meeting_request`, `whereabouts`), in
     the parse's order, and none for any other part: `{n, dates, left, dropped, name_place, whole, reason}`.
     - `n` is the part's index in the parse's `asks`, as in Adjust.
@@ -489,13 +492,16 @@ release objects:
       the asked stretch only grazes (it touches none of his parts there, or only his night): never named, never
       counted.
     - `left` is `{date: segment}`, the first of his segments (`morning`, `afternoon`, `evening`) still running on a
-      date the asked stretch has partly passed; a date not in `left` is answered whole.
+      date the asked stretch has partly passed; a date not in `left` is answered whole. A by-segment answer tells that
+      date from that segment on (`render.told_segments`); a coarse one (free or busy by day) is about his whole date by
+      nature and says the day's own state.
     - `name_place`: the answer names where these dates lie (the day row's `place`), because the asked day reaches
       into his parts on two dates or on another date.
     - `whole`: one asked day or slot touches two of his dates, so the part is answered for all of them or not at all.
     - `reason` is `null`, or why there is no draft: `night` (only his night), `two_days` (the wording cannot keep
       his two dates apart, or must name a place it may not), `other_day` (one other date of his, and no place may be
-      named), `away` (a place to name on a day he is away), `past` (his date is over for him).
+      named), `away` (a place to name on a day he is away), `past` (his date is over for him), `no_range` (the
+      reading gives the part no dates; its `dates` are empty).
   - desk-core asks for it on each card that tells days and drafts only from it. The card names it, `hisdays_sha256`
     = dhash(obj), so the body hash the owner signs binds it. It rides on the outbound item as `hisdays`, shaped as the
     flag statement; the sender leaf gets no new field.
@@ -503,9 +509,12 @@ release objects:
     `ask_sha256`, `asked_at`, `asker_tz`, `person` and `reading` equal to its own (`wrong_statement`; none:
     `no_statement`), one well-formed entry for exactly the parts that tell days (`wrong_statement`). A part whose
     `reason` is not `null` does not go (`not_answerable`). Adjust's `range` is in his dates, within the entry's
-    (`widens_range`), and all of them when `whole` (`one_of_two_days`). The senders also refuse a part whose last
-    asked date is over in the asker's zone and 14 hours more have gone by (`passed`); the precise "period over" is
-    desk-core's and the day signer's.
+    (`widens_range`), and all of them when `whole` (`one_of_two_days`). An answer names no date outside `dates`
+    (resolve_parts takes the entry's); where `name_place`, each of its dates is followed by the day row's country in
+    brackets (`render.place_name`, CLDR's name in the body's language), and a row with no `place` gives `no_place`.
+    A day row's `place` is null or `{country}`, and null where the policy's `where` is `none` (`row_precision`). The
+    senders also refuse a part whose last asked date is over in the asker's zone and 14 hours more have gone by
+    (`passed`); the precise "period over" is desk-core's and the day signer's.
   - `vectors/hisdays.json` has the cases: a zone's country, a statement for a question, a part with its Adjust,
     `passed`, and the manifest's `kept`.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
@@ -746,8 +755,8 @@ It names no time: the sender draws it (§12, `slot`).
 vectors (`type: "auto"` cases):
 
 ```
-{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, slot_at, approved, bind,
-  cosig }
+{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, hisdays, slot_at,
+  approved, bind, cosig }
 ```
 
 `approved` is the first-answer proof, `{C, env, sender: {leaf, index, path}, sig}`: an answer item's `decision`
@@ -771,6 +780,9 @@ The sender sends one only when all of these hold:
 - no part tells today (every day is after the day manifest's `from`, which is today in the home zone), a verified
   flag statement with `flag: false` and `auto: true` covers every day it tells, the slices are fresh, and the budgets
   hold;
+- the day signer's his-days statement for this question holds (as for an answer item) and says, for every part that
+  tells days, exactly the asker's own dates, whole, with nothing `left` or `dropped` and no `name_place`: where his
+  days and hers differ there is no automatic answer (`auto_blocked`);
 - the parse names the ask as the gate received it: its `asker`, `cred_sha256`, `ask_lang`, `ask_tz` and `asked_at`
   equal the gate's record's asker, cred, `ask.lang`, `ask.tz` and the assertion's `ts` (`wrong_parse` for the last);
 - `bind` and `cosig` hold: `bind` = `{obj, sig, by: "desk-core"}` and `cosig` = `{sig, by: "day-signer"}`, both
@@ -1001,12 +1013,12 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     `waiting`, `closed` or `answered`; an answered one adds `answer` (the `decision.page` page form and
     `body: {text}`), `answered_at` and `visible_until`. Times are ms.
   - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
-    index, path}}, rows, manifest, flag, parse, verdict, quotes}`. A template's text is the senders' check's
+    index, path}}, rows, manifest, flag, hisdays, parse, verdict, quotes}`. A template's text is the senders' check's
     own rendering from the signed rows; desk-core need not send it, and a `body: {text}` it sends must be that same
     text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
     `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
   - Phase 3: an outbound `auto` item is `{type: "auto", ask, switches: [hash of each auto_switch.set record], rows,
-    manifest, flag, parse, bind, cosig, slot_at}`. The gate takes only switches in its own release chain, on, the
+    manifest, flag, hisdays, parse, bind, cosig, slot_at}`. The gate takes only switches in its own release chain, on, the
     newest for their circle and intent, all of one circle, and not switched off on the direct path; then the senders'
     `check_auto`. **The binding.** No one signs an automatic answer per ask, so two components bind it to its ask,
     its asker and its text:

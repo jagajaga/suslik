@@ -7,6 +7,7 @@ byte the same on every run. Only for tests and vectors; nothing in a running com
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import os
 
@@ -158,10 +159,12 @@ class World:
         return {"export_seq": export_seq, "heads": heads or dict(self.state().heads),
                 "not_after": self.now + 2 * HOUR}
 
-    def day_row(self, person, date, state, segs=None, precision="segments", times=None, local=None, **kw):
+    def day_row(self, person, date, state, segs=None, precision="segments", times=None, local=None, place=..., **kw):
+        """`place` ({"country": ...} or None) only when given: rows of before A2 have no such field."""
         return self.signed("day-signer", "row", {
             "v": 1, "k": "day", "id": f"d:{person}:{date}", "person": person, "precision": precision, "date": date,
-            "state": state, "segs": segs, "times": times, "local": local, **self.fresh(**kw)})
+            "state": state, "segs": segs, "times": times, "local": local,
+            **({} if place is ... else {"place": place}), **self.fresh(**kw)})
 
     def trip_row(self, person, trip, frm, to, country, city, record, precision="country", **kw):
         return self.signed("day-signer", "row", {
@@ -189,6 +192,24 @@ class World:
             "v": 1, "k": "hisdays", "id": f"h:{person}:{ask}", "ask": ask, "ask_sha256": ask_sha256,
             "asked_at": asked_at, "asker_tz": asker_tz, "reading": reading, "person": person, "parts": parts,
             "at": self.now, **self.fresh(**kw)})
+
+    def plain_hisdays(self, person, ask, ask_sha256, asked_at, asker_tz, parse, today, reading=None, **kw):
+        """The statement for a question asked in his own zone: each part that tells days answers the asker's dates
+        from `today` on, none needs naming, and a part wholly before `today` is "past". `parse` is the signed parse
+        (the reading it names) or, with `reading`, the bare parse of the owner's substitute."""
+        p = parse if reading is not None else parse["obj"]["parse"]
+        parts = []
+        for n, a in enumerate(p["asks"]):
+            if a["intent"] not in ("availability", "plans", "meeting_request", "whereabouts"):
+                continue
+            rng = a["range"] or {"from": a["slot"]["start"][:10], "to": a["slot"]["start"][:10]}
+            first, last = dt.date.fromisoformat(rng["from"]), dt.date.fromisoformat(rng["to"])
+            dates = [(first + dt.timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
+            dates = [d for d in dates if d >= today]
+            parts.append({"n": n, "dates": dates, "left": {}, "dropped": [], "name_place": False, "whole": False,
+                          "reason": None if dates else "past"})
+        reading = reading or {"kind": "proxy", "sha256": P.dhash(parse["obj"])}
+        return self.hisdays(person, ask, ask_sha256, asked_at, asker_tz, reading, parts, **kw)
 
     def head(self, signer, export_seq=1, heads=None):
         f = self.fresh(export_seq, heads)

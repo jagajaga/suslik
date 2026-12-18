@@ -66,7 +66,8 @@ class Scene:
         self.policy["intents"]["whereabouts"] = "city"
         self.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **self.policy})
 
-    def rows(self, hours=None, **kw):
+    def rows(self, hours=None, place=..., **kw):
+        """A week of his day rows and the trip; `place` (only when given) on each day row."""
         hours = self.policy["intents"]["whereabouts"] == "city" if hours is None else hours
         out = []
         for i in range(7):
@@ -76,7 +77,8 @@ class Scene:
             times = {s: [utc_ms(d, h), utc_ms(d, h + 5)] for s, h in zip(R.SEGMENTS, (8, 13, 18))}
             local = {s: [f"{h:02d}:00", f"{h + 5:02d}:00"] for s, h in zip(R.SEGMENTS, (8, 13, 18))}
             out.append(self.w.day_row(PERSON, d.isoformat(), "busy" if state == "travel" else state, segs,
-                                      times=times if hours else None, local=local if hours else None, **kw))
+                                      times=times if hours else None, local=local if hours else None, place=place,
+                                      **kw))
         out.append(self.w.trip_row(PERSON, "tr_1", "2027-01-14", "2027-01-16", "Freedonia", None,
                                    self.trip_record, **kw))
         return out
@@ -86,17 +88,26 @@ class Scene:
                                 salt="c2FsdHNhbHRzYWx0c2FsdA", **kw)
 
     def item(self, asks=None, adjust=None, body=None, preview=None, kind="template", rows=None, flag=True,
-             quotes=None, decision_kw=None, to=None, policy=None, extra_rows=()):
+             quotes=None, decision_kw=None, to=None, policy=None, extra_rows=(), his=True, entries=None,
+             manifest=None):
+        """An answer item. Its his-days statement: the plain one (`his=True`), one with these `entries`, or `his`
+        itself; desk-core drafts the body from it."""
         asks = asks or [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
                          "topic": None}]
         parse = self.w.parse(self.ask_sha, asks)
         rows = self.rows() if rows is None else rows
         rows = rows + list(extra_rows)
-        manifest = self.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"])
+        manifest = manifest or self.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"])
         rel = S.release_state(self.w.state())
         pol = policy or rel.policy_for(PERSON, "ak_1")
+        if entries is not None:
+            his = self.w.hisdays(PERSON, "ak_1", self.ask_sha, S._asked_at(self.asks["ak_1"]), ASK["tz"],
+                                 {"kind": "proxy", "sha256": P.dhash(parse["obj"])}, entries)
+        elif his is True:
+            his = self.his(parse)
         if body is None and kind == "template":
-            parts = S.resolve_parts(parse["obj"]["parse"], adjust, pol, quotes or {}, TODAY)
+            stated = {e["n"]: e for e in his["obj"]["parts"]} if his else None
+            parts = S.resolve_parts(parse["obj"]["parse"], adjust, pol, quotes or {}, TODAY, stated)
             body, preview2 = R.render(parts, {r["obj"]["id"]: r["obj"] for r in rows}, "en", rel.wording, "Alex",
                                       ASK["tz"], "en", PERSON)
             preview = preview if preview is not None else preview2
@@ -110,7 +121,23 @@ class Scene:
         dec.pop("_extra")
         return {"type": "answer", "ask": "ak_1", "decision": dec, "rows": rows, "manifest": manifest,
                 "flag": self.w.flags(PERSON, TODAY, "2027-03-11") if flag is True else flag, "parse": parse,
-                "verdict": None, "slot_at": NOW, "quotes": quotes or {}}
+                "verdict": None, "slot_at": NOW, "quotes": quotes or {},
+                "hisdays": his}
+
+    def his(self, parse, ask="ak_1", **kw):
+        """The day signer's statement for a question asked in his own zone (World.plain_hisdays)."""
+        asked = self.asks[ask]
+        return self.w.plain_hisdays(PERSON, ask, P.ask_sha256(asked["ask"]), S._asked_at(asked), asked["ask"]["tz"],
+                                    parse, TODAY, **kw)
+
+    def restated(self, item):
+        """The item with the day signer's statement for its own reading: the proxy's parse or the card's
+        substitute."""
+        if item.get("parse") is not None:
+            return {**item, "hisdays": self.his(item["parse"], ask=item["ask"])}
+        leaf = item["decision"]["substitute"]["leaf"]
+        return {**item, "hisdays": self.his(leaf["body"]["parse"], ask=item["ask"], reading={
+            "kind": "substitute", "sha256": P.leaf_hash(leaf).hex()})}
 
 
 @pytest.fixture
@@ -531,7 +558,7 @@ def test_a_change_leaf_rides_only_with_one_card(scene):
                                                      "substitute": dec["_extra"][0]}}
         if not first:
             item["flag"] = base["flag"]
-        assert check(scene, item).code == want
+        assert check(scene, scene.restated(item)).code == want
 
 
 def test_an_unknown_ask_or_auto_item_is_refused(scene):
@@ -553,7 +580,7 @@ def test_the_parse_bounds_the_answer(scene):
 
     def before_field(made_at):
         obj = {k: x for k, x in item["parse"]["obj"].items() if k != "asked_at"}
-        return {**item, "parse": scene.w.signed("desk-llm-proxy", "parse", {**obj, "at": made_at})}
+        return scene.restated({**item, "parse": scene.w.signed("desk-llm-proxy", "parse", {**obj, "at": made_at})})
     assert check(scene, before_field(NOW - HOUR)).ok                    # one open when the server was updated
     assert check(scene, before_field(NOW - 26 * HOUR)).code == "wrong_parse"
     kept = scene.asks["ak_1"].pop("asked_at")                           # and an answer its sender had taken already
@@ -564,7 +591,7 @@ def test_the_parse_bounds_the_answer(scene):
     about["parse"] = scene.w.parse(scene.ask_sha, [{"intent": "availability", "range": {"from": "2027-01-12",
                                                     "to": "2027-01-14"}, "slot": None, "topic": None}],
                                    about="someone_else")
-    assert check(scene, about).code == "no_template"
+    assert check(scene, scene.restated(about)).code == "no_template"
 
 
 def test_property_narrowing_never_releases_more(scene):
@@ -659,11 +686,12 @@ def bound(scene, item, body=None, **over) -> dict:
 def auto_item(scene, asks=None, switches=None, parse_kw=None):
     asks = asks or [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
                      "topic": None}]
+    parse = auto_parse(scene, asks, **(parse_kw or {}))
     return bound(scene, {
         "type": "auto", "ask": "ak_1", "switches": switches if switches is not None else
         [r.hash for r in scene.w.state().records["release"] if r.op == "auto_switch.set"],
         "rows": scene.rows(), "manifest": scene.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"]),
-        "flag": scene.w.flags(PERSON, TODAY, "2027-03-11"), "parse": auto_parse(scene, asks, **(parse_kw or {})),
+        "flag": scene.w.flags(PERSON, TODAY, "2027-03-11"), "parse": parse, "hisdays": scene.his(parse),
         "slot_at": NOW, "approved": scene.w.approved(TO)})
 
 
@@ -812,7 +840,7 @@ def test_every_decision_of_a_batch_sends_once(scene):
     env, decs = batch(scene, [("ak_1", scene.ask_sha, "template", body, prev_text, {}),
                               ("ak_2", sha2, "template", body, prev_text, {})])
     items = [dict(base, ask="ak_1", decision=decs[0]),
-             dict(base, ask="ak_2", decision=decs[1], parse=scene.w.parse(sha2, asks))]
+             scene.restated(dict(base, ask="ak_2", decision=decs[1], parse=scene.w.parse(sha2, asks)))]
     ledger = S.Ledger()
     for it in items:
         out = check(scene, it, ledger)
@@ -853,7 +881,7 @@ def test_an_owner_written_body_goes_only_alone(scene):
         _, decs = batch(scene, list(order), env=scene.w.envelope(op))
         i_owner = order.index(owner)
         return ({"type": "answer", "ask": "ak_1", "decision": decs[i_owner], "verdict": v, "slot_at": NOW},
-                dict(base, ask="ak_2", decision=decs[1 - i_owner], parse=scene.w.parse(sha2, asks))
+                scene.restated(dict(base, ask="ak_2", decision=decs[1 - i_owner], parse=scene.w.parse(sha2, asks)))
                 if len(decs) == 2 else None)
 
     o_item, _ = items([owner], P.DECIDE_BATCH)
@@ -970,7 +998,7 @@ def test_a_substitute_parse_counts_only_beside_its_own_card(scene):
                                "template", body, body, extra_leaves=extra, op=op)
         item = {**base, "parse": None, "decision": {**{k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
                                                      "substitute": dec["_extra"][-1]}}
-        assert check(scene, item).code == want
+        assert check(scene, scene.restated(item)).code == want
 
 
 def test_today_is_the_manifests_from_and_dies_at_its_not_after(scene):
@@ -1090,6 +1118,7 @@ def test_a_decision_for_another_ask_or_a_change_leaf_of_another_ask_is_refused(s
                            b1, b1, extra_leaves=[sub])
     sitem = {**base, "parse": None, "decision": {**{k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
                                                   "substitute": dec["_extra"][0]}}
+    sitem = scene.restated(sitem)
     assert check(scene, sitem).ok
     assert check(scene, sitem, S.Ledger(envs={dec["C"]: "ak_9"})).code == "not_alone"
 
@@ -1201,7 +1230,12 @@ def test_parts_never_go_at_none_never_answer_the_past_and_need_the_owners_name(s
     assert check(scene, scene.item(adjust=adj, body="x", preview="x")).code == "policy_intent"
     past = [{"intent": "availability", "range": {"from": "2027-01-01", "to": "2027-01-05"}, "slot": None,
              "topic": None}]
-    assert check(scene, scene.item(asks=past, body="x", preview="x")).code == "past"
+    assert check(scene, scene.item(asks=past, body="x", preview="x")).code == "not_answerable"   # the statement's
+    assert check(scene, scene.item(asks=past, body="x", preview="x", his=None)).code == "no_statement"   # "past"
+    with pytest.raises(S.Refusal) as e:          # a reading resolved without a statement clamps at today
+        S.resolve_parts({"asks": past, "about": "owner", "lang": "en"}, None, scene.state().rel.policy_for(PERSON),
+                        {}, TODAY)
+    assert e.value.code == "past"
     item = scene.item()
     scene.w.commit("release", "owner.name", "owner.name", {"name": "", "lang": "en"})
     old = {"day-signer": scene.w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
@@ -1251,7 +1285,7 @@ def test_a_substitute_parse_is_bound_to_its_own_ask(scene):
         dec = scene.w.decision("ak_1", scene.ask_sha, to, "template", body, body, extra_leaves=[sub])
         item = {**base, "parse": None, "decision": {**{k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
                                                      "substitute": dec["_extra"][0]}}
-        assert check(scene, item).code == want, (ask, sha)
+        assert check(scene, scene.restated(item)).code == want, (ask, sha)
 
 
 def test_a_stale_manifest_or_a_stale_row_is_refused_whatever_the_other_is(scene):
@@ -1655,3 +1689,114 @@ def test_the_reading_a_statement_names_is_the_proxys_parse_or_the_owners_substit
     assert S.reading_of({**item, "parse": None}, {"substitute": {"leaf": leaf}}) == \
         {"kind": "substitute", "sha256": P.leaf_hash(leaf).hex()}
     assert S.reading_of({**item, "parse": None}, {}) is None
+
+
+# ------------------------------------------------------------------------------------------------ his days (A2)
+
+def _e(dates, n=0, **over) -> dict:
+    """One entry of a his-days statement (PROTOCOL.md §9)."""
+    return {"n": n, "dates": dates, "left": {}, "dropped": [], "name_place": False, "whole": False, "reason": None,
+            **over}
+
+
+def _avail(frm, to=None):
+    return [{"intent": "availability", "range": {"from": frm, "to": to or frm}, "slot": None, "topic": None}]
+
+
+def test_a_day_bound_answer_goes_only_with_the_statement_for_its_question(scene):
+    item = scene.item()
+    assert check(scene, item).ok
+    assert check(scene, {**item, "hisdays": None}).code == "no_statement"
+    parse = item["parse"]
+    other_zone = scene.w.hisdays(PERSON, "ak_1", scene.ask_sha, S._asked_at(scene.asks["ak_1"]), "Asia/Tokyo",
+                                 {"kind": "proxy", "sha256": P.dhash(parse["obj"])},
+                                 [_e(["2027-01-12", "2027-01-13", "2027-01-14"])])
+    assert check(scene, {**item, "hisdays": other_zone}).code == "wrong_statement"
+    q = scene.quote()                     # a question that tells no day needs none
+    quotes = scene.item(asks=[{"intent": "status", "range": None, "slot": None, "topic": [[0, 4]]}], extra_rows=[q],
+                        quotes={"0": [q["obj"]["id"]]}, his=None)
+    out = check(scene, quotes)
+    assert out.ok, out.code
+
+
+def test_an_answer_tells_his_dates_and_counts_only_them(scene):
+    rows = scene.rows(place={"country": "DE"})
+    two = _e(["2027-01-12", "2027-01-13"], name_place=True, whole=True)
+    out = check(scene, scene.item(asks=_avail("2027-01-12"), rows=rows, entries=[two]))
+    assert out.ok, out.code
+    assert out.released_days == 2
+    assert "Tue 12 Jan (Germany)" in out.body and "Wed 13 Jan (Germany)" in out.body
+    one = [{"n": 0, "range": {"from": "2027-01-13", "to": "2027-01-13"}}]
+    assert check(scene, scene.item(asks=_avail("2027-01-12"), rows=rows, entries=[two], adjust=one, body="x",
+                                   preview="x")).code == "one_of_two_days"
+    out = check(scene, scene.item(asks=_avail("2027-01-12"), rows=rows, entries=[{**two, "whole": False}],
+                                  adjust=one))
+    assert out.ok and out.released_days == 1, out.code
+    wider = [{"n": 0, "range": {"from": "2027-01-12", "to": "2027-01-14"}}]
+    assert check(scene, scene.item(asks=_avail("2027-01-12"), rows=rows, entries=[two], adjust=wider, body="x",
+                                   preview="x")).code == "widens_range"
+    for reason in ("night", "two_days", "other_day", "away", "past", "no_range"):
+        assert check(scene, scene.item(asks=_avail("2027-01-12"), entries=[_e([], reason=reason)], body="x",
+                                       preview="x")).code == "not_answerable", reason
+    edge = _e(["2027-01-12", "2027-01-13"], dropped=["2027-01-14"])       # grazed only: not told, not counted
+    out = check(scene, scene.item(asks=_avail("2027-01-12", "2027-01-14"), entries=[edge]))
+    assert out.ok and out.released_days == 2 and "14 Jan" not in out.body, out.code
+
+
+def test_his_country_is_named_only_from_his_own_row_and_never_finer(scene):
+    named = [_e(["2027-01-12"], name_place=True)]
+    assert check(scene, scene.item(asks=_avail("2027-01-12"), rows=scene.rows(place=None), entries=named,
+                                   body="x", preview="x")).code == "no_place"
+    city = scene.rows(place={"country": "DE", "city": "Fredburg"})
+    assert check(scene, scene.item(asks=_avail("2027-01-12"), rows=city, body="x",
+                                   preview="x")).code == "row_precision"
+    nameless = scene.rows(place={"country": "QQ"})          # no name in the body's language: no draft
+    assert check(scene, scene.item(asks=_avail("2027-01-12"), rows=nameless, entries=named, body="x",
+                                   preview="x")).code == "render"
+    scene.policy["intents"]["whereabouts"] = "none"         # where he is may not be told: no place on his rows
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy})
+    no_trip = scene.w.manifest(PERSON, TODAY, "2027-03-11")
+    assert check(scene, scene.item(rows=scene.rows(place={"country": "DE"})[:-1], manifest=no_trip, body="x",
+                                   preview="x")).code == "row_precision"
+    out = check(scene, scene.item(rows=scene.rows(place=None)[:-1], manifest=no_trip))
+    assert out.ok, out.code
+
+
+def test_a_draft_for_what_was_left_of_his_day_goes_after_that_part_began(scene):
+    item = scene.item(asks=_avail(TODAY), entries=[_e([TODAY], left={TODAY: "evening"})])
+    out = check(scene, item, now=NOW + HOUR)
+    assert out.ok, out.code
+    assert "evening" in out.body and "morning" not in out.body and "all day" not in out.body
+
+
+def test_the_askers_last_date_over_by_14_hours_has_passed(scene):
+    item = scene.item(asks=_avail("2027-01-09"), entries=[_e([TODAY])])     # over 2027-01-10 05:00Z, + 14 h
+    assert check(scene, item).code == "passed"
+    assert check(scene, scene.item(asks=_avail("2027-01-10"), entries=[_e([TODAY])])).ok   # over at 19:00Z
+
+
+def test_his_yesterday_goes_while_the_manifest_keeps_it(scene):
+    m = scene.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"])
+    kept = scene.w.signed("day-signer", "manifest", {**m["obj"], "kept": {"date": "2027-01-10",
+                                                                          "until": NOW + 30 * 60_000}})
+    sunday = scene.w.day_row(PERSON, "2027-01-10", "free", {s: "free" for s in R.SEGMENTS})
+    flag = scene.w.flags(PERSON, "2027-01-10", "2027-03-11")
+    item = scene.item(asks=_avail("2027-01-10"), entries=[_e(["2027-01-10"])], manifest=kept, extra_rows=[sunday],
+                      flag=flag)
+    assert check(scene, item).ok
+    assert check(scene, item, now=NOW + 30 * 60_000).code == "outside_manifest"
+    assert check(scene, {**item, "manifest": m}).code == "outside_manifest"
+
+
+def test_phase3_none_where_his_days_and_hers_differ(scene):
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    assert check(scene, item, ledger).ok
+    assert check(scene, {**item, "hisdays": None}, ledger).code == "no_statement"
+    asked = scene.asks["ak_1"]
+    reading = {"kind": "proxy", "sha256": P.dhash(item["parse"]["obj"])}
+    for entry in (_e(["2027-01-12", "2027-01-13", "2027-01-14"], name_place=True),
+                  _e(["2027-01-13", "2027-01-14", "2027-01-15"]),
+                  _e(["2027-01-12", "2027-01-13", "2027-01-14"], left={"2027-01-12": "evening"})):
+        st = scene.w.hisdays(PERSON, "ak_1", scene.ask_sha, S._asked_at(asked), ASK["tz"], reading, [entry])
+        assert check(scene, {**item, "hisdays": st}, ledger).code == "auto_blocked", entry
