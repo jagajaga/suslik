@@ -64,6 +64,7 @@ from zoneinfo import ZoneInfo
 import canonical as CN
 import chains as CH
 import compkey
+import hisdays as HD
 import proto as P
 import reader as RD
 import render as R
@@ -82,6 +83,7 @@ POLL_S = 5                         # check-in/auto/ is read this often
 RECOMPUTE_S = 15 * 60              # and every row, flag and head signed afresh this often, or at once on a change
 HEARTBEAT_MAX_S = 120              # --check passes while the heartbeat is younger: a full recompute can take a while
 AUTO_KEEP_MS = 24 * 3600 * 1000    # days/auto/<ask>.json goes a day after its release moment
+KEPT_MS = 35 * 60 * 1000           # his yesterday's row stays this long after his midnight: one slot, and some
 LEDGER_KEEP_MS = 31 * 24 * 3600 * 1000
 
 
@@ -533,7 +535,11 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     tab_model = smooth(table([Interval(i.a, i.b, False, True, i.all_day) for i in ivs_seen + ivs_now if i.model],
                              ext, tz, segs))
     auto_block = {d for d in days if any(b for b, _ in tab_model[d])}
-    out = {"people": {}, "tz": tz, "today": today, "last": last, "unclassified": unclassified}
+    country = P.zone_country(getattr(tz, "key", None))
+    kept_until = int(dt.datetime(today.year, today.month, today.day, tzinfo=tz).timestamp() * 1000) + KEPT_MS
+    yesterday = today - dt.timedelta(days=1) if now < kept_until else None
+    out = {"people": {}, "tz": tz, "today": today, "last": last, "unclassified": unclassified, "segs": segs,
+           "kept": {"date": yesterday.isoformat(), "until": kept_until} if yesterday else None}
     for person, pol in people(rel).items():
         my_trips = [t for t in trips if trip_allowed(t, person, pol, rel, today)]
         travel = {t["from"] + dt.timedelta(days=i) for t in my_trips for i in range((t["to"] - t["from"]).days + 1)}
@@ -541,16 +547,17 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
                     for i in range((t["to"] - t["from"]).days + 1)}
         block = (full_block & set(days)) | (withheld & set(days))
         rows = []
-        for d in days:
-            rows.append(_day_obj(person, d, tab[d], pol, d in travel, d in withheld, tz, segs))
+        for d in ([yesterday] if yesterday else []) + days:
+            rows.append(_day_obj(person, d, tab[d], pol, d in travel, d in withheld, tz, segs, country))
         trip_objs = [_trip_obj(person, t, pol) for t in my_trips if t["to"] >= today and t["from"] <= last] \
             if R.rank("whereabouts", pol["where"]) > 0 else []
         out["people"][person] = {"days": rows, "trips": trip_objs, "block": block, "pol": pol,
-                                 "auto_block": auto_block}
+                                 "auto_block": auto_block, "away": {d.isoformat() for d in travel | withheld},
+                                 "country": country if R.rank("whereabouts", pol["where"]) > 0 else None}
     return out
 
 
-def _day_obj(person, d, row, pol, travel, withheld, tz, segs) -> dict:
+def _day_obj(person, d, row, pol, travel, withheld, tz, segs, country=None) -> dict:
     precision = pol["day"]
     if R.rank("availability", precision) == 0:
         precision = "free_busy_day"          # trips only: the day table still bounds what plans may say
@@ -566,9 +573,13 @@ def _day_obj(person, d, row, pol, travel, withheld, tz, segs) -> dict:
         bounds = seg_bounds(d, tz, segs)
         times = {s: [a, b] for s, (a, b) in zip(R.SEGMENTS, bounds)}
         local = {s: [_hm(a), _hm(b)] for s, (a, b) in zip(R.SEGMENTS, segs[d.weekday()])}
+    # where these days lie (PROTOCOL.md §9): never finer than the country, never on a day he is away, never where his
+    # country has more than one clock that day
+    place = {"country": country} if country and R.rank("whereabouts", pol["where"]) > 0 and not (travel or withheld) \
+        and HD.one_clock(country, d) else None
     return {"v": 1, "k": "day", "id": f"d:{person}:{d.isoformat()}", "person": person, "precision": precision,
             "date": d.isoformat(), "state": state, "segs": dict(zip(R.SEGMENTS, states)) if seg_on else None,
-            "times": times, "local": local}
+            "times": times, "local": local, "place": place}
 
 
 def _hm(h: float) -> str:
@@ -590,6 +601,50 @@ def flag_requests(circles_dir: str) -> list[tuple[str, str, str]]:
         if m and m.group(2) <= m.group(3):
             out.append(m.groups())
     return out
+
+
+def hisdays_requests(circles_dir: str) -> list[tuple[str, str]]:
+    """desk-core's requests for a his-days statement, `check-in/hisdays/<ask>.json`: (ask id, path)."""
+    d = os.path.join(circles_dir, "check-in", "hisdays")
+    return [(n[:-5], os.path.join(d, n)) for n in sorted(os.listdir(d)) if os.path.isdir(d) and n.endswith(".json")
+            and _SAFE.match(n[:-5])] if os.path.isdir(d) else []
+
+
+def his_statement(req: dict, ask: str, rel: S.ReleaseState, out: dict, now: int) -> dict:
+    """The his-days statement for one request {person, ask, asked_at, reading: {parse}} (PROTOCOL.md §9). Everything
+    it states about the question comes from the proxy-signed reading, which it verifies itself: the hash of the ask,
+    the asker's zone, the time it was signed and the asked dates. desk-core gives only which question and person;
+    a reading of the update's eve names no time, and desk-core's then counts only within A1's 5 minutes (the senders
+    compare it with the one desk-gate received). A reading the owner substituted gets none in this version."""
+    S._need(isinstance(req, dict) and req.get("ask") == ask and isinstance(req.get("reading"), dict), "malformed")
+    person = req.get("person")
+    p = out["people"].get(person)
+    S._need(p is not None, "not_a_person")
+    signed = req["reading"].get("parse")
+    obj = S._signed(signed, "parse", rel, "desk-llm-proxy")
+    S._need(obj.get("k") == "parse", "wrong_parse")
+    asked_at = obj["asked_at"] if "asked_at" in obj else req.get("asked_at")
+    S._need(S.read_for(obj, asked_at), "wrong_parse")
+    asker_tz = P.zone(obj.get("ask_tz"))
+    S._need(asker_tz is not None, "zone")
+    parse = S.check_parse(obj.get("parse"))
+    parts = []
+    for n, a in enumerate(parse["asks"]):
+        if not S.day_bound(a["intent"]):
+            continue
+        if a["intent"] == "meeting_request" and a.get("slot") is not None:
+            kind, asked = "meeting", a["slot"]
+        elif a.get("range") is not None:
+            kind, asked = ("day" if a["range"]["from"] == a["range"]["to"] else "range"), a["range"]
+        else:
+            parts.append({"n": n, "dates": [], "left": {}, "dropped": [], "name_place": False, "whole": False,
+                          "reason": "no_range"})
+            continue
+        parts.append(HD.entry(n, kind, asked, asker_tz, out["tz"], out["segs"], now,
+                              HD.may_name(p["country"], kind, asked, asker_tz, out["tz"]), p["away"]))
+    return {"v": 1, "k": "hisdays", "id": f"h:{person}:{ask}", "ask": ask, "ask_sha256": obj["ask_sha256"],
+            "asked_at": asked_at, "asker_tz": obj["ask_tz"], "reading": {"kind": "proxy", "sha256": P.dhash(obj)},
+            "person": person, "parts": parts, "at": now}
 
 
 def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, labels_dir: str | None = None,
@@ -643,7 +698,7 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
         put(os.path.join(person, "manifest.json"), "manifest", {
             "v": 1, "k": "manifest", "person": person, "from": out["today"].isoformat(),
             "to": out["last"].isoformat(), "trips": [o["id"] for o in p["trips"]],
-            "quotes": [], "quote_stats": {}})
+            "quotes": [], "quote_stats": {}, "kept": out["kept"]})
     flags = 0
     for person, a, b in flag_requests(circles_dir):
         p = out["people"].get(person)
@@ -655,13 +710,25 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
         put(os.path.join("flags", f"{person}_{a}_{b}.json"), "flags",
             {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag), "auto": auto})
         flags += 1
+    statements = 0
+    rel = S.release_state(st)
+    for name, path in hisdays_requests(circles_dir):
+        try:
+            with open(path, encoding="utf-8") as f:
+                req = json.load(f)
+            obj = his_statement(req, name, rel, out, now)
+        except (FileNotFoundError, S.Refusal, ValueError, KeyError, TypeError, AttributeError, CH.ChainError):
+            continue                       # P.ProtoError is a ValueError: no statement, and desk-core drafts nothing
+        put(os.path.join("hisdays", f"{obj['person']}_{name}.json"), "hisdays", obj)
+        statements += 1
     RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")} | _files(os.path.join(days_dir, "auto")))
     publish_head(circles_dir, compkey.sign_obj(priv, NAME, "head", {
         "v": 1, "k": "head", "signer": NAME, "export_seq": seq, "heads": dict(st.heads), "at": now,
         "not_after": not_after}))
     asked = DG.horizon_questions(st, circles_dir, cals, events, ch, priv, state_dir, now)
     RD.sign_mark(circles_dir, NAME, priv, st, now)
-    return {"people": len(out["people"]), "flags": flags, "questions": asked, "export_seq": seq}
+    return {"people": len(out["people"]), "flags": flags, "statements": statements, "questions": asked,
+            "export_seq": seq}
 
 
 @contextlib.contextmanager
