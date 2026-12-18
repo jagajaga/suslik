@@ -1582,3 +1582,76 @@ def test_phase3_the_first_answer_needs_an_answer_the_owner_approved_to_this_pers
     w.commit("approvers", "approver.revoke", kid, {"key": kid})
     item = auto_item(scene)
     assert code(by_tablet) == "first_ask"                                     # revoked since it signed
+
+
+# ------------------------------------------------------------------------------------------------ his days (A2)
+
+HISDAYS = json.load(open(os.path.join(os.path.dirname(S.__file__), "vectors", "hisdays.json"), encoding="utf-8"))
+
+
+def test_the_his_days_cases_are_the_reference():
+    """vectors/hisdays.json: every reader gives each case's `want`, and the file is what the reference gives."""
+    q, person, reading = HISDAYS["question"], HISDAYS["person"], HISDAYS["reading"]
+    for c in HISDAYS["statements"]:
+        assert S.hisdays_code(c["obj"], q, person, reading, c["intents"]) == c["want"] == c["code"], c["what"]
+    for c in HISDAYS["parts"]:
+        assert S.his_part_code(c["entry"], c["range"]) == c["want"] == c["code"], c["what"]
+    assert [S.passed(c["range"], c["tz"], c["now"]) for c in HISDAYS["passed"]] == [False, True]
+    assert [c["passed"] for c in HISDAYS["passed"]] == [False, True]
+    assert [S.in_manifest(c["manifest"], c["date"], c["now"]) for c in HISDAYS["manifest"]] == [True, True, False, False, False]
+    assert [c["in"] for c in HISDAYS["manifest"]] == [True, True, False, False, False]
+    assert {c["tz"]: c["country"] for c in HISDAYS["zones"]} == {c["tz"]: P.zone_country(c["tz"]) for c in HISDAYS["zones"]}
+
+
+def test_a_home_zone_names_its_own_country_by_zone_tab():
+    """zone1970.tab gives Europe/Berlin to five countries and Europe/Vaduz to Switzerland: zone.tab gives each its own."""
+    got = {z: P.zone_country(z) for z in ("Europe/Berlin", "Europe/Vaduz", "Europe/Busingen", "Asia/Calcutta",
+                                          "Europe/Kiev", "UTC", "Etc/GMT+3", "Nowhere/Else")}
+    assert got == {"Europe/Berlin": "DE", "Europe/Vaduz": "LI", "Europe/Busingen": "DE", "Asia/Calcutta": "IN",
+                   "Europe/Kiev": "UA", "UTC": None, "Etc/GMT+3": None, "Nowhere/Else": None}
+
+
+def _his(scene, item, **over):
+    """The statement for the scene's question, as the day signer signs it, `over` changing its fields."""
+    asked = scene.asks["ak_1"]
+    f = dict(ask="ak_1", ask_sha256=scene.ask_sha, asked_at=asked["asked_at"], asker_tz=ASK["tz"],
+             reading=S.reading_of(item, item["decision"]),
+             parts=[{"n": 0, "dates": ["2027-01-12", "2027-01-13", "2027-01-14"], "left": {}, "dropped": [],
+                     "name_place": False, "whole": False, "reason": None}])
+    f.update(over)
+    return scene.w.hisdays(PERSON, f.pop("ask"), f.pop("ask_sha256"), f.pop("asked_at"), f.pop("asker_tz"),
+                           f.pop("reading"), f.pop("parts"))
+
+
+def _his_code(scene, item, hisdays, now=NOW):
+    rel = S.release_state(scene.w.state())
+    try:
+        S.check_hisdays({**item, "hisdays": hisdays}, item["decision"], scene.asks["ak_1"], scene.ask_sha, PERSON,
+                        ["availability"], rel, None, now)
+        return "ok"
+    except S.Refusal as e:
+        return e.code
+
+
+def test_a_day_bound_answer_takes_only_the_day_signers_statement_for_this_very_question(scene):
+    item = scene.item()
+    good = _his(scene, item)
+    assert _his_code(scene, item, good) == "ok"
+    assert _his_code(scene, item, None) == "no_statement"
+    assert _his_code(scene, item, scene.w.signed("desk-export", "hisdays", good["obj"])) == "wrong_signer"
+    assert _his_code(scene, item, {**good, "obj": {**good["obj"], "person": "pe_lee"}}) == "bad_component_signature"
+    other = "Europe/Berlin" if ASK["tz"] != "Europe/Berlin" else "Asia/Tokyo"
+    assert _his_code(scene, item, _his(scene, item, asker_tz=other)) == "wrong_statement"
+    assert _his_code(scene, item, _his(scene, item, asked_at=scene.asks["ak_1"]["asked_at"] + 1)) == "wrong_statement"
+    assert _his_code(scene, item, _his(scene, item, reading={"kind": "proxy", "sha256": "ef" * 32})) == "wrong_statement"
+    assert _his_code(scene, item, good, now=good["obj"]["not_after"]) == "stale"
+
+
+def test_the_reading_a_statement_names_is_the_proxys_parse_or_the_owners_substitute(scene):
+    item = scene.item()
+    assert S.reading_of(item, item["decision"]) == {"kind": "proxy", "sha256": P.dhash(item["parse"]["obj"])}
+    leaf = {"t": "change", "salt": P.salt(), "chain": "changes", "op": "parse.substitute", "obj": "ask:ak_1",
+            "base_version": 0, "body": {"ask": "ak_1"}}
+    assert S.reading_of({**item, "parse": None}, {"substitute": {"leaf": leaf}}) == \
+        {"kind": "substitute", "sha256": P.leaf_hash(leaf).hex()}
+    assert S.reading_of({**item, "parse": None}, {}) is None

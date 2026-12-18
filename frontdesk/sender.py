@@ -21,6 +21,7 @@ import dataclasses
 import datetime as dt
 import json
 import os
+import re
 from dataclasses import dataclass, field
 
 import canonical as CN
@@ -675,7 +676,7 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
     for p in parts:
         if p["range"]:
             for d in R.dates_of(p["range"]):
-                _need(manifest["from"] <= d.isoformat() <= manifest["to"], "outside_manifest")
+                _need(in_manifest(manifest, d.isoformat(), now), "outside_manifest")
     _check_flag(item.get("flag"), parts, snd, single, person, rel, head_days, now, state.chains)
     lang = R.body_lang(parse["lang"], owner["lang"])
     body, preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
@@ -771,6 +772,96 @@ def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str
     return check_parse(body.get("parse"))
 
 
+HISDAYS_REASONS = (None, "night", "two_days", "other_day", "away", "past")
+HISDAYS_PART = frozenset({"n", "dates", "left", "dropped", "name_place", "whole", "reason"})
+PASSED_AFTER_MS = 14 * 3600 * 1000       # the coarse "period over": the asker's last asked date, over in her zone, + 14 h
+
+
+def day_bound(intent) -> bool:
+    """A part that tells days (render.told_days): the his-days statement has an entry for each, and only for these."""
+    return intent in (*R.DAY_INTENTS, "whereabouts")
+
+
+def reading_of(item: dict, dec: dict) -> dict:
+    """What the his-days statement names as the reading of the question: the proxy-signed parse, or the owner's
+    substitute (PROTOCOL.md §9)."""
+    if item.get("parse") is not None:
+        return {"kind": "proxy", "sha256": P.dhash((item["parse"] or {}).get("obj"))}
+    try:
+        return {"kind": "substitute", "sha256": P.leaf_hash((dec.get("substitute") or {}).get("leaf")).hex()}
+    except (P.ProtoError, TypeError, ValueError):
+        return None                                 # no reading: no statement names it
+
+
+def _iso(d) -> bool:
+    return isinstance(d, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
+
+
+def hisdays_code(obj, question: dict, person: str, reading: dict, intents: list) -> str:
+    """"ok", or why this his-days statement is not the one for this question, apart from its signature and freshness:
+    `question` is {ask, ask_sha256, asked_at, tz} as this sender received it, `intents` the parse's, in order. Every
+    reader takes the same answer (vectors/hisdays.json)."""
+    if not isinstance(obj, dict) or obj.get("k") != "hisdays" or obj.get("id") != f"h:{person}:{question['ask']}":
+        return "wrong_statement"
+    for k, want in (("ask", question["ask"]), ("ask_sha256", question["ask_sha256"]), ("asked_at", question["asked_at"]),
+                    ("asker_tz", question["tz"]), ("person", person), ("reading", reading)):
+        if obj.get(k) != want:
+            return "wrong_statement"
+    parts = obj.get("parts")
+    want_n = [n for n, i in enumerate(intents) if day_bound(i)]
+    if not isinstance(parts, list) or [p.get("n") if isinstance(p, dict) else None for p in parts] != want_n:
+        return "wrong_statement"
+    for p in parts:
+        if set(p) != HISDAYS_PART or not isinstance(p["dates"], list) or not all(map(_iso, p["dates"])) \
+                or p["dates"] != sorted(set(p["dates"])) or not isinstance(p["dropped"], list) \
+                or not all(map(_iso, p["dropped"])) or set(p["dropped"]) & set(p["dates"]) \
+                or not isinstance(p["left"], dict) or not set(p["left"]) <= set(p["dates"]) \
+                or any(v not in R.SEGMENTS for v in p["left"].values()) \
+                or not isinstance(p["name_place"], bool) or not isinstance(p["whole"], bool) \
+                or p["reason"] not in HISDAYS_REASONS or (p["reason"] is None and not p["dates"]):
+            return "wrong_statement"
+    return "ok"
+
+
+def check_hisdays(item: dict, dec: dict, asked: dict, ask_hash: str, person: str, intents: list, rel: ReleaseState,
+                  head_days, now: int, chains=P.CHAINS) -> dict:
+    """The day signer's his-days statement for this question and person, fresh: {n: entry}, an entry per part that
+    tells days. A day-bound answer goes only with it (`no_statement`)."""
+    st = item.get("hisdays")
+    _need(st is not None, "no_statement")
+    obj = _signed(st, "hisdays", rel, "day-signer")
+    question = {"ask": item["ask"], "ask_sha256": ask_hash, "asked_at": _asked_at(asked), "tz": asked["ask"]["tz"]}
+    code = hisdays_code(obj, question, person, reading_of(item, dec), intents)
+    _need(code == "ok", code)
+    _fresh(obj, rel, head_days, now, chains)
+    return {p["n"]: p for p in obj["parts"]}
+
+
+def his_part_code(entry: dict, adjusted) -> str:
+    """"ok", or why a day-bound part may not go: a reason the day signer gave (`not_answerable`), or an Adjust whose
+    `range` (his dates) leaves the statement's dates, or cuts one off where one asked day touches two of his."""
+    if entry["reason"] is not None:
+        return "not_answerable"
+    if adjusted is None:
+        return "ok"
+    if not isinstance(adjusted, dict) or not _iso(adjusted.get("from")) or not _iso(adjusted.get("to")):
+        return "bad_adjust"
+    got = [d.isoformat() for d in R.dates_of(adjusted)]
+    if not set(got) <= set(entry["dates"]):
+        return "widens_range"
+    return "one_of_two_days" if entry["whole"] and got != entry["dates"] else "ok"
+
+
+def passed(asked_range, asker_tz: str, now: int) -> bool:
+    """The senders' coarse "period over": the last date the asker asked about has ended in her zone, and 14 hours more
+    have gone by. The precise one is desk-core's and the day signer's, in his parts of the day."""
+    tz = P.zone(asker_tz)
+    if tz is None or not isinstance(asked_range, dict) or not _iso(asked_range.get("to")):
+        return True
+    end = dt.datetime.combine(dt.date.fromisoformat(asked_range["to"]) + dt.timedelta(days=1), dt.time(), tz)
+    return now >= int(end.timestamp() * 1000) + PASSED_AFTER_MS
+
+
 def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseState, head_days, head_rel,
           now: int, chains=P.CHAINS) -> dict:
     """Every row: signed by its signer, for this person, fresh, and allowed by the policy recomputed from
@@ -852,6 +943,17 @@ def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.
     _fresh(obj, rel, head_days, now, chains)
     _need(obj.get("flag") is False or (obj.get("flag") is True and snd.get("flagged") is True and single), "flagged")
     return obj
+
+
+def in_manifest(manifest: dict, date: str, now: int) -> bool:
+    """A date the manifest covers: from his today (`from`) to `to`, or the date it keeps from his yesterday (`kept`,
+    PROTOCOL.md §9) until `kept.until`, so an answer approved before his midnight still leaves at its slot after it.
+    An automatic answer takes nothing before `from`."""
+    if manifest["from"] <= date <= manifest["to"]:
+        return True
+    kept = manifest.get("kept")
+    return isinstance(kept, dict) and kept.get("date") == date and CH.is_int(kept.get("until")) and now < kept["until"] \
+        and date < manifest["from"]
 
 
 def _day_manifest(item: dict, rel: ReleaseState, person: str, head_days, now: int, chains) -> dict:

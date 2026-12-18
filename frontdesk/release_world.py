@@ -183,6 +183,13 @@ class World:
                                                     "flag": flag, "auto": (not flag) if auto is None else auto,
                                                     **self.fresh(**kw)})
 
+    def hisdays(self, person, ask, ask_sha256, asked_at, asker_tz, reading, parts, **kw):
+        """The day signer's his-days statement (PROTOCOL.md §9) for one question and person."""
+        return self.signed("day-signer", "hisdays", {
+            "v": 1, "k": "hisdays", "id": f"h:{person}:{ask}", "ask": ask, "ask_sha256": ask_sha256,
+            "asked_at": asked_at, "asker_tz": asker_tz, "reading": reading, "person": person, "parts": parts,
+            "at": self.now, **self.fresh(**kw)})
+
     def head(self, signer, export_seq=1, heads=None):
         f = self.fresh(export_seq, heads)
         return self.signed(signer, "head", {"v": 1, "k": "head", "signer": signer, "export_seq": export_seq,
