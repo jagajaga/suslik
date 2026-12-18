@@ -41,6 +41,8 @@ if argv[:2] == ["compose", "version"]:
     print("2.40.0"); sys.exit()
 if argv[0] == "version":
     print("28.0.1"); sys.exit()
+if argv[:3] == ["compose", "run", "--help"]:      # a compose whose `run` knows --pull (scripts/stack asks)
+    print("      --pull string   Pull image before running"); sys.exit()
 with open(box / "asked", "a") as f:
     f.write(json.dumps(argv) + "\n")
 def pid(name):

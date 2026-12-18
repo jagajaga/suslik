@@ -835,6 +835,8 @@ def _stack(tmp_path, settings, *args):
     fake = tmp_path / "bin"
     fake.mkdir(exist_ok=True)
     (fake / "docker").write_text('#!/bin/sh\n[ "$1 $2" = "compose version" ] && exit 0\n'
+                                 # a compose whose `run` knows --pull (tests/test_stack_run_pull.py: one that does not)
+                                 '[ "$*" = "compose run --help" ] && { echo "      --pull string   Pull image"; exit 0; }\n'
                                  'echo "PREFIX=$IMAGE_PREFIX TAG=$IMAGE_TAG ARGS=$*"\n', encoding="utf-8")
     (fake / "docker").chmod(0o755)
     env_file = tmp_path / "instance.env"
@@ -865,6 +867,19 @@ def test_own_images_are_built_locally_unless_the_settings_say_pull(tmp_path):
     rc, out = _stack(tmp_path, {"IMAGE_SOURCE": "sideload"}, "up", "-d")
     assert rc != 0 and "build or pull" in out
 
+
+def test_the_run_pull_callers_are_those_tests_test_stack_run_pull_runs():
+    """tests/test_stack_run_pull.py runs each caller of `scripts/stack run` with --pull, as its source gives them."""
+    from test_stack_run_pull import JOBS, LOGIN, REFRESH
+
+    def src(rel):
+        return open(os.path.join(ROOT, rel), encoding="utf-8").read()
+
+    def quoted(args):
+        return ", ".join(f'"{a}"' for a in args)
+    assert f"run({quoted(REFRESH[0])}," in src("scripts/experimental.py")
+    assert f'scripts/stack {" ".join(JOBS[0][:6])} "$LABEL=$name" "$@"' in src("scripts/circles-jobs.sh")
+    assert f'stack({quoted(LOGIN[0][:6])}, login, LOGIN_SERVICE, {quoted(LOGIN[0][8:10])},' in src("scripts/installer.py")
 
 def test_a_local_build_carries_no_timestamped_attestation(tmp_path):
     """The default provenance attestation holds the build's times, so every build of an unchanged checkout

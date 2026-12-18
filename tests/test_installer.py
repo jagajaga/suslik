@@ -1199,3 +1199,46 @@ def test_circles_is_never_removed_from_under_federation(tmp_path, monkeypatch):
     with pytest.raises(ins.Stop, match="needed by: federation"):
         ins.cmd_module(["remove", "circles"])
     assert ran == []
+
+
+def _experimental_secret(tmp_path, monkeypatch, profiles, *flags, front_desk_rc=0):
+    """`./install secret DESK_LLM_API_KEY` on an experimental instance (docs/CHANNELS.md): no assistant there, so no
+    model key of its own in secrets.env, and graph.env set by hand."""
+    import io
+    state = tmp_path / "state"
+    (state / "secrets").mkdir(parents=True)
+    (state / "secrets" / "graph.env").write_text("ANTHROPIC_API_KEY=invented-by-hand\n")
+    (state / "secrets" / "desk-llm.env").write_text("DESK_LLM_API_KEY=invented-old\nOTHER=kept\n")
+    monkeypatch.setattr(ins, "INSTANCE_ENV", str(tmp_path / "instance.env"))
+    monkeypatch.setattr(ins, "SECRETS_ENV", str(tmp_path / "secrets.env"))
+    (tmp_path / "instance.env").write_text(
+        f"STACK_LAYOUT=hardened\nMODULES=suslik\nSTATE_DIR={state}\nEXPERIMENTAL_OF_DATA_DIR=/srv/main/data\n{profiles}")
+    ran = []
+    monkeypatch.setattr(ins, "run", lambda cmd, **kw: ran.append(cmd) or ins.subprocess.CompletedProcess(cmd, front_desk_rc, ""))
+    monkeypatch.setattr(ins.sys, "stdin", io.StringIO("sk-ant-invented-new\n"))
+    return ins.cmd_secret(["DESK_LLM_API_KEY", *flags]), state / "secrets", ran
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_on_an_experimental_instance_the_desk_key_reaches_its_own_file_and_the_front_desk_takes_it(tmp_path, monkeypatch, rc):
+    got, secrets, ran = _experimental_secret(tmp_path, monkeypatch, "COMPOSE_PROFILES=experimental-circles\n",
+                                             front_desk_rc=rc)
+    assert (secrets / "desk-llm.env").read_text() == "DESK_LLM_API_KEY=sk-ant-invented-new\nOTHER=kept\n"
+    assert oct((secrets / "desk-llm.env").stat().st_mode & 0o777) == "0o600"
+    # nothing else written: no secrets.env, the hand-set graph.env as it was, no stack-init, no sync-secrets
+    assert not (tmp_path / "secrets.env").exists()
+    assert (secrets / "graph.env").read_text() == "ANTHROPIC_API_KEY=invented-by-hand\n"
+    assert ran == [[ins.sys.executable, os.path.join(ins.ROOT, "scripts", "experimental.py"), "front-desk"]]
+    assert got == rc                    # the front desk's own verdict is the command's
+
+
+def test_on_an_experimental_instance_the_desk_key_starts_nothing_when_told_or_while_the_front_desk_is_off(tmp_path, monkeypatch):
+    for profiles, flags in (("COMPOSE_PROFILES=experimental-circles\n", ("--no-start",)), ("", ())):
+        got, secrets, ran = _experimental_secret(tmp_path / str(len(flags)), monkeypatch, profiles, *flags)
+        assert got == 0 and ran == [] and "sk-ant-invented-new" in (secrets / "desk-llm.env").read_text()
+
+
+def test_the_front_desk_keys_are_the_scopes_stack_init_gives_them():
+    init = ins.stack_init()
+    for key, scope in ins.FRONT_DESK_SECRETS.items():
+        assert init.SCOPES[scope] == [key] and init.SCOPE_SERVICES[scope] == ["desk-llm-proxy"]
