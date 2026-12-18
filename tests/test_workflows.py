@@ -33,8 +33,8 @@ VERDICT_NAME = ("${{ (github.event.action == 'labeled' && github.event.label.nam
 # a cancelled run (a newer push replaced it) has no red verdict either: its verdict is skipped and named apart
 # The two tiers in two groups: a full-ci label (or ready for review) starts the full run without cancelling the push's
 # fast run (#131, 14 Dec); a push cancels the older heads' runs of both itself (the tier step)
-FULL_GROUP = ("${{ github.event_name == 'pull_request' && (github.event.action == 'ready_for_review' || "
-              "(github.event.action == 'labeled' && github.event.label.name == 'full-ci')) && '-full' || '' }}")
+FULL_GROUP = ("${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'full-ci' "
+              "&& '-full' || '' }}")   # ready_for_review runs the gate, in the gate's group
 GROUP = ("test-${{ github.ref }}${{ (github.event_name == 'schedule' || inputs.nightly) && '-nightly' || '' }}${{ github.event.action == 'labeled' && "
          "github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}" + FULL_GROUP)
 # test.yml's short jobs, a minute or two each, on runners of their own (a plan or a verdict never waits behind the
@@ -46,7 +46,7 @@ QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "
 # most four shards) on the quick runners, all eight shards on the pool (tests/test_ci_changes.py pins that a fast plan
 # without pytests and without "g" shards is the whole suite), but a shard that passed already for this tree, which only
 # says so (the job shards-once)
-TIERED = "${{ (needs.changes.outputs.tier == 'fast' && (needs.changes.outputs.pytests != '' || startsWith(matrix.shard, 'g')) || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+TIERED = "${{ (needs.changes.outputs.tier == 'fast' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 # a job the fast tier keeps (scripts/ci-changes.py FAST_KEEP): on the quick runners in the fast tier, the pool's in the full
 KEPT = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 # suslik.yml's suites, which the gate keeps too: on the quick runners when test.yml's gate calls it (input quick)
@@ -1274,6 +1274,10 @@ def test_pull_requests_restore_caches_and_only_main_saves_them():
             if str(step.get("uses", "")).startswith("actions/cache/save@"):
                 if (wf, step["with"]["path"]) == ("test.yml", ".ci-marks/unit-passed"):
                     continue
+                # the mark of a passed gate, by the tree it tested: a push of that tree runs nothing again
+                if (wf, step["with"]["path"]) == ("test.yml", "${{ runner.temp }}/gate-passed"):
+                    assert step["with"]["key"] == "gate-passed-${{ steps.tree.outputs.tree }}"
+                    continue
                 assert "github.event_name != 'pull_request'" in step.get("if", ""), (wf, step.get("name"))
 
 # A merged or closed pull request's CI stops at once: cancel-closed.yml joins test.yml's group for that pull request
@@ -1843,3 +1847,24 @@ def test_a_red_nightly_run_raises_the_alarm_and_the_gate_holds_its_branch():
     assert hold["run"] == 'python3 scripts/ci-nightly.py hold --pr "$PR" --head "$HEAD"'
     assert hold["env"]["PR"] == "${{ github.event.pull_request.number }}" and hold["env"]["HEAD"] == "${{ github.ref_name }}"
     assert verdict["steps"].index(hold) > 0                     # after "every job that ran passed"
+
+
+# A push of a tree a pull request's gate passed (the merge commit that gate tested) runs nothing again: the gate's
+# verdict leaves the mark gate-passed-TREE, the push's plan looks it up by name (owner, 18 Dec 2026).
+def test_a_push_of_a_tree_the_gate_passed_runs_nothing_again():
+    jobs = _load("test.yml")["jobs"]
+    steps = jobs["changes"]["steps"]
+    tested = next(s for s in steps if s.get("id") == "tested")
+    plan = next(s for s in steps if s.get("id") == "plan")
+    assert tested["if"] == "github.event_name == 'push'" and steps.index(tested) < steps.index(plan)
+    assert "tree=$(git rev-parse 'HEAD^{tree}')" in tested["run"]
+    assert 'actions/caches?key=gate-passed-$tree' in tested["run"] and 'grep -qx "gate-passed-$tree"' in tested["run"]
+    assert plan["env"]["TESTED"] == "${{ steps.tested.outputs.tested == 'true' && '--tested' || '' }}" and " $TESTED " in plan["run"]
+    assert jobs["changes"]["outputs"]["tested"] == "${{ steps.tested.outputs.tested == 'true' }}"
+    verdict = jobs["verdict"]["steps"]
+    tree = next(s for s in verdict if s.get("id") == "tree")
+    save = next(s for s in verdict if str(s.get("uses", "")).startswith("actions/cache/save@"))
+    hold = next(s for s in verdict if "ci-nightly.py hold" in s.get("run", ""))
+    when = "needs.changes.outputs.tier == 'fast' && (github.event_name == 'pull_request' || inputs.base != '')"
+    assert tree["if"] == save["if"] == when and verdict.index(hold) < verdict.index(tree) < verdict.index(save)
+    assert "git rev-parse 'HEAD^{tree}'" in tree["run"]
