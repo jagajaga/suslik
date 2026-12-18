@@ -286,7 +286,6 @@ def main(argv=None) -> int:
             if pub is None:
                 print("No recovery public key yet (it comes with the genesis).", file=sys.stderr)
                 return 2
-            kr.check_master(every=True)
             if keep_escrow(kr, pub) == "relocked":
                 print("Re-locked every stored key for the new recovery code: run contour-seal (it re-wraps the sealed "
                       "store); the old key generations are retired once it has.", file=sys.stderr)
