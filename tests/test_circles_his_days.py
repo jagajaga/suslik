@@ -43,20 +43,25 @@ def _entry(cid: str, place: bool = True, n: int = 0) -> dict:
 def test_a_statement_entry_names_his_date_and_leaves_the_edge_out():
     """Friday in Tokyo begins on his Thursday afternoon in Berlin: the entry is his Friday, said as his ("in
     Germany"), and his Thursday is the edge it leaves out. Without a place to name, there is none."""
-    assert _entry("tomorrow-tokyo-berlin") == {"n": 0, "dates": ["2026-12-18"], "left": {},
+    assert _entry("tomorrow-tokyo-berlin") == {"n": 0, "dates": ["2026-12-18"], "cut": {},
                                                "dropped": ["2026-12-17"], "name_place": True, "whole": False,
                                                "reason": None}
     assert _entry("tomorrow-tokyo-berlin", place=False) == {
-        "n": 0, "dates": [], "left": {}, "dropped": [], "name_place": False, "whole": False, "reason": "two_days"}
-    assert _entry("plain", n=2) == {"n": 2, "dates": ["2026-12-18"], "left": {}, "dropped": [], "name_place": False,
+        "n": 0, "dates": [], "cut": {}, "dropped": [], "name_place": False, "whole": False, "reason": "two_days"}
+    assert _entry("plain", n=2) == {"n": 2, "dates": ["2026-12-18"], "cut": {}, "dropped": [], "name_place": False,
                                     "whole": False, "reason": None}
 
 
-def test_a_statement_entry_says_what_is_left_of_a_date_that_has_begun():
-    assert _entry("half-the-day-gone")["left"] == {"2026-12-17": "evening"}
+def test_a_statement_entry_cuts_a_date_not_told_whole_to_its_parts():
+    """The first and last of his parts told on a date: what is left of one already begun, or the end of the asked
+    stretch (Friday asked from Tokyo ends at 16:00 his time). A meeting is told by its slot: no cut."""
+    assert _entry("half-the-day-gone")["cut"] == {"2026-12-17": ["evening", "evening"]}
     week = _entry("held-week-half-gone")
     assert week["dates"] == ["2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"]
-    assert week["left"] == {"2026-12-17": "afternoon"} and week["dropped"] == []
+    assert week["cut"] == {"2026-12-17": ["afternoon", "evening"]} and week["dropped"] == []
+    assert _entry("held-and-two-zones")["cut"] == {"2026-12-18": ["morning", "afternoon"]}
+    meeting = _entry("meeting-tokyo-morning-his-thursday")
+    assert meeting["dates"] == ["2026-12-17"] and meeting["cut"] == {}
 
 
 def test_a_statement_entry_is_whole_when_one_asked_slot_lies_on_two_of_his_dates():

@@ -637,7 +637,7 @@ def his_statement(req: dict, ask: str, rel: S.ReleaseState, out: dict, now: int)
         elif a.get("range") is not None:
             kind, asked = ("day" if a["range"]["from"] == a["range"]["to"] else "range"), a["range"]
         else:
-            parts.append({"n": n, "dates": [], "left": {}, "dropped": [], "name_place": False, "whole": False,
+            parts.append({"n": n, "dates": [], "cut": {}, "dropped": [], "name_place": False, "whole": False,
                           "reason": "no_range"})
             continue
         parts.append(HD.entry(n, kind, asked, asker_tz, out["tz"], out["segs"], now,

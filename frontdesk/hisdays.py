@@ -118,18 +118,19 @@ def _his_day_left(d: str, tz: ZoneInfo, hours: dict, now: int) -> bool:
 
 def entry(n: int, kind: str, asked: dict, asker_tz: ZoneInfo, home_tz: ZoneInfo, hours: dict, now: int,
           place: bool, away: set) -> dict:
-    """The his-days statement's entry for part `n` (PROTOCOL.md §9): `part` in the statement's form. `left` names the
-    first part still running on a date not told whole; `dropped`, his dates the asked time reaches only at night or
-    not at all; `whole`, one asked day or slot that is told on two of his dates."""
+    """The his-days statement's entry for part `n` (PROTOCOL.md §9): `part` in the statement's form. `cut` gives the
+    first and last of his parts told on each date not told whole (none for a meeting, whose answer is its slot);
+    `dropped`, his dates the asked stretch touches that the answer leaves out; `whole`, one asked day or slot that is
+    told on two of his dates."""
     got = part(kind, asked, asker_tz, home_tz, hours, now, place, away)
-    out = {"n": n, "dates": got["dates"], "left": {}, "dropped": [], "name_place": got["name_place"],
+    out = {"n": n, "dates": got["dates"], "cut": {}, "dropped": [], "name_place": got["name_place"],
            "whole": False, "reason": got["reason"]}
     if got["reason"] is not None:
         return out
     for d in got["dates"]:
         segs = [s for x, s in got["parts"] if x == d]
-        if segs != list(SEGMENTS):
-            out["left"][d] = segs[0]
+        if kind != "meeting" and segs != list(SEGMENTS):
+            out["cut"][d] = [segs[0], segs[-1]]
     a, b = _stretch(kind, asked, asker_tz)
     a = max(a, now)
     first = dt.datetime.fromtimestamp(a / 1000, home_tz).date()

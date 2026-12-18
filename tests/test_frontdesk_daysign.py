@@ -1379,7 +1379,7 @@ def test_the_day_signer_states_his_days_from_the_reading_it_verified(cal):
     _request(cal, parse)
     assert _run(cal)["statements"] == 1
     obj = _statement(cal)
-    assert obj["parts"] == [{"n": 0, "dates": ["2027-01-13"], "left": {}, "dropped": ["2027-01-12"],
+    assert obj["parts"] == [{"n": 0, "dates": ["2027-01-13"], "cut": {}, "dropped": ["2027-01-12"],
                              "name_place": True, "whole": False, "reason": None}]
     question = {"ask": ASK_ID, "ask_sha256": P.ask_sha256(TOKYO_ASK), "asked_at": NOW - 2 * HOUR, "tz": "Asia/Tokyo"}
     reading = {"kind": "proxy", "sha256": P.dhash(parse["obj"])}
