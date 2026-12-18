@@ -606,6 +606,7 @@ release objects:
   parts: [ { n, intent, range, slot, precision, status: "draft" | "no_draft", reason, rows: [ids], quotes: [ids] } ],
   body: { kind: "template", text, lang, preview, preview_lang } | null,
   flag: {obj, sig, by} | null,
+  hisdays: {obj, sig, by} | null, hisdays_sha256: hex | null,
   device: "pending" | "confirmed",
   first: bool,
   widen: Widen | null,
@@ -616,7 +617,14 @@ release objects:
 
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `beyond_calendar` (a day past the last the day signer has rows for), `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
-  `about_other`, `other`, `owner_only`, `suspended`.
+  `about_other`, `other`, `owner_only`, `suspended`; for a part that tells days, also the his-days statement's
+  `night`, `two_days`, `other_day` and `away` (§9), `no_dates` (the part names no day) and `no_statement` (a
+  reading the owner substituted: there is no statement for it).
+- `hisdays` is the day signer's his-days statement a card that tells days was drafted from (§9), and
+  `hisdays_sha256` = dhash of its obj, so the card hash the owner signs binds it. desk-core drafts such a part only
+  from a statement made for this very ask, its `asked_at`, zone and reading; until one is there, the part waits
+  (`stale`) and the card is drafted again when it comes. An answer leaves with the statement of the day signer's
+  newest run, and only while it says what the card's said; otherwise the card goes back to the owner.
 - **A question that was not read.** `parse` is null and `parts` is empty in two cases, and `ready_reason` says which.
   - `owner_only`: the asker chose that no AI reads it (`risk` has `no_ai`).
   - `unread`: the model was out of reach, too slow or busy. desk-core asks again after 1, 5, 15 and 60 minutes, then

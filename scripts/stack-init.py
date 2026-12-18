@@ -753,6 +753,7 @@ CIRCLES_DIRS = (
     (OPEN_DIR, 0o700, False),                            # desk-core: open asks' clear text (§7.6)
     ("check-in", 0o700, False), ("check-out", 0o755, False),             # desk-core -> draft-check -> desk-core
     ("check-in/auto", 0o700, False), ("check-in/flags", 0o700, False),   # desk-core -> the day signer (its binds)
+    ("check-in/hisdays", 0o700, False),
     ("release", 0o755, False), ("release-head", 0o755, False),           # desk-export (rebuilt)
     ("desk-export", 0o700, True),                        # desk-export's own state: its sequence counters, kept
     ("days", 0o755, False), ("days-head", 0o755, False),                 # the day signer (rebuilt)

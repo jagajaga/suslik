@@ -22,6 +22,7 @@ import proto as P
 import reader as RD
 import sender as SND
 from core_desk import Desk
+from core_release import ReleaseStore
 from fdhttp import HttpError
 from frontdesk_kit import Owner
 
@@ -101,6 +102,11 @@ class Kit:
         self.gate = R.gate_router(self.desk)
         self.state = str(tmp / "state")
         self.accepted = {}
+        # the day signer looks at check-in/hisdays/ every few seconds: here it answers a request at once, so a card
+        # is drafted from its statement as soon as there is one (his_days_waits keeps the request unanswered)
+        self.his_days_waits = False
+        self._his_statement = self.desk.his_statement
+        self.desk.his_statement = self._his_statement_at_once
         for c in ("day-signer", "desk-export"):
             _write_key(self.dir, c, self.owner.comp_keys[c])
         RD.write_json(os.path.join(self.dir, "registry", "names.json"),
@@ -355,6 +361,17 @@ class Kit:
                     run()
                 else:
                     raise
+
+    def _his_statement_at_once(self, store, r, o, signed_parse):
+        s = self._his_statement(store, r, o, signed_parse)
+        if s is not None or signed_parse is None or self.his_days_waits:
+            return s
+        try:
+            DS.run(self.dir, self.clock(), state_dir=os.path.join(self.state, "ds"))
+        except RD.NotReady:
+            return None                           # no rows yet: the card waits for them in any case
+        return self._his_statement(ReleaseStore(self.dir, self.desk.state().components, self.clock()), r, o,
+                                   signed_parse)
 
     def days(self, person, start, n, state="busy", at=None, labelled_by="owner"):
         """The owner's calendar busy (state "busy") or empty ("free") from start for n days, then a

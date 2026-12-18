@@ -12,6 +12,7 @@ import compkey
 import core_decide as D
 import core_fold as F
 import proto as P
+import render as R
 import sender as SND
 from core_desk import DAY_MS, Desk
 
@@ -27,6 +28,7 @@ def tick(desk: Desk) -> None:
     _expire(desk, now)
     desk.refresh_flags()
     desk.redraft_waiting()
+    desk.drop_his_requests()
     D.withdraw_flagged(desk)                          # an answer desk-gate holds, flagged since he signed it
     D.resume_waiting(desk)                            # an answer older than the owner's newest change, its rows newer now
     drop_sent(desk, now)
@@ -143,7 +145,8 @@ def auto_release(desk: Desk, release_at: int) -> list:
         # sender._check_auto's item: the switches it relies on, the rows the body renders from, the manifest, the
         # "no flag" row and the proxy's parse; the sender renders the body itself, so no card goes with it
         item = {"type": "auto", "ask": r["id"], "switches": switches, "rows": list(mat["rows"].values()),
-                "manifest": mat["manifest"], "flag": mat["flag"], "parse": card["parse"], "slot_at": release_at}
+                "manifest": mat["manifest"], "flag": mat["flag"], "hisdays": mat["hisdays"], "parse": card["parse"],
+                "slot_at": release_at}
         approved = D.load_approval(desk, r["person"])     # the owner's own newest send to them (§10): none, no auto
         if approved is None:
             fell.append({"ask": r["id"], "person": r["person"], "reason": "no_approval"})
@@ -179,7 +182,8 @@ AUTO_COSIGN_WAIT_MS = 30 * 60_000      # an automatic answer the day signer has 
 def sign_bind(desk: Desk, r, card: dict, mat: dict, slot: int) -> dict | None:
     """desk-core's half of an automatic answer's binding (PROTOCOL.md §12): this ask, this asker and person, and the
     body the senders will render, signed under kind "bind" (never "card"). None when anything disagrees."""
-    b = desk.render_body(mat["parse"], None, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"], mat["rel"], r)
+    b = desk.render_body(mat["parse"], None, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"], mat["rel"], r,
+                         mat["his"])
     parse = (card.get("parse") or {}).get("obj") or {}
     at = desk.clock()
     if b is None or b["text"] != (card.get("body") or {}).get("text"):
@@ -295,6 +299,26 @@ def prune_summaries(desk: Desk, now: int) -> None:
             os.unlink(os.path.join(d, n))
 
 
+def _his_plain(card: dict) -> bool:
+    """An automatic answer tells only the asker's own dates, whole, as his: the his-days statement says each part is
+    about exactly the dates she asked, with nothing cut, left out or to be named (the senders hold it to the same)."""
+    his = card.get("hisdays")
+    if his is None:
+        return True
+    asks = (((card.get("parse") or {}).get("obj") or {}).get("parse") or {}).get("asks") or []
+    for e in his["obj"]["parts"]:
+        a = asks[e["n"]] if 0 <= e["n"] < len(asks) else {}
+        if a.get("range") is not None:
+            asked = [d.isoformat() for d in R.dates_of(a["range"])]
+        elif a.get("slot") is not None:
+            asked = [a["slot"]["start"][:10]]
+        else:
+            return False
+        if e["reason"] is not None or e["name_place"] or e["cut"] or e["dropped"] or e["whole"] or e["dates"] != asked:
+            return False
+    return True
+
+
 def _auto_blocker(card: dict, v: F.View, circle: str) -> str | None:
     pol = (v.circles.get(circle) or {}).get("policy") or {}
     if card["device"] != "confirmed":
@@ -310,6 +334,8 @@ def _auto_blocker(card: dict, v: F.View, circle: str) -> str | None:
     if card["flag"] is None or card["flag"]["obj"].get("flag"):
         return "blocking"
     if card["flag"]["obj"].get("auto") is not True:    # the day signer's: unsorted or model-labelled patterns
+        return "auto_blocked"
+    if not _his_plain(card):
         return "auto_blocked"
     for p in card["parts"]:                   # only at the circle's own precision: a widening falls back
         if (pol.get("intents") or {}).get(p["intent"]) != p["precision"]:

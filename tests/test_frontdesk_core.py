@@ -12,6 +12,7 @@ import compkey
 import core_decide as D
 import core_sched as S
 import proto as P
+import sender as SND
 from frontdesk_core_kit import HOST, NOW, Kit
 
 
@@ -132,14 +133,17 @@ def test_a_stale_or_missing_release_store_drafts_nothing(kit):
 def test_a_row_signed_by_another_key_is_not_used(kit):
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
+    kit.his_days_waits = True                       # the statement comes first, then the row is changed under it
+    ask_id, _, _ = kit.ask()
+    kit.desk.process_pending()
+    kit.release_run()
     p = os.path.join(kit.dir, "days", kit.person, "2027-01-21.json")
     s = json.load(open(p))
     s["obj"]["state"] = "free"
     json.dump(s, open(p, "w"))
-    ask_id, _, _ = kit.ask()
-    kit.desk.process_pending()
+    kit.desk.draft_and_sign(ask_id)
     card, _ = kit.card(ask_id)
-    assert card["parts"][0]["status"] == "no_draft"
+    assert card["hisdays"] is not None and card["parts"][0]["status"] == "no_draft"
 
 
 # ------------------------------------------------------------------------------------------------ decisions
@@ -568,14 +572,16 @@ def test_bits_out_of_desk_core(kit):
         it = i["item"]
         assert set(it) <= D.OUTBOUND_KEYS
         if it["type"] == "answer":
-            assert set(it) == ANSWER_UNSIGNED | ANSWER_BOUND | {"decision", "rows", "manifest", "flag", "parse",
-                                                                "verdict"}
+            assert set(it) == ANSWER_UNSIGNED | ANSWER_BOUND | {"decision", "rows", "manifest", "flag", "hisdays",
+                                                                "parse", "verdict"}
             assert set(it["decision"]) == {"C", "env", "page", "sender", "sig"}
             for r in it["rows"]:
                 assert set(r) == {"obj", "sig", "by"} and r["by"] in ("day-signer", "desk-export")
-            for k in ("manifest", "flag", "parse", "verdict"):
+            for k in ("manifest", "flag", "hisdays", "parse", "verdict"):
                 assert it[k] is None or set(it[k]) == {"obj", "sig", "by"}
-    assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes",
+            assert it["hisdays"]["by"] == "day-signer"
+    assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "verdict",
+                               "quotes",
                                "slot_at", "switches", "signed", "asker", "nonce", "bind", "cosig",
                                "approved"}
 
@@ -818,8 +824,8 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     kit.cosign()
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "auto"]
-    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "bind", "cosig", "slot_at",
-                       "approved"} \
+    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "bind", "cosig",
+                       "slot_at", "approved"} \
         and set(it) <= D.OUTBOUND_KEYS
     ledger = SND.Ledger()
     res = SND.check_outbound(it, state, ledger, NOW)
@@ -870,3 +876,162 @@ def test_desk_core_publishes_its_heads_for_the_readers_trigger(kit):
     for c, h in pub["heads"].items():
         CH.write_atomic(os.path.join(kit.dir, "marks", "day-signer", f"{c}.json"), json.dumps({"head": h}).encode())
     assert not dirty.due(kit.dir, "day-signer", heads_file, os.path.join("days", "head.json"), 3600_000, NOW)
+
+# ------------------------------------------------------------------------------------------------ his days
+# desk-core drafts a question about days only from the day signer's his-days statement: the card answers HIS dates,
+# names the statement it drew on, and has no draft where the statement says there is none. A substituted reading has
+# no statement. desk-core never works out his dates itself.
+
+WEDNESDAY = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-20"}, "slot": None,
+                       "topic": None}], "about": "owner", "lang": "en"}
+COUNTRY = {"availability": "free_busy_day", "whereabouts": "country"}
+
+
+@pytest.fixture
+def his_kit(tmp_path):
+    """Home in Berlin; the asker in Tokyo asks about Wednesday 20 January."""
+    k = Kit(tmp_path, parse=WEDNESDAY)
+    k.home_zone = "Europe/Berlin"
+    return k
+
+
+def _his_ask(kit, intents=COUNTRY, tz="Asia/Tokyo"):
+    kit.setup_person(intents=intents)
+    kit.days(kit.person, "2027-01-19", 4)
+    a, s, out = kit.ask(text="Are you free on Wednesday?", tz=tz)
+    assert s == 200, out
+    kit.desk.process_pending()
+    return a
+
+
+def test_a_question_from_another_zone_is_answered_for_his_own_date(his_kit):
+    kit = his_kit
+    """Wednesday asked from Tokyo begins on his Tuesday afternoon in Berlin: the card answers his Wednesday, says it
+    is his ("in Germany"), names the statement, and the senders take the answer with it."""
+    a = _his_ask(kit)
+    card, _ = kit.card(a)
+    (p,) = card["parts"]
+    assert p["status"] == "draft" and p["range"] == {"from": "2027-01-20", "to": "2027-01-20"}
+    assert p["rows"] == [f"d:{kit.person}:2027-01-20"]
+    his = card["hisdays"]["obj"]
+    assert his["parts"][0]["dates"] == ["2027-01-20"] and his["parts"][0]["dropped"] == ["2027-01-19"]
+    assert his["parts"][0]["name_place"] is True and card["hisdays_sha256"] == P.dhash(his)
+    assert "Germany" in card["body"]["text"]
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-20"})
+    kit.desk.draft_and_sign(a)
+    state = sender_state(kit, a)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    assert out["results"][0]["state"] == "queued", out
+    (it,) = answers(kit, a)
+    assert it["hisdays"]["obj"]["id"] == f"h:{kit.person}:{a}"
+    res = SND.check_outbound(it, state, SND.Ledger(), kit.clock())
+    assert res.ok, res.code
+
+
+def test_no_draft_where_his_date_cannot_be_told_as_his(his_kit):
+    kit = his_kit
+    """A circle that may not know where he is: the Tokyo Wednesday touches two of his days, and the card says so."""
+    a = _his_ask(kit, intents={"availability": "free_busy_day"})
+    card, _ = kit.card(a)
+    assert card["parts"][0]["status"] == "no_draft" and card["parts"][0]["reason"] == "two_days"
+    assert card["body"] is None and card["hisdays"]["obj"]["parts"][0]["reason"] == "two_days"
+
+
+def test_a_meeting_at_his_night_has_no_draft(his_kit):
+    kit = his_kit
+    kit.parse = {"asks": [{"intent": "meeting_request", "range": None,
+                           "slot": {"start": "2027-01-20T09:00", "minutes": 60}, "topic": None}],
+                 "about": "owner", "lang": "en"}                        # 01:00 his time
+    a = _his_ask(kit, intents={"meeting_request": "free_busy_day"})
+    assert kit.card(a)[0]["parts"][0]["reason"] == "night"
+
+
+def test_the_card_waits_for_the_statement_and_is_drafted_when_it_comes(his_kit):
+    kit = his_kit
+    kit.his_days_waits = True
+    a = _his_ask(kit)
+    card, _ = kit.card(a)
+    assert card["parts"][0]["reason"] == "stale" and card["hisdays"] is None
+    assert os.path.exists(os.path.join(kit.dir, "check-in", "hisdays", f"{a}.json"))
+    kit.release_run()
+    kit.desk.redraft_waiting()
+    card, _ = kit.card(a)
+    assert card["parts"][0]["status"] == "draft" and card["hisdays"] is not None
+
+
+def test_a_statement_for_another_question_is_not_drafted_from(his_kit):
+    kit = his_kit
+    """The statement must be for this very ask, its time, zone and reading: one the day signer made for another
+    reading (a parse of the same words asked another day) is asked for again, never used."""
+    a = _his_ask(kit)
+    path = os.path.join(kit.dir, "days", "hisdays", f"{kit.person}_{a}.json")
+    s = json.load(open(path))
+    s["obj"]["asked_at"] -= 86_400_000
+    json.dump(compkey.sign_obj(kit.owner.comp_keys["day-signer"], "day-signer", "hisdays", s["obj"]), open(path, "w"))
+    kit.his_days_waits = True
+    kit.desk.draft_and_sign(a)
+    card, _ = kit.card(a)
+    assert card["hisdays"] is None and card["parts"][0]["reason"] == "stale"
+
+
+def test_a_request_goes_once_its_question_is_answered(his_kit):
+    kit = his_kit
+    a = _his_ask(kit)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-20"})
+    kit.desk.draft_and_sign(a)
+    req = os.path.join(kit.dir, "check-in", "hisdays", f"{a}.json")
+    assert os.path.exists(req)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    assert out["results"][0]["state"] == "queued", out
+    kit.desk.drop_his_requests()
+    assert os.path.exists(req)                              # its answer still waits at its slot
+    kit.desk.db.x("UPDATE decisions SET state='sent' WHERE ask=?", a)
+    kit.desk.drop_his_requests()
+    assert not os.path.exists(req)
+
+
+def test_an_answer_about_his_other_date_never_goes_automatically():
+    """The senders take an automatic answer only about the asker's own dates, whole; desk-core falls back first."""
+    base = {"device": "confirmed", "first": False, "body": {"text": "x"}, "flag": {"obj": {"flag": False, "auto": True}},
+            "parse": {"obj": {"parse": WEDNESDAY}}}
+    plain = {"n": 0, "dates": ["2027-01-20"], "cut": {}, "dropped": [], "name_place": False, "whole": False,
+             "reason": None}
+    assert S._his_plain({**base, "hisdays": {"obj": {"parts": [plain]}}})
+    for over in ({"dropped": ["2027-01-19"]}, {"name_place": True}, {"cut": {"2027-01-20": ["morning", "afternoon"]}},
+                 {"dates": ["2027-01-19"]}, {"whole": True}):
+        assert not S._his_plain({**base, "hisdays": {"obj": {"parts": [{**plain, **over}]}}}), over
+
+
+def test_desk_core_never_works_out_his_dates_itself():
+    """His dates come from the day signer's statement only: no module of desk-core imports the his-days rules, and
+    drafting never reads the owner's home zone (desk-core's own summaries do, for his "today")."""
+    import ast
+    import inspect
+    from pathlib import Path
+
+    import core_desk
+    root = Path(__file__).resolve().parent.parent / "frontdesk"
+    for f in sorted(root.glob("core*.py")):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        names = {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | \
+            {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+        assert not {"hisdays", "daysign"} & names, f.name
+    for fn in (core_desk.Desk.draft, core_desk.Desk._part, core_desk.Desk.his_statement, core_desk.Desk.render_body):
+        assert "home_tz" not in inspect.getsource(fn), fn.__name__
+
+
+def test_an_answer_whose_his_days_moved_since_the_card_goes_back_to_him(his_kit):
+    """The day signer's later statement says other dates than the card he signed: nothing is queued, the card is
+    drafted again."""
+    kit = his_kit
+    a = _his_ask(kit)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-20"})
+    kit.desk.draft_and_sign(a)
+    leaves = kit.decision_leaves(a)
+    path = os.path.join(kit.dir, "days", "hisdays", f"{kit.person}_{a}.json")
+    s = json.load(open(path))
+    s["obj"]["parts"][0]["cut"] = {"2027-01-20": ["afternoon", "evening"]}
+    json.dump(compkey.sign_obj(kit.owner.comp_keys["day-signer"], "day-signer", "hisdays", s["obj"]), open(path, "w"))
+    (st, out), _ = kit.decide(leaves)
+    assert out["results"][0]["state"] == "changed", out
+    assert answers(kit, a) == []

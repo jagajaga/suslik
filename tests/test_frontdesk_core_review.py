@@ -506,7 +506,8 @@ def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
     assert not P.component_verify(pub, "desk-core", "card", got["bind"]["obj"], got["bind"]["sig"])
     signed_card = kit.desk.load_card(a)
     assert not P.component_verify(pub, "desk-core", "bind", signed_card[0], signed_card[1])
-    assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at", "approved"}
+    assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "slot_at",
+                                "approved"}
 
 
 def test_the_bind_hashes_the_body_the_asker_reads_not_the_owners_preview(kit):
@@ -715,7 +716,10 @@ def _sender_ok(kit, a):
     assert res.ok, res.code
 
 
-def test_no_ai_reads_this_with_a_substitute_parse_is_sent(kit):
+def test_no_ai_reads_this_with_a_substitute_parse_about_days_has_no_draft(kit):
+    """His own reading of a question no model read names no time zone the day signer verified, so there is no his-days
+    statement for it (PROTOCOL.md §9: a substitute reading is reserved): its parts that tell days get no draft and he
+    answers in his own words."""
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
     kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
@@ -726,10 +730,11 @@ def test_no_ai_reads_this_with_a_substitute_parse_is_sent(kit):
                      "slot": None, "topic": None}], "about": "owner", "lang": "en"}
     leaf = kit.owner.change("release", "parse.substitute", f"parse:{a}",
                             {"ask": a, "ask_sha256": kit.card(a)[0]["question"]["ask_sha256"], "parse": sub})
-    (s, out), _ = _decide_with(kit, a, leaf)
-    assert out["results"][0]["state"] == "queued", out
-    assert out["applied"]["records"]
-    _sender_ok(kit, a)
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    eff = kit.desk.draft(r, kit.desk.read_open(a), pending=[leaf])
+    assert [(p["status"], p["reason"]) for p in eff["parts"]] == [("no_draft", "no_statement")]
+    assert eff["body"] is None and eff["hisdays"] is None
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", "hisdays", f"{a}.json"))
 
 
 @pytest.mark.parametrize("once", [True, False], ids=["send_once", "remember"])
@@ -2621,8 +2626,8 @@ def test_an_automatic_answer_carries_the_newest_send_the_owner_signed_to_that_pe
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     (it,) = [i["item"] for i in ob["items"] if i["item"].get("ask") == b]
     assert it["approved"] == got["item"]["approved"]
-    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at", "approved", "bind",
-                       "cosig"}
+    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "slot_at", "approved",
+                       "bind", "cosig"}
 
 
 def _send_owner_words(kit, a, canon):

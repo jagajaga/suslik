@@ -878,15 +878,22 @@ def _watch_key(circles_dir: str, cal_dir: str | None = None) -> tuple:
     question is waiting for it), changes: each file's name, size and mtime."""
     key = []
     for d in (os.path.join(circles_dir, "log"), cal_dir or os.path.join(circles_dir, "calendar"),
-              os.path.join(circles_dir, "check-in", "flags"), os.path.join(circles_dir, "check-in", "hisdays")):
-        for root, _dirs, files in os.walk(d):
-            for n in files:
-                try:
-                    s = os.stat(os.path.join(root, n))
-                except FileNotFoundError:
-                    continue
-                key.append((root, n, s.st_size, s.st_mtime_ns))
+              os.path.join(circles_dir, "check-in", "flags")):
+        key += _stats(d)
+    key += _stats(os.path.join(circles_dir, "check-in", "hisdays"))
     return tuple(sorted(key))
+
+
+def _stats(d: str) -> list:
+    out = []
+    for root, _dirs, files in os.walk(d):
+        for n in files:
+            try:
+                s = os.stat(os.path.join(root, n))
+            except FileNotFoundError:
+                continue
+            out.append((root, n, s.st_size, s.st_mtime_ns))
+    return out
 
 
 def beat(heartbeat: str | None) -> None:

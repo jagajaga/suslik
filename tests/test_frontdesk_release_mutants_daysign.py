@@ -386,8 +386,8 @@ MUTANTS = [
      '    kept_until = midnight_after(now - 24 * 3600 * 1000, tz) + KEPT_MS',
      ['test_the_kept_slot_counts_from_his_midnight_after_a_short_day']),
     ('a his-days request waits for the next recompute', 'daysign.py',
-     ', os.path.join(circles_dir, "check-in", "hisdays")):',
-     '):',
+     '    key += _stats(os.path.join(circles_dir, "check-in", "hisdays"))\n',
+     '',
      ['test_a_his_days_request_wakes_the_day_signer']),
 ]
 
