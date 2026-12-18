@@ -259,20 +259,47 @@ def _availability(t: _T, part: dict, rows: dict, person: str, owner: str, asker_
         if shown == SEGMENTS and len(set(segs.values())) == 1:
             out.append(t("seg.allday", date=date, state=t(f"state.{segs['morning']}")))
             continue
+        times = r.get("times") if times_ok else None
+        times = times if isinstance(times, dict) else {}
+        local = (r.get("local") or {}) if preview else {}
         items = []
-        for s in shown:
-            label = t("seg.label", owner=owner, segment=t(f"seg.{s}"))
-            times = r.get("times") if times_ok else None
-            if isinstance(times, dict) and isinstance(times.get(s), list) and len(times[s]) == 2:
-                start, end = (_hm(int(x), asker_tz) for x in times[s])
-                local = (r.get("local") or {}).get(s)
-                if preview and isinstance(local, list) and len(local) == 2:
-                    label = t("seg.label_times_preview", owner=owner, segment=t(f"seg.{s}"), start=start, end=end,
-                              local_start=local[0], local_end=local[1])
+        for group in _seg_groups(shown, segs, times):
+            first, last = group[0], group[-1]
+            segment = t(f"seg.{first}")
+            for s in group[1:]:
+                segment = t("seg.and", a=segment, b=t(f"seg.{s}"))
+            label = t("seg.label", owner=owner, segment=segment)
+            if _span(times, first) and _span(times, last):
+                start, end = _hm(int(times[first][0]), asker_tz), _hm(int(times[last][1]), asker_tz)
+                if _span(local, first) and _span(local, last):
+                    label = t("seg.label_times_preview", owner=owner, segment=segment, start=start, end=end,
+                              local_start=local[first][0], local_end=local[last][1])
                 else:
-                    label = t("seg.label_times", owner=owner, segment=t(f"seg.{s}"), start=start, end=end)
-            items.append(t("seg.item", label=label, state=t(f"state.{segs[s]}")))
+                    label = t("seg.label_times", owner=owner, segment=segment, start=start, end=end)
+            if not items:                          # his name once per date, on its first part: his day, not hers
+                label = t("seg.whose", owner=owner, label=label)
+            items.append(t("seg.item", label=label, state=t(f"state.{segs[first]}")))
         out.append(t("seg.day", date=date, items=t("item_sep").join(items)))
+    return out
+
+
+def _span(times: dict, s: str) -> bool:
+    v = times.get(s)
+    return isinstance(v, list) and len(v) == 2
+
+
+def _seg_groups(shown: tuple, segs: dict, times: dict) -> list[list[str]]:
+    """Neighbouring parts of one date with the same state, joined ("afternoon and evening mostly free"); with hours,
+    only where one part's hours end as the next one's begin, so a joined span is one stretch of time."""
+    out: list[list[str]] = []
+    for s in shown:
+        prev = out[-1][-1] if out else None
+        if prev is not None and segs[prev] == segs[s] and (
+                (not _span(times, prev) and not _span(times, s))
+                or (_span(times, prev) and _span(times, s) and int(times[prev][1]) == int(times[s][0]))):
+            out[-1].append(s)
+        else:
+            out.append([s])
     return out
 
 

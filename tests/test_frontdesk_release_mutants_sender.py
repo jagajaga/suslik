@@ -570,6 +570,15 @@ MUTANTS = [
     ("the senders never check the rendering against the statement", "sender.py",
      '    _need(his is None or not outside_statement(parts, his), "outside_statement")', "    pass",
      ["test_a_draft_for_what_was_left_of_his_day_goes_after_that_part_began"]),
+    ("joins parts with different states", "render.py",
+     "        if prev is not None and segs[prev] == segs[s] and (", "        if prev is not None and (",
+     ["test_his_name_once_per_date_and_neighbouring_parts_of_one_state_joined"]),
+    ("joins parts whose hours do not touch", "render.py",
+     " and int(times[prev][1]) == int(times[s][0]))):", ")):",
+     ["test_his_name_once_per_date_and_neighbouring_parts_of_one_state_joined"]),
+    ("names him on every part", "render.py",
+     "            if not items:                          # his name once per date", "            if True:                          # his name once per date",
+     ["test_his_name_once_per_date_and_neighbouring_parts_of_one_state_joined"]),
 ]
 
 test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)
