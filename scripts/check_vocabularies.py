@@ -106,7 +106,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("graphiti-feeder/gmail_feeder.py", "SENDER_TIERS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("graphiti/memgraph/graphiti_memgraph/driver.py", "RANGE_INDEXES"): "Memgraph schema: labels and properties",
     ("graphiti/memgraph/graphiti_memgraph/driver.py", "EDGE_INDEXES"): "Memgraph schema: labels and properties",
-    ("graphiti/memgraph/graphiti_memgraph/driver.py", "TEXT_INDEXES"): "file extensions, MIME types or file-system names",
+    ("graphiti/memgraph/graphiti_memgraph/text_index.py", "TEXT_INDEXES"): "file extensions, MIME types or file-system names",
     ("graphiti/memgraph/graphiti_memgraph/driver.py", "MemgraphDriver._ddl"): "Memgraph's own error messages, to retry a lock conflict",
     ("graphiti/memgraph/graphiti_memgraph/search.py", "TEXT_FIELDS"): "file extensions, MIME types or file-system names",
     ("openclaw/skills/garmin/garmin_monitor.py", "build_ai_context"): "field, kind or command ids of this code's own data (not natural-language matching)",
