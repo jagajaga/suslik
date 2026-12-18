@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import frontdesk_mutants as FM
+import mutant_scope
 
 COPIED = ("frontdesk/", "stack/public/asker/", "stack/compose.yml",
           "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
@@ -387,7 +388,10 @@ def test_the_unbroken_copy_passes(tmp_path, tests):
 
 @pytest.mark.parametrize("chunk", range(len(CHUNKS)))
 def test_mutants_are_caught(tmp_path, chunk):
-    mutants = CHUNKS[chunk]
+    # the gate: only those its change can reach (tests/mutant_scope.py); the nightly run takes every one
+    mutants = [m for m in CHUNKS[chunk] if mutant_scope.wanted(__file__, m[1], [m[4]], KITS)]
+    if not mutants:
+        pytest.skip("the change reaches none of this chunk's mutants")
     with ThreadPoolExecutor(max_workers=max(1, min(FM._workers(), len(mutants)))) as ex:
         got = list(ex.map(lambda im: _mutate_and_run(tmp_path / f"m{im[0]}", im[1]), enumerate(mutants)))
     miscounted = [f"{m[0]} ({m[1]}: {n} times)" for m, (kind, n, _) in zip(mutants, got) if kind != "ran"]

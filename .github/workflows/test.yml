@@ -25,7 +25,7 @@
 # commits, its unit shards, the verdict) runs on runners of its own (label suslik-quick, 14 of them in a CPU slice
 # ahead of the pool's), so a run's plan and its verdict never queue behind the pool's long jobs: on 14 Dec those two
 # waited 5.7 minutes of a pull request's critical path at the median and 19.1 at p90, with every runner of the pool
-# busy. One gate run takes about 5 of them at its peak (2 "g" shards of 6 pytest processes each, an "m" shard when its
+# busy. One gate run takes about 5 of them at its peak (2 "g" shards of 8 pytest processes each, an "m" shard when its
 # mutant files need one, the short jobs) and 2 to 4 for most of its 3 minutes: three gates fit side by side.
 name: test
 
@@ -113,6 +113,7 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
       visual: ${{ steps.plan.outputs.visual }}
       deferred: ${{ steps.plan.outputs.deferred }}
+      scope: ${{ steps.plan.outputs.scope }}
       weights: ${{ steps.weights.outputs.weights }}
     steps:
       # A setup browsers run from before it ran as the runner's uid left root-owned files in the
@@ -217,7 +218,7 @@ jobs:
           fi
       - id: plan
         env:
-          TESTED: ${{ steps.tested.outputs.tested == 'true' && '--tested' || '' }}
+          ALREADY_PASSED: ${{ steps.tested.outputs.tested == 'true' }}
           TIER: ${{ steps.tier.outputs.tier }}
           FAST_SINCE: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -226,8 +227,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then PUSH_BASE="$(scripts/ci-push-base.sh "$PUSH_BASE")"; fi
+          again=(); if [ "$ALREADY_PASSED" = true ]; then again=(--tested); fi
           python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --push-base "$PUSH_BASE" \
-            --tier "$TIER" --fast-since "$FAST_SINCE" --pr-head "$PR_HEAD" $TESTED \
+            --tier "$TIER" --fast-since "$FAST_SINCE" --pr-head "$PR_HEAD" "${again[@]}" \
             --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
 
   lint:
@@ -553,6 +555,8 @@ jobs:
           # Then the test files to run, when the plan names them (empty: the whole suite).
           # A gate's "g" shard takes no file list: every file but the mutant files (tests/conftest.py).
           PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped ${{ !startsWith(matrix.shard, 'g') && needs.changes.outputs.pytests || '' }}"
+          # a gate's "m" shard: only the mutants the change can reach, where a mutant file asks (tests/mutant_scope.py)
+          SUSLIK_MUTANT_SCOPE: ${{ startsWith(matrix.shard, 'm') && needs.changes.outputs.scope || '' }}
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
           # the nightly run times every file, for the measured shard weights (the job file-times below)
           PYTEST_FILE_TIMES: ${{ github.event_name == 'schedule' && format('{0}/unit-times.json', runner.temp) || '' }}
@@ -579,7 +583,7 @@ jobs:
           echo "This shard passed before for exactly this tree, Python and test list (\`$KEY\`): not run again." >> "$GITHUB_STEP_SUMMARY"
       - name: Remember that it passed
         id: mark
-        if: success() && steps.passed.outputs.cache-hit != 'true' && steps.tests.outputs.flaky != 'true' && (github.event_name == 'push' || github.event_name == 'pull_request' && needs.changes.outputs.pytests == '')
+        if: success() && steps.passed.outputs.cache-hit != 'true' && steps.tests.outputs.flaky != 'true' && !(startsWith(matrix.shard, 'm') && needs.changes.outputs.scope != '') && (github.event_name == 'push' || github.event_name == 'pull_request' && needs.changes.outputs.pytests == '')
         run: mkdir -p .ci-marks/unit-passed && echo "$GITHUB_SHA" > .ci-marks/unit-passed/commit
       - name: Keep the mark
         if: steps.mark.outcome == 'success'

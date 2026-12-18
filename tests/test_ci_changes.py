@@ -807,8 +807,30 @@ def test_a_change_to_what_a_mutant_file_breaks_takes_that_file(tmp_path):
     # the gate: every non-mutant test, and the four short mutant files in shards of their own: 460 s (unweighted 60 s)
     gate = cc.for_fast(full, ["frontdesk/gate.py"], str(tmp_path))
     assert gate["shards"] == cc.GATE_SPECS + ["m1/3", "m2/3", "m3/3"] and gate["pytests"].split() == sorted(taken)
+    # its mutant shards get the changed files (the scope); the full tier none, so every mutant runs there
+    assert gate["scope"] == "frontdesk/gate.py" and cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES).get("scope", "") == ""
+    huge = [f"frontdesk/f{i}.py" for i in range(cc.SCOPE_MAX_FILES + 1)]
+    assert cc.for_fast(full, huge, str(tmp_path))["scope"] == ""                      # too many: every mutant
     # the full tier runs every shard for such a change
     assert cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES)["shards"] == cc.SHARD_SPECS
+
+
+# A gate's mutant shard runs only the mutants its change can reach (tests/mutant_scope.py): the file a mutant breaks,
+# its tests and kits, the mutant file itself, a helper under tests/. No scope: every one.
+def test_a_mutant_is_taken_when_the_change_can_reach_it(monkeypatch):
+    import mutant_scope as MS
+    me = os.path.join(ROOT, "tests", "test_some_mutants.py")
+    mutant = dict(broken="core_decide.py", tests=["test_circles_reading.py::test_x"], kits=["gate_kit.py"])
+    monkeypatch.delenv("SUSLIK_MUTANT_SCOPE", raising=False)
+    assert MS.wanted(me, **mutant)
+    for changed, taken in [("frontdesk/core_decide.py", True), ("frontdesk/core_desk.py", False),
+                           ("tests/test_circles_reading.py", True), ("tests/test_circles_e2e.py", False),
+                           ("tests/gate_kit.py", True), ("tests/test_some_mutants.py", True),
+                           ("tests/cpus.py", True), ("docs/X.md frontdesk/gate.py", False)]:
+        monkeypatch.setenv("SUSLIK_MUTANT_SCOPE", changed)
+        assert MS.wanted(me, **mutant) is taken, changed
+    monkeypatch.setenv("SUSLIK_MUTANT_SCOPE", "")
+    assert MS.wanted(me, **mutant)                                                   # empty: every mutant
 
 
 # A gate shard's files in GATE_PROCS pytest processes (scripts/ci-unit-parallel.py): every file of the shard in exactly

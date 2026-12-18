@@ -11,6 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import mutant_scope
 import pytest
 from cpus import usable_cpus
 
@@ -251,7 +252,11 @@ def test_every_named_test_passes_unbroken(tmp_path, part):
 
 @pytest.mark.parametrize("chunk", range(len(CHUNKS)))
 def test_mutants_are_caught(tmp_path, chunk):
-    with ThreadPoolExecutor(max_workers=min(workers(), len(CHUNKS[chunk]))) as ex:
-        got = list(ex.map(lambda im: verdict(tmp_path / f"m{im[0]}", im[1]), enumerate(CHUNKS[chunk])))
-    bad = [f"{m[0]}: {why}" for m, why in zip(CHUNKS[chunk], got) if why]
+    # the gate: only those its change can reach (tests/mutant_scope.py); the nightly run takes every one
+    mutants = [m for m in CHUNKS[chunk] if mutant_scope.wanted(__file__, m[1], m[4])]
+    if not mutants:
+        pytest.skip("the change reaches none of this chunk's mutants")
+    with ThreadPoolExecutor(max_workers=min(workers(), len(mutants))) as ex:
+        got = list(ex.map(lambda im: verdict(tmp_path / f"m{im[0]}", im[1]), enumerate(mutants)))
+    bad = [f"{m[0]}: {why}" for m, why in zip(mutants, got) if why]
     assert not bad, "not caught:\n" + "\n\n".join(bad)
