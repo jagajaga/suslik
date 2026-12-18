@@ -692,12 +692,13 @@ def test_a_change_to_what_a_mutant_file_breaks_takes_that_file(tmp_path):
     (tmp_path / "tests" / "test_keyring_mutants.py").write_text("pass\n")
     (tmp_path / "tests" / "shard-weights.json").write_text(json.dumps({**many, "tests/test_keyring_mutants.py": 900.0}))
     own = cc.for_fast(full, ["tests/test_keyring_mutants.py"], str(tmp_path))
-    assert own["pytests"] == "tests/test_keyring_mutants.py" and own["shards"] == cc.GATE_SPECS + ["m1/4", "m2/4", "m3/4", "m4/4"]
+    assert own["pytests"] == "tests/test_keyring_mutants.py" and own["shards"] == cc.GATE_SPECS + [f"m{i}/6" for i in range(1, 7)]
     assert cc.for_fast(full, ["tests/test_gone_mutants.py"], str(tmp_path))["pytests"] == ""     # deleted: nothing to run
     (tmp_path / "tests" / "shard-weights.json").write_text(json.dumps(many))
-    # the gate: every non-mutant test, and the four short mutant files in shards of their own: 460 s (unweighted 60 s)
+    # the gate: every non-mutant test, and the four short mutant files in shards of their own: 460 s (unweighted
+    # 60 s), in shards of MUTANT_SHARD_SECONDS
     gate = cc.for_fast(full, ["frontdesk/gate.py"], str(tmp_path))
-    assert gate["shards"] == cc.GATE_SPECS + ["m1/3", "m2/3", "m3/3"] and gate["pytests"].split() == sorted(taken)
+    assert gate["shards"] == cc.GATE_SPECS + ["m1/4", "m2/4", "m3/4", "m4/4"] and gate["pytests"].split() == sorted(taken)
     # its mutant shards get the changed files (the scope); the full tier none, so every mutant runs there
     assert gate["scope"] == "frontdesk/gate.py" and cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES).get("scope", "") == ""
     huge = [f"frontdesk/f{i}.py" for i in range(cc.SCOPE_MAX_FILES + 1)]
@@ -763,6 +764,10 @@ def test_a_gate_shard_s_processes_split_its_files_exactly_and_keep_the_graph_in_
     zero.write_text(json.dumps({long: 1000.0}))
     got = par.parts(spec, cc.GATE_PROCS)
     assert all(any(n.startswith(long + "::") for n in p) for p in got) and long not in [n for p in got for n in p]
+    # a test's own measured time ("file::test" in the weights) counts instead of an equal share of the file's
+    first = f"{long}::{par.tests_of(long)[0]}"
+    zero.write_text(json.dumps({long: 1000.0, first: 900.0}))
+    assert [first] in par.parts(spec, cc.GATE_PROCS)
     mod = tmp_path / "m.py"
     mod.write_text("import pytest\n@pytest.fixture(scope='module')\ndef s(): pass\ndef test_a(s): pass\ndef test_b(s): pass\n")
     assert par.tests_of(str(mod)) == [] and par.tests_of("tests/test_ci_weights.py")

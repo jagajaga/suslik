@@ -77,15 +77,18 @@ def parts(spec: str, procs: int) -> list[list[str]]:
     def reads_graph(f):
         with open(os.path.join(ROOT, f), encoding="utf-8", errors="replace") as fh:
             return bool(READS_GRAPH.search(fh.read()))
-    out = [[] for _ in range(max(1, min(procs, len(files))))]
+    readers = [f for f in files if reads_graph(f)]
+    units = []                                          # (pytest argument, seconds): a file, or one test of a long one
+    for f in (f for f in files if f not in readers):
+        names = tests_of(f) if weight(f) > SPLIT_S else []
+        # a test's own measured time when the weights name it ("file::test"), else an equal share of the file's
+        units += [(f"{f}::{n}", measured.get(f"{f}::{n}", weight(f) / len(names))) for n in names] if len(names) > 1 \
+            else [(f, weight(f))]
+    out = [[] for _ in range(max(1, min(procs, len(units) + bool(readers))))]
     load = [0.0] * len(out)
-    for f in [f for f in files if reads_graph(f)]:
+    for f in readers:
         out[0].append(f)
         load[0] += weight(f)
-    units = []                                          # (pytest argument, seconds): a file, or one test of a long one
-    for f in (f for f in files if f not in out[0]):
-        names = tests_of(f) if weight(f) > SPLIT_S else []
-        units += [(f"{f}::{n}", weight(f) / len(names)) for n in names] if len(names) > 1 else [(f, weight(f))]
     for u, w in sorted(units, key=lambda u: (-u[1], u[0])):
         i = min(range(len(out)), key=lambda k: (load[k], k))
         out[i].append(u)
