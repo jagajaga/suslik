@@ -37,5 +37,6 @@
   "catch_up": true,
   "on_failure": "health",
   "runner": "scheduler",
-  "systemd": "google-token-check"
+  "systemd": "google-token-check",
+  "zone": "server"
 }

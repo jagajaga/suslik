@@ -60,5 +60,6 @@
   "catch_up": true,
   "on_failure": "notify",
   "runner": "scheduler",
-  "systemd": "calendar-export"
+  "systemd": "calendar-export",
+  "zone": "server"
 }

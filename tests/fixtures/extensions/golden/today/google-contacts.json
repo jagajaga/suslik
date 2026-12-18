@@ -37,5 +37,6 @@
   "catch_up": true,
   "on_failure": "notify",
   "runner": "scheduler",
-  "systemd": "google-contacts"
+  "systemd": "google-contacts",
+  "zone": "server"
 }
