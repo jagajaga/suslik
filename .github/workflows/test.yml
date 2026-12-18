@@ -509,9 +509,9 @@ jobs:
           if kind == "g":
               files = [f for f in files if not conftest.MUTANT_FILE.search(f)]
           if kind == "m":
+              # the mutant files' tests are dealt one by one (tests/conftest.py): any shard may hold one of them
               files = [f for f in files if conftest.MUTANT_FILE.search(f)]
-              dealt = conftest.shards_of(os.environ.get("PYTEST_FILES", "").split(), total)
-              print("need=" + ("true" if any(dealt.get(f) == index for f in files) else "false"))
+              print("need=" + ("true" if files else "false"))
           else:
               print("need=" + ("true" if any(conftest.shard_of(f, total, kind) == index for f in files) else "false"))
           PY
