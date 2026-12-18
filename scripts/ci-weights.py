@@ -109,11 +109,13 @@ def _gh(args: list[str]) -> bytes:
     return subprocess.run(["gh", "api", *args], check=True, capture_output=True, timeout=60).stdout
 
 
-def previous_nights(repo: str, exclude: str, count: int) -> list[dict]:
-    """The merged times of the last `count` complete nightly runs before this one, newest first."""
-    runs = json.loads(_gh([f"repos/{repo}/actions/workflows/test.yml/runs?event=schedule&branch=main&per_page=30"]))
+def previous_nights(repo: str, exclude: str, count: int, branch: str = "main") -> list[dict]:
+    """The merged times of the last `count` complete nightly runs of `branch` before this one, newest first: main's
+    are scheduled, experimental's dispatched by main's (a dispatched gate run keeps no times, so it is passed over)."""
+    runs = [r for event in ("schedule", "workflow_dispatch") for r in json.loads(_gh(
+        [f"repos/{repo}/actions/workflows/test.yml/runs?event={event}&branch={branch}&per_page=30"]))["workflow_runs"]]
     out = []
-    for run in runs["workflow_runs"]:
+    for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
         if str(run["id"]) == str(exclude):
             continue
         arts = json.loads(_gh([f"repos/{repo}/actions/runs/{run['id']}/artifacts?name={ARTIFACT}"]))["artifacts"]
@@ -143,7 +145,7 @@ def night(src: str, expected: int, out_dir: str, repo: str, run_id: str, listed:
     with open(os.path.join(out_dir, "night.json"), "w", encoding="utf-8") as f:
         json.dump(tonight, f, indent=0, sort_keys=True)
     try:
-        before = previous_nights(repo, run_id, NIGHTS - 1)
+        before = previous_nights(repo, run_id, NIGHTS - 1, os.environ.get("GITHUB_REF_NAME", "main"))
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
         print(f"The nights before this one could not be read ({e}): no new snapshot.", file=summary)
         return True

@@ -368,6 +368,8 @@ MUTANT_TARGETS = {
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier
+MUTANT_SHARD_SECONDS = 120     # the mutant files a gate takes, dealt by weight to shards of about this many seconds,
+MUTANT_SHARDS = 6              # at most this many (18 Dec: 3 shards of 180 s held experimental's gate at 3 min)
 SCOPE_MAX_FILES = 300          # a gate's change of more files runs every mutant of its mutant files
 UNKNOWN_MUTANT_SECONDS = 60
 
@@ -464,7 +466,7 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     mutants = sorted(set(taken) | set(own))
     out["deferred"] = " ".join(jobs + sorted(set(left) - set(mutants)))
     seconds = sum(_weights(root or ROOT).get(t, UNKNOWN_MUTANT_SECONDS) for t in mutants)
-    m = min(FAST_SHARDS, max(len(mutants) and 1, -(-int(seconds) // FAST_MUTANT_SECONDS)))
+    m = min(MUTANT_SHARDS, max(len(mutants) and 1, -(-int(seconds) // MUTANT_SHARD_SECONDS)))
     # the changed files, for the mutant files that run only the mutants a change can reach (tests/mutant_scope.py);
     # too many, and every mutant runs
     out["scope"] = " ".join(sorted(changed)) if len(changed) <= SCOPE_MAX_FILES else ""
