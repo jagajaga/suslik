@@ -61,6 +61,9 @@ SUITE = 0x004D        # federation/proto/src/lib.rs SUITE
 SIDES = ("alex", "dana")
 SERVICES = ("alex-signer", "dana-signer", "alex-fed", "dana-fed", "caddy", "alex-egress", "dana-egress", "desk", "alex-core")
 NETWORKS = ("alex-desk", "dana-desk", "alex-public", "dana-public", "edge", "host")
+# On the CI server every container of the run goes in the runners' slice, under their cap. Docker's systemd driver
+# puts a container without a cgroup parent in system.slice, outside that cap.
+CI_SLICE = "ghr-jobs.slice"
 UPDATE_TICK_S = 60    # federation/server/src/main.rs: groups due an Update are committed every 60th tick
 # A tick is a 1 s sleep plus that tick's work, so on a busy box the 60th comes late (86 s seen on the shared CI box)
 UPDATE_WAIT_S = 3 * UPDATE_TICK_S
@@ -135,8 +138,20 @@ class Stack:
         return f"fede2e-{service}-{self.run}"
 
     def compose(self, *args: str, **kw) -> subprocess.CompletedProcess:
-        return sh("docker", "compose", "-p", self.project, "-f", os.path.join(HERE, "compose.yml"),
-                  "--project-directory", HERE, *args, env=self.env, **kw)
+        return sh(*self.compose_argv(*args), env=self.env, **kw)
+
+    def compose_argv(self, *args: str) -> list[str]:
+        files = [os.path.join(HERE, "compose.yml"), *([self.ci_override()] if self.ci else [])]
+        return ["docker", "compose", "-p", self.project, *[a for f in files for a in ("-f", f)],
+                "--project-directory", HERE, *args]
+
+    def ci_override(self) -> str:
+        """CI only: the run's override, every service (SERVICES, the compose file's own) in CI_SLICE."""
+        path = os.path.join(self.dir, "ci-slice.json")
+        if not os.path.exists(path):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"services": {s: {"cgroup_parent": CI_SLICE} for s in SERVICES}}, f)
+        return path
 
     def build(self) -> None:
         say(f"build {self.core_image} (frontdesk/Dockerfile)")
