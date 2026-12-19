@@ -97,7 +97,9 @@ make_territories.py from Babel, for the bracket that says where one of his days 
 
 `frontdesk/core_words.json` (the circles' shared words: the owner apps' circles screens and the asker page's, which
 are generated from it) and `frontdesk/vectors/words.json` (the few words the apps keep themselves) are language packs
-too, each holding English and Russian. `frontdesk/vectors/dates.json` is examples: dates as the apps write them in both.
+too, each holding English and Russian. So is `frontdesk/circle_parts.json`, the circles registry, whose `words` name
+its circles, kinds of data and levels in both (the apps take them from its generated vectors, where the same words
+are written as escapes). `frontdesk/vectors/dates.json` is examples: dates as the apps write them in both.
 
 ## Tests
 
