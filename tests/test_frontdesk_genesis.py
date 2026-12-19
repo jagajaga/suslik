@@ -479,9 +479,8 @@ def test_status_on_the_host_shows_the_set_up_number_the_app_shows(tmp_path):
     assert G.status(d, "linux", "app", say=out.append) == 1 and "--reset-approvers" in out[1]
 
 
-def test_circles_setup_serves_the_app_path_only_with_the_setting_and_ends_once_set_up(tmp_path, monkeypatch):
-    """An experimental instance's circles-setup: the same two routes, the setting read from its environment; started
-    for the app path it ends as soon as anchor/ holds a genesis."""
+def test_circles_setup_serves_the_app_path_only_with_the_setting(tmp_path):
+    """An experimental instance's two services, one code: the routes, with the setting as each service is given it."""
     import circles_setup as S
     d = str(tmp_path / "circles")
     publish_all(d)
@@ -501,31 +500,118 @@ def test_circles_setup_serves_the_app_path_only_with_the_setting_and_ends_once_s
     code, done = call(S.router(d, "app"), "POST", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)})
     assert (code, done["state"]) == (200, "done") and G.anchored(d)
     assert call(S.router(d, "app"), "POST", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}) == (409, "anchored")
-    # its life: until set up on the app path; a login's life where it was set up already (a reset)
-    (tmp_path / "circles" / "keys" / "suslik-gateway-circles-setup").mkdir(parents=True)
-    (tmp_path / "circles" / "keys" / "suslik-gateway-circles-setup" / "bearer").write_text("x" * 43)
-    monkeypatch.setenv("SETUP_LISTEN", "127.0.0.1:0")
-    # (a shutdown itself takes up to half a second: it stays well past that while not set up)
-    for enrol, anchored_after_s, life_s, ends_within in (("app", 1.5, 0.2, (1.5, 6)), ("app", None, 0.2, (0.2, 5))):
-        e = str(tmp_path / f"c-{enrol}-{anchored_after_s}")
-        os.makedirs(os.path.join(e, "keys"))
-        os.symlink(os.path.join(d, "keys", "suslik-gateway-circles-setup"), os.path.join(e, "keys", "suslik-gateway-circles-setup"))
-        if anchored_after_s is None:
-            os.makedirs(os.path.join(e, "anchor"))
-            os.link(os.path.join(d, "anchor", "genesis.cbor"), os.path.join(e, "anchor", "genesis.cbor"))
-        monkeypatch.setenv("CIRCLES_DIR", e)
-        monkeypatch.setenv("CIRCLES_ENROL", enrol)
-        t = threading.Thread(target=S.main, kwargs={"life_s": life_s, "look_s": 0.05}, daemon=True)
-        at = time.monotonic()
-        t.start()
-        if anchored_after_s is not None:
-            time.sleep(anchored_after_s)
-            assert t.is_alive()                                         # not set up: it stays, whatever its life
-            os.makedirs(os.path.join(e, "anchor"))
-            os.link(os.path.join(d, "anchor", "genesis.cbor"), os.path.join(e, "anchor", "genesis.cbor"))
-        t.join(10)
-        took = time.monotonic() - at
-        assert not t.is_alive() and ends_within[0] <= took < ends_within[1], (enrol, took)
+
+
+def _setup_main(tmp_path, monkeypatch, name, *, app, enrol, anchored, **kw):
+    """circles_setup.main in a thread, on its own copy of the circles directory, its address one this test already holds
+    (a service that binds it fails, and the failure is kept), or a free one."""
+    import socket
+    import circles_setup as S
+    e = tmp_path / name
+    (e / "keys" / "suslik-gateway-circles-setup").mkdir(parents=True)
+    (e / "keys" / "suslik-gateway-circles-setup" / "bearer").write_text("x" * 43)
+    if anchored:
+        (e / "anchor").mkdir()
+        (e / "anchor" / "genesis.cbor").write_bytes(b"a genesis")
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    held.listen()
+    monkeypatch.setenv("CIRCLES_DIR", str(e))
+    monkeypatch.setenv("CIRCLES_ENROL", enrol)
+    monkeypatch.setenv("SETUP_LISTEN", f"127.0.0.1:{held.getsockname()[1] if kw.pop('held', False) else 0}")
+    failed = []
+
+    def run():
+        try:
+            S.main(app=app, look_s=0.05, **kw)
+        except BaseException as x:                                   # noqa: BLE001 (kept for the test to see)
+            failed.append(x)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, e, failed, held
+
+
+def test_circles_enrol_serves_nothing_where_it_is_set_up_or_without_the_setting(tmp_path, monkeypatch):
+    """Started anyway (a stale front-desk start, `./install set CIRCLES_ENROL=terminal` recreating it), it ends at once
+    and never takes the address."""
+    for name, enrol, anchored in (("set-up", "app", True), ("terminal", "terminal", False), ("unset", "", False)):
+        t, _, failed, held = _setup_main(tmp_path, monkeypatch, name, app=True, enrol=enrol, anchored=anchored, held=True)
+        t.join(5)
+        held.close()
+        assert not t.is_alive() and failed == [], (name, failed)
+
+
+def test_circles_enrol_lives_until_circles_is_set_up_and_circles_setup_its_login_s_life(tmp_path, monkeypatch):
+    # (a shutdown itself takes up to half a second: each one stays well past that)
+    t, e, failed, held = _setup_main(tmp_path, monkeypatch, "app", app=True, enrol="app", anchored=False, life_s=0.2)
+    time.sleep(1.5)
+    assert t.is_alive() and not failed                                  # not set up: it stays, whatever life_s says
+    (e / "anchor").mkdir()
+    (e / "anchor" / "genesis.cbor").write_bytes(b"a genesis")
+    t.join(5)
+    assert not t.is_alive() and not failed
+    held.close()
+    # circles-setup, for a login (a reset, also with the setting and set up): the login's life, the setting not read
+    at = time.monotonic()
+    t, e, failed, held = _setup_main(tmp_path, monkeypatch, "terminal", app=False, enrol="app", anchored=True, life_s=3)
+    time.sleep(1.2)
+    assert t.is_alive() and not failed
+    t.join(10)
+    assert not t.is_alive() and not failed and 3 <= time.monotonic() - at < 8
+    held.close()
+
+
+def test_a_reset_leaves_the_app_path_no_moment_between_the_two_genesis(tmp_path, monkeypatch):
+    """--reset-approvers where the app path is open: the login's session is written before the old genesis goes, so an
+    app that looks in between meets the terminal path, gets no first-use secret, and its bundle is refused."""
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    st, secret = _app_enrol(d)
+    g, blob = bundle_for(st["components"], secret)
+    G.app_post(d, "linux", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, enrol="app")
+    seen, real = [], G.start_over
+
+    def with_an_app_in_the_gap(dd):
+        stamp = real(dd)
+        st = G.app_get(dd, "linux", enrol="app")
+        seen.append((st["state"], st["path"], st["tofu_secret"]))
+        g2, blob2 = bundle_for(G.published(dd, make=False), P.unb64u(st["tofu_secret"]) if st["tofu_secret"] else os.urandom(16))
+        try:
+            G.app_post(dd, "linux", {"bundle": g2, "blob": blob2, "agree_pubs": agree_pubs(g2)}, enrol="app")
+            seen.append("taken")
+        except G.GenesisError as e:
+            seen.append(e.code)
+        return stamp
+    monkeypatch.setattr(G, "start_over", with_an_app_in_the_gap)
+    assert G.login(d, say=lambda s: None, ask=lambda q: "RESET", reset=True, wait_s=2, poll_s=0.01) == 1
+    assert seen == [("waiting", "terminal", None), "no_session"] and not G.anchored(d)
+
+
+def test_a_login_says_when_another_genesis_was_written_while_it_waited(tmp_path):
+    d = str(tmp_path / "circles")
+    t = Terminal(d).start()
+    g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+    G.write_anchor(d, P.dcbor(g), P.unb64u(blob), G.agree_rows(d, g, agree_pubs(g)))
+    assert t.join() == 1
+    said = "\n".join(t.out)
+    assert "set up meanwhile by another genesis" in said and P.short_fingerprint(P.fingerprint(P.dcbor(g))) in said
+    assert "expired" not in said and G.app_get(d, "linux")["state"] == "done"
+
+
+@pytest.mark.parametrize("env, words", [({}, "Run ./install module login circles"),
+                                        ({"CIRCLES_ENROL": "app"}, "Turn it on in the app"),
+                                        ({"SETUP_ORIGIN": "cloud"}, "Turn it on in the app"),
+                                        ({"CIRCLES_ENROL": "terminal"}, "Run ./install module login circles")])
+def test_genesis_status_reads_how_the_server_is_set_up_from_its_environment(tmp_path, monkeypatch, capsys, env, words):
+    """What `./install module status circles` hands it with -e (tests/test_installer.py) is what it goes by."""
+    d = tmp_path / "circles"
+    publish_all(str(d))
+    for k in ("SETUP_ORIGIN", "CIRCLES_ENROL"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in {"CIRCLES_DIR": str(d), **env}.items():
+        monkeypatch.setenv(k, v)
+    assert G.main(["status"]) == 3
+    assert words in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------------------------- suslik-connect

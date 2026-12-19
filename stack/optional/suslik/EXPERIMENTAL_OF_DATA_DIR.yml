@@ -85,8 +85,8 @@ services:
       # graph-tools serves a read-only copy: no memory view is cached or kept on disk here (suslik/src/graphs.js)
       GRAPH_READ_ONLY_COPY: "1"
       # suslik-connect is off here, so the app's genesis bundle goes to circles-setup, which runs only while a set-up
-      # is open (a login in the terminal, or the app path until circles is set up). scripts/stack-init.py writes the
-      # bearer under the name given here.
+      # is open in the terminal, or to circles-enrol at the same address, the app path until circles is set up.
+      # scripts/stack-init.py writes the bearer under the name given here.
       SUSLIK_CIRCLES_SETUP_URL: http://${STACK_NET:-10.213.7}.229:8795
       SUSLIK_CIRCLES_SETUP_BEARER_FILE: /keys/circles-setup.token
     ports:
@@ -188,12 +188,48 @@ services:
   # Setting circles up (the genesis), here only: elsewhere suslik-connect does both. No `up` starts either: `./install
   # module login circles` (scripts/installer.py) starts circles-setup, runs circles-login in the terminal and removes
   # both at the end. circles-setup takes the app's bundle from the gateway and leaves it for the login, which checks
-  # it and writes anchor/ (frontdesk/circles_setup.py, genesis.py). With CIRCLES_ENROL=app (written on the host only)
-  # it is also the app path: the front desk's start (scripts/experimental.py front-desk) starts it while anchor/ holds
-  # no genesis, and it checks the app's bundle and writes anchor/ once itself (hence anchor/, devices/, enrol-app/,
-  # and the readers' marks and the questions of an old set-up, which a genesis written after a reset clears), then
-  # ends. Their image is the front desk's, which ship delivers; nothing is pulled or built here.
+  # it and writes anchor/ (frontdesk/circles_setup.py, genesis.py). Their image is the front desk's, which ship
+  # delivers; nothing is pulled or built here.
   circles-setup:
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["experimental-off"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    mem_limit: 96m
+    memswap_limit: 96m
+    oom_score_adj: 1000
+    cpus: 0.25
+    pids_limit: 64
+    environment:
+      CIRCLES_DIR: /circles
+      SETUP_LISTEN: ${STACK_NET:-10.213.7}.229:8795
+    volumes:
+      - ${DATA_DIR}/circles/enrol:/circles/enrol:ro
+      - ${DATA_DIR}/circles/enrol-in:/circles/enrol-in
+      - ${DATA_DIR}/circles/keys/suslik-gateway-circles-setup:/circles/keys/suslik-gateway-circles-setup:ro
+    command: ["circles_setup.py"]
+    healthcheck:
+      test: ["CMD", "python3", "circles_setup.py", "--check"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    networks:
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.229
+
+  # The app path, only with CIRCLES_ENROL=app (written on the host only) and only while anchor/ holds no genesis: the
+  # front desk's start (scripts/experimental.py front-desk) starts it, a login in the terminal removes it while it runs
+  # (same address as circles-setup) and starts it again after when circles is still not set up. It checks the app's
+  # bundle and writes anchor/ once itself (hence anchor/, devices/, enrol-app/, and the readers' marks and the
+  # questions of an old set-up, which a genesis written after a reset clears), then ends; set up already or without
+  # the setting it serves nothing. `./install set CIRCLES_ENROL=...` recreates it, as every running service that reads
+  # a changed setting.
+  circles-enrol:
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
     profiles: ["experimental-off"]
     restart: "no"
@@ -214,16 +250,14 @@ services:
       CIRCLES_ENROL: ${CIRCLES_ENROL:-}
     volumes:
       - ${DATA_DIR}/circles/enrol:/circles/enrol:ro
-      - ${DATA_DIR}/circles/enrol-in:/circles/enrol-in
       - ${DATA_DIR}/circles/keys/suslik-gateway-circles-setup:/circles/keys/suslik-gateway-circles-setup:ro
-      # the app path's: the published component keys, its first-use secret, and what writing the genesis writes
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/enrol-app:/circles/enrol-app
       - ${DATA_DIR}/circles/anchor:/circles/anchor
       - ${DATA_DIR}/circles/devices:/circles/devices
       - ${DATA_DIR}/circles/marks:/circles/marks
       - ${DATA_DIR}/circles/digest:/circles/digest
-    command: ["circles_setup.py"]
+    command: ["circles_setup.py", "--app"]
     healthcheck:
       test: ["CMD", "python3", "circles_setup.py", "--check"]
       interval: 2s

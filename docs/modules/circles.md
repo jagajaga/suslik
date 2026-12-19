@@ -60,7 +60,8 @@ prints it on the server. Different numbers: someone else set circles up first. Y
 not its own and says so.
 
 To set it up by comparing a code and a number in the terminal instead, run `./install module login circles` (it works
-with either setting). `./install set CIRCLES_ENROL=terminal` takes the one-tap path away. The setup page cannot set
+with either setting). While it runs, the app meets only its code; if it ends with circles still not set up, it says that
+the one-tap path is open again. `./install set CIRCLES_ENROL=terminal` takes the one-tap path away. The setup page cannot set
 `CIRCLES_ENROL`. Servers made by the setup page's cloud path and the Mac app always take the one-tap path.
 
 ## Keep the recovery code, and add a second device

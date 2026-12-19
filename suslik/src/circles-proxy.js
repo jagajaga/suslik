@@ -9,7 +9,8 @@
 //
 // The genesis (§8.2) goes to suslik-connect's `circles` login (/v1/logins/circles), never to desk-core: desk-core
 // cannot write anchor/. An installation without suslik-connect (an experimental one) has circles-setup for it, which
-// runs only while a set-up is open (frontdesk/circles_setup.py).
+// runs only while a set-up is open in the terminal, and circles-enrol at the same address for the app path
+// (frontdesk/circles_setup.py).
 //
 // The gateway also long-polls desk-core's /v1/events: a new digest, an urgent ask, a device to confirm, a draft-check
 // result or a security item becomes an inbox item of kind `asks` (no question text; its own limit; target
@@ -171,8 +172,8 @@ export function registerCircles (api, desk) {
   api.post('/api/v1/circles/genesis', { bodyLimit: 128 * 1024 }, genesis('POST'));
 }
 
-/** The genesis through circles-setup. It runs only while a set-up is open: the terminal's login, or, with
- *  CIRCLES_ENROL=app, the app path until circles is set up, where it writes anchor/ itself. Whether circles is set up,
+/** The genesis through circles-setup's address. Something answers there only while a set-up is open: circles-setup for
+ *  the terminal's login, or, with CIRCLES_ENROL=app, circles-enrol until circles is set up, which writes anchor/ itself. Whether circles is set up,
  *  and with which genesis, is desk-core's to say; with nobody there the answer is "run the login on the server". */
 async function setupGenesis (desk, method, req, reply) {
   let open = null;

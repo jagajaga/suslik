@@ -10,7 +10,7 @@ Two paths write anchor/, and nothing else ever does:
   components, shows the fingerprint, and writes anchor/ only after the owner confirms in the terminal.
 - **The app** (trust on first use; where config/instance.env says SETUP_ORIGIN=cloud or mac, or where the installer on
   the host wrote CIRCLES_ENROL=app, which the setup page cannot: `app_path`): suslik-connect's `circles` login (or, on
-  an experimental instance, circles-setup) (`app_get`, `app_post` below) hands out a fresh secret, checks the bundle,
+  an experimental instance, circles-enrol) (`app_get`, `app_post` below) hands out a fresh secret, checks the bundle,
   and writes anchor/ once: it refuses when anchor/ exists, and has no reset and no delete. Every answer about a server
   that is set up carries the fingerprint of the genesis in anchor/, a refusal of a second bundle too, so an app whose
   own genesis is not that one says so (an intruder who set it up first fails loudly).
@@ -389,16 +389,18 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
                "working, and everyone must be re-invited. Type RESET to go on: ").strip() != "RESET":
             say("Nothing changed.")
             return 1
-    if reset or stopped:
-        stamp = start_over(d)
-        say("The old anchor, logs and questions to you are kept beside, in the folders whose names end in "
-            f"-before-{stamp}.")
     comps = published(d, make=True)
     secret = secret or os.urandom(16)
     sid = P.b64u(os.urandom(12))
     session = {"v": 1, "id": sid, "components": comps, "mac": components_mac(secret, comps),
                "expires_at": int(now()) + wait_s, "state": "waiting"}
+    # the session before the old genesis goes: from then on the app path waits for this login (_terminal_open), so no
+    # app takes the moment between the two
     CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+    if reset or stopped:
+        stamp = start_over(d)
+        say("The old anchor, logs and questions to you are kept beside, in the folders whose names end in "
+            f"-before-{stamp}.")
     code = P.typed_code(secret)
     say("Enrol your phone or Mac as the first approving device.\n"
         "  Scan this with the Suslik app (phones), or type the code below (the Mac):\n" + qr_symbol(qr_text(secret, comps)) +
@@ -411,6 +413,13 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
     deadline = now() + wait_s
     try:
         while not os.path.exists(inbox):
+            if anchored(d):                    # another genesis, written while this one waited (the app path)
+                session["state"] = "refused"
+                CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+                say("Circles was set up meanwhile by another genesis, not through this code. Its set-up number: "
+                    f"{_done(d)['short_fingerprint']}. If it is not the one your app shows, start again: "
+                    "./install module login circles --reset-approvers")
+                return 1
             if now() > deadline:
                 session["state"] = "expired"
                 CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())

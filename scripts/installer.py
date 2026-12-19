@@ -1866,7 +1866,7 @@ def stack_init():
     return mod
 
 
-SETUP_SERVICE, LOGIN_SERVICE = "circles-setup", "circles-login"
+SETUP_SERVICE, LOGIN_SERVICE, ENROL_SERVICE = "circles-setup", "circles-login", "circles-enrol"
 SETUP_LAST_LOOK_S = 6          # the app asks every 2 s: it still sees how the login ended
 
 
@@ -1876,7 +1876,7 @@ def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> in
     from the gateway. Nothing is pulled or built: ship delivered the image. Only this instance's own circles
     directories are made or handed over (never take_ownership: the notes may be the main instance's)."""
     project = settings.get("COMPOSE_PROJECT_NAME", "")
-    login, setup = f"{project}-{LOGIN_SERVICE}", f"{project}-{SETUP_SERVICE}-1"
+    login, setup, enrol = f"{project}-{LOGIN_SERVICE}", f"{project}-{SETUP_SERVICE}-1", f"{project}-{ENROL_SERVICE}-1"
     one = os.open(os.path.join(ROOT, "scripts"), os.O_RDONLY)    # held until this ends, however it does; nothing is written
     try:
         fcntl.flock(one, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1896,7 +1896,8 @@ def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> in
             os.unlink(os.path.join(settings["DATA_DIR"], "circles", "enrol", "session.json"))
         except FileNotFoundError:
             pass
-        quiet_remove(login)
+        # and the app path, which has circles-setup's address: while a login runs, only its session is answered
+        quiet_remove(login, enrol)
         if stack("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--wait", "--wait-timeout", "60", SETUP_SERVICE,
                  check=False).returncode:
             raise Stop(f"{SETUP_SERVICE} did not start, so the app could not reach this login. Its image is the front "
@@ -1908,8 +1909,16 @@ def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> in
     finally:
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, signal.SIG_IGN)                   # a second Ctrl-C must not leave the service running
-        # where the app sets circles up (CIRCLES_ENROL=app), the service stays while it is not set up: it is that path
-        quiet_remove(login, *([] if app_enrol_open(settings) else [setup]))
+        quiet_remove(login, setup)
+        if app_enrol_open(settings):            # CIRCLES_ENROL=app and still not set up: the app path, open again
+            try:
+                up = stack("up", "-d", "--pull", "never", "--no-build", "--no-deps", ENROL_SERVICE, check=False,
+                           quiet=True, timeout=180).returncode
+            except (subprocess.TimeoutExpired, OSError):
+                up = 1
+            say("Circles is not set up: the app can set it up again (Settings ▸ Circles, CIRCLES_ENROL=app)."
+                if up == 0 else f"Circles is not set up, and {ENROL_SERVICE} did not start again: the app cannot set it "
+                "up until the front desk starts (scripts/experimental.py front-desk).")
         for s, h in {**before, signal.SIGINT: signal.default_int_handler}.items():
             signal.signal(s, h)
         os.close(one)

@@ -1245,9 +1245,10 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     # switched off by a profile nothing switches on, but the three; !override, so a profile it had does not stay
     would_start = {n for n, s in SERVICES.items() if not set(s.get("profiles", [])) - {"suslik", "embedder", "public"}}
     off = {n for n, s in svcs.items() if s.get("profiles") == ["experimental-off"]}
-    # its own two, only ever started by `./install module login circles` (tests/test_front_desk_setup.py)
+    # its own three, only ever started by `./install module login circles` and, for the app path, the front desk's start
+    # (tests/test_front_desk_setup.py)
     set_up = off - set(SERVICES)
-    assert set_up == {"circles-setup", "circles-login"}
+    assert set_up == {"circles-setup", "circles-login", "circles-enrol"}
     off -= set_up
     assert would_start - off == EXPERIMENTAL_RUNS and off <= set(SERVICES) and not off & EXPERIMENTAL_RUNS
     assert text.count('profiles: !override ["experimental-off"]') == 1

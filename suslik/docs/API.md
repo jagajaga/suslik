@@ -1215,7 +1215,7 @@ answers with `path: "app"`, the components as published, `components_mac: null`,
 secret that suslik-connect made for this attempt (base64url, 16 bytes). The app shows the one-line trust-on-first-use
 warning (`text`) before anything else, then posts the same bundle, its `hmac` under `tofu_secret`. suslik-connect
 writes `anchor/` only if it does not exist (once only: no reset, no delete; switching the module off never clears it),
-and answers `state: "done"` (through circles-setup on an experimental instance: `confirmed` until desk-core has read
+and answers `state: "done"` (through circles-enrol on an experimental instance: `confirmed` until desk-core has read
 it) with the fingerprint, which the app checks is its own. A second bundle gets
 `409 {code: "anchored", fingerprint, short_fingerprint}`, those of the genesis that is there: when it is not the app's
 own, someone set this server up first, and the app says so and stops. Refused (`409 {code: "not_app_path"}`) unless

@@ -254,6 +254,25 @@ test('a genesis refused for its clock keeps the server\'s time, which the app ma
   assert.deepEqual(r.json(), { error: 'The clock is wrong.', code: 'clock', server_time: 1795620000000 });
 });
 
+test('a refused second set-up keeps the number that is there, through the real ConnectClient: suslik-connect and circles-enrol', async () => {
+  const body = { error: 'circles is already set up on this server', code: 'anchored', fingerprint: 'ab'.repeat(32),
+    short_fingerprint: '12345 67890 12345 67890' };
+  const answering = (b) => new ConnectClient({ url: 'http://connect', tokenFile: '/nonexistent', fetchImpl: async () => new Response(
+    JSON.stringify(b), { status: 409, headers: { 'content-type': 'application/json' } }) });
+  const post = async (opts) => {
+    const { app, h } = await setup(opts);
+    const r = await app.inject({ method: 'POST', url: '/api/v1/circles/genesis', headers: h, payload: { bundle: { v: 1 }, blob: 'AA' } });
+    return [r.statusCode, r.json()];
+  };
+  assert.deepEqual(await post({ connect: { client: answering(body) } }), [409, body], 'suslik-connect');
+  assert.deepEqual(await post({ setup: answering(body) }), [409, body], 'circles-enrol, on an experimental instance');
+  // a number of another form, and anything else in the refusal, stays behind
+  const odd = { ...body, fingerprint: 'AB'.repeat(32), short_fingerprint: '1234 567890 12345 67890', other: 'x' };
+  assert.deepEqual(await post({ connect: { client: answering(odd) } }), [409, { error: body.error, code: 'anchored' }]);
+  assert.deepEqual(await post({ connect: { client: answering({ ...body, fingerprint: 'ab'.repeat(33) }) } }),
+    [409, { ...body, fingerprint: undefined }].map((x) => JSON.parse(JSON.stringify(x))));
+});
+
 test('desk-core\'s events become inbox items of kind asks: no question text, suslik://asks, their own limit', async () => {
   const inbox = new Inbox({ db: openDb(':memory:'), limits: { minute: 2, hour: 5 }, asksLimits: { minute: 3, hour: 10 } });
   for (let i = 0; i < 2; i++) inbox.create(1, { title: `bot ${i}` });
