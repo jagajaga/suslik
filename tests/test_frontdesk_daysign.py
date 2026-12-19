@@ -338,7 +338,8 @@ def test_a_found_trip_is_signed_with_its_id_and_from_his_notes_names_only_the_co
 
 def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names_it(cal):
     """The owner's rule: the city only where one of HIS OWN calendar events in those dates names it, and only one the
-    trip rests on (his notes alone tell the country): its place, a whole comma-separated part of it. An invitation
+    trip rests on (his notes alone tell the country): its place's town part, the part with the postcode, else the
+    last that is not a country, never a venue or a street before it. An invitation
     from someone else, his event on another day, one he has not seen, one on a calendar that is not his, one he
     declined or cancelled, a title, a longer name or an event the trip does not cite names nothing."""
     cal.ready()
@@ -350,11 +351,11 @@ def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names
     mine = ev("own", "2027-01-26T10:00:00Z", "2027-01-26T11:00:00Z", summary="Talk")
     mine["location"] = "Old Town, FREDBURG"
 
-    def city(events, seen=None, cited=("inv", "pre", "own")):
+    def city(events, seen=None, cited=("inv", "pre", "own"), named="Fredburg"):
         cal.events = events
         cal.seen_all(seen if seen is not None else events)
         labels = {e: SURE_OPEN for e in ("inv", "pre", "own")}       # every one he saw, gone since too
-        found = _found(cal, events=[c for c in cited if c in {e["id"] for e in events}])
+        found = _found(cal, events=[c for c in cited if c in {e["id"] for e in events}], city=named)
         [t] = cal.compute(labels, found=found)["people"][PERSON]["trips"]
         return t["city"]
 
@@ -365,8 +366,14 @@ def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names
     assert city([mine], cited=()) is None                                       # from his notes alone: the country
     for place, named in (("Fredburgstadt", None), ("New Fredburg", None), ("Fredburg office, Main St", None),
                          ("Hotel Ost, Ring 7, 10117 Fredburg, DE", "Fredburg"), ("  fredburg  ", "Fredburg"),
-                         ("", None)):
+                         ("Hotel Ost, Fredburg, Germany", "Fredburg"), ("Hotel Ost, Fredburg, DE", "Fredburg"),
+                         ("Fredburg 10117", "Fredburg"), ("Ring 7, Fredburg", None), ("", None)):
         assert city([{**mine, "location": place}]) == named, place
+    # the reviewer's probe: the venue and the street are never the town, whatever the candidate says
+    for place in ("Hotel Ost, Ring 7, 10117 Fredburg, Germany", "Hotel Ost, Ring, Fredburg, Germany"):
+        for venue in ("Hotel Ost", "Ring"):
+            assert city([{**mine, "location": place}], named=venue) is None, (place, venue)
+        assert city([{**mine, "location": place}]) == "Fredburg", place
     assert city([{**mine, "location": "", "summary": "Fredburg"}]) is None       # a title names nothing
     assert city([{**mine, "event_type": "fromGmail"}]) is None                  # made from mail: not his own
     assert city([{**mine, "calendar_id": SHARED}]) is None                      # a calendar he shares
@@ -398,6 +405,31 @@ def test_his_own_word_overrides_a_found_trip(cal):
     _trip(cal, "2027-01-26", "2027-01-26", contours=("ct_never",))     # his, over those days, told to no one
     out = cal.compute(found=_found(cal, tid="tf_" + "3d" * 16))
     assert all("detected" not in t for t in out["people"][PERSON]["trips"])
+
+
+def test_his_edit_of_a_found_trip_keeps_its_old_days_too(cal):
+    """The reviewer's probe: he edits a found trip (25-27 January) to his own dates (1-3 February). The same evidence
+    cited again later is a new id on the old days: still his word's, also once the edited id is gone."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    cal.seen_all()
+    again = "tf_" + "3d" * 16
+    _found(cal, tid=again)
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert [t["id"] for t in _listed(cal)] == [again]                            # before he spoke: listed
+    _found(cal)
+    sha = cal.w.content(json.dumps({"from": "2027-02-01", "to": "2027-02-03", "country": "DE"}))
+    cal.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": sha, "contours": ["ct_open"],
+                                                              "deleted": False, "from": "2027-02-01",
+                                                              "to": "2027-02-03", "country": "DE"})
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == []
+    _found(cal, tid=again)                                                       # the edited id gone, a new one
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == []
+    assert not os.path.exists(os.path.join(cal.dir, "days", PERSON, "trips", f"{again}.json"))
 
 
 def test_not_right_holds_for_its_days_when_the_found_trips_id_changes(cal):

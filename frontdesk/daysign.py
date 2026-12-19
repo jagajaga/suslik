@@ -536,13 +536,30 @@ def _folded(text) -> str:
     return unicodedata.normalize("NFKC", str(text or "")).casefold()
 
 
+@functools.cache
+def _country_names() -> frozenset:
+    """Every territory's code and its name in every language there is a pack for, folded (CLDR, render.py)."""
+    return frozenset(_folded(x) for names in R._territories().values() for c, n in names.items() for x in (c, n))
+
+
+def city_part(place) -> str | None:
+    """The part of a place that says its town, folded: of its comma-separated parts, the last one with a postcode in
+    it (a word with a digit), the postcode left out; with none, the last part that is not a country's name or code.
+    A venue or a street before it is never the town: "Hotel Adlon, Unter den Linden 77, 10117 Berlin, Germany" and
+    "Hotel Adlon, Berlin, Germany" say Berlin."""
+    parts = [" ".join(p.split()) for p in _folded(place).split(",")]
+    parts = [p for p in parts if p]
+    coded = [p for p in parts if any(ch.isdigit() for ch in p)]
+    if coded:
+        return " ".join(w for w in coded[-1].split() if not any(ch.isdigit() for ch in w)) or None
+    rest = [p for p in parts if p not in _country_names()]
+    return rest[-1] if rest else None
+
+
 def names_city(e: dict, city: str) -> bool:
-    """The event's place names the city: one comma-separated part of it is the city's name, case and width aside,
-    once a postcode (any word with a digit) is left out of that part. "New York" never names "York", nor "Paris
-    office" "Paris", and a title names nothing."""
-    want = " ".join(_folded(city).split())
-    return any(" ".join(w for w in part.split() if not any(ch.isdigit() for ch in w)) == want
-               for part in _folded(e.get("location")).split(","))
+    """The event's place names the city: its town part (city_part) is the city's name, case and width aside. "New
+    York" never names "York", nor "Paris office" "Paris", nor a venue or a street; a title names nothing."""
+    return city_part(e.get("location")) == " ".join(_folded(city).split())
 
 
 def city_named(city: str | None, ids: list, lo: int, hi: int, cals: list, events: list, ch: dict,
@@ -615,7 +632,8 @@ def found_trips(rel: S.ReleaseState, found: list, spans: list, ivs: list[Interva
                 events: list, ch: dict, labels: dict) -> list[dict]:
     """The found trips this run may sign, in trips_for's shape with `detected` (its id) and no record. His own word
     comes first: a found trip whose id one of his `trip.confirm` records names (edited or deleted), or whose days
-    meet days he spoke about (owned_spans: "Not right?", a trip he confirmed, moved or deleted), is left out. Its
+    meet days he spoke about (owned_spans: "Not right?", a trip he confirmed, moved or deleted, the dates a found
+    trip had when he spoke about it), is left out. Its
     contours are its facts' (trip_detect's) and its calendar evidence's labels; it is held back (`blocked`) where
     trips_for's would be, where trip_detect held it (a fact of it, or on its days, unsorted, never_out or about
     someone else), and where an event among its evidence has no sure label of a live contour."""
@@ -704,7 +722,9 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     unseen = {d for d in days if [b for b, _ in tab_now[d]] != [b for b, _ in table(ivs_seen, [d], tz, segs)[d]]}
     unclassified = any(ch["classes"].get(calendar_hash(c["id"])) is None for c in cals)
     trips = trips_for(rel, circles_dir, ivs_seen + ivs_now, tz)     # where he saw it, and where it is now
-    owned = owned_spans(rel, circles_dir, spans or [])
+    # a found trip he spoke about (an edit to his own dates, or "Not right?"): its own dates too, kept from now on
+    spoken = [(c["from"].isoformat(), c["to"].isoformat()) for c in found or [] if c["id"] in rel.trips_owned]
+    owned = owned_spans(rel, circles_dir, list(spans or []) + spoken)
     trips += found_trips(rel, found or [], owned, ivs_seen + ivs_now, tz, cals, events, ch, labels)
     full_block = blocking_days(tab, unseen)                          # a run may have started before today
     tab_model = smooth(table([Interval(i.a, i.b, False, True, i.all_day) for i in ivs_seen + ivs_now if i.model],

@@ -60,7 +60,9 @@ class World:
     def write(self):
         (self.circles / "calendar" / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in self.events))
 
-    def labels(self, by_key, others=()):
+    def labels(self, by_key, others=(), events=None):
+        """labels.db: these facts (edges), and these events, by default every event there is now, all sure."""
+        events = {e["id"]: [[OPEN, 0.9]] for e in self.events} if events is None else events
         (self.circles / "defs").mkdir(exist_ok=True)
         (self.circles / "defs" / "defs.json").write_text(json.dumps({"contours": [
             {"id": OPEN, "name": "Everyday", "version": 1}, {"id": NEVER, "name": "Private", "version": 1,
@@ -71,11 +73,12 @@ class World:
             db.unlink()
         con = sqlite3.connect(db)
         con.executescript(C.SCHEMA)
-        for key, cs in by_key.items():
-            con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, "
-                        "mentions_others, states_detail, source, episodes, at, labelled_at) "
-                        "VALUES ('edge', ?, 'ab', ?, 'model', 0.9, ?, 0, ?, 0, 'notes', '[]', 0, 0)",
-                        (key, json.dumps(cs), json.dumps({c: 1 for c, _ in cs}), int(key in others)))
+        for kind, rows in (("edge", by_key), ("event", events)):
+            for key, cs in rows.items():
+                con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, "
+                            "mentions_others, states_detail, source, episodes, at, labelled_at) "
+                            "VALUES (?, ?, 'ab', ?, 'model', 0.9, ?, 0, ?, 0, 'notes', '[]', 0, 0)",
+                            (kind, key, json.dumps(cs), json.dumps({c: 1 for c, _ in cs}), int(key in others)))
         con.commit()
         con.close()
 
@@ -164,15 +167,18 @@ def test_a_trip_without_a_city_and_one_already_under_way(world):
 def test_a_fact_that_may_not_go_out_is_never_shown_and_holds_a_trip_on_its_days(world, label, others):
     """What the model reads is what a trip may rest on: a fact unsorted, never_out or about someone else is never in
     the request, and a trip on the days such a fact is dated holds (what the hidden fact says may be what the trip
-    rests on). Without a label snapshot no fact is shown."""
+    rests on). Without a label snapshot no item at all is shown, and nothing is asked."""
     world.labels({**(label or {}), "f-other": [[OPEN, 0.9]]}, others)
     if label is None:
         (world.circles / "labels" / "labels.db").unlink()
     job, model = world.job(one_trip(facts=[]))                    # the trip, from the calendar alone
     job.run()
-    assert "Fredburg" not in json.dumps(items(model.requests[0])["facts"])
-    [t] = world.found()["trips"]
-    assert t["held"] is True and t["contours"] == []
+    if label is None:
+        assert model.requests == [] and world.found()["trips"] == []
+    else:
+        assert "Fredburg" not in json.dumps(items(model.requests[0])["facts"])
+        [t] = world.found()["trips"]
+        assert t["held"] is True and t["contours"] == []
     world.labels({"f-trip": [[OPEN, 0.9]], "f-other": [[OPEN, 0.9]]})
     job.run()                                                     # shown now: a new request, and the trip not held
     assert "Fredburg" in json.dumps(items(model.requests[-1])["facts"])
@@ -200,9 +206,38 @@ def test_only_his_own_events_are_shown(world):
                      ev("e-mail", "2027-01-27T10:00:00Z", "2027-01-27T11:00:00Z", "Booking", "Fromville",
                         event_type="fromGmail")]
     world.write()
+    world.labels({"f-trip": [[OPEN, 0.9]], "f-other": [[OPEN, 0.9]]})            # every one sorted: still not shown
     job, model = world.job(one_trip())
     job.run()
     assert [e["title"] for e in items(model.requests[0])["events"]] == ["Dentist", "Flight out"]
+
+
+@pytest.mark.parametrize("label", [None, [[OPEN, 0.9], [NEVER, 0.8]], [[OPEN, 0.5]]])
+def test_an_event_that_may_not_go_out_is_never_shown_and_holds_a_trip_on_its_days(world, label):
+    """The reviewer's probe: "Pack for the Zurich clinic" is his own event, never_out (or not sorted yet). It never
+    reaches the model, so no trip rests on it; and a trip on its days holds. Until events are labelled, none is
+    shown."""
+    world.events.append(ev("e-clinic", "2027-01-24T09:00:00Z", "2027-01-24T10:00:00Z", "Pack for the Zurich clinic",
+                           "Zurich"))
+    world.write()
+    events = {e["id"]: [[OPEN, 0.9]] for e in world.events if e["id"] != "e-clinic"}
+    world.labels({"f-trip": [[OPEN, 0.9]], "f-other": [[OPEN, 0.9]]},
+                 events={**events, **({"e-clinic": label} if label else {})})
+    job, model = world.job(one_trip(**{"from": "2027-01-25", "to": "2027-01-27", "country": "CH", "city": ""}))
+    job.run()
+    assert "Zurich" not in model.requests[0]["user"]
+    assert [e["title"] for e in items(model.requests[0])["events"]] == ["Dentist", "Flight out"]
+    assert world.found()["trips"][0]["held"] is False             # the 24th: not its days
+    job.model.answer = one_trip(**{"from": "2027-01-24", "to": "2027-01-27", "country": "CH", "city": ""})
+    world.events.append(ev("e-new", "2027-02-20T09:00:00Z", "2027-02-20T10:00:00Z", "New"))   # asks again
+    world.write()
+    world.labels({"f-trip": [[OPEN, 0.9]], "f-other": [[OPEN, 0.9]]},
+                 events={**events, "e-new": [[OPEN, 0.9]], **({"e-clinic": label} if label else {})})
+    job.run()
+    assert world.found()["trips"][0]["held"] is True              # on its days now
+    world.labels({"f-trip": [[OPEN, 0.9]], "f-other": [[OPEN, 0.9]]}, events={})
+    job.run()                                                     # no event labelled: none shown
+    assert items(model.requests[-1])["events"] == []
 
 
 def test_an_item_cannot_close_the_list_or_open_a_part_of_its_own(world):
@@ -252,6 +287,8 @@ def test_nothing_changed_asks_nothing_and_still_refreshes_the_file(world):
     assert world.found()["trips"] == first["trips"] and world.found()["at"] == int(later.timestamp() * 1000)
     world.events.append(ev("e-hotel", "2027-01-25", "2027-01-28", "Hotel"))
     world.write()
+    assert job.run()["asked"] is False                            # not labelled yet: not shown, nothing new
+    world.labels({"f-trip": [[OPEN, 0.9]], "f-other": [[OPEN, 0.9]]})
     assert job.run()["asked"] is True and len(model.requests) == 2
 
 
@@ -278,6 +315,7 @@ def test_a_model_failure_leaves_the_file_to_go_stale(world):
     job.run()
     world.events.append(ev("e-new", "2027-01-30", "2027-01-31", "New"))
     world.write()
+    world.labels({"f-trip": [[OPEN, 0.9]], "f-other": [[OPEN, 0.9]]})
 
     def fail(user):
         raise L.ModelError("the provider answered 529")

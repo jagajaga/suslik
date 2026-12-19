@@ -461,8 +461,9 @@ release objects:
     city (his notes alone tell the country); and its days say `auto: false` in every flag statement. Every found trip
     the day signer read and did not drop is listed, signed for someone or `held`, in `days/found.json` (`{v, k:
     "found", trips: [{id, from, to, country, city, held}], export_seq, heads, not_after}`, kind `found`), which
-    Settings shows with "Not right?". A sender refuses one whose id or days (a body's `from` and `to`) the owner
-    has spoken about (`trip_overridden`), one starting inside the circle's lead time from the manifest's `from`
+    Settings shows with "Not right?". Days are matched, never the country. The dates a found trip had when he spoke
+    about its id (an edit to his own dates included) are kept too. A sender refuses one whose id or days (a body's
+    `from` and `to`) the owner has spoken about (`trip_overridden`), one starting inside the circle's lead time from the manifest's `from`
     (`trip_lead`), one with a contour the policy does not allow (`policy_contour`), and one in the dates of an
     automatic answer's part (`auto_found_trip`): it goes only in a draft he approves.
 - **Quote row**: `{v, k: "quote", id: "q:<person>:<statement or fact id>", person, kind: "statement" | "fact", text,

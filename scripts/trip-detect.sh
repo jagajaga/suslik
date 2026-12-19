@@ -3,7 +3,7 @@
 # trip-detect (graph-tools/trip_detect.py): find the owner's trips in his calendar and his memory, so circles never asks
 # "Is this a trip?". Only where circles is on (SUSLIK_CIRCLES_DIR in config/instance.env) and the owner turned it on
 # (SUSLIK_TRIP_DETECT=1: off until the apps have "Not right?", his way to correct a found trip). Daily; one model call
-# at most a day, none when nothing changed. One at a time. Log: data/trip-detect.log.
+# at most a day, none when no fact or event in the year ahead changed. One at a time. Log: data/trip-detect.log.
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 1

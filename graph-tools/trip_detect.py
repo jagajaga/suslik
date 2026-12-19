@@ -8,10 +8,12 @@ started by the scheduler (connectors/platform/graph/connector.json `trip-detect`
 1. reads the calendar horizon the day signer reads (`calendar/events.jsonl`, scripts/calendar-export.py --horizon):
    the events from today on that he organised himself (not made from mail: an invitation's title and place are
    someone else's words, and a shared calendar's events are someone else's plans), none cancelled or declined;
-2. reads his memory: the graph's current facts with the owner at one end, dated from yesterday to a year ahead, and
-   keeps those whose labels (labels/labels.db, contours.effective: strictest wins) are sorted, about him alone and
-   never_out-free; the others are never shown to the model;
-3. when the items changed since the last run (not merely the date), asks the graph's model once
+2. reads his memory: the graph's current facts with the owner at one end, dated from yesterday to a year ahead;
+   of both, it keeps those whose labels (labels/labels.db, kinds `event` and `edge`, contours.effective: strictest
+   wins) are sorted, about him alone and never_out-free; the others are never shown to the model (until events are
+   labelled, no event is);
+3. when the items changed since the last run (not merely the date: but a new fact or event anywhere in the year
+   ahead is a change, so most days it asks again), asks the graph's model once
    (contour_label.Model, the same provider and small model) which of them are his trips, each with its dates, its
    country (ISO 3166-1 alpha-2), its city if the items say one, and the items it rests on. The items go as one JSON
    object of strings, so no item can close or open a part of the request. What comes back is schema-checked, and a
@@ -19,8 +21,8 @@ started by the scheduler (connectors/platform/graph/connector.json `trip-detect`
    outside the window, lasts longer than FOUND_MAX_DAYS, or names no two-letter country; a city that is not a
    city's name (CITY: digits, commas, more than CITY_WORDS words or CITY_CHARS characters) is left out;
 4. gives each trip its id, the hash of its evidence (`tf_` + 32 hex of sha256 over its sorted item ids), and the
-   contours its facts carry, `held` when a fact dated on its days was kept from the model (unsorted, never_out or
-   about someone else: what it says may be what the trip rests on), or there is no label snapshot to tell;
+   contours its facts carry, `held` when a fact or event on its days was kept from the model (unsorted, never_out
+   or about someone else: what it says may be what the trip rests on), or there is no label snapshot to tell;
 5. writes `trips-found/candidates.json` = {v, at, trips: [{id, from, to, country, city, events, contours, held}]},
    renamed into place, also when nothing changed (its `at` is how the day signer knows it is fresh).
 
@@ -32,7 +34,7 @@ answer; and never over his own word (a `trip.confirm` with the same id, edited o
 Scheduled only where the owner turned it on (SUSLIK_TRIP_DETECT=1, scripts/trip-detect.sh): off until the apps
 have "Not right?".
 
-    python trip_detect.py run       one pass (quiet, without a model call, when nothing changed)
+    python trip_detect.py run       one pass (without a model call when the items shown did not change)
 """
 from __future__ import annotations
 
@@ -105,8 +107,9 @@ def _day(s) -> date | None:
 
 
 def calendar_events(circles: Path, today: date) -> list[dict]:
-    """His events from today to the horizon: one per id (the first copy), that he organised himself and that were not
-    made from mail, none cancelled or declined. Missing or unreadable: none."""
+    """The events from today to the horizon: one per id (the first copy), none cancelled or declined, each with `own`:
+    he organised it himself and it was not made from mail (only those may be shown to the model, and only with a
+    label that lets them out: Job.run). Missing or unreadable: none."""
     out, seen = [], set()
     try:
         lines = (circles / "calendar" / "events.jsonl").read_text(encoding="utf-8").splitlines()
@@ -120,17 +123,17 @@ def calendar_events(circles: Path, today: date) -> list[dict]:
             continue
         eid = e.get("id") if isinstance(e, dict) else None
         if not isinstance(eid, str) or eid in seen or e.get("status") == "cancelled" \
-                or e.get("self_response") == "declined" or e.get("organizer_self") is not True \
-                or e.get("event_type") == "fromGmail":
+                or e.get("self_response") == "declined":
             continue
         a, b = _day(e.get("start")), _day(e.get("end"))
         if a is None or b is None or b < today or a > last:
             continue
         seen.add(eid)
         out.append({"id": eid, "from": a, "to": b, "all_day": bool(e.get("all_day")),
+                    "own": e.get("organizer_self") is True and e.get("event_type") != "fromGmail",
                     "title": _line(e.get("summary")), "place": _line(e.get("location"))})
     out.sort(key=lambda e: (e["from"], e["id"]))
-    return out[:MAX_EVENTS]
+    return out
 
 
 def memory_facts(graph, today: date) -> list[dict]:
@@ -202,9 +205,10 @@ def checked(answer, events: list[dict], facts: list[dict], today: date) -> list[
     return out
 
 
-def fact_labels(keys: list[str], circles: Path) -> dict | None:
-    """key -> contours.Effective of each fact (with its conversations'), or None when there is no label snapshot or
-    no readable defs to tell (then every fact is kept from the model, and every trip with a fact on its days held)."""
+def labels_of(keys: list[str], circles: Path, kind: str = "edge") -> dict | None:
+    """key -> contours.Effective of each fact (`edge`, with its conversations') or calendar event (`event`), or None
+    when there is no label snapshot or no readable defs to tell (then every item is kept from the model, and every
+    trip with one on its days held). An item without a label is unsorted."""
     con = C.open_snapshot(str(circles / "labels" / "labels.db"))
     if con is None:
         return None
@@ -216,7 +220,7 @@ def fact_labels(keys: list[str], circles: Path) -> dict | None:
     out = {}
     try:
         for key in keys:
-            r = con.execute("SELECT * FROM label WHERE kind = 'edge' AND key = ?", (key,)).fetchone()
+            r = con.execute("SELECT * FROM label WHERE kind = ? AND key = ?", (kind, key)).fetchone()
             row = C.row_from(r) if r is not None else None
             eps = {}
             for u in (row.episodes if row else []):
@@ -230,7 +234,7 @@ def fact_labels(keys: list[str], circles: Path) -> dict | None:
 
 
 def shown(eff) -> bool:
-    """A fact the model may read: sorted, about him alone, never_out-free and in some contour (contours.releasable's
+    """An item the model may read: sorted, about him alone, never_out-free and in some contour (contours.releasable's
     terms, whatever the circle)."""
     return eff is not None and not eff.unsorted and not eff.mentions_others and not eff.never_out \
         and bool(eff.contours)
@@ -247,11 +251,15 @@ class Job:
         """One pass. Returns {trips, asked} (counts only)."""
         now = self.clock()
         today = now.date()
-        events = calendar_events(self.circles, today)
+        cal = calendar_events(self.circles, today)
+        elabs = labels_of([e["id"] for e in cal], self.circles, "event") or {}
+        events = [e for e in cal if e["own"] and shown(elabs.get(e["id"]))][:MAX_EVENTS]
         every = memory_facts(self.graph, today)
-        effs = fact_labels([f["key"] for f in every], self.circles) or {}
+        effs = labels_of([f["key"] for f in every], self.circles) or {}
         facts = [f for f in every if shown(effs.get(f["key"]))]
-        hidden = [f["date"] for f in every if not shown(effs.get(f["key"]))]
+        # what the model may not read: a trip on its days holds (what it says may be what the trip rests on)
+        hidden = [(f["date"], f["date"]) for f in every if not shown(effs.get(f["key"]))] + \
+            [(e["from"], e["to"]) for e in cal if not shown(elabs.get(e["id"]))]
         items = prompt_items(events, facts)
         key = hashlib.sha256(json.dumps([PROMPT, items]).encode()).hexdigest()     # not the date: same items, same
         # answer, no call (each call may cite differently and give a trip a new id)
@@ -272,7 +280,7 @@ class Job:
             if b < today:
                 continue                     # over since the model was asked
             cs = sorted(set().union(*(effs[k].contours for k in t["facts"] if k in effs)))
-            held = any(not shown(effs.get(k)) for k in t["facts"]) or any(a <= d <= b for d in hidden)
+            held = any(not shown(effs.get(k)) for k in t["facts"]) or any(x <= b and y >= a for x, y in hidden)
             trips.append({"id": t["id"], "from": t["from"], "to": t["to"], "country": t["country"],
                           "city": t["city"], "events": t["events"], "contours": cs, "held": held})
         L.write_json(self.circles / "trips-found" / "candidates.json",
