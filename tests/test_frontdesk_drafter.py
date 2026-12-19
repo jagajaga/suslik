@@ -560,13 +560,13 @@ def test_a_day_row_gone_is_not_new_facts(d):
     kit.desk.suggest_again()
     os.unlink(os.path.join(kit.dir, "days", kit.person, "2027-01-21.json"))
     kit.clock.t += 2 * 60_000
-    kit.desk.suggest_again()
-    assert len(calls) == 1 and kit.card(a)[0]["suggestion"]["state"] == "ready"
+    kit.desk.suggest_again()                                      # no draft again; nor is it offered without that day
+    assert len(calls) == 1 and kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "changed", "signed": None}
 
 
-def test_a_ready_draft_stays_for_a_later_one_that_failed_or_knew_fewer_days(d):
-    """While the person may be told the same, a later draft replaces a ready one only when it is a draft, written
-    from as many of his days. Once the policy changed, the later one replaces it whatever it is."""
+def test_a_ready_draft_stays_for_a_later_one_that_failed(d):
+    """While the person may be told the same, a later draft replaces a ready one only when it is a draft. Once what
+    it was written from changed, the later one replaces it whatever it is."""
     kit, proxy, model, calls = d
     a = asked_card(kit)
     kit.desk.suggest_again()
@@ -582,16 +582,10 @@ def test_a_ready_draft_stays_for_a_later_one_that_failed_or_knew_fewer_days(d):
     kit.desk.drafter = failed
     kit.desk.suggest(a)
     assert len(calls) == 2 and kit.card(a)[0]["suggestion"] == ready
-    # fewer days (a row missing while the manifest is fresh): it stays
-    kit.desk.drafter = real
-    os.unlink(os.path.join(kit.dir, "days", kit.person, "2027-01-21.json"))
-    kit.desk.suggest(a)
-    assert len(calls) == 3 and kit.card(a)[0]["suggestion"] == ready
-    kit.desk.drafter = failed
     # the policy changed: the failed one replaces it
     share(kit, {"availability": "free_busy_day"})
     kit.desk.suggest(a)
-    assert len(calls) == 4 and kit.card(a)[0]["suggestion"]["state"] == "failed"
+    assert len(calls) == 3 and kit.card(a)[0]["suggestion"]["state"] == "failed"
 
 
 def test_no_suggestion_for_the_owner_alone_or_a_held_ask(d):
@@ -700,6 +694,69 @@ def test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn(d, then):
     assert (stored["state"], stored["why"], stored["signed"] is None) == ("failed", why, then != "failed")
     assert kit.card(a)[0]["suggestion"]["state"] == "failed"
     assert "Tea, never coffee." not in json.dumps(kit.card(a)[0])
+
+
+def quoted(kit, answer):
+    """A ready draft for a person who may read one statement of his, written as `answer`; then he narrows who may
+    read the statement (the policy itself unchanged), and the signers run."""
+    share(kit, {"availability": "segments", "preference": "quotable"})
+    kit.quote("Tea in the morning, coffee never.")
+    kit.clock.t += 60_000
+    kit.release_run()
+    a = asked_card(kit, text="Tea or coffee?")
+    kit.test_model.answers = [answer]
+    kit.desk.suggest_again()
+    assert kit.card(a)[0]["suggestion"]["state"] == "ready"
+    (mark,) = SND.release_state(kit.owner.state()).statements.values()
+    kit.owner.commit("release", "statement.mark", mark["obj"], {
+        "sha": mark["sha"], "contours": ["ct_open"], "receivers": {"circles": [], "people": []}})
+    kit.clock.t += 120_000
+    kit.release_run()
+    return a
+
+
+def withdrawn(kit, a) -> bool:
+    """Neither the card nor desk-open/ offers the ready draft (a draft tried again is paused, here)."""
+    def later(*args):
+        raise NoReading("provider")
+    kit.desk.drafter = later
+    kit.desk.suggest_again()
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    stored = kit.desk.read_open(a)["suggestion"]
+    return stored["state"] == "failed" and stored["signed"] is None and \
+        kit.card(a)[0]["suggestion"]["state"] == "failed" and \
+        kit.desk.suggestion_view(r, kit.desk.read_open(a), None, False)["state"] == "failed"
+
+
+def test_a_draft_that_tells_more_than_it_cites_is_withdrawn_with_what_it_was_written_from(d):
+    """Its text tells the statement he no longer shares, though it cites only a day: every fact it was given is
+    checked again, not only what the model says it used."""
+    kit, proxy, model, calls = d
+    kit.test_model = model
+    a = quoted(kit, {**ANSWER, "text": "Tea in the morning, coffee never; and I'm free on Wednesday.", "used": ["d1"]})
+    assert withdrawn(kit, a)
+
+
+def test_a_holding_reply_that_cites_nothing_is_withdrawn_too(d):
+    kit, proxy, model, calls = d
+    kit.test_model = model
+    a = quoted(kit, {**ANSWER, "kind": "holding", "text": "Let me check and come back to you.", "used": []})
+    assert withdrawn(kit, a)
+
+
+def test_a_card_is_signed_though_the_drafts_facts_cannot_be_read(d):
+    """The release store unreadable while a card is signed (a decision, a redraft): the card is signed, and offers
+    no draft it cannot check."""
+    kit, proxy, model, calls = d
+    a = asked_card(kit)
+    kit.desk.suggest_again()
+
+    def unreadable(*args, **kw):
+        raise OSError("the release store is not there")
+    kit.desk.context_rows = unreadable
+    with kit.desk.person_lock(kit.person):
+        kit.desk.draft_and_sign(a)
+    assert kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "changed", "signed": None}
 
 
 def test_a_suggestion_waits_for_the_reading_and_reads_at_most_two_weeks(d):

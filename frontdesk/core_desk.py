@@ -1170,7 +1170,8 @@ class Desk:
         """The card's `suggestion` (PROTOCOL.md §10): {state: "drafting" | "ready" | "failed", why, signed}, or None
         where no draft is written: no drafter, an owner's preview, an ask held or over budget (it never reaches a
         model, §7.6). An ask for the owner alone has none, and says so (`no_ai`). A ready draft whose facts the
-        person may no longer be told (_used_still) is not shown (`changed`): Send is one tap."""
+        person may no longer be told (_facts_still) is not shown (`changed`): Send is one tap. Nor is one whose
+        facts cannot be read now: a card is signed all the same."""
         if preview or self.drafter is None or held in ("hold", "over_budget"):
             return None
         if r["owner_only"]:
@@ -1178,18 +1179,31 @@ class Desk:
         sug = o.get("suggestion") or {}
         if sug.get("state") is None:
             return {"state": "drafting", "why": None, "signed": None}
-        if sug["state"] == "ready" and not self._used_still(r, o, sug):
-            return {"state": "failed", "why": "changed", "signed": None}
+        if sug["state"] == "ready":
+            try:
+                still = self._facts_still(r, o, sug)
+            except Exception:                   # the release store unreadable now: no draft shown, the card signed
+                still = False
+            if not still:
+                return {"state": "failed", "why": "changed", "signed": None}
         return {"state": sug["state"], "why": sug.get("why"), "signed": sug.get("signed")}
 
-    def _used_still(self, r, o: dict, sug: dict, ctx: dict | None = None) -> bool:
-        """The facts a ready draft used are still what the person may be told: each row it cites is among the rows
-        read for it now, saying the same. While the signers' word is not there (his midnight) it cannot be told, and
-        the person's policy unchanged is taken for it."""
+    def _facts_still(self, r, o: dict, sug: dict, ctx: dict | None = None) -> bool:
+        """Every fact a ready draft was written from may still be told as it was, whatever the draft says it used
+        (its text may tell more than it cites): each trip and quote it was given is among the rows read for it now,
+        passing the senders' check and saying the same, and so is each day row it was given that is still in the
+        window; a day that left the window at his midnight is past, not withdrawn. While the signers' word is not
+        there (his midnight) it cannot be told, and the person's policy unchanged is taken for it."""
         ctx = ctx if ctx is not None else self.context_rows(r, o, self._parse_of_open(r, o))
         if not ctx["current"]:
             return sug.get("policy") == ctx["policy"]
-        return all(h is not None and ctx["checked"].get(i) == h for i, h in (sug.get("used") or {}).items())
+        first = ctx["window"][0] if ctx["window"] else None
+        for i, h in (sug.get("given") or {}).items():
+            if i.startswith("d:") and (first is None or i.rsplit(":", 1)[1] < first):
+                continue                        # a day of his past
+            if ctx["checked"].get(i) != h:
+                return False
+        return True
 
     def _settled(self, r, o: dict) -> bool:
         """Its reading is done: parsed, or tried no more. A reading still to come may name the days, so the draft
@@ -1286,13 +1300,6 @@ class Desk:
                 "rest": P.dhash({"his": DS.said_sha256(ctx["hisdays"]["obj"]) if ctx["hisdays"] else None,
                                  "unticked": ctx["unticked"]})}
 
-    @staticmethod
-    def _told(ctx: dict, obj: dict) -> int:
-        """How many of his days a draft was written from: the day rows and manifest desk-core gave, less what the
-        proxy dropped. Fewer while the policy is the same is a gap in the signers' rows, not news (a trip that ended
-        or words he unmarked are not days, and do replace it)."""
-        return sum(x["obj"]["k"] == "day" for x in ctx["rows"]) + (ctx["manifest"] is not None) - obj["dropped"]
-
     def _context_key(self, r, o: dict, ctx: dict) -> str:
         policy = SND.release_state(self.state()).policy_for(r["person"])
         return DS.context_sha256([x["obj"] for x in ctx["rows"]], (ctx["hisdays"] or {}).get("obj"),
@@ -1348,18 +1355,15 @@ class Desk:
                 return False
             had = o.get("suggestion") or {"n": 0, "tries": 0}
             sug = dict(had)
-            # a ready draft is kept only while every fact it used may still be told as it says (_used_still)
-            ready = had.get("state") == "ready" and self._used_still(r, o, had, ctx)
+            # a ready draft is kept only while every fact it was written from may still be told (_facts_still)
+            ready = had.get("state") == "ready" and self._facts_still(r, o, had, ctx)
             if obj is not None:
                 sug.update(key=key, facts=facts, n=had.get("n", 0) + 1, tries=0, next_at=None)
-                # a ready draft stays for one that failed, or that was written from fewer of his days, while every
-                # fact it used may still be told as it says; else the new draft (or none) replaces it
-                keep = ready and (not obj["kind"] or self._told(ctx, obj) < had.get("told", 0))
-                if not keep:
-                    hashes = {x["obj"]["id"]: DS.said_sha256(x["obj"]) for x in ctx["rows"]}
+                # a ready draft stays for one that failed, while every fact it was written from may still be told;
+                # else the new draft (or none) replaces it, kept with the facts it was given as they passed the check
+                if not (ready and not obj["kind"]):
                     sug.update(state="ready" if obj["kind"] else "failed", why=obj["why"], signed=got,
-                               told=self._told(ctx, obj), policy=ctx["policy"],
-                               used={i: hashes.get(i) for i in obj["used"]})
+                               policy=ctx["policy"], given=dict(ctx["checked"]))
             elif why == "later":
                 tries = had.get("tries", 0) + 1
                 sug.update(tries=tries, next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])
