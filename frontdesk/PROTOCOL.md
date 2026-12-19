@@ -652,8 +652,9 @@ release objects:
   or it was refused), and the card never shows it. desk-llm-proxy gives the same signed draft again for the same ask
   and facts for 15 minutes (in memory only), so a draft desk-core did not receive is not lost. Its clear text lives
   with the question in `desk-open/`, never in `circles.db`. **Send** is the owner's own words, `kind: "owner"`, with
-  `body.text` the draft's `text` (as he edited it, for **Edit**), its draft-check verdict first; **Decline** is `kind:
-  "refusal"`. Both are the decisions below, unchanged. An app that does not know the field ignores it.
+  `body.text` the draft's `text` (as he edited it, for **Edit**), its draft-check verdict first; **Decline** is quiet
+  (the unsigned dismiss: nothing is sent), and **Tell {person} no** on the declined card is `kind: "refusal"`. Both
+  signed ones are the decisions below, unchanged. An app that does not know the field ignores it.
 
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `beyond_calendar` (a day past the last the day signer has rows for), `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
