@@ -62,7 +62,8 @@ class _NoGraph:
 
 # the lines the app itself fills, each from the field beside it (suslik/docs/API.md, "A `line` or `text` the server
 # returns is already filled, except these three"): (the object it is in, the placeholder, the field)
-APP_FILLS = {("decided", "{time}", "slot_at"), ("invites", "{date}", "opened_at"), ("collapsed", "{person}", "person")}
+APP_FILLS = {("decided", "{time}", "slot_at"), ("invites", "{date}", "opened_at"), ("collapsed", "{person}", "person"),
+             ("declined", "{person}", "person")}
 _FILLS = {"{time}": "slot_at", "{date}": "opened_at", "{person}": "person"}
 
 

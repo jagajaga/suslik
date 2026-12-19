@@ -26,6 +26,7 @@ def tick(desk: Desk) -> None:
         return
     now = desk.clock()
     _expire(desk, now)
+    D.close_declined(desk, now)
     desk.refresh_flags()
     desk.redraft_waiting()
     desk.drop_his_requests()
@@ -345,7 +346,7 @@ def _auto_blocker(card: dict, v: F.View, circle: str) -> str | None:
 
 def learned(desk: Desk, card: dict) -> dict | None:
     """"Rules learned from approvals": from the owner's own signed past decisions for this person and kind of
-    question, a pre-filled, pre-ticked draft, and a suggested widening after three sends of the same kind (§8.4).
+    question, a pre-filled, pre-ticked draft (§8.4). It suggests no widening: a circle is one level of access.
     It never sends: only a signed auto_switch does."""
     intents = sorted({p["intent"] for p in card["parts"]})
     if not intents:
@@ -357,5 +358,4 @@ def learned(desk: Desk, card: dict) -> dict | None:
         return None
     unedited = [d["ask"] for d in past if d["unedited"]]
     prefill = len(unedited) >= LEARN_MIN and card["body"] is not None
-    return {"prefill": prefill, "ticked": prefill and card["ready"], "from": [d["ask"] for d in past[:LEARN_MIN]],
-            "suggest_widen": card["widen"] if card["widen"] and len(past) >= LEARN_MIN else None}
+    return {"prefill": prefill, "ticked": prefill and card["ready"], "from": [d["ask"] for d in past[:LEARN_MIN]]}

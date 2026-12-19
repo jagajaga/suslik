@@ -386,12 +386,63 @@ def test_an_owner_body_needs_a_signed_check_and_its_verdict(kit):
     assert out["results"][0]["state"] == "queued"
 
 
-def test_dismiss_sends_nothing_and_drops_the_text(kit):
-    ask_id = ready_ask(kit)
-    s, out = kit.call("POST", "/v1/asks/dismiss", {"asks": [ask_id]})
-    assert out["dismissed"] == [ask_id] and kit.desk.read_open(ask_id) is None
+def _outbound(kit):
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
-    assert [i["item"] for i in ob["items"]][-1] == {"type": "close", "ask": ask_id}
+    return [i["item"] for i in ob["items"]]
+
+
+def _declined_card(kit, ask_id):
+    s, out = kit.call("GET", "/v1/asks")
+    return [c for c in out["cards"] if c.get("card") and c["card"]["obj"]["ask"] == ask_id]
+
+
+def test_a_decline_is_quiet_and_its_card_waits_for_tell_them_no_then_goes(kit):
+    """Decline sends nothing, not even desk-gate's close: the asker's page shows "No answer" when the question
+    expires. The card stays, declined, with "Tell {person} no" for DECLINE_KEEP_MS; after that the text goes here and
+    at desk-gate, and a polite no comes too late."""
+    ask_id = ready_ask(kit)
+    before = _outbound(kit)
+    s, out = kit.call("POST", "/v1/asks/dismiss", {"asks": [ask_id]})
+    assert s == 200 and out["dismissed"] == [ask_id] and out["words"]["deny"] == "Decline"
+    assert _outbound(kit) == before and kit.desk.read_open(ask_id) is not None
+    (c,) = _declined_card(kit, ask_id)
+    assert c["declined"] == {"until": kit.clock() + D.DECLINE_KEEP_MS, "person": kit.person,
+                             "title": "You declined just now",
+                             "line": "{person} gets no reply; their page shows “No answer” when the question expires",
+                             "tell_no": "Tell {person} no"} and c["decided"] is None
+    S.tick(kit.desk)                                         # still in time: nothing changes
+    assert _outbound(kit) == before and _declined_card(kit, ask_id)
+    kit.clock.t += D.DECLINE_KEEP_MS
+    rb = kit.desk.refusal_body(kit.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id))
+    late = kit.decision_leaves(ask_id, kind="refusal", body_text=rb["text"], preview_text=rb["preview"])
+    (s, out), _ = kit.decide(late)
+    assert out["results"][0]["code"] == "declined" and answers(kit, ask_id) == []     # too late, before the sweep
+    S.tick(kit.desk)
+    assert _outbound(kit)[-1] == {"type": "close", "ask": ask_id} and kit.desk.read_open(ask_id) is None
+    assert not _declined_card(kit, ask_id)
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "dismissed"
+    (s, out), _ = kit.decide(late)
+    assert out["results"][0]["code"] == "expired" and answers(kit, ask_id) == []
+
+
+def test_tell_them_no_after_a_decline_sends_the_polite_no_under_one_signature(kit):
+    """On the declined card, "Tell {person} no" is one signed refusal decision: queued, the senders take it, and the
+    card leaves the declined list. Only a polite no: an answer from the draft is refused once he declined."""
+    ask_id = ready_ask(kit)
+    kit.call("POST", "/v1/asks/dismiss", {"asks": [ask_id]})
+    kit.clock.t += D.DECLINE_KEEP_MS - 1000
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["code"] == "declined" and answers(kit, ask_id) == []
+    rb = kit.desk.refusal_body(kit.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id))
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="refusal", body_text=rb["text"],
+                                                 preview_text=rb["preview"]))
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    (it,) = answers(kit, ask_id)
+    assert SND.check_outbound(it, sender_state(kit, ask_id), SND.Ledger(), kit.clock()).ok
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "decided"
+    kit.clock.t += 2000
+    S.tick(kit.desk)                                         # a decided ask is not the sweep's: no close is sent
+    assert {"type": "close", "ask": ask_id} not in _outbound(kit)
 
 
 def test_undo_until_the_slot(kit):

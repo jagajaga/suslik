@@ -737,8 +737,8 @@ def test_no_ai_reads_this_with_a_substitute_parse_about_days_has_no_draft(kit):
     assert not os.path.exists(os.path.join(kit.dir, "check-in", "hisdays", f"{a}.json"))
 
 
-@pytest.mark.parametrize("once", [True, False], ids=["send_once", "remember"])
-def test_a_widening_in_the_decision_is_sent_at_its_precision(kit, once):
+def test_a_widening_in_the_decision_is_sent_at_its_precision(kit):
+    """"add …?" on a card: a widening for this one answer rides with its decision."""
     kit.setup_person(intents={"whereabouts": "country"})
     kit.days(kit.person, "2027-01-20", 3)
     kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
@@ -747,10 +747,34 @@ def test_a_widening_in_the_decision_is_sent_at_its_precision(kit, once):
     assert kit.card(a)[0]["parts"][0]["reason"] == "policy_intent"
     w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability",
                          {"person": kit.person, "intent": "availability", "contour": None,
-                          "precision": "free_busy_day", "from_ask": a, "once": once, "void": False})
+                          "precision": "free_busy_day", "from_ask": a, "once": True, "void": False})
     (s, out), _ = _decide_with(kit, a, w)
     assert out["results"][0]["state"] == "queued", out
     _sender_ok(kit, a)
+    assert kit.desk.view().widenings[kit.person][0]["once"] is True
+    assert kit.desk.view().allowed(kit.person, "availability") == "none"      # nothing remembered for them
+
+
+@pytest.mark.parametrize("body", [{"once": False}, {"once": True, "void": True}], ids=["remember", "void"])
+def test_a_remember_is_refused_and_nothing_is_written(kit, body):
+    """A circle is one level of access: "Remember for them" is gone, so a decision whose widening is not for this
+    answer alone is refused before anything is queued or appended, and the card stays open."""
+    kit.setup_person(intents={"whereabouts": "country"})
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    import proto as P
+    wide = {"person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
+            "from_ask": a, "once": True, "void": False}
+    w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability", {**wide, **body})
+    eff = kit.desk.draft(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a), kit.desk.read_open(a),
+                         pending=[dict(w, body=wide)])             # the body as "add …?" would draft it
+    (s, out), _ = kit.decide(kit.decision_leaves(a, body_text=eff["body"]["text"], preview_text=eff["body"]["preview"],
+                                                 extra={"widen": P.leaf_hash(w).hex()}) + [w])
+    assert out["results"][0]["code"] == "not_once", out
+    assert answers(kit, a) == [] and kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert not any(r.op == "policy.widen" for r in kit.owner.state().records["release"])
 
 
 def test_a_remember_refused_where_it_appends_leaves_its_card_open_for_the_retry(kit):
@@ -765,7 +789,7 @@ def test_a_remember_refused_where_it_appends_leaves_its_card_open_for_the_retry(
     a, s, _ = kit.ask()
     kit.desk.process_pending()
     body = {"person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
-            "from_ask": a, "once": False, "void": False}
+            "from_ask": a, "once": True, "void": False}
     real, inside, go = kit.desk._replay_check, threading.Event(), threading.Event()
 
     def paused(env, until):                              # after decide's own checks, before its writes
@@ -818,7 +842,7 @@ def test_a_decision_whose_change_is_not_appended_leaves_its_card_open(kit, monke
         if op == "policy.widen":
             leaf = kit.owner.change("release", op, f"widen:{kit.person}:availability", {
                 "person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
-                "from_ask": a, "once": False, "void": False})
+                "from_ask": a, "once": True, "void": False})
             content = {}
         else:
             h, row = CH.content_row(json.dumps({"start": "2027-01-21T10:00", "minutes": 30, "tz": "Europe/Lisbon"}))
@@ -873,7 +897,7 @@ def test_a_remember_is_the_widen_its_card_names_for_its_person_and_ask(kit, wron
     a, s, _ = kit.ask()
     kit.desk.process_pending()
     body = {"person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
-            "from_ask": a, "once": False, "void": False}
+            "from_ask": a, "once": True, "void": False}
     body.update({"another_person": {"person": "pe_BBBBBBBB"}, "another_ask": {"from_ask": "ak_" + "B" * 16}}.get(
         wrong, {}))
     w = kit.owner.change("release", "policy.widen", f"widen:{body['person']}:availability", body)
@@ -1226,7 +1250,7 @@ def test_a_card_that_waited_for_rows_is_drafted_when_they_come(kit):
     S.tick(kit.desk)
     card, _ = kit.card(waits)
     assert card["parts"][0]["status"] == "draft" and card["body"]["text"]
-    assert kit.card(writes)[1] == was and kit.desk.load_card(gone) is None
+    assert kit.card(writes)[1] == was and kit.desk.load_card(gone)[0]["body"] is None     # declined: not drafted
     assert pushes() == pushed
 
 
@@ -2844,7 +2868,6 @@ def test_a_reinvite_clears_the_copied_flag(kit):
 
 # lines shown under a card title that already names the person: never the name again
 NAMELESS = ("ready.", "reason.", "widen.intent", "widen.contour", "widen.once")
-NAMED = {"widen.confirm"}          # the Remember sheet signs a widening for one person: it names them
 
 
 def test_lines_under_a_card_title_do_not_repeat_the_name():
@@ -2858,11 +2881,10 @@ def test_lines_under_a_card_title_do_not_repeat_the_name():
     for words in (app, core):
         for lang, w in words.items():
             for k, v in w.items():
-                if k.startswith(NAMELESS) and k not in NAMED:
+                if k.startswith(NAMELESS):
                     seen += 1
                     assert "{person}" not in v, f"{lang} {k}: {v}"
     assert seen > 60
-    assert all("{person}" in app[lang][k] for lang in app for k in NAMED)
 
 
 def test_an_automatic_answers_summary_row_carries_the_owners_preview(kit):
@@ -3041,12 +3063,35 @@ def _two_circles(kit) -> None:
                                                      "intents": {"availability": "segments"}, "quotes_auto": False}),
     ], content={h: P.dcbor_decode(row)}))
     assert s == 200, out
+    kit.owner.commit("release", "policy.widen", f"widen:{kit.person}:whereabouts",     # one remembered before
+                     {"person": kit.person, "intent": "whereabouts", "contour": None, "precision": "country",
+                      "from_ask": None, "once": False, "void": False})
+    assert _gets(kit)["remembered"] == 1
+    assert _gets(kit)["desk"]["whereabouts"] == _gets(kit)["sender"]["whereabouts"] == "country"
+
+
+def test_the_changes_route_takes_a_widening_only_to_void_one_made_before(kit):
+    """No new "Remember for them": a widening signed on its own is refused unless it voids one remembered before (in
+    the old form), which then stops counting for desk-core and the senders alike."""
+    kit.setup_person(intents={"availability": "free_busy_day"})
+    kit.owner.commit("release", "policy.widen", f"widen:{kit.person}:whereabouts",
+                     {"person": kit.person, "intent": "whereabouts", "contour": None, "precision": "country",
+                      "from_ask": None, "once": False, "void": False})
+    assert _gets(kit)["remembered"] == 1 and _gets(kit)["sender"]["whereabouts"] == "country"
+    n = len(kit.owner.state().records["release"])
+    for body in ({"once": False, "void": False}, {"once": True, "void": False, "from_ask": "ak_" + "B" * 16}):
+        s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+            ("release", "policy.widen", f"widen:{kit.person}:availability",
+             {"person": kit.person, "intent": "availability", "contour": None, "precision": "segments",
+              "from_ask": None, **body})]))
+        assert (s, out["code"]) == (422, "not_void"), out
+    assert len(kit.owner.state().records["release"]) == n
     s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
         ("release", "policy.widen", f"widen:{kit.person}:whereabouts",
          {"person": kit.person, "intent": "whereabouts", "contour": None, "precision": "country", "from_ask": None,
-          "once": False, "void": False})]))
-    assert s == 200 and _gets(kit)["remembered"] == 1, out
-    assert _gets(kit)["desk"]["whereabouts"] == _gets(kit)["sender"]["whereabouts"] == "country"
+          "once": False, "void": True})]))
+    assert s == 200, out
+    assert _gets(kit)["remembered"] == 0 and _gets(kit)["sender"]["whereabouts"] == "none"
 
 
 def _gets(kit) -> dict:

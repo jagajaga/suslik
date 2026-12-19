@@ -43,6 +43,7 @@ def canonical(desk: Desk, text: str, langs: tuple) -> str:
 
 
 RELEASE_DELAY_MS = 45 * 60_000                 # a digest's automatic answers go this long after it (§7.2)
+DECLINE_KEEP_MS = 15 * 60_000                  # a quiet Decline keeps its card this long for "Tell {person} no"
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "digest_groups.json"),
           encoding="utf-8") as _f:
     DIGEST_GROUPS = json.load(_f)                  # ready_reason -> the digest group, shared with the apps
@@ -81,7 +82,7 @@ def decide(desk: Desk, signed: dict) -> dict:
     batch = not one
     applied = None
     if checked["changes"]:
-        # one card's decision with its change leaves (a Remember, a substitute, a slot): one write. A refused or failed
+        # one card's decision with its change leaves ("add …?", a substitute, a slot): one write. A refused or failed
         # append undoes all of it. The chain is not in the database: should the commit itself fail right after the
         # append, the change stays without its answer, and signing again appends it a second time, which changes nothing.
         # Under its person's lock and then the write lock (the allowed order) the envelope is verified again before
@@ -158,8 +159,12 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     r = desk.db.one("SELECT * FROM asks WHERE id=?", ask_id) if isinstance(ask_id, str) else None
     if r is None:
         return res("refused", "unknown_ask")
-    if r["state"] != "open":
-        return res("refused", "decided" if r["state"] in ("decided", "sent") else "expired")
+    if r["state"] == "declined" and sl.get("kind") == "refusal" and channel_of(r) == "link" \
+            and r["decided_at"] + DECLINE_KEEP_MS > desk.clock():
+        pass                                       # "Tell {person} no" on a card he declined just now
+    elif r["state"] != "open":
+        return res("refused", "decided" if r["state"] in ("decided", "sent") else
+                   "declined" if r["state"] == "declined" else "expired")
     if r["expires_at"] <= desk.clock():
         return res("refused", "expired")
     if desk.suspended(r):
@@ -219,11 +224,13 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
         sent_text = rb["text"]
     pending = [i["leaf"] for i in checked["changes"]]
     widens = [x for x in pending if x.get("op") == "policy.widen"]
-    if widens or sl.get("widen") is not None:     # a Remember: the one widen leaf this card names, for its person
+    if widens or sl.get("widen") is not None:     # "add …?": the one widen leaf this card names, for its person
         wb = (widens[0].get("body") or {}) if widens else {}             # and its ask, as the senders check
         if batch or len(widens) != 1 or sl.get("widen") != P.leaf_hash(widens[0]).hex() \
                 or wb.get("person") != r["person"] or wb.get("from_ask") != ask_id:
             return res("refused", "wrong_widen")
+        if wb.get("once") is not True or wb.get("void"):    # for this answer only: a circle is one level of access,
+            return res("refused", "not_once")              # so "Remember for them" is gone (the circles concept)
     eff = card                     # what is sent: the card, or with this decision's own change leaves applied to it
     if kind == "template":
         if pending and o is not None:
@@ -257,7 +264,7 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             (eff.get("flag") is None or flag_content(desk.fresh_flag(eff)) != flag_content(eff["flag"])):
         desk.draft_and_sign(ask_id)
         return res("changed", "changed")
-    # his own change (a Remember, a picked parse) can bring in days the card did not tell, and their flag with them: he
+    # his own change ("add …?", a picked parse) can bring in days the card did not tell, and their flag with them: he
     # has not seen its line, so nothing is written and nothing queued, as the senders would refuse it
     if kind == "template" and eff.get("flag") is not None and eff["flag"]["obj"].get("flag") is True \
             and sl.get("flagged") is not True:
@@ -751,7 +758,9 @@ UNDOABLE = ("queued", "undoing", "undone", "changed", "suspended")
 
 
 def dismiss(desk: Desk, asks) -> list:
-    """Deny: unsigned, sends nothing (§8.2). desk-gate drops the text; the ask still closes on its own clock."""
+    """Decline: unsigned, sends nothing (§8.2); the asker's page shows "No answer" when the ask closes on its own
+    clock. A link ask's card stays `declined` for DECLINE_KEEP_MS, so "Tell {person} no" (a signed refusal) can still
+    follow; then close_declined drops its text here and at desk-gate. A peer's ask is dismissed at once."""
     if not isinstance(asks, list) or len(asks) > 500:
         raise HttpError(400, "bad_asks")
     out = []
@@ -759,13 +768,31 @@ def dismiss(desk: Desk, asks) -> list:
         r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='open'", a) if isinstance(a, str) else None
         if r is None:
             continue
-        desk.db.x("UPDATE asks SET state='dismissed', decided_at=? WHERE id=?", desk.clock(), a)
-        if channel_of(r) == "link":                  # desk-gate's asks only; a peer's ask closes on its own clock
-            desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "close", "ask": a}),
-                      desk.clock())
+        link = channel_of(r) == "link"
+        desk.db.x("UPDATE asks SET state=?, decided_at=? WHERE id=?", "declined" if link else "dismissed",
+                  desk.clock(), a)
         desk.audit.append("owner.decided", r["person"], a, {"do": "deny"}, now_ms=desk.clock())
-        desk.drop_open(a)
+        if not link:
+            desk.drop_open(a)
         out.append(a)
+    return out
+
+
+def close_declined(desk: Desk, now: int) -> list:
+    """A declined card whose "Tell {person} no" time is over, or whose ask has closed, is dismissed: desk-gate drops
+    the question's text (its page still shows "waiting" until its own close), and so does desk-core."""
+    out = []
+    for r in desk.db.q("SELECT id, person FROM asks WHERE state='declined' AND (decided_at <= ? OR expires_at <= ?)",
+                       now - DECLINE_KEEP_MS, now):
+        with desk.person_lock(r["person"]):          # never between a "Tell {person} no"'s checks and its writes
+            if desk.db.one("SELECT 1 FROM asks WHERE id=? AND state='declined'", r["id"]) is None:
+                continue
+            with desk.db.tx() as db:
+                db.x("UPDATE asks SET state='dismissed' WHERE id=?", r["id"])
+                db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "close", "ask": r["id"]}),
+                     now)
+            desk.drop_open(r["id"])
+        out.append(r["id"])
     return out
 
 

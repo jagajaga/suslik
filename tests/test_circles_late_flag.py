@@ -214,7 +214,7 @@ def test_a_remember_that_brings_in_a_flagged_day_is_refused_before_anything_is_w
     assert not [x for x in card["risk"] if x["blocking"]]
     w = k.owner.change("release", "policy.widen", f"widen:{PERSON}:availability", {
         "person": PERSON, "intent": "availability", "contour": None, "precision": "free_busy_day", "from_ask": a,
-        "once": False, "void": False})
+        "once": True, "void": False})
 
     def with_it():
         return front.desk.draft(front.desk.db.one("SELECT * FROM asks WHERE id=?", a), front.desk.read_open(a), pending=[w])
