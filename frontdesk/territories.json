@@ -1,4 +1,1283 @@
 {
+"address": {
+"AA": [
+"AAA"
+],
+"AC": [
+"ASC"
+],
+"AD": [
+"AND",
+"Andorra"
+],
+"AE": [
+"ARE",
+"الإمارات العربية المتحدة"
+],
+"AF": [
+"AFG",
+"Owganystan",
+"افغانستان"
+],
+"AG": [
+"ATG",
+"Antigua & Barbuda"
+],
+"AI": [
+"AIA",
+"Anguilla"
+],
+"AL": [
+"ALB",
+"Shqipëri"
+],
+"AM": [
+"ARM",
+"Հայաստան"
+],
+"AO": [
+"AGO",
+"Angola"
+],
+"AQ": [
+"ATA"
+],
+"AR": [
+"ARG",
+"Argentina"
+],
+"AS": [
+"ASM",
+"American Samoa"
+],
+"AT": [
+"AUT",
+"Austrija",
+"Ausztria",
+"Avstrija",
+"Österreich"
+],
+"AU": [
+"AUS",
+"Australia"
+],
+"AW": [
+"ABW",
+"Aruba"
+],
+"AX": [
+"ALA",
+"Åland"
+],
+"AZ": [
+"AZE",
+"Azərbaycan",
+"Азәрбајҹан"
+],
+"BA": [
+"BIH",
+"Bosna i Hercegovina",
+"Босна и Херцеговина"
+],
+"BB": [
+"BRB",
+"Barbados"
+],
+"BD": [
+"BGD",
+"বাংলাদেশ"
+],
+"BE": [
+"BEL",
+"Belgien",
+"Belgique",
+"België"
+],
+"BF": [
+"BFA",
+"Burkina Faso"
+],
+"BG": [
+"BGR",
+"България"
+],
+"BH": [
+"BHR",
+"البحرين"
+],
+"BI": [
+"BDI",
+"Burundi",
+"Uburundi"
+],
+"BJ": [
+"BEN",
+"Bénin"
+],
+"BL": [
+"BLM",
+"Saint-Barthélemy"
+],
+"BM": [
+"BMU",
+"Bermuda"
+],
+"BN": [
+"BRN",
+"Brunei",
+"بروني"
+],
+"BO": [
+"BOL",
+"Bolivia"
+],
+"BQ": [
+"BES",
+"Caribisch Nederland"
+],
+"BR": [
+"BRA",
+"Brasil",
+"Brazile"
+],
+"BS": [
+"BHS",
+"Bahamas"
+],
+"BT": [
+"BTN",
+"འབྲུག"
+],
+"BV": [
+"BVT"
+],
+"BW": [
+"BWA",
+"Botswana"
+],
+"BY": [
+"BLR",
+"Беларусь"
+],
+"BZ": [
+"BLZ",
+"Belize"
+],
+"CA": [
+"CAN",
+"Canada",
+"ᑲᓇᑕᒥ"
+],
+"CC": [
+"CCK",
+"Cocos (Keeling) Islands"
+],
+"CD": [
+"COD",
+"Congo-Kinshasa",
+"Kongo - Kinshasa",
+"Republíki ya Kongó Demokratíki",
+"ZAR"
+],
+"CF": [
+"CAF",
+"Ködörösêse tî Bêafrîka",
+"République centrafricaine"
+],
+"CG": [
+"COG",
+"Congo-Brazzaville"
+],
+"CH": [
+"CHE",
+"Schweiz",
+"Schwiiz",
+"Suisse",
+"Svizra",
+"Svizzera"
+],
+"CI": [
+"CIV",
+"Côte d’Ivoire"
+],
+"CK": [
+"COK",
+"Cook Islands"
+],
+"CL": [
+"CHL",
+"Chile"
+],
+"CM": [
+"CMR",
+"Cameroon",
+"Cameroun"
+],
+"CN": [
+"CHN",
+"Cunghgoz",
+"جۇڭگو",
+"རྒྱ་ནག",
+"中国",
+"중국"
+],
+"CO": [
+"COL",
+"Colombia"
+],
+"CP": [
+"CPT"
+],
+"CQ": [
+"Sark"
+],
+"CR": [
+"CRI",
+"Costa Rica"
+],
+"CU": [
+"CUB",
+"Cuba"
+],
+"CV": [
+"CPV",
+"Cabo Verde"
+],
+"CW": [
+"CUW",
+"Curaçao",
+"Kòrsou"
+],
+"CX": [
+"CXR",
+"Christmas Island"
+],
+"CY": [
+"CYP",
+"Kıbrıs",
+"Κύπρος"
+],
+"CZ": [
+"CZE",
+"Česko"
+],
+"DE": [
+"DDR",
+"DEU",
+"Deutschland",
+"Tjiisklun"
+],
+"DG": [
+"DGA",
+"Diego Garcia"
+],
+"DJ": [
+"DJI",
+"Djibouti",
+"جيبوتي"
+],
+"DK": [
+"DNK",
+"Danmark",
+"Danmarki",
+"Dänemark"
+],
+"DM": [
+"DMA",
+"Dominica"
+],
+"DO": [
+"DOM",
+"República Dominicana"
+],
+"DZ": [
+"Algérie",
+"DZA",
+"الجزائر"
+],
+"EA": [
+"Ceuta y Melilla"
+],
+"EC": [
+"ECU",
+"Ecuador"
+],
+"EE": [
+"EST",
+"Eesti"
+],
+"EG": [
+"EGY",
+"مصر"
+],
+"EH": [
+"ESH",
+"الصحراء الغربية"
+],
+"ER": [
+"ERI",
+"Eritrea",
+"إريتريا",
+"ኤርትራ"
+],
+"ES": [
+"ESP",
+"Espainia",
+"Espanha",
+"Espanya",
+"España"
+],
+"ET": [
+"ETH",
+"ኢትዮጵያ"
+],
+"EU": [
+"QUU"
+],
+"FI": [
+"FIN",
+"Finland",
+"Lääʹddjânnam",
+"Suomi"
+],
+"FJ": [
+"FJI",
+"Fiji"
+],
+"FK": [
+"FLK",
+"Falkland Islands"
+],
+"FM": [
+"FSM",
+"Micronesia"
+],
+"FO": [
+"FRO",
+"Føroyar"
+],
+"FR": [
+"FRA",
+"FXX",
+"France"
+],
+"GA": [
+"GAB",
+"Gabon"
+],
+"GB": [
+"An Rìoghachd Aonaichte",
+"GBR",
+"United Kingdom",
+"Y Deyrnas Unedig",
+"an Ríocht Aontaithe"
+],
+"GD": [
+"GRD",
+"Grenada"
+],
+"GE": [
+"GEO",
+"Гуырдзыстон",
+"Қырҭтәыла",
+"საქართველო"
+],
+"GF": [
+"GUF",
+"Guyane française"
+],
+"GG": [
+"GGY",
+"Guernsey"
+],
+"GH": [
+"GHA",
+"Gaana",
+"Ghana",
+"Ghana nutome"
+],
+"GI": [
+"GIB",
+"Gibraltar"
+],
+"GL": [
+"GRL",
+"Kalaallit Nunaat"
+],
+"GM": [
+"GMB",
+"Gambia"
+],
+"GN": [
+"GIN",
+"Guinée"
+],
+"GP": [
+"GLP",
+"Guadeloupe"
+],
+"GQ": [
+"GNQ",
+"Guinea Ecuatorial",
+"Guiné Equatorial",
+"Guinée équatoriale"
+],
+"GR": [
+"GRC",
+"Ελλάδα"
+],
+"GS": [
+"SGS",
+"South Georgia & South Sandwich Islands"
+],
+"GT": [
+"GTM",
+"Guatemala"
+],
+"GU": [
+"GUM",
+"Guam"
+],
+"GW": [
+"GNB",
+"Guiné-Bissau"
+],
+"GY": [
+"GUY",
+"Guyana"
+],
+"HK": [
+"HKG",
+"Hong Kong SAR China",
+"中國香港特別行政區"
+],
+"HM": [
+"HMD"
+],
+"HN": [
+"HND",
+"Honduras"
+],
+"HR": [
+"Croasia",
+"Croazia",
+"HRV",
+"Hrvatska"
+],
+"HT": [
+"HTI",
+"Haïti"
+],
+"HU": [
+"HUN",
+"Magyarország"
+],
+"IC": [
+"Canarias"
+],
+"ID": [
+"IDN",
+"Indonesia"
+],
+"IE": [
+"IRL",
+"Ireland",
+"Éire"
+],
+"IL": [
+"ISR",
+"ישראל",
+"إسرائيل"
+],
+"IM": [
+"Ellan Vannin",
+"IMN",
+"Isle of Man"
+],
+"IN": [
+"IND",
+"India",
+"بھارت",
+"ڀارت",
+"ہِندوستان",
+"भारत",
+"भारतः",
+"ভারত",
+"ভাৰত",
+"ਭਾਰਤ",
+"ભારત",
+"ଭାରତ",
+"இந்தியா",
+"భారతదేశం",
+"ಭಾರತ",
+"ഇന്ത്യ",
+"ᱤᱱᱰᱤᱭᱟ"
+],
+"IO": [
+"British Indian Ocean Territory",
+"IOT"
+],
+"IQ": [
+"IRQ",
+"العراق",
+"عێراق"
+],
+"IR": [
+"IRN",
+"ایران"
+],
+"IS": [
+"ISL",
+"Ísland"
+],
+"IT": [
+"ITA",
+"Italia",
+"Italie"
+],
+"JE": [
+"JEY",
+"Jersey"
+],
+"JM": [
+"JAM",
+"Jamaica"
+],
+"JO": [
+"JOR",
+"الأردن"
+],
+"JP": [
+"JPN",
+"日本"
+],
+"KE": [
+"KEN",
+"Kenya"
+],
+"KG": [
+"KGZ",
+"Киргизия",
+"Кыргызстан"
+],
+"KH": [
+"KHM",
+"កម្ពុជា"
+],
+"KI": [
+"KIR",
+"Kiribati"
+],
+"KM": [
+"COM",
+"Comores",
+"جزر القمر"
+],
+"KN": [
+"KNA",
+"St. Kitts & Nevis"
+],
+"KP": [
+"PRK",
+"북한"
+],
+"KR": [
+"KOR",
+"대한민국"
+],
+"KW": [
+"KWT",
+"الكويت"
+],
+"KY": [
+"CYM",
+"Cayman Islands"
+],
+"KZ": [
+"KAZ",
+"Казахстан",
+"Қазақстан"
+],
+"LA": [
+"LAO",
+"ລາວ"
+],
+"LB": [
+"LBN",
+"لبنان"
+],
+"LC": [
+"LCA",
+"St. Lucia"
+],
+"LI": [
+"LIE",
+"Liechtenstein",
+"Liächteschtäi"
+],
+"LK": [
+"LKA",
+"இலங்கை",
+"ශ්‍රී ලංකාව"
+],
+"LR": [
+"LBR",
+"Liberia"
+],
+"LS": [
+"LSO",
+"Lesotho"
+],
+"LT": [
+"LTU",
+"Lietuva"
+],
+"LU": [
+"LUX",
+"Luxembourg",
+"Luxemburg",
+"Lëtzebuerg"
+],
+"LV": [
+"LVA",
+"Latvija"
+],
+"LY": [
+"LBY",
+"ليبيا"
+],
+"MA": [
+"MAR",
+"Maroc",
+"Meṛṛuk",
+"المغرب"
+],
+"MC": [
+"MCO",
+"Monaco"
+],
+"MD": [
+"MDA",
+"Republica Moldova"
+],
+"ME": [
+"Crna Gora",
+"MNE"
+],
+"MF": [
+"MAF",
+"Saint-Martin"
+],
+"MG": [
+"MDG",
+"Madagascar",
+"Madagasikara"
+],
+"MH": [
+"MHL",
+"Marshall Islands"
+],
+"MK": [
+"MKD",
+"Maqedonia e Veriut",
+"Северна Македонија"
+],
+"ML": [
+"MLI",
+"Mali"
+],
+"MM": [
+"BUR",
+"MMR",
+"မြန်မာ"
+],
+"MN": [
+"MNG",
+"Монгол"
+],
+"MO": [
+"MAC",
+"Macau, RAE da China",
+"中國澳門特別行政區"
+],
+"MP": [
+"MNP",
+"Northern Mariana Islands"
+],
+"MQ": [
+"MTQ",
+"Martinique"
+],
+"MR": [
+"MRT",
+"موريتانيا"
+],
+"MS": [
+"MSR",
+"Montserrat"
+],
+"MT": [
+"MLT",
+"Malta"
+],
+"MU": [
+"MUS",
+"Maurice",
+"Mauritius"
+],
+"MV": [
+"MDV",
+"ދިވެހި ރާއްޖެ"
+],
+"MW": [
+"MWI",
+"Malawi"
+],
+"MX": [
+"MEX",
+"México"
+],
+"MY": [
+"MYS",
+"Malaysia"
+],
+"MZ": [
+"MOZ",
+"Moçambique"
+],
+"NA": [
+"NAM",
+"Namibia"
+],
+"NC": [
+"NCL",
+"Nouvelle-Calédonie"
+],
+"NE": [
+"NER",
+"Niger"
+],
+"NF": [
+"NFK",
+"Norfolk Island"
+],
+"NG": [
+"NGA",
+"Nigeria",
+"Nàìjíríà"
+],
+"NI": [
+"NIC",
+"Nicaragua"
+],
+"NL": [
+"NLD",
+"Nederland",
+"Nederlân"
+],
+"NO": [
+"NOR",
+"Noreg",
+"Norga",
+"Norge"
+],
+"NP": [
+"NPL",
+"नेपाल"
+],
+"NR": [
+"NRU",
+"Nauru"
+],
+"NU": [
+"NIU",
+"Niue"
+],
+"NZ": [
+"Aotearoa",
+"NZL",
+"New Zealand"
+],
+"OM": [
+"OMN",
+"عُمان"
+],
+"PA": [
+"PAN",
+"Panamá"
+],
+"PE": [
+"PER",
+"Perú"
+],
+"PF": [
+"PYF",
+"Polynésie française"
+],
+"PG": [
+"PNG",
+"Papua New Guinea",
+"Papua Niugini"
+],
+"PH": [
+"PHL",
+"Philippines",
+"Pilipinas"
+],
+"PK": [
+"PAK",
+"Pakistan",
+"پاکستان"
+],
+"PL": [
+"Lenkija",
+"POL",
+"Polen",
+"Polska"
+],
+"PM": [
+"SPM",
+"Saint-Pierre-et-Miquelon"
+],
+"PN": [
+"PCN",
+"Pitcairn Islands"
+],
+"PR": [
+"PRI",
+"Puerto Rico"
+],
+"PS": [
+"PSE",
+"الأراضي الفلسطينية"
+],
+"PT": [
+"PRT",
+"Portugal"
+],
+"PW": [
+"PLW",
+"Palau"
+],
+"PY": [
+"PRY",
+"Paraguai",
+"Paraguay"
+],
+"QA": [
+"QAT",
+"قطر"
+],
+"QM": [
+"QMM"
+],
+"QN": [
+"QNN"
+],
+"QP": [
+"QPP"
+],
+"QQ": [
+"QQQ"
+],
+"QR": [
+"QRR"
+],
+"QS": [
+"QSS"
+],
+"QT": [
+"QTT"
+],
+"QV": [
+"QVV"
+],
+"QW": [
+"QWW"
+],
+"QX": [
+"QXX"
+],
+"QY": [
+"QYY"
+],
+"QZ": [
+"QZZ"
+],
+"RE": [
+"La Réunion",
+"REU"
+],
+"RO": [
+"ROU",
+"România"
+],
+"RS": [
+"SRB",
+"Serbia",
+"Srbija",
+"Srbsko",
+"Szerbia",
+"Сербія",
+"Србија"
+],
+"RU": [
+"RUS",
+"Арассыыйа",
+"Ород Улас",
+"Росси",
+"Россия",
+"Россия Федерациязы",
+"Рузонь мастор",
+"Русија",
+"Рәсәй",
+"Урысей",
+"Урысые"
+],
+"RW": [
+"RWA",
+"Rwanda",
+"U Rwanda"
+],
+"SA": [
+"SAU",
+"المملكة العربية السعودية"
+],
+"SB": [
+"SLB",
+"Solomon Islands"
+],
+"SC": [
+"SYC",
+"Seychelles"
+],
+"SD": [
+"SDN",
+"Sudan",
+"السودان"
+],
+"SE": [
+"Ruotsi",
+"SWE",
+"Sverige"
+],
+"SG": [
+"SGP",
+"Singapore",
+"Singapura",
+"சிங்கப்பூர்",
+"新加坡"
+],
+"SH": [
+"SHN",
+"St. Helena, Ascension & Tristan da Cunha"
+],
+"SI": [
+"SVN",
+"Slovenija",
+"Zlovenia"
+],
+"SJ": [
+"SJM",
+"Svalbard og Jan Mayen"
+],
+"SK": [
+"SVK",
+"Slovensko"
+],
+"SL": [
+"SLE",
+"Sierra Leone"
+],
+"SM": [
+"SMR",
+"San Marino"
+],
+"SN": [
+"SEN",
+"Senegaal",
+"Senegal",
+"Sénégal"
+],
+"SO": [
+"SOM",
+"Soomaaliya",
+"الصومال"
+],
+"SR": [
+"SUR",
+"Suriname"
+],
+"SS": [
+"SSD",
+"South Sudan"
+],
+"ST": [
+"STP",
+"São Tomé e Príncipe"
+],
+"SV": [
+"El Salvador",
+"SLV"
+],
+"SX": [
+"SXM",
+"Sint Maarten",
+"Sint-Maarten"
+],
+"SY": [
+"SYR",
+"سوريا"
+],
+"SZ": [
+"Eswatini",
+"SWZ",
+"eSwatini"
+],
+"TA": [
+"TAA"
+],
+"TC": [
+"TCA",
+"Turks & Caicos Islands"
+],
+"TD": [
+"TCD",
+"Tchad",
+"تشاد"
+],
+"TF": [
+"ATF"
+],
+"TG": [
+"TGO",
+"Togo"
+],
+"TH": [
+"THA",
+"ไทย"
+],
+"TJ": [
+"TJK",
+"Тоҷикистон"
+],
+"TK": [
+"TKL",
+"Tokelau"
+],
+"TL": [
+"TLS",
+"TMP",
+"Timor-Leste"
+],
+"TM": [
+"TKM",
+"Türkmenistan"
+],
+"TN": [
+"TUN",
+"Tunisie",
+"تونس"
+],
+"TO": [
+"TON",
+"Tonga"
+],
+"TR": [
+"TUR",
+"Türkiye"
+],
+"TT": [
+"TTO",
+"Trinidad & Tobago"
+],
+"TV": [
+"TUV",
+"Tuvalu"
+],
+"TW": [
+"TWN",
+"台灣"
+],
+"TZ": [
+"TZA",
+"Tanzania"
+],
+"UA": [
+"UKR",
+"Украина",
+"Україна"
+],
+"UG": [
+"UGA",
+"Uganda"
+],
+"UM": [
+"U.S. Outlying Islands",
+"UMI"
+],
+"US": [
+"Estados Unidos",
+"USA",
+"United States",
+"ʻAmelika Hui Pū ʻIa"
+],
+"UY": [
+"URY",
+"Uruguay"
+],
+"UZ": [
+"Oʻzbekiston",
+"UZB",
+"Ўзбекистон"
+],
+"VA": [
+"Città del Vaticano",
+"VAT"
+],
+"VC": [
+"St. Vincent & Grenadines",
+"VCT"
+],
+"VE": [
+"VEN",
+"Venezuela"
+],
+"VG": [
+"British Virgin Islands",
+"VGB"
+],
+"VI": [
+"U.S. Virgin Islands",
+"VIR"
+],
+"VN": [
+"VNM",
+"Việt Nam"
+],
+"VU": [
+"VUT",
+"Vanuatu"
+],
+"WF": [
+"WLF",
+"Wallis-et-Futuna"
+],
+"WS": [
+"Samoa",
+"WSM"
+],
+"XA": [
+"XAA"
+],
+"XB": [
+"XBB"
+],
+"XC": [
+"XCC"
+],
+"XD": [
+"XDD"
+],
+"XE": [
+"XEE"
+],
+"XF": [
+"XFF"
+],
+"XG": [
+"XGG"
+],
+"XH": [
+"XHH"
+],
+"XI": [
+"XII"
+],
+"XJ": [
+"XJJ"
+],
+"XK": [
+"Kosovo",
+"Kosovë",
+"XKK",
+"Косово"
+],
+"XL": [
+"XLL"
+],
+"XM": [
+"XMM"
+],
+"XN": [
+"XNN"
+],
+"XO": [
+"XOO"
+],
+"XP": [
+"XPP"
+],
+"XQ": [
+"XQQ"
+],
+"XR": [
+"XRR"
+],
+"XS": [
+"XSS"
+],
+"XT": [
+"XTT"
+],
+"XU": [
+"XUU"
+],
+"XV": [
+"XVV"
+],
+"XW": [
+"XWW"
+],
+"XX": [
+"XXX"
+],
+"XY": [
+"XYY"
+],
+"XZ": [
+"XZZ"
+],
+"YE": [
+"YEM",
+"YMD",
+"اليمن"
+],
+"YT": [
+"MYT",
+"Mayotte"
+],
+"ZA": [
+"Aforika Borwa",
+"Afrika Borwa",
+"EMzantsi Afrika",
+"South Africa",
+"Suid-Afrika",
+"ZAF",
+"iNingizimu Afrika"
+],
+"ZM": [
+"ZMB",
+"Zambia"
+],
+"ZW": [
+"ZWE",
+"Zimbabwe"
+],
+"ZZ": [
+"ZZZ"
+]
+},
 "names": {
 "en": {
 "AC": "Ascension Island",

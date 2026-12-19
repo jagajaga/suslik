@@ -456,16 +456,21 @@ release objects:
     names that id (edited, or deleted: "Not right?") or meets its days (the `from` and `to` a body names, which "Not
     right?" carries, as the id changes with the evidence; and the dates of every trip he confirmed, moved or deleted
     ones too, kept in `day-signer/trip-spans.json` after their content is gone); its `country` is an ISO 3166-1
-    alpha-2 code of a country with a time zone, told by CLDR's name in the body's language; its `city` only where a
-    comma-separated part of the place of one of his own calendar events among its evidence, in its dates, is that
-    city (his notes alone tell the country); and its days say `auto: false` in every flag statement. Every found trip
+    alpha-2 code of a country with a time zone, told by CLDR's name in the body's language; its `city` only where the
+    town part of the place of one of his own calendar events among its evidence, in its dates, is that city (his notes
+    alone tell the country); and its days say `auto: false` in every flag statement. The town part is refused, never
+    guessed: never a lone or the first part (as likely a venue or a street), only the last part that is not a
+    country, and only where it holds a postcode (a US state code and ZIP point to the part before them) or has no
+    digit and a country follows it. Every found trip
     the day signer read and did not drop is listed, signed for someone or `held`, in `days/found.json` (`{v, k:
     "found", trips: [{id, from, to, country, city, held}], export_seq, heads, not_after}`, kind `found`), which
     Settings shows with "Not right?". Days are matched, never the country. The dates a found trip had when he spoke
-    about its id (an edit to his own dates included) are kept too. A sender refuses one whose id or days (a body's
-    `from` and `to`) the owner has spoken about (`trip_overridden`), one starting inside the circle's lead time from the manifest's `from`
-    (`trip_lead`), one with a contour the policy does not allow (`policy_contour`), and one in the dates of an
-    automatic answer's part (`auto_found_trip`): it goes only in a draft he approves.
+    about its id (an edit to his own dates included) are kept too, also where trip_detect cited the same evidence
+    anew before the day signer's next run (`day-signer/found-dates.json` keeps the dates of every found id it read).
+    A sender refuses one whose id or days (a body's `from` and `to`) the owner has spoken about (`trip_overridden`),
+    one starting inside the circle's lead time from the manifest's `from` (`trip_lead`), one with a contour the policy
+    does not allow (`policy_contour`), and one in the dates of an automatic answer's part (`auto_found_trip`): it goes
+    only in a draft he approves.
 - **Quote row**: `{v, k: "quote", id: "q:<person>:<statement or fact id>", person, kind: "statement" | "fact", text,
   sha256, salt, mark, export_seq, heads, not_after}`.
   - `mark` is the hash of the `statement.mark` or `quote.mark` record that confirmed it for this person.

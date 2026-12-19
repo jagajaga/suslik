@@ -338,18 +338,18 @@ def test_a_found_trip_is_signed_with_its_id_and_from_his_notes_names_only_the_co
 
 def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names_it(cal):
     """The owner's rule: the city only where one of HIS OWN calendar events in those dates names it, and only one the
-    trip rests on (his notes alone tell the country): its place's town part, the part with the postcode, else the
-    last that is not a country, never a venue or a street before it. An invitation
+    trip rests on (his notes alone tell the country): its place's town part, refused where the place does not plainly
+    say one (DS.city_part), never a venue or a street. An invitation
     from someone else, his event on another day, one he has not seen, one on a calendar that is not his, one he
     declined or cancelled, a title, a longer name or an event the trip does not cite names nothing."""
     cal.ready()
     _city_circle(cal)
     invite = ev("inv", "2027-01-26T10:00:00Z", "2027-01-26T11:00:00Z", own=False)
-    invite["location"] = "Fredburg"
+    invite["location"] = "Hotel Ost, Fredburg, Germany"
     before = ev("pre", "2027-01-20T10:00:00Z", "2027-01-20T11:00:00Z")
-    before["location"] = "Fredburg"
+    before["location"] = "Hotel Ost, Fredburg, Germany"
     mine = ev("own", "2027-01-26T10:00:00Z", "2027-01-26T11:00:00Z", summary="Talk")
-    mine["location"] = "Old Town, FREDBURG"
+    mine["location"] = "Old Town, FREDBURG, Germany"
 
     def city(events, seen=None, cited=("inv", "pre", "own"), named="Fredburg"):
         cal.events = events
@@ -364,11 +364,27 @@ def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names
     assert city([invite, before, mine]) == "Fredburg"
     assert city([invite, before, mine], cited=("inv", "pre")) is None           # his, but the trip does not rest on it
     assert city([mine], cited=()) is None                                       # from his notes alone: the country
-    for place, named in (("Fredburgstadt", None), ("New Fredburg", None), ("Fredburg office, Main St", None),
-                         ("Hotel Ost, Ring 7, 10117 Fredburg, DE", "Fredburg"), ("  fredburg  ", "Fredburg"),
-                         ("Hotel Ost, Fredburg, Germany", "Fredburg"), ("Hotel Ost, Fredburg, DE", "Fredburg"),
-                         ("Fredburg 10117", "Fredburg"), ("Ring 7, Fredburg", None), ("", None)):
+    for place, named in (("Fredburgstadt, Germany", None), ("Hotel Ost, New Fredburg, Germany", None),
+                         ("Fredburg office, Main St", None), ("Hotel Ost, Ring 7, 10117 Fredburg, DE", "Fredburg"),
+                         ("Hotel Ost, Fredburg, Germany", "Fredburg"), ("Hotel Ost,  fredburg , DE", "Fredburg"),
+                         ("Ring 7, 10117 Fredburg", "Fredburg"), ("Ring 7, 10117 Fredburg, Deutschland", "Fredburg"),
+                         ("Ring 7, Fredburg", None), ("", None)):
         assert city([{**mine, "location": place}]) == named, place
+    # the reviewer's round-3 probes: a place that names no town gives no city, whatever the candidate calls it;
+    # a lone part or the first part never counts, nor a street (a part with a number) or a part nothing follows
+    for place, named in (("Fredburg", "Fredburg"), ("  fredburg  ", "Fredburg"), ("Fredburg, Germany", "Fredburg"),
+                         ("Fredburg 10117", "Fredburg"), ("10117 Fredburg, Germany", "Fredburg"),
+                         ("Hotel Ost", "Hotel Ost"), ("Ring 77", "Ring"), ("Hotel Ost, Ring 77", "Ring"),
+                         ("Hotel Ost, Ring", "Ring"), ("Hotel Ost, 1600 Ring, Fredburg", "Fredburg"),
+                         ("Hotel Ost, 1600 Ring, Fredburg", "Ring"), ("Hotel Ost, Ring 77, Germany", "Ring"),
+                         ("Hotel Ost, Ring 77, 10117, Germany", "Ring")):
+        assert city([{**mine, "location": place}], named=named) is None, (place, named)
+    # US order puts the ZIP with the state: the town is the part before them, never the state code
+    for place in ("5 Main St, Fredburg, IL 62701, USA", "5 Main St, Fredburg, IL 62701-1234, United States"):
+        assert city([{**mine, "location": place}]) == "Fredburg", place
+        assert city([{**mine, "location": place}], named="IL") is None, place
+    for place in ("Fredburg, IL 62701, USA", "Main St 5, IL 62701, USA", "5 Main St, Fredburg, Illinois 62701"):
+        assert city([{**mine, "location": place}]) is None, place
     # the reviewer's probe: the venue and the street are never the town, whatever the candidate says
     for place in ("Hotel Ost, Ring 7, 10117 Fredburg, Germany", "Hotel Ost, Ring, Fredburg, Germany"):
         for venue in ("Hotel Ost", "Ring"):
@@ -381,6 +397,25 @@ def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names
     assert city([{**mine, "self_response": "declined"}]) is None
     assert city([{**mine, "status": "cancelled"}]) is None
     assert city([{**mine, "start": "2027-01-28T10:00:00Z", "end": "2027-01-28T11:00:00Z"}]) is None   # another day
+
+
+@pytest.mark.parametrize("place, town", [
+    ("Hotel Adlon, Unter den Linden 77, 10117 Berlin, Germany", "berlin"),
+    ("Unter den Linden 77, 10117 Berlin", "berlin"), ("Hotel Adlon, Berlin, Germany", "berlin"),
+    ("Hotel Adlon, Berlin, USA", "berlin"),
+    ("Münsterplatz 1, 89073 Ulm, Deutschland", "ulm"), ("5 Main St, Springfield, IL 62701, USA", "springfield"),
+    ("1600 Pennsylvania Avenue NW, Washington, DC 20500, USA", "washington"),
+    ("Hotel Adlon", None), ("Unter den Linden 77", None), ("Hotel Adlon, Unter den Linden 77", None),
+    ("Hotel Adlon, Unter den Linden", None), ("Berlin", None), ("Berlin, Germany", None),
+    ("10117 Berlin, Germany", None),
+    ("Hotel Adlon, Unter den Linden 77, Germany", None), ("Hotel Adlon, Unter den Linden 77, 10117, Germany", None),
+    ("Hotel X, 1600 Pennsylvania Ave, Washington", None), ("Springfield, IL 62701, USA", None),
+    ("Hotel X, 5 Main St, IL 62701, USA", None), ("Germany", None), ("", None), (None, None)])
+def test_the_town_part_of_a_place_is_refused_never_guessed(place, town):
+    """The reviewer's round-3 probes, the place alone: a lone or first part, a street (a part with a house number),
+    a part with no country after it and a US state code are never the town; a postcode or a country after it says
+    which part is."""
+    assert DS.city_part(place) == town
 
 
 def test_his_own_word_overrides_a_found_trip(cal):
@@ -430,6 +465,42 @@ def test_his_edit_of_a_found_trip_keeps_its_old_days_too(cal):
     DS.run(cal.dir, NOW, state_dir=cal.state_dir)
     assert _listed(cal) == []
     assert not os.path.exists(os.path.join(cal.dir, "days", PERSON, "trips", f"{again}.json"))
+    both = _found(cal) + _found(cal, tid=again)              # one run cites both, no earlier run kept their dates
+    assert cal.compute(found=both)["found"] == []
+
+
+def test_his_edit_binds_the_old_days_when_the_id_changed_before_the_next_run(cal):
+    """The reviewer's round-3 probe: Settings lists a found trip (25-27 January), trip_detect cites the same evidence
+    anew (a new id) before the day signer runs again, and he edits the listed one to 1-3 February. The day signer
+    kept the dates of every found id it read (day-signer/found-dates.json): the new id on the old days is still his
+    word's. A found id he never spoke about binds nothing, and the kept dates go once no found trip can reach them."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    cal.seen_all()
+    again, other = "tf_" + "3d" * 16, "tf_" + "4c" * 16
+    _found(cal)
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert [t["id"] for t in _listed(cal)] == [FOUND]                            # what Settings shows him
+    with open(os.path.join(cal.state_dir, "found-dates.json"), encoding="utf-8") as f:
+        assert json.load(f)["trips"] == {FOUND: ["2027-01-25", "2027-01-27"]}
+    _found(cal, tid=other, frm="2027-03-01", to="2027-03-02")
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)                               # read, never spoken about
+    _found(cal, tid=again)                                                       # cited anew before he speaks
+    sha = cal.w.content(json.dumps({"from": "2027-02-01", "to": "2027-02-03", "country": "DE"}))
+    cal.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": sha, "contours": ["ct_open"],
+                                                              "deleted": False, "from": "2027-02-01",
+                                                              "to": "2027-02-03", "country": "DE"})
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == []
+    assert not os.path.exists(os.path.join(cal.dir, "days", PERSON, "trips", f"{again}.json"))
+    _found(cal, tid=again, frm="2027-02-28", to="2027-03-03")                    # over the days of one he let be
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert [t["id"] for t in _listed(cal)] == [again]
+    kept = {"tf_" + "5b" * 16: ["2026-10-01", "2026-10-02"], FOUND: ["2027-01-25", "2027-01-27"]}
+    DS._remember_found_dates(cal.state_dir, kept, [], dt.date(2027, 1, 12))
+    assert DS._load_found_dates(cal.state_dir) == {FOUND: ("2027-01-25", "2027-01-27")}   # long over: forgotten
 
 
 def test_not_right_holds_for_its_days_when_the_found_trips_id_changes(cal):

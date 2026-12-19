@@ -169,8 +169,8 @@ MUTANTS = [
      [D + "test_the_table_ends_with_the_last_day_the_fetch_covers_whole", D + "test_the_last_whole_day_across_a_clock_change"]),
     ("the moment the fetch reaches is not used", "frontdesk/daysign.py", "    if covers_to:\n", "    if False:\n",
      [D + "test_the_table_ends_with_the_last_day_the_fetch_covers_whole"]),
-    ("a run forgets the moment its fetch reaches", "frontdesk/daysign.py", 'meta.get("covers_to"), load_found(',
-     "None, load_found(", [D + "test_a_run_signs_no_day_past_the_fetch_s_own_end"]),
+    ("a run forgets the moment its fetch reaches", "frontdesk/daysign.py", 'meta.get("covers_to"), found, ',
+     "None, found, ", [D + "test_a_run_signs_no_day_past_the_fetch_s_own_end"]),
     # ---- found trips: off until his app has "Not right?"
     ("trip-detect runs where he did not turn it on", "scripts/trip-detect.sh",
      '[ "${SUSLIK_TRIP_DETECT:-}" = 1 ] || exit 0\n', "",
