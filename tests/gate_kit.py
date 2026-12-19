@@ -132,14 +132,30 @@ class World:
                            "fingerprint": "", **extra})
         return tok
 
-    def register(self, auth=None, token=None):
+    def register(self, auth=None, token=None, named=False):
+        """A passkey made through the link, and its session: registered, and nothing more, so its asks are held
+        (test_frontdesk_gate_held.py). With `named` the owner's app then records the device in the askers chain
+        (asker.pending), as it must before desk-gate sends the device's asks to desk-core."""
         auth = auth or W.SoftAuthenticator(RP, ORIGIN)
         inv = P.b64u(token or self.token)
         c = self.gate.challenge("register", size=32,
                                 token_sha256=hashlib.sha256(P.unb64u(inv)).hexdigest())
         reg = auth.register(P.unb64u(c["nonce"]))
         cookie, asker = self.gate.register({"invite": inv, "nonce": c["nonce"], **reg})
-        return auth, self.gate.session(cookie), cookie
+        sess = self.gate.session(cookie)
+        if named and sess is not None:
+            self.name(sess)
+        return auth, sess, cookie
+
+    def name(self, sess, nonce=False, confirm=False):
+        """The owner's app records the session's device in the askers chain (asker.pending), and with `nonce` and
+        `confirm` sends its code and confirms it. From the pending record on, desk-gate sends its asks to desk-core."""
+        body = {"asker": sess["asker"], "cred_sha256": sess["cred"]}
+        self.owner.commit("askers", "asker.pending", sess["asker"], body)
+        if nonce or confirm:
+            self.owner.commit("askers", "asker.nonce", sess["asker"], {**body, "nonce": P.b64u(os.urandom(8)), "ts": 1})
+        if confirm:
+            self.owner.commit("askers", "asker.confirm", sess["asker"], body)
 
     def ask(self, auth, sess, text="Are you free on Friday?", owner_only=False, lang="en", tz="Europe/Lisbon",
             tamper=None):

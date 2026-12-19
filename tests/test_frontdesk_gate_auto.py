@@ -18,7 +18,7 @@ def w(tmp_path):
 
 
 def _asked(w, wait_s=G.MIN_AFTER_ASK_S + 60):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     w.clock.t += wait_s
     return sess, doc["ask"], ask

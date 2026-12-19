@@ -215,7 +215,9 @@ def get_session(c):
     if c.state in OUT:
         return same_as_stranger(c, "GET", "/v1/session")
     st, _, doc = c.srv.call("GET", "/v1/session", cookie=c.cookie)
-    assert st == 200 and doc == {"asker": c.asker, "cred": c.cred, "device": DEVICE[c.state]}, (c.state, doc)
+    # `nonce`: whether GET /v1/nonce has its code now, which only the pending device's has (null once confirmed)
+    assert st == 200 and doc == {"asker": c.asker, "cred": c.cred, "device": DEVICE[c.state],
+                                 "nonce": c.state == "pending"}, (c.state, doc)
 
 
 def get_approvers(c):
@@ -280,7 +282,10 @@ def post_asks(c):
     assert st == 200 and re.fullmatch(r"ak_[A-Z2-7]{16}", doc["ask"]), (c.state, st, doc)
     row = c.w.gate.store.one("SELECT asker, cred FROM asks WHERE id=?", (doc["ask"],))
     assert row == (c.asker, c.cred)                  # the session's asker and device, never the body's
-    assert len(c.w.gate.store.q("SELECT 1 FROM inbound")) == queued + 1     # forwarded: desk-core decides
+    if c.state == "registered":                      # the chain names no device of it yet: held, not forwarded
+        assert doc["state"] == "held" and len(c.w.gate.store.q("SELECT 1 FROM inbound")) == queued
+    else:                                            # forwarded: desk-core decides
+        assert doc["state"] == "sent" and len(c.w.gate.store.q("SELECT 1 FROM inbound")) == queued + 1
 
 
 def post_push(c):

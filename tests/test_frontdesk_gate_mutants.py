@@ -339,8 +339,8 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
     ("matrix: a device cut off keeps its session", "gate.py",
      "        if cred is None or v.state is None or self.cut_off(v, row[0], cred[0]) \\",
      "        if cred is None or v.state is None \\"),
-    ("matrix: another asker's asks read", "gate.py", '"id IN (SELECT ask FROM pending) FROM asks WHERE asker=?" + mine',
-     '"id IN (SELECT ask FROM pending) FROM asks WHERE (asker=? OR 1)" + mine'),
+    ("matrix: another asker's asks read", "gate.py", '"id IN (SELECT ask FROM pending), unnamed, failed FROM asks WHERE asker=?" + mine',
+     '"id IN (SELECT ask FROM pending), unnamed, failed FROM asks WHERE (asker=? OR 1)" + mine'),
     ("matrix: the session's asker and device taken from the body", "gate.py",
      '    def _r_ask(self, sess, body, t0) -> int:\n        g = self.gate\n',
      '    def _r_ask(self, sess, body, t0) -> int:\n        g = self.gate\n'
@@ -657,6 +657,37 @@ MUTANTS += [(what, file, text, repl, NOTICES) for what, file, text, repl in [
     ("a thread of its own for each notice", "gate.py", "def send(self, sub: dict) -> None:\n        try:\n            self.due.put_nowait(sub)",
      "def send(self, sub: dict) -> None:\n        try:\n            threading.Thread(target=self.post, args=(sub,), daemon=True).start()"),
 ]]
+HELD = "test_frontdesk_gate_held.py"
+MUTANTS += [(what, file, text, repl, HELD) for what, file, text, repl in [
+    ("an ask from a device the chain does not name sent at once", "gate.py",
+     'named = self.named(self.view(), sess["asker"], sess["cred"])', "named = True"),
+    ("a held ask never goes", "gate.py",
+     "            if self.named(v, asker, cred) and not self.cut_off(v, asker, cred) and now < self.held_until(received):",
+     "            if False:"),
+    ("a held ask goes for a device cut off since", "gate.py", " and not self.cut_off(v, asker, cred) and now <",
+     " and now <"),
+    ("a held ask goes after its time", "gate.py", " and now < self.held_until(received):", ":"),
+    ("a held ask fails only at ask_ttl, when desk-core would refuse it", "gate.py",
+     "        return received + self.cfg.ask_ttl_s - HELD_LATE_S", "        return received + self.cfg.ask_ttl_s"),
+    ("held asks not counted toward the queue's cap", "gate.py", '"(SELECT COUNT(*) FROM asks WHERE unnamed=1)"', '"0"'),
+    ("no limit on one asker's held asks", "gate.py", ">= HELD_PER_ASKER:", ">= 10 ** 9:"),
+    ("an ask desk-core refused dropped in silence", "gate.py",
+     'self.fail(json.loads(item)["ask_id"], "refused")', "pass"),
+    ("a failed ask read as waiting", "gate.py",
+     "            elif failed or (unnamed and now >= self.held_until(received)):", "            elif False:"),
+    ("a held ask past its time read as held", "gate.py",
+     "            elif failed or (unnamed and now >= self.held_until(received)):", "            elif failed:"),
+    ("a held ask read as sent", "gate.py", '            elif unnamed:\n                item["state"] = "held"',
+     '            elif False:\n                item["state"] = "held"'),
+    ("a failed ask keeps its text", "gate.py", 'failed=?, unnamed=0, ask=NULL, assertion=NULL WHERE',
+     'failed=?, unnamed=0 WHERE'),
+    ("what a device held goes after what it asked once named", "gate.py",
+     "            self.release_held()          # what this device", "            pass          # what this device"),
+    ("the session never says the code is there", "gate.py",
+     '"nonce": self.gate.nonce_for(sess) is not None}', '"nonce": False}'),
+    ("a store from before failed asks not given the column", "gate.py", '        if "failed" not in cols:',
+     "        if False:"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS
@@ -672,7 +703,7 @@ def copy_tree(tmp_path):
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
     for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
-                    RESET, NOTICES):
+                    RESET, NOTICES, HELD):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
     shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
@@ -692,7 +723,7 @@ def run_copy(tmp_path, tests=TESTS):
 
 
 UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
-            RESET, NOTICES)
+            RESET, NOTICES, HELD)
 # mutants per test, run side by side, each in its own copy and its own pytest process (as tests/frontdesk_mutants.py
 # runs the release path's): one after another, the whole list outgrew a CI shard's time. And dealt to PARTS files
 # (this one, test_frontdesk_gate_mutants_2.py to _6.py), whole files being what CI deals to its shards: side by side

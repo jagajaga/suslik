@@ -948,8 +948,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     A reset also voids the nonces relayed under the old genesis. A suspended asker's devices stay confirmed.
   - Both rate limits answer `429 {"error":"rate"}`: the edge's per client address, and desk-gate's per session on
     `POST /v1/asks/options` and `POST /v1/push/options`. The page shows one line for either.
-  - `GET /v1/session` returns `{asker, cred, device}`, where `cred` is the credential's key hash and `device` is
-    `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`.
+  - `GET /v1/session` returns `{asker, cred, device, nonce}`, where `cred` is the credential's key hash, `device` is
+    `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`, and `nonce` says
+    whether `GET /v1/nonce` has this device's code now. The page reads it again while the device is unconfirmed, so it
+    shows the code and the confirmation without a reload.
   - `DELETE /v1/session`, with no body (one is a bare 400), ends this session and nothing else: the device stays
     registered, confirmed and subscribed, and its other sessions stay live. It returns `200 {"ok": true}` with the
     cookie expired (`Max-Age=0`, the attributes it was set with); the ended cookie then gets the 404 of any other.
@@ -1021,9 +1023,12 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way, and sends the "code ready" notice to that
     credential's subscription only; `GET /v1/nonce` returns the page form for the session's credential, or null, and
     null once the chain confirms it.
-  - `GET /v1/asks` returns `{asks: [{id, ask_sha256, received_at, no_answer_after, state}]}`, `state` being `sent`,
-    `waiting`, `closed` or `answered`; an answered one adds `answer` (the `decision.page` page form and
-    `body: {text}`), `answered_at` and `visible_until`. Times are ms.
+  - `GET /v1/asks` returns `{asks: [{id, ask_sha256, received_at, no_answer_after, state}]}`, `state` being `held`,
+    `sent`, `waiting`, `closed`, `failed` or `answered`; an answered one adds `answer` (the `decision.page` page form
+    and `body: {text}`), `answered_at` and `visible_until`, and a failed one `why`: `refused` (desk-core refused it)
+    or `not_checked` (held until too late: the chain never named its device). `held` and `failed` say what the
+    asker's own device and desk-core's intake did, never anything the owner decided. Times are ms. `POST /v1/asks`
+    returns `{state, ask}`, `state` being `held` or `sent`.
   - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
     index, path}}, rows, manifest, flag, hisdays, parse, verdict, quotes}`. A template's text is the senders' check's
     own rendering from the signed rows; desk-core need not send it, and a `body: {text}` it sends must be that same
@@ -1177,7 +1182,14 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     its stored answer, its ledger row and the senders' record of it. Then this notice goes. If the chains cannot be
     read at the slot, it waits for them and nothing is refused;
   - desk-gate sends these in order and stops at the first failure (desk-core down, 5xx, 408 or 429), and drops an
-    item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it;
+    item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it. An `ask` so
+    dropped has failed: its text goes, and `GET /v1/asks` shows it as `failed` (`why: "refused"`), never as waiting;
+  - desk-gate sends an `ask` only from a device the askers chain names for that asker (`asker.pending` or
+    `asker.confirm`), as desk-core takes no other. One from a device registered but not named yet is held in desk-gate
+    (`held` on `GET /v1/asks`) and joins the queue, with its own `received_at`, once the chain names the device. One
+    still held an hour before its assertion is too old for desk-core (`ask_ttl` after its `ts`) has failed
+    (`why: "not_checked"`). Held asks count toward the queue's cap, and one asker may have at most 20 held at once:
+    past either, `POST /v1/asks` answers `503 {"error":"busy"}`;
   - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce`, `narrow` and `withdraw`:
     `{items: [{cursor, item}], cursor}`, cursors being integers; the gate keeps the last one and asks after it.
     Asking after `N` acknowledges every item up to `N`, so desk-gate moves its cursor past an item in the same
