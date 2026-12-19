@@ -388,7 +388,39 @@ export function registerBotConnectors (app, connectors, post) {
     return { id, state: addon ? 'checking' : 'waiting' };
   }));
   app.get('/internal/connectors/proposals/:id', (req) => gate(() => connectors.proposalState(req.params.id)));
+  app.post('/internal/connectors/google-mcp', { bodyLimit: 4096 }, (req) => gate(async () => {
+    if (connectors.limiter.take('google-mcp', 6, 60000)) throw new ConnectError(429, 'limited', 'Try again in one minute');
+    const { server } = await connectors.client.call('POST', '/v1/connectors/google-mcp', req.body, { timeoutMs: SLOW_MS });
+    return { server };
+  }));
   app.get('/internal/connectors', (req) => gate(() => connectors.brief()));
   // "stop forwarding …": the assistant pauses one of his add-ons at his word (never turns one on: that is his signed tap)
   app.post('/internal/connectors/:id/pause', (req) => gate(() => connectors.pause(req.params.id)));
+}
+
+// OpenClaw always resolves this path against gateway.publicOrigin, even on a subpath install.
+// It owns the state, PKCE verifier and requester binding. Only pass the callback parameters.
+export function registerMcpCallback (app, gateway, request = fetch) {
+  if (!gateway) return;
+  const limiter = new Limiter(Date.now);
+  app.get('/oauth/mcp/callback', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer')
+      .header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
+      .type('text/plain; charset=utf-8');
+    if (limiter.take('mcp:' + req.ip, ...PUBLIC_LIMIT)) return reply.code(429).send('Try again in one minute.');
+    const { state, code, error } = req.query;
+    if (req.method === 'GET' && !error && typeof state === 'string' && state && typeof code === 'string' && code &&
+        Buffer.byteLength(req.url) <= 8192) {
+      try {
+        const url = new URL('/oauth/mcp/callback', gateway);
+        if (!['ws:', 'wss:'].includes(url.protocol)) throw new Error('Invalid gateway');
+        url.protocol = url.protocol === 'ws:' ? 'http:' : 'https:';
+        url.search = new URLSearchParams({ state, code });
+        const res = await request(url, { redirect: 'error', signal: AbortSignal.timeout(20000) });
+        await res.body?.cancel();
+        if (res.status === 200) return 'Account connected. Return to the chat.';
+      } catch { /* No upstream error text or callback URL in logs or in the browser. */ }
+    }
+    return reply.code(400).send('Sign-in incomplete. Ask for a new link in the chat.');
+  });
 }

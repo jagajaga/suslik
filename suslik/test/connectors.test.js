@@ -71,6 +71,7 @@ function fakeConnector () {
     const body = opts.body ? JSON.parse(opts.body) : undefined;
     calls.push({ method: opts.method, path: p, search: u.search, body });
     if (opts.headers?.authorization !== `Bearer ${TOKEN}`) return json(401, { error: 'unauthorized', code: 'unauthorized' });
+    if (p === '/v1/connectors/google-mcp' && opts.method === 'POST') return json(200, { server: 'google-drive-123', private: 'secret' });
     if (p === '/v1/state') return json(200, { keys: {}, catalog: [], modules: [], more: { connectors: [...installed].map(([id, v]) => entry(id, v.defn)), custom: [], customAvailable: true, customWhy: '', proposals: [...proposals.values()].map((x) => ({ id: x.id, title: x.defn.title, state: 'new', at: 5 })) } });
     if (p === '/v1/connectors/proposals' && opts.method === 'POST') {
       const defn = JSON.parse(body.definition);
@@ -604,6 +605,7 @@ test('log lines never carry the OAuth callback\'s state or code', async () => {
   for (const kind of ['oauth', 'google']) {
     await app.inject({ url: `/api/v1/connect/${kind}/callback?state=STATE-STATE-STATE-1&code=CODE-SECRET-9` });
   }
+  await app.inject({ url: '/oauth/mcp/callback?error=denied&state=STATE-STATE-STATE-1&code=CODE-SECRET-9' });
   const text = lines.join('');
   assert.match(text, /\/api\/v1\/connect\/oauth\/callback/, 'the request is logged');
   assert.ok(!text.includes('CODE-SECRET-9') && !text.includes('STATE-STATE-STATE-1'));
@@ -631,4 +633,12 @@ test('limits: the public callback answers 429, the assistant may send ten propos
   r = await propose(v.botCall);
   assert.notEqual(r.statusCode, 200);
   assert.equal(v.fake.proposals.size, before, 'taken back');
+});
+
+test('Google MCP needs the bot bearer and returns only a server name', async () => {
+  const { botCall } = await setup();
+  const url = '/internal/connectors/google-mcp';
+  const body = { account: 'one@example.org', service: 'drive', scopes: ['drive.readonly'] };
+  assert.equal((await botCall('POST', url, body, {})).statusCode, 401);
+  assert.deepEqual((await botCall('POST', url, body)).json(), { server: 'google-drive-123' });
 });
