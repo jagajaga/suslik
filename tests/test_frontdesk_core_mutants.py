@@ -1470,7 +1470,7 @@ CONTROLS = (((CORE, 0, 1),), ((PEERS, 0, 1),), ((GEN, 0, 1),),
             ((REVIEW, 2, REVIEW_GROUPS), (REVIEW, 3, REVIEW_GROUPS),
              (REVIEW, 4, REVIEW_GROUPS), (REVIEW, 5, REVIEW_GROUPS)),
             ((ENTRY, 0, 1), (REVIEW, 6, REVIEW_GROUPS), (REVIEW, 7, REVIEW_GROUPS)),
-            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1)),
+            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1), (TICKS, 0, 1)),
             ((REVIEW, 0, REVIEW_GROUPS), (REVIEW, 1, REVIEW_GROUPS)))
 # mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
 # runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its
