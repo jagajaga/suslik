@@ -60,9 +60,11 @@ prints it on the server. Different numbers: someone else set circles up first. Y
 not its own and says so.
 
 To set it up by comparing a code and a number in the terminal instead, run `./install module login circles` (it works
-with either setting). While it runs, the app meets only its code; if it ends with circles still not set up, it says that
-the one-tap path is open again. `./install set CIRCLES_ENROL=terminal` takes the one-tap path away. The setup page cannot set
-`CIRCLES_ENROL`. Servers made by the setup page's cloud path and the Mac app always take the one-tap path.
+with either setting). While it runs, the app meets only its code; if it ends with circles still not set up (the code
+expired, or Ctrl-C) and the setting is still `app`, it says that the one-tap path is open again.
+`./install set CIRCLES_ENROL=terminal` takes the one-tap path away at once, and `./install set CIRCLES_ENROL=app` gives it
+back. The setup page cannot set `CIRCLES_ENROL`. Servers made by the setup page's cloud path and the Mac app take the
+one-tap path unless `CIRCLES_ENROL=terminal`.
 
 ## Keep the recovery code, and add a second device
 
@@ -72,7 +74,10 @@ The app shows a recovery code once, when you set circles up. It is the way back 
 - **You lost the code, but still have an approving device:** that device keeps working. Nothing can replace the code,
   so add a second device now (Settings ▸ Circles ▸ Approving devices). Then losing one doesn't lock you out.
 - **You lost the code and every approving device:** circles starts from scratch. Run
-  `./install module login circles --reset-approvers` on the server. Approving devices, invite links, your circles and
+  `./install module login circles --reset-approvers` on the server. It first closes the one-tap path for good
+  (`CIRCLES_ENROL=terminal`): a lost phone may still be signed in to this server, and with the path open it could set
+  circles up as its only approver. So sign the lost phone out (the app's list of signed-in devices, on another phone)
+  before anything else; only `./install set CIRCLES_ENROL=app` opens the one tap again. Approving devices, invite links, your circles and
   what each may get, the names of circles, contours and people, limits, wording, automatic answers, quote marks, trips,
   calendar answers and home hours are not carried over: you set them up again. The contours themselves stay in Memory.
 

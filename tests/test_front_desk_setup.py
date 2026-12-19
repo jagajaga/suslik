@@ -55,6 +55,10 @@ if argv[0] == "rm":
         if pid(name): os.kill(pid(name), signal.SIGKILL)
         (box / name).unlink(missing_ok=True)
     sys.exit()
+if "config" in argv:            # as compose: a service whose profile is off (experimental-off) is in no list
+    print(json.dumps({"services": {}})); sys.exit()
+if "ps" in argv:
+    sys.exit()
 at = next(i for i, a in enumerate(argv) if a in ("up", "run"))
 name = next(a for a in argv[at:] if a in ("circles-setup", "circles-enrol", "circles-login", "suslik-connect"))
 if (box / "no-image").exists():
@@ -607,6 +611,49 @@ def test_a_login_in_the_terminal_shuts_the_app_path_while_it_runs_and_opens_it_a
     st = phone.get()
     assert (st["state"], st["path"]) == ("waiting", "app") and st["tofu_secret"]
     assert not (app_desk.circles / "anchor" / "genesis.cbor").exists()
+
+
+def _set(desk, value: str) -> str:
+    """`./install set CIRCLES_ENROL=...`, typed on the server."""
+    r = subprocess.run(["./install", "set", f"CIRCLES_ENROL={value}"], cwd=desk.at, env=desk.env, capture_output=True,
+                       text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def test_a_reset_closes_the_app_path_and_only_the_owner_opens_it_again(app_desk):
+    """A lost phone may still be signed in. --reset-approvers writes CIRCLES_ENROL=terminal and removes circles-enrol
+    before its code, says to unpair the lost phone, and an expired login leaves the app path shut. `./install set` then
+    starts and stops circles-enrol, though `scripts/stack config` lists no service of the experimental-off profile."""
+    phone, env = App(app_desk), app_desk.at / "config" / "instance.env"
+    was = env.read_text()
+    try:
+        _front_desk_start(app_desk)
+        assert phone.get()["path"] == "app" and _alive(app_desk.box / ENROL)
+        (app_desk.box / "code-lives-s").write_text("2")
+        t = Terminal(app_desk, "--reset-approvers")
+        t.code()
+        assert "unpair the lost" in t.said and "./install set CIRCLES_ENROL=app" in t.said
+        assert not _alive(app_desk.box / ENROL) and "\nCIRCLES_ENROL=terminal\n" in env.read_text()
+        t.until("The code expired")
+        assert t.ended() == 1
+        (app_desk.box / "code-lives-s").unlink()
+        assert "the app can set it up again" not in t.said and not _alive(app_desk.box / ENROL)
+        st = phone.get()
+        assert st["path"] != "app" and not st.get("tofu_secret"), st
+        said = _set(app_desk, "app")
+        assert "circles-enrol started" in said and _alive(app_desk.box / ENROL)
+        st = phone.get()
+        assert (st["state"], st["path"]) == ("waiting", "app") and st["tofu_secret"]
+        said = _set(app_desk, "terminal")
+        assert "circles-enrol stopped" in said and not _alive(app_desk.box / ENROL)
+        st = phone.get()
+        assert st["path"] != "app" and not st.get("tofu_secret"), st
+    finally:
+        env.write_text(was)
+        (app_desk.box / "code-lives-s").unlink(missing_ok=True)
+        subprocess.run([str(app_desk.tmp / "bin" / "docker"), "rm", "-f", ENROL], check=False)
+        assert not (app_desk.circles / "anchor" / "genesis.cbor").exists()
 
 
 def test_with_circles_enrol_app_the_app_sets_it_up_in_one_tap(app_desk):

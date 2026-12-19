@@ -14,7 +14,8 @@ It serves suslik-connect's two requests and nothing else, GET and POST /v1/login
   and the login in the terminal stops it while it runs and starts it again after, if circles is still not set up. It
   hands out the first-use secret (enrol-app/), checks the app's bundle and writes anchor/ once, as suslik-connect does
   elsewhere, and ends as soon as anchor/ holds a genesis, whoever wrote it. Set up already, or without the setting, it
-  serves nothing at all.
+  serves nothing at all. `./install set CIRCLES_ENROL=...` removes it and starts it again only for app (installer
+  app_path_follows); `--reset-approvers` writes terminal and removes it.
 """
 from __future__ import annotations
 

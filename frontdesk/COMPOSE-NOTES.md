@@ -229,7 +229,9 @@ An experimental instance's app path (`CIRCLES_ENROL=app`, written on the host on
 circles-setup's address with its bearer. `scripts/experimental.py front-desk` starts it while `C/anchor` holds no
 genesis; a login in the terminal removes it while it runs and starts it again after, when circles is still not set up.
 It hands out the first-use secret, checks the app's bundle, writes `C/anchor` once and ends as soon as a genesis is
-there. Set up already, or without the setting (`./install set CIRCLES_ENROL=...` recreates it), it serves nothing.
+there. Set up already, or without the setting, it serves nothing. `scripts/stack config` never lists it (its profile is
+`experimental-off`), so `./install set CIRCLES_ENROL=...` removes it by name and starts it again only for `app` while
+not set up; `./install module login circles --reset-approvers` writes `CIRCLES_ENROL=terminal` and removes it.
 
 | | |
 |---|---|

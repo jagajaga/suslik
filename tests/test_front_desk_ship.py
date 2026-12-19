@@ -410,6 +410,28 @@ def test_the_app_path_s_service_starts_only_with_the_setting_and_until_circles_i
     assert ups == ([("up", "-d", "--no-build", "--no-deps", "circles-enrol")] if started else [])
 
 
+def test_the_front_desk_s_start_leaves_the_address_to_a_login_open_in_a_terminal(tmp_path, monkeypatch):
+    """circles-setup and circles-enrol share one address: while `./install module login circles` holds its lock on
+    scripts/ (scripts/installer.py circles_lock), the start leaves the app path to that login, which opens it when it
+    ends, and is no failure."""
+    import fcntl
+    (tmp_path / "circles" / "anchor").mkdir(parents=True)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CIRCLES_ENROL", "app")
+    ups = []
+    monkeypatch.setattr(exp, "stack", lambda *a, **k: ups.append(a) or subprocess.CompletedProcess(a, 0))
+    monkeypatch.setattr(exp, "wait_healthy", lambda service, s: True)
+    login = os.open(os.path.join(exp.ROOT, "scripts"), os.O_RDONLY)
+    try:
+        fcntl.flock(login, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert exp.circles_app_path() == 0 and ups == []
+    finally:
+        os.close(login)
+    assert exp.circles_app_path() == 0 and ups == [("up", "-d", "--no-build", "--no-deps", "circles-enrol")]
+    fcntl.flock(held := os.open(os.path.join(exp.ROOT, "scripts"), os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.close(held)                                                      # and it let go of it
+
+
 @pytest.mark.parametrize("enrol_rc", [0, 1])
 def test_the_front_desk_s_start_opens_the_app_path_and_says_when_it_could_not(tmp_path, monkeypatch, enrol_rc):
     """front_desk(): its services, then circles-enrol where the app path is on and circles not set up; its failure is the

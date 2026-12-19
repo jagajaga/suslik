@@ -227,8 +227,9 @@ services:
   # (same address as circles-setup) and starts it again after when circles is still not set up. It checks the app's
   # bundle and writes anchor/ once itself (hence anchor/, devices/, enrol-app/, and the readers' marks and the
   # questions of an old set-up, which a genesis written after a reset clears), then ends; set up already or without
-  # the setting it serves nothing. `./install set CIRCLES_ENROL=...` recreates it, as every running service that reads
-  # a changed setting.
+  # the setting it serves nothing. Its profile keeps it out of `scripts/stack config`, so `./install set CIRCLES_ENROL=...`
+  # removes it by name and starts it again only for app while not set up (scripts/installer.py app_path_follows);
+  # `--reset-approvers` writes CIRCLES_ENROL=terminal and removes it.
   circles-enrol:
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
     profiles: ["experimental-off"]

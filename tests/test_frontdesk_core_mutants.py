@@ -1240,6 +1240,8 @@ MUTANTS = [
     # one tap on a self-hosted server: CIRCLES_ENROL=app, written on the host only (genesis.app_path)
     ("any CIRCLES_ENROL opens the app path", "genesis.py", " or enrol == ENROL_APP\n", " or bool(enrol)\n", GEN,
      "without_the_setting"),
+    ("CIRCLES_ENROL=terminal leaves a cloud server's app path open", "genesis.py",
+     "    if enrol == ENROL_TERMINAL:\n        return False\n", "", GEN, "terminal_closes_the_app_path"),
     ("the app path's POST skips the path", "genesis.py", '    if st["path"] == "app":\n', "    if True:\n", GEN,
      "without_the_setting"),
     ("a second POST on the app path is not refused as set up", "genesis.py",

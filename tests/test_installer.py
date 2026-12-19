@@ -1251,6 +1251,49 @@ def test_module_status_circles_reads_the_set_up_number_where_the_login_runs(tmp_
     assert ins.cmd_module(["status", "circles"]) == 2 and ran == []
 
 
+def _a_login(tmp_path, monkeypatch, capsys, enrol: str, login_rc: int, *flags: str):
+    """`./install module login circles` on a main installation (suslik-connect runs the login): what the setting said
+    when the login started, and what the terminal said."""
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + (f"CIRCLES_ENROL={enrol}\n" if enrol else ""))
+    seen, real = [], ins.run
+
+    def run(cmd, **kw):
+        if "genesis.py" in " ".join(cmd):
+            seen.append(ins.settings_now().get("CIRCLES_ENROL"))
+            return subprocess.CompletedProcess(cmd, login_rc, "", "")
+        return real(cmd, **kw)
+    monkeypatch.setattr(ins, "run", run)
+    capsys.readouterr()
+    assert ins.cmd_module(["login", "circles", *flags]) == login_rc
+    assert seen and ran is not None
+    return seen[0], capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enrol", ["app", "", "terminal"])
+@pytest.mark.parametrize("login_rc", [0, 1])
+def test_a_reset_closes_the_app_path_before_the_login_and_for_good(tmp_path, monkeypatch, capsys, enrol, login_rc):
+    """A lost phone may still be signed in: --reset-approvers writes CIRCLES_ENROL=terminal on the host before the login
+    starts (frontdesk/genesis.py app_path: on every server), says so and what to do, and an expired or interrupted login
+    does not open it again; only `./install set CIRCLES_ENROL=app` does."""
+    during, said = _a_login(tmp_path, monkeypatch, capsys, enrol, login_rc, "--reset-approvers")
+    assert during == "terminal" == ins.settings_now()["CIRCLES_ENROL"]
+    assert "unpair the lost\nphone first" in said and "./install set CIRCLES_ENROL=app" in said
+    assert ins.APP_PATH_OPEN not in said
+
+
+@pytest.mark.parametrize("enrol, login_rc, open_again", [("app", 1, True), ("app", 0, False), ("", 1, False),
+                                                          ("terminal", 1, False)])
+def test_a_login_that_ends_unfinished_says_the_app_path_is_open_again(tmp_path, monkeypatch, capsys, enrol, login_rc,
+                                                                     open_again):
+    """On a main installation suslik-connect answers the app path again as soon as the login's session is over; the
+    terminal says so (docs/modules/circles.md). A plain login leaves the setting alone."""
+    during, said = _a_login(tmp_path, monkeypatch, capsys, enrol, login_rc)
+    assert (during or "") == enrol == (ins.settings_now().get("CIRCLES_ENROL") or "")
+    assert (ins.APP_PATH_OPEN in said) is open_again and "unpair" not in said
+
+
 def _experimental_secret(tmp_path, monkeypatch, profiles, *flags, front_desk_rc=0):
     """`./install secret DESK_LLM_API_KEY` on an experimental instance (docs/CHANNELS.md): no assistant there, so no
     model key of its own in secrets.env, and graph.env set by hand."""

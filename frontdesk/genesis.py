@@ -15,7 +15,8 @@ Two paths write anchor/, and nothing else ever does:
   that is set up carries the fingerprint of the genesis in anchor/, a refusal of a second bundle too, so an app whose
   own genesis is not that one says so (an intruder who set it up first fails loudly).
 
-`--reset-approvers` (host only) moves the old anchor and logs aside and runs the terminal path again (`start_over`).
+`--reset-approvers` (host only) moves the old anchor and logs aside and runs the terminal path again (`start_over`);
+the installer writes CIRCLES_ENROL=terminal before it, which closes the app path on every server until the owner opens it.
 While a login waits in the terminal, its session answers, also where the app path is open.
 """
 from __future__ import annotations
@@ -46,6 +47,7 @@ SESSION_TTL_S = 15 * 60
 POST_AGE_MS, WRITE_AGE_MS, POST_AHEAD_MS = 10 * 60_000, 30 * 60_000, 2 * 60_000
 APP_ORIGINS = ("cloud", "mac")
 ENROL_APP = "app"                              # CIRCLES_ENROL: a self-hosted server set up from the app (one tap)
+ENROL_TERMINAL = "terminal"                    # CIRCLES_ENROL: only the terminal, on every server (--reset-approvers)
 RESETTING = "reset-started"                    # anchor/: the stamp of a start-over that is not finished
 MARK_FILES = (*(f"{c}.json" for c in P.CHAINS), "mark.cbor", "restored.json")      # marks/<reader>/ (chains.check_marks)
 
@@ -239,7 +241,11 @@ def _done(d: str) -> dict:
 def app_path(origin: str, enrol: str = "") -> bool:
     """May the app write the genesis itself (trust on first use)? A server with no terminal the owner uses (SETUP_ORIGIN
     cloud or mac), or one whose installer wrote CIRCLES_ENROL=app on the host. Nothing the setup page answers sets
-    either (scripts/setup_boot.py merge_answers, setup_origin)."""
+    either (scripts/setup_boot.py merge_answers, setup_origin). CIRCLES_ENROL=terminal closes it on every server, a
+    cloud or Mac one too: `--reset-approvers` writes it, as a lost phone may still be signed in (scripts/installer.py
+    close_app_path)."""
+    if enrol == ENROL_TERMINAL:
+        return False
     return origin in APP_ORIGINS or enrol == ENROL_APP
 
 

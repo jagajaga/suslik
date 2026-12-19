@@ -1219,8 +1219,9 @@ and answers `state: "done"` (through circles-enrol on an experimental instance: 
 it) with the fingerprint, which the app checks is its own. A second bundle gets
 `409 {code: "anchored", fingerprint, short_fingerprint}`, those of the genesis that is there: when it is not the app's
 own, someone set this server up first, and the app says so and stops. Refused (`409 {code: "not_app_path"}`) unless
-`SETUP_ORIGIN` says `cloud` or `mac`, or `CIRCLES_ENROL` says `app`. Only the host writes `CIRCLES_ENROL`
-(`./install module add circles` writes `app` when it is empty; the setup page's answers never carry it). While a login
+`SETUP_ORIGIN` says `cloud` or `mac`, or `CIRCLES_ENROL` says `app`, and always where `CIRCLES_ENROL` says `terminal`.
+Only the host writes `CIRCLES_ENROL` (`./install module add circles` writes `app` when it is empty; `--reset-approvers`
+writes `terminal`, as a lost phone may still be signed in; the setup page's answers never carry it). While a login
 waits in the terminal (`./install module login circles`, also `--reset-approvers`), its session answers instead, with
 `path: "terminal"`.
 

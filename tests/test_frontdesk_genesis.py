@@ -325,6 +325,21 @@ def test_the_app_path_is_refused_on_a_linux_server(tmp_path):
     assert e.value.code == "not_app_path" and not G.anchored(d)
 
 
+@pytest.mark.parametrize("origin", ["cloud", "mac", "linux"])
+def test_circles_enrol_terminal_closes_the_app_path_on_every_server(tmp_path, origin):
+    """`--reset-approvers` writes CIRCLES_ENROL=terminal (scripts/installer.py close_app_path): a lost phone may still be
+    signed in, so not even a cloud or Mac server hands out a secret or takes a bundle until the owner opens it again."""
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    st = G.app_get(d, origin, enrol="terminal")
+    assert (st["state"], st["path"], st["tofu_secret"]) == ("none", "terminal", None)
+    g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, origin, {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, enrol="terminal")
+    assert (e.value.status, e.value.code) == (409, "not_app_path") and not G.anchored(d)
+    assert G.app_path(origin, "") is (origin != "linux") and G.app_path(origin, "app") is True
+
+
 # ---------------------------------------------------------------------------------------------- one tap, self-hosted
 
 def _app_enrol(d, origin="linux", enrol="app", now=None):
