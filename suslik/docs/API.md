@@ -1024,7 +1024,8 @@ reads come from the cache).
   `summary.line`, `summary.fell_back`, `learned.line`, `auto.line`, `collapsed.line`, `lines.expiring`, `lines.held`,
   `lines.no_draft`, `lines.review` and the asker page's `asker.counter`.
 - **`Words` keys** on the circles screens (each answer carries the ones its screen uses): `send`, `sendReady`
-  ("Send {n} ready"), `edit`, `deny`, `remember`, `more`, `politeNo`, `later`, `undo`, `adjust`, `addSentence`,
+  ("Send {n} ready"), `edit`, `deny` ("Decline"), `declined`, `declined.line`, `tellNo` ("Tell {person} no"), `more`,
+  `later`, `undo`, `adjust`, `addSentence`,
   `writeOwn`, `draftAbove`, `sendPartsICan`, `sendAtPrecisionOnce`, `dismissNoDraft`, `releaseHold`, `liftSuspension`,
   `revoke`, `review`, `noAi`, `checking`, `checkFailed`, `held`, `confirmHeld`, `noOverlap`, `touches`, `namesSomeone`,
   `willSendOnline`, `decideAgain`, `askChanged`, `expiresTomorrow`, `answerSeenOn` ("{person} sees 'No answer' on
@@ -1361,8 +1362,11 @@ CardItem = {
   "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",    // null: it is open
              "slot_at": 1795620000000 | null,         // the sender's own time; null until it has told it
              "line": "<one sentence>",
-             "waits_for"?: ["day-signer"]} }          // only while a queued answer waits for these components to take
+             "waits_for"?: ["day-signer"]},           // only while a queued answer waits for these components to take
                                                       // in the owner's last change; "line" names the first
+  "declined": null | {"until": 1795620900000,         // a card he declined just now: "Tell {person} no" until then
+             "person": "pe_…",                        // whose name fills {person} in its words
+             "title": "<'You declined just now'>", "line": "<what {person} sees>", "tell_no": "<'Tell {person} no'>"} }
 Collapsed = {"person": "pe_…", "count": 14, "asks": ["ak_…"], "line": "<'Dana sent 14 more'>", "held": true}
 ```
 
@@ -1389,9 +1393,10 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   `reason.<code>`).
 - **Risk lines** (`risk[]`): `{code, dates: ["YYYY-MM-DD"], blocking}`; app words `risk.<code>`, with `{from}` and
   `{to}` the first and last of `dates`, `{n}` their count. A `blocking` line makes the card sign alone.
-- **`widen`** (Remember, §8.4): `null` or `{person, intent, contour: null | "ct_…", precision, was, once_ok: bool}`: the
-  smallest widening that would have drafted the part; the app renders the diff in its own words
-  (`widen.line`, app-local).
+- **`widen`** ("add …?" for this answer, §8.4): `null` or `{person, intent, contour: null | "ct_…", precision, was,
+  once_ok: bool}`: the smallest widening that would have drafted the part, signed with `once: true` for this answer
+  only; the app renders the diff in its own words (`widen.once`, app-local). There is no "Remember for them": a circle
+  is one level of access, and a person who should get more belongs in another circle.
 - **`previous`** is this person's last ask and the answer that went (owner-visible clear text until `ask_ttl`).
 - **`refusal`**: the polite no, rendered from the language pack (and the owner's wording) for this asker; the app
   shows it literally and signs `kind: "refusal"` with `body_sha256` = `dhash({"text": text})` and `preview_sha256` =
@@ -1452,9 +1457,9 @@ POST /api/v1/asks/decisions      signed: op "asks.decide" (PROTOCOL.md §3 and �
 
 One envelope holds one or more decisions, two leaves each (`decision.page`, `decision.sender`), with `to: {channel:
 "link", asker, person}`. Both leaves name the card's ask id as `ask` (PROTOCOL.md §3); a page leaf naming another ask,
-or none, is refused as `bad_leaf`. Only a single card's decision may carry change leaves: a Remember (`policy.widen`,
-whose leaf hash is the sender leaf's `widen`), "Send at this precision once" (`policy.widen` with `once: true`), or
-"No AI reads this" (`parse.substitute`). `kind: "owner"` bodies are signed one at a time, after their check (below).
+or none, is refused as `bad_leaf`. Only a single card's decision may carry change leaves: "add …?" for this answer
+(`policy.widen` with `once: true` and `from_ask` this ask, whose leaf hash is the sender leaf's `widen`; one without
+`once: true` is refused as `not_once`), an accepted slot (`slot.accept`), or "No AI reads this" (`parse.substitute`). `kind: "owner"` bodies are signed one at a time, after their check (below).
 `kind: "refusal"` is the polite no (the card item's `refusal`, re-rendered by the sender). `parts` on the sender leaf
 is "Send the parts I can answer" and Adjust (`[{n, precision?, range?, meeting?: "accept" | "suggest"}]`, narrowing
 only). "Add a sentence" is a template decision with `body: {text}` (the owner's sentence alone, checked first like an
@@ -1470,7 +1475,9 @@ approvers head and at the one it names, on a state settled by desk-core's clock 
 the senders judge it again at the slot. Every other deadline is desk-core's clock too, never the signed ts: the ask's
 expiry and open state (`expired`, `decided`), the latest slot within 24 hours of the signed ts, holds
 and the asker's suspension, the card's freshness (`changed`) and the peer approval window. `results[].code`: `changed`, `decided` (decided
-already), `expired`, `stale_card` (the card was redrafted: `card_sha256` differs), `batch_change` (a change leaf in a
+already), `declined` (he declined the card: only "Tell {person} no" is taken, until `declined.until`), `expired`,
+`stale_card` (the card was redrafted: `card_sha256` differs), `not_once` (a widening not for this answer alone),
+`batch_change` (a change leaf in a
 batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_batch`, `no_check` (an owner body
 without a finished check), `held_needs_second` (a held verdict without `second: true`).
 
@@ -1486,8 +1493,11 @@ GET  /api/v1/asks/:id/check      → {"state": "none" | "checking" | "done" | "f
                                      "verdict": null | {"obj", "sig", "by": "draft-check"}, "words"}
 ```
 
-- **Dismiss** is Deny: unsigned, sends nothing; the ask closes on desk-gate's clock at `ask_ttl`. "Dismiss all
-  no-draft asks" sends the list.
+- **Dismiss** is Decline, quiet: unsigned, sends nothing; the asker's page shows "No answer" when the ask closes on
+  desk-gate's clock at `ask_ttl`. A card from an invite link stays in the open list for 15 minutes with `declined`, so
+  the app can offer "Tell {person} no": a signed `kind: "refusal"` decision, the card's `refusal`, one signature. Then
+  the card goes, and desk-core and desk-gate drop the question's text. A connected Suslik's card goes at once. "Dismiss
+  all no-draft asks" sends the list.
 - **Undo** until the answer has left: the app signs `asks.undo` (`obj: "undo:<ask>"`, body `{ask}`) and posts it here
   **and** on the direct path (desk-gate `POST /v1/narrow`), so the sender holds it back even if desk-core does not pass
   it on. Only desk-gate knows whether it came in time, so `decided.state` is `undoing` until it has said: then
@@ -1674,7 +1684,7 @@ otherwise the route named above.
 | askers | `root.pin` | our root fingerprint | `{}` (phase 4) | `/peers/*` |
 | release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted}]}` | C (after every contour change, and at genesis) |
 | release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto}` | trust-circle routes |
-| release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions (Remember), C (remove: `void: true`) |
+| release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions ("add …?": `once: true` only), C (`void: true` only: removes one remembered before) |
 | release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | trust-circle routes, people, C |
 | release | `circle.delete` | `circle:<circle>` | `{circle}` | `DELETE /trust-circles/:id` |
 | release | `wording.set` | `wording:<lang>` | `{lang, templates: {id: text}}` (empty map: the pack's own) | C |
@@ -1748,12 +1758,12 @@ AutoSummary = {"day": "YYYY-MM-DD", "sent": 2, "fell_back": 1,      // counts
 //                     preview: "<the card's body.preview: the same answer in the owner's language>"}],
 //                     fell_back: [{ask, person, reason: "<code>"}]})
 // a part written before `preview` existed has none: show the body alone
-Learned = {"prefill": true, "ticked": true, "from": ["ak_…"], "suggest_widen": Widen | null,
+Learned = {"prefill": true, "ticked": true, "from": ["ak_…"],
            "line": "<'Filled in from your last 3 answers to Dana'>"}
 ```
 
-**Rules learned from approvals.** From the owner's own past signed decisions, desk-core proposes pre-filled drafts and
-suggested widenings (`learned` on a card). They may pre-fill and pre-tick a draft, and are always labelled; in v1 mode
+**Rules learned from approvals.** From the owner's own past signed decisions, desk-core proposes pre-filled drafts
+(`learned` on a card); it suggests no widenings. They may pre-fill and pre-tick a draft, and are always labelled; in v1 mode
 they never send: only a signed `auto_switch` lets the senders release without a decision. The digest carries the daily
 `summary` of what went automatically.
 

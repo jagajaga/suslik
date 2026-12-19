@@ -306,9 +306,10 @@ def owner_router(desk: Desk) -> Router:
         state = req["query"].get("state", "open")
         if state not in ("open", "closed"):
             raise HttpError(400, "bad_state")
-        # an answer of his that has not gone yet stays in the open list with its card: he can still take it back
+        # an answer of his that has not gone yet stays in the open list with its card: he can still take it back; and
+        # a card he declined just now, for "Tell {person} no"
         sql = "SELECT a.* FROM asks a WHERE " + \
-            (f"(a.state='open' OR a.state='decided' AND {ON_ITS_WAY})" if state == "open"
+            (f"(a.state IN ('open', 'declined') OR a.state='decided' AND {ON_ITS_WAY})" if state == "open"
              else "a.state IN ('decided','dismissed','closed')") + " AND a.id > ? ORDER BY a.id LIMIT 100"
         rows = desk.db.q(sql, req["query"].get("cursor", ""))
         items, collapsed = [], {}
@@ -344,7 +345,8 @@ def owner_router(desk: Desk) -> Router:
                           "learned": S.learned(desk, card),
                           **(_waits(w, card, chk, held_by, unset, desk.clock()) if x["state"] == "open" else NO_WAIT),
                           # an ask that came back is as open as any other: what became of the answer before says nothing
-                          "decided": None if x["state"] == "open" else _decided(w, d, held_by)})
+                          "decided": None if x["state"] in ("open", "declined") else _decided(w, d, held_by),
+                          "declined": _declined(w, x)})
         for c in collapsed.values():
             c["line"] = PL.counted(w, "collapsed.line", c["count"] - 1)
         return 200, page(desk, "asks", {"banner": None, "cards": items,
@@ -563,7 +565,7 @@ def owner_router(desk: Desk) -> Router:
         out = desk.apply(b, checked)
         D.queue_signed_for_gate(desk, b)
         # revoking closes their asks (§7.6), answered or not: desk-gate sends nothing more to them; the ledger stays
-        for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state IN ('open', 'new', 'decided')",
+        for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state IN ('open', 'new', 'declined', 'decided')",
                            req["params"]["id"]):
             desk.db.x("UPDATE asks SET state='closed' WHERE id=?", x["id"])
             desk.db.x("UPDATE decisions SET state='closed' WHERE ask=? AND state IN ('queued', 'undoing')", x["id"])
@@ -604,6 +606,10 @@ def owner_router(desk: Desk) -> Router:
         checked = desk.verify_envelope(b, OPS.CHANGES_ROUTE)
         for i in checked["changes"]:
             x = i["leaf"]
+            if x["op"] == "policy.widen" and x["body"].get("void") is not True:
+                # "Remember for them" is gone (a circle is one level of access); one made before can still be voided,
+                # and "add …?" for one answer rides with that answer's decision
+                raise HttpError(422, "not_void", "a widening here can only void one made before")
             if x["op"] == "settings.set" and x["body"].get("key") == "delivery" and x["body"].get("value") != "slots":
                 # desk-gate draws when an answer leaves and never sees this setting: it would promise what isn't so
                 raise HttpError(409, "delivery_unavailable", words(_lang(desk))["delivery.nowUnavailable"])
@@ -791,6 +797,15 @@ def _auto_explainer(desk: Desk, w: dict) -> str:
 ON_ITS_WAY = "EXISTS(SELECT 1 FROM decisions d WHERE d.ask=a.id AND d.state IN ('queued','undoing','suspended') " \
     "AND d.kind != 'auto')"
 NO_WAIT = {"unset": [], "waits_for": [], "waits_line": None}
+
+
+def _declined(w: dict, r) -> dict | None:
+    """A card he declined just now: nothing was sent; until `until` the app offers "Tell {person} no" (a refusal
+    decision, signed), then the card goes."""
+    if r["state"] != "declined":
+        return None
+    return {"until": r["decided_at"] + D.DECLINE_KEEP_MS, "person": r["person"], "title": w["declined"],
+            "line": w["declined.line"], "tell_no": w["tellNo"]}         # the app fills {person} with their name
 
 
 def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list, now: int) -> dict:

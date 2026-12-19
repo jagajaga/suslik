@@ -120,7 +120,6 @@
    "tofu.terminal": "Use the terminal instead",
    "tofu.text": "There is no terminal here, so this device takes the server's keys as they are. If the server were already taken over right now, it could slip its own keys in. Your recovery code and this device's keys are still made here and never leave it. Using the terminal is safer.",
    "tofu.title": "Trust this server?",
-   "widen.confirm": "Remember for {person}: {intent} as “{precision}”",
    "widen.contour": "Share more: also things from “{contour}”",
    "widen.intent": "Share more: {intent} as “{precision}” instead of “{was}”",
    "widen.once": "Only this once: {intent} as “{precision}”"
@@ -246,7 +245,6 @@
    "tofu.terminal": "Лучше через терминал",
    "tofu.text": "Терминала здесь нет, поэтому устройство берёт ключи сервера как есть. Если сервер уже захвачен прямо сейчас, он может подсунуть свои ключи. Код восстановления и ключи этого устройства всё равно создаются здесь и никуда не уходят. Через терминал надёжнее.",
    "tofu.title": "Доверять этому серверу?",
-   "widen.confirm": "{person}: запомнить {intent} — «{precision}»",
    "widen.contour": "Делиться подробнее: ещё и из «{contour}»",
    "widen.intent": "Делиться подробнее: {intent} — «{precision}» вместо «{was}»",
    "widen.once": "Только в этот раз: {intent} — «{precision}»"
