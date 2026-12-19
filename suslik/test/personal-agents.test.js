@@ -91,3 +91,41 @@ test('unknown cost pauses instead of making an unmetered retry', async () => {
   await env.runner.finish(agentId, runId, null);
   assert.equal(env.agents.get(agentId).bundle.agent.pauseReason, 'error');
 });
+
+test('owner chat drafts via the plugin API, then a real app card starts only its own agent', async t => {
+  const { openDb, Store } = await import('../src/db.js');
+  const { Auth } = await import('../src/auth.js');
+  const { Bridge } = await import('../src/bridge.js');
+  const { Cards } = await import('../src/cards.js');
+  const { buildServer, buildBotServer } = await import('../src/server.js');
+  const { FakeOpenClaw } = await import('./fake-openclaw.js');
+  const { loadConfig } = await import('./test-config.js');
+  const config = loadConfig({ SUSLIK_SECRET_KEY: 'a'.repeat(64) });
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const auth = new Auth({ db, config });
+  const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
+  const cards = new Cards({ store, bridge });
+  bridge.personalAgents = new PersonalAgents({ db, bridge, cards, zone: () => 'UTC' });
+  const app = buildServer({ config, auth, bridge, store });
+  const bot = buildBotServer({ token: 'local', cards, bridge });
+  t.after(async () => { await app.close(); await bot.close(); db.close(); });
+  const chat = await bridge.createChat('New', 1);
+  const payload = { sessionKey: store.chatById(chat.id).session_key, agent: { template: 'fares' } };
+  const draft = await bot.inject({ method: 'POST', url: '/internal/agents/draft', headers: { authorization: 'Bearer local' }, payload });
+  assert.equal(draft.statusCode, 200, draft.body);
+  const id = draft.json().id;
+  const url = '/api/v1/agents/' + id;
+  const headers = { authorization: 'Bearer ' + auth.issueToken('Phone').token };
+  assert.equal((await app.inject({ url })).statusCode, 401);
+  assert.equal((await bot.inject({ method: 'POST', url: url + '/start', headers: { authorization: 'Bearer local' } })).statusCode, 404);
+  assert.equal((await app.inject({ url, headers })).json().agent.state, 'draft');
+  cards.attachPending(chat.id, null);
+  const card = bridge.personalAgents.get(id).card;
+  const answer = { method: 'POST', url: '/api/v1/chats/' + chat.id + '/cards/' + card + '/answer', headers,
+    payload: { action: 'option', option: 'start' } };
+  const res = await app.inject(answer);
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal((await app.inject(answer)).statusCode, 409);
+  assert.equal((await app.inject({ url, headers })).json().agent.state, 'running');
+});

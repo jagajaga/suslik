@@ -161,19 +161,21 @@ function newChatText (r, moving) {
     + (fixed.length ? ` Automations that report here and cannot be moved (they stay with this chat; mention it): ${fixed.map((j) => `“${j.name}”`).join(', ')}.` : '');
 }
 
-export default definePluginEntry({
-  id: 'suslik-cards',
-  name: 'Suslik cards',
-  description: 'Interactive cards in Suslik chats',
-  register (api) {
-    for (const [name, description, properties, required] of [
+const AGENT_TOOLS = [
       ['draft', 'Draft a scheduled personal agent in this owner chat. Pass agent with template (rental, fares, price-drop, tickets, slots, jobs, research), specific goal, schedule {everyMinutes}, budget {perDay,total} USD and optional ends {date,condition}. Or supply custom agents/v1 Agent settings. Show the plan and wait for the owner to tap Start. Never schedule it yourself.',
         { agent: { type: 'object', additionalProperties: true } }, ['agent']],
       ['report', 'Report progress and results for the current scheduled personal agent. Supply step {kind: info|find|skip|error, text}, items [{key, fields, match}] with typed fields, or final summary and optional conditionMet. Report costs are measured by the server.',
         { agentId: { type: 'string' }, runId: { type: 'string' }, step: { type: 'object' },
           items: { type: 'array', items: { type: 'object' } }, summary: { type: 'string', maxLength: 300 }, conditionMet: { type: 'boolean' } },
         ['agentId', 'runId']],
-    ]) {
+];
+
+export default definePluginEntry({
+  id: 'suslik-cards',
+  name: 'Suslik cards',
+  description: 'Interactive cards in Suslik chats',
+  register (api) {
+    for (const [name, description, properties, required] of AGENT_TOOLS) {
       const tool = 'suslik_agent_' + name;
       api.registerTool(ctx => ({
         name: tool, description, parameters: { type: 'object', properties, required, additionalProperties: false },
