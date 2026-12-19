@@ -43,6 +43,9 @@ GAP = "test_a_draft_due_at_his_midnight_waits_for_his_rows_and_spends_no_try"
 NIGHT = "test_his_midnight_is_not_new_facts_and_keeps_the_ready_draft"
 GONE = "test_a_day_row_gone_is_not_new_facts"
 READY = "test_a_ready_draft_stays_for_a_later_one_that_failed_or_knew_fewer_days"
+WORDS = "test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn"
+UNTICKED = "test_a_ready_draft_whose_days_he_no_longer_shares_is_withdrawn_after_the_third"
+GAP_POLICY = "test_in_his_midnight_gap_a_ready_draft_stays_only_under_the_same_policy"
 
 # (what breaks, file, text, replacement, the test that must fail)
 MUTANTS = [
@@ -124,7 +127,8 @@ MUTANTS = [
     ("a paused draft is asked for at every pass", "core_desk.py",
      "next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])", "next_at=self.clock())", PAUSED),
     # desk-core: his midnight (the rows' gap, the window moving on) and a ready draft
-    ("a draft is written while his rows are signed again", "core_desk.py", 'if not ctx["current"]:', "if False:", GAP),
+    ("a draft is written while his rows are signed again", "core_desk.py",
+     'if not ctx["current"]:                                     # wait', "if False:  # wait", GAP),
     ("the rows' gap is taken for facts", "core_desk.py", "current = not (days_out and (manifest is None",
      "current = True or not (days_out and (manifest is None", GAP),
     ("new facts are looked for in the rows' gap", "core_desk.py", 'return ctx["current"] and facts_changed(',
@@ -137,8 +141,21 @@ MUTANTS = [
      READY),
     ("a draft from fewer of his days replaces a ready one", "core_desk.py",
      '(not obj["kind"] or self._told(ctx, obj) < had.get("told", 0))', '(not obj["kind"])', READY),
-    ("a ready draft stays though the policy changed", "core_desk.py", 'had.get("policy") == ctx["policy"] and', "",
-     READY),
+    # desk-core: a ready draft only while the facts it used may still be told as it says
+    ("a ready draft is kept whatever its facts say now", "core_desk.py",
+     'return all(h is not None and ctx["checked"].get(i) == h for',
+     'return True or all(h is not None and ctx["checked"].get(i) == h for', UNTICKED),
+    ("desk-core takes the rows unchecked by the policy as it is now", "core_desk.py",
+     '                (obj,) = SND._rows([x], person, policy, {"trips": []}, rel, heads,\n'
+     '                                   (store.export_head or {}).get("obj"), self.clock()).values()',
+     '                obj = x["obj"]', UNTICKED),
+    ("the card shows a ready draft its facts no longer back", "core_desk.py",
+     '        if sug["state"] == "ready" and not self._used_still(r, o, sug):', "        if False:", UNTICKED),
+    ("a later try keeps a ready draft its facts no longer back", "core_desk.py",
+     'ready = had.get("state") == "ready" and self._used_still(r, o, had, ctx)', 'ready = had.get("state") == "ready"',
+     WORDS),
+    ("in the rows' gap a ready draft stays whatever the policy", "core_desk.py",
+     '            return sug.get("policy") == ctx["policy"]', "            return True", GAP_POLICY),
     ("desk-core asks for drafts without end", "core_desk.py", 'sug.get("n", 0) < DRAFTS_PER_ASK and', "True and",
      THREE),
 ]

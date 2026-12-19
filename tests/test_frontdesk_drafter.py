@@ -19,6 +19,7 @@ import fdhttp as H
 import llm
 import llmproxy as LP
 import proto as P
+import sender as SND
 from core_desk import FACTS_WAIT_MS, NoReading, READ_AGAIN_MS
 from frontdesk_core_kit import HOST, NOW, Kit, _write_key
 
@@ -518,6 +519,7 @@ def test_his_midnight_is_not_new_facts_and_keeps_the_ready_draft(d):
     kit.parse = {"asks": [{"intent": "availability", "range": None, "slot": None, "topic": None}], "about": "owner",
                  "lang": "en"}
     a = asked_card(kit, text="Are you around for a call?")
+    model.answers = [{**ANSWER, "used": ["d6"]}]                  # Wednesday the 20th: still ahead after midnight
     assert kit.desk.suggest_again() is True
     ready = kit.card(a)[0]["suggestion"]
     assert ready["state"] == "ready"
@@ -533,6 +535,23 @@ def test_his_midnight_is_not_new_facts_and_keeps_the_ready_draft(d):
     assert kit.desk.read_open(a)["suggestion"]["n"] == 1
     days = sorted(x["obj"]["date"] for x in calls[0][2] if x["obj"]["k"] == "day")
     assert days == [f"2027-01-{d}" for d in range(15, 22)]        # the window that moved on a day since
+
+
+def test_in_his_midnight_gap_a_ready_draft_stays_only_under_the_same_policy(d):
+    """In the gap its rows cannot be compared: the person's policy unchanged is taken for them, a changed one is not."""
+    kit, proxy, model, calls = d
+    a = asked_card(kit)
+    kit.desk.suggest_again()
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    kit.clock.t = MIDNIGHT + 60_000
+
+    def view():
+        return kit.desk.suggestion_view(r, kit.desk.read_open(a), None, False)
+    assert view()["state"] == "ready"
+    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
+        "circle": kit.circle, "contours": [], "intents": {"availability": "free_busy_day"}, "trip_lead_days": 3,
+        "quotes_auto": False})
+    assert view() == {"state": "failed", "why": "changed", "signed": None}
 
 
 def test_a_day_row_gone_is_not_new_facts(d):
@@ -613,17 +632,74 @@ def test_new_facts_draft_again_at_most_three_times(d):
     kit.release_run()                                             # a run that says nothing new: no draft
     kit.desk.suggest_again()
     assert kit.desk.drafter.got == ["draft"]
-    for intents in ({"availability": "free_busy_day"}, {"availability": "free_busy_day", "whereabouts": "country"},
-                    {"availability": "segments", "whereabouts": "country"}):
+    for intents in ({"availability": "free_busy_day"}, {"availability": "free_busy_day", "whereabouts": "country"}):
         share(kit, intents)
         kit.desk.suggest_again()
     assert kit.desk.drafter.got == ["draft"] * 3 and kit.desk.read_open(a)["suggestion"]["n"] == 3
     assert kit.card(a)[0]["suggestion"]["state"] == "ready"
     assert "Not shared with this person: own_parts" in model.bodies[-1]["system"]
     asked_for = len(calls)
+    share(kit, {"availability": "segments", "whereabouts": "country"})
+    kit.desk.suggest_again()                                      # no fourth: the day it told now says more
+    assert len(calls) == asked_for and kit.card(a)[0]["suggestion"]["why"] == "changed"
     share(kit, {"availability": "free_busy_day"})                 # new facts again: desk-core asks no more
     kit.desk.suggest_again()
     assert len(calls) == asked_for
+
+
+def test_a_ready_draft_whose_days_he_no_longer_shares_is_withdrawn_after_the_third(d):
+    """He unticks Calendar once the ask has had its three drafts: none can be written again, and the card no longer
+    offers the one that told his day."""
+    kit, proxy, model, calls = d
+    a = asked_card(kit)
+    kit.desk.suggest_again()
+    for intents in ({"availability": "free_busy_day"}, {"availability": "free_busy_day", "whereabouts": "country"}):
+        share(kit, intents)
+        kit.desk.suggest_again()
+    s = kit.card(a)[0]["suggestion"]
+    assert len(calls) == 3 and s["state"] == "ready" and s["signed"]["obj"]["used"]
+    share(kit, {"whereabouts": "country"})
+    kit.desk.suggest_again()
+    assert len(calls) == 3
+    assert kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "changed", "signed": None}
+
+
+@pytest.mark.parametrize("then", ["failed", "refused", "paused"])
+def test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn(d, then):
+    """He narrows who may read a statement the draft quotes (the policy itself unchanged): the draft is withdrawn,
+    whatever comes of the draft written again."""
+    kit, proxy, model, calls = d
+    share(kit, {"availability": "segments", "preference": "quotable"})
+    text = "Tea in the morning, coffee never."
+    kit.quote(text)
+    kit.clock.t += 60_000
+    kit.release_run()
+    a = asked_card(kit, text="Tea or coffee?")
+    model.answers = [{**ANSWER, "text": "Tea, never coffee.", "used": ["q1"]}]
+    kit.desk.suggest_again()
+    s = kit.card(a)[0]["suggestion"]
+    assert s["state"] == "ready" and s["signed"]["obj"]["used"][0].startswith("q")
+    (mark,) = SND.release_state(kit.owner.state()).statements.values()
+    kit.owner.commit("release", "statement.mark", mark["obj"], {
+        "sha": mark["sha"], "contours": ["ct_open"], "receivers": {"circles": [], "people": []}})
+    kit.clock.t += 120_000
+    kit.release_run()
+    real = kit.desk.drafter
+    if then == "failed":
+        model.answers = ["Not a draft."]
+    else:
+        def no(*args):
+            calls.append(args)
+            raise NoReading("drafts" if then == "refused" else "provider", final=then == "refused")
+        kit.desk.drafter = no
+    kit.desk.suggest_again()
+    kit.desk.drafter = real
+    assert len(calls) == 2
+    why = {"failed": "model", "refused": "changed", "paused": "paused"}[then]
+    stored = kit.desk.read_open(a)["suggestion"]
+    assert (stored["state"], stored["why"], stored["signed"] is None) == ("failed", why, then != "failed")
+    assert kit.card(a)[0]["suggestion"]["state"] == "failed"
+    assert "Tea, never coffee." not in json.dumps(kit.card(a)[0])
 
 
 def test_a_suggestion_waits_for_the_reading_and_reads_at_most_two_weeks(d):

@@ -1169,7 +1169,8 @@ class Desk:
     def suggestion_view(self, r, o: dict, held: str | None, preview: bool) -> dict | None:
         """The card's `suggestion` (PROTOCOL.md §10): {state: "drafting" | "ready" | "failed", why, signed}, or None
         where no draft is written: no drafter, an owner's preview, an ask held or over budget (it never reaches a
-        model, §7.6). An ask for the owner alone has none, and says so (`no_ai`)."""
+        model, §7.6). An ask for the owner alone has none, and says so (`no_ai`). A ready draft whose facts the
+        person may no longer be told (_used_still) is not shown (`changed`): Send is one tap."""
         if preview or self.drafter is None or held in ("hold", "over_budget"):
             return None
         if r["owner_only"]:
@@ -1177,7 +1178,18 @@ class Desk:
         sug = o.get("suggestion") or {}
         if sug.get("state") is None:
             return {"state": "drafting", "why": None, "signed": None}
+        if sug["state"] == "ready" and not self._used_still(r, o, sug):
+            return {"state": "failed", "why": "changed", "signed": None}
         return {"state": sug["state"], "why": sug.get("why"), "signed": sug.get("signed")}
+
+    def _used_still(self, r, o: dict, sug: dict, ctx: dict | None = None) -> bool:
+        """The facts a ready draft used are still what the person may be told: each row it cites is among the rows
+        read for it now, saying the same. While the signers' word is not there (his midnight) it cannot be told, and
+        the person's policy unchanged is taken for it."""
+        ctx = ctx if ctx is not None else self.context_rows(r, o, self._parse_of_open(r, o))
+        if not ctx["current"]:
+            return sug.get("policy") == ctx["policy"]
+        return all(h is not None and ctx["checked"].get(i) == h for i, h in (sug.get("used") or {}).items())
 
     def _settled(self, r, o: dict) -> bool:
         """Its reading is done: parsed, or tried no more. A reading still to come may name the days, so the draft
@@ -1201,7 +1213,8 @@ class Desk:
         st = self.state()
         store = ReleaseStore(self.dir, st.components, self.clock())
         person = r["person"]
-        policy = SND.release_state(st).policy_for(person)
+        rel = SND.release_state(st)
+        policy = rel.policy_for(person)
         unticked = DS.not_ticked(policy)
         manifest = store.day_manifest(person)
         first = dt.date.fromisoformat(manifest["obj"]["from"]) if manifest else self.today(r["tz"])
@@ -1232,7 +1245,17 @@ class Desk:
         days_out = "calendar" not in unticked or "travel" not in unticked
         current = not (days_out and (manifest is None or not store.heads_ok())) and \
             not ("own_parts" not in unticked and store.export_head is None)
+        # the rows the person may be told now, by the senders' own check under the policy as it is now (the proxy's)
+        heads, checked = (store.day_head or {}).get("obj"), {}
+        for x in rows:
+            try:
+                (obj,) = SND._rows([x], person, policy, {"trips": []}, rel, heads,
+                                   (store.export_head or {}).get("obj"), self.clock()).values()
+                checked[obj["id"]] = DS.said_sha256(obj)
+            except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
+                continue
         return {"rows": rows, "manifest": manifest, "hisdays": his, "current": current, "unticked": unticked,
+                "checked": checked,
                 "window": [days[0].isoformat(), days[-1].isoformat()] if days else None,
                 "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
 
@@ -1325,24 +1348,27 @@ class Desk:
                 return False
             had = o.get("suggestion") or {"n": 0, "tries": 0}
             sug = dict(had)
+            # a ready draft is kept only while every fact it used may still be told as it says (_used_still)
+            ready = had.get("state") == "ready" and self._used_still(r, o, had, ctx)
             if obj is not None:
                 sug.update(key=key, facts=facts, n=had.get("n", 0) + 1, tries=0, next_at=None)
-                # a ready draft stays for one that failed, or that was written from fewer facts, while what the
-                # person may be told is the same; once it changed, the new draft (or none) replaces it
-                keep = had.get("state") == "ready" and had.get("policy") == ctx["policy"] and \
-                    (not obj["kind"] or self._told(ctx, obj) < had.get("told", 0))
+                # a ready draft stays for one that failed, or that was written from fewer of his days, while every
+                # fact it used may still be told as it says; else the new draft (or none) replaces it
+                keep = ready and (not obj["kind"] or self._told(ctx, obj) < had.get("told", 0))
                 if not keep:
+                    hashes = {x["obj"]["id"]: DS.said_sha256(x["obj"]) for x in ctx["rows"]}
                     sug.update(state="ready" if obj["kind"] else "failed", why=obj["why"], signed=got,
-                               told=self._told(ctx, obj), policy=ctx["policy"])
+                               told=self._told(ctx, obj), policy=ctx["policy"],
+                               used={i: hashes.get(i) for i in obj["used"]})
             elif why == "later":
                 tries = had.get("tries", 0) + 1
                 sug.update(tries=tries, next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])
-                if had.get("state") != "ready":
+                if not ready:
                     sug.update(state="failed", why="paused", signed=None)
             else:                                                  # refused, used up, or not a draft: not again
                 sug.update(key=key, facts=facts, next_at=None)  # for these facts
-                if had.get("state") != "ready":
-                    sug.update(state="failed", why="model", signed=None)
+                if not ready:
+                    sug.update(state="failed", why="changed" if had.get("state") == "ready" else "model", signed=None)
             o["suggestion"] = sug
             self._write_open(ask_id, o)
             if not self._writing(ask_id) and self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", ask_id):
@@ -1376,7 +1402,7 @@ class Desk:
                     due.append((sug["next_at"], r["received_at"], r["id"]))
             elif drafts and look and sug.get("n", 0) < DRAFTS_PER_ASK and self._new_facts(r, o, sug):
                 due.append((now, r["received_at"], r["id"]))
-            else:
+            elif look or (sug or {}).get("state") != "ready":     # a ready one's facts: looked at once a minute
                 lc = self.load_card(r["id"])
                 if lc is not None and lc[0].get("suggestion") != self.suggestion_view(r, o, self.held_now(r), False) \
                         and not self._writing(r["id"]):

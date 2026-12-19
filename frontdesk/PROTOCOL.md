@@ -639,17 +639,20 @@ release objects:
   drafter, an owner's preview, an ask held or over its budget. `drafting`: not written yet (desk-core writes it after
   the card, once the question is read). `ready`: `signed` is the proxy-signed draft. `failed` with `why`: `paused`
   (the model or the subscription's allowance is not reachable now; desk-core asks again after 1, 5, 15 and 60 minutes,
-  then hourly, and the card is signed again when it comes), `no_ai` (the asker asked that no AI reads it), `model` or
-  `unsafe_text` (`signed` then carries the proxy's draft with no text). desk-core drafts only while the person's
-  signed rows are there and fresh (not between the owner's midnight and the day signer's next run), and again only
-  when the facts say something new: a row it had says something else, a trip or the owner's own words came or went,
-  the his-days statement or the parts shared changed. His days moving on at midnight are not new. At most 3 drafts per
-  ask; a ready draft stays when a later one fails, or is written from fewer of his days while the person's policy is
-  the same. desk-llm-proxy gives the same signed draft again for the same ask and facts for 15 minutes (in memory
-  only), so a draft desk-core did not receive is not lost. Its clear text
-  lives with the question in `desk-open/`, never in `circles.db`. **Send** is the owner's own words, `kind: "owner"`,
-  with `body.text` the draft's `text` (as he edited it, for **Edit**), its draft-check verdict first; **Decline** is
-  `kind: "refusal"`. Both are the decisions below, unchanged. An app that does not know the field ignores it.
+  then hourly, and the card is signed again when it comes), `no_ai` (the asker asked that no AI reads it), `changed`
+  (a ready draft withdrawn: a fact it used is no longer among the person's current rows as it was, and no new draft
+  replaced it), `model` or `unsafe_text` (`signed` then carries the proxy's draft with no text). desk-core drafts only
+  while the person's signed rows are there and fresh (not between the owner's midnight and the day signer's next run),
+  and again only when the facts say something new: a row it had says something else, a trip or the owner's own words
+  came or went, the his-days statement or the parts shared changed. His days moving on at midnight are not new. At
+  most 3 drafts per ask; a ready draft stays when a later one fails, or is written from fewer of his days, only while
+  every fact it used is still among the person's current rows, saying the same; otherwise it is withdrawn, also when
+  no new draft can be written (the 3 are used, or it was refused), and the card never shows it. desk-llm-proxy gives
+  the same signed draft again for the same ask and facts for 15 minutes (in memory only), so a draft desk-core did not
+  receive is not lost. Its clear text lives with the question in `desk-open/`, never in `circles.db`. **Send** is the
+  owner's own words, `kind: "owner"`, with `body.text` the draft's `text` (as he edited it, for **Edit**), its
+  draft-check verdict first; **Decline** is `kind: "refusal"`. Both are the decisions below, unchanged. An app that
+  does not know the field ignores it.
 
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `beyond_calendar` (a day past the last the day signer has rows for), `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,

@@ -12,7 +12,7 @@ import canonical as CN
 
 KINDS = ("answer", "holding", "decline")
 MISSING = ("calendar", "travel", "own_parts")       # the data parts a circle may leave unticked
-WHY = ("paused", "no_ai", "unsafe_text", "model")   # why there is no draft (the card's suggestion.failed.<why>)
+WHY = ("paused", "no_ai", "unsafe_text", "model")   # why no draft (suggestion.failed.<why>; desk-core adds "changed")
 MAX_TEXT = 1200
 FIELDS = {"kind", "text", "preview", "used", "missing"}
 SIGNED_FIELDS = {"v", "k", "ask_sha256", "asker", "context_sha256", "dropped", "kind", "why", "text", "preview",
