@@ -1,0 +1,285 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-gate's held and failed asks, and the device's steps on GET /v1/session (frontdesk/PROTOCOL.md §12, desk-gate's
+details). desk-core takes an ask only from a device the askers chain names (pending or confirmed): an ask from a device
+registered but not named yet is held in desk-gate, never sent to be refused and lost, and goes once the chain names
+the device. A held ask that waits too long, and any ask desk-core refuses, has failed, and reads so on the page: never
+as sent or waiting. The page learns each step of the device check from one read it repeats. Invented names only."""
+import os
+import sqlite3
+
+import pytest
+
+import gate as G
+import proto as P
+import webauthn as W
+from gate_kit import ORIGIN, RP, Server, World
+
+
+@pytest.fixture
+def w(tmp_path):
+    return World(tmp_path)
+
+
+class RefusingCore:
+    """desk-core refusing every ask outright (a 4xx: replay, assertion, a revoked asker), taking everything else."""
+
+    def __init__(self, core):
+        self.core = core
+
+    def inbound(self, item):
+        return "refused" if item["type"] == "ask" else self.core.inbound(item)
+
+    def outbound(self, cursor, wait_s):
+        return self.core.outbound(cursor, wait_s)
+
+
+def eli_device(w):
+    """Another asker's device, registered and not named yet."""
+    return w.register(auth=W.SoftAuthenticator(RP, ORIGIN), token=w.invite("as_eli", "pe_eli"))
+
+
+def sent_asks(w):
+    return [i for i in w.core.got if i["type"] == "ask"]
+
+
+def page(w, sess, ask_id):
+    return {a["id"]: a for a in w.gate.asks(sess)}[ask_id]
+
+
+def stored(w, ask_id):
+    return w.gate.store.one("SELECT unnamed, failed, ask IS NOT NULL, assertion IS NOT NULL FROM asks WHERE id=?",
+                            (ask_id,))
+
+
+def test_an_ask_from_a_device_the_chain_does_not_name_is_held_and_goes_once_it_does(w):
+    auth, sess, _ = w.register()
+    t0 = w.clock.t
+    doc, ask = w.ask(auth, sess)
+    assert doc["state"] == "held"
+    assert w.gate.store.q("SELECT * FROM inbound WHERE kind='ask'") == []
+    w.gate.push_inbound()
+    assert sent_asks(w) == [] and page(w, sess, doc["ask"])["state"] == "held"
+    w.clock.t = t0 + G.SENT_FOR_S + 1                       # held is held, however long it has been
+    w.gate.push_inbound()
+    assert sent_asks(w) == [] and page(w, sess, doc["ask"])["state"] == "held"
+    w.name(sess)                                            # the owner's app records the device: pending
+    w.gate.push_inbound()
+    (sent,) = sent_asks(w)
+    assert sent["ask_id"] == doc["ask"] and sent["ask"] == ask and sent["asker"] == "as_dana"
+    assert sent["received_at"] == int(t0 * 1000)            # its own time, as if sent then
+    assert sent["assertion"]["cred"] == sess["cred_id"]
+    assert page(w, sess, doc["ask"])["state"] == "waiting" and stored(w, doc["ask"])[:2] == (0, None)
+    w.gate.push_inbound()
+    assert len(sent_asks(w)) == 1                           # once
+
+
+def test_held_asks_go_in_the_order_they_were_asked_and_a_named_devices_ask_goes_at_once(w):
+    auth, sess, _ = w.register()
+    ids = []
+    for i in range(3):
+        ids.append(w.ask(auth, sess, text=f"Free on day {i}?")[0]["ask"])
+        w.clock.t += 1
+    w.name(sess)
+    doc, _ = w.ask(auth, sess, text="And on Sunday?")
+    assert doc["state"] == "sent"
+    w.gate.push_inbound()
+    assert [i["ask_id"] for i in sent_asks(w)] == ids + [doc["ask"]]
+
+
+def test_a_confirmed_device_asks_straight_away(w):
+    auth, sess, _ = w.register()
+    w.name(sess, confirm=True)
+    doc, _ = w.ask(auth, sess)
+    assert doc["state"] == "sent" and page(w, sess, doc["ask"])["state"] == "sent"
+    w.gate.push_inbound()
+    assert [i["ask_id"] for i in sent_asks(w)] == [doc["ask"]]
+
+
+def test_another_askers_record_of_the_key_names_nothing_for_this_one(w):
+    auth, sess, _ = w.register()
+    w.invite("as_eli", "pe_eli")
+    w.owner.commit("askers", "asker.pending", "as_eli", {"asker": "as_eli", "cred_sha256": sess["cred"]})
+    assert not G.Gate.named(w.gate.view(), "as_dana", sess["cred"])
+    assert G.Gate.named(w.gate.view(), "as_eli", sess["cred"])
+
+
+def test_a_held_ask_fails_when_its_device_is_not_named_in_time(w):
+    auth, sess, _ = w.register()
+    t0 = w.clock.t
+    doc, _ = w.ask(auth, sess)
+    late = t0 + 7 * 86400 - G.HELD_LATE_S
+    w.clock.t = late - 1
+    w.gate.push_inbound()
+    assert page(w, sess, doc["ask"])["state"] == "held" and stored(w, doc["ask"]) == (1, None, 1, 1)
+    w.clock.t = late
+    # the page reads it as failed at once, before the queue's round has marked it
+    item = page(w, sess, doc["ask"])
+    assert (item["state"], item["why"]) == ("failed", "not_checked")
+    w.gate.push_inbound()
+    assert stored(w, doc["ask"]) == (0, "not_checked", 0, 0)   # its text gone with it
+    w.name(sess)                                            # named too late: it stays failed and never goes
+    w.gate.push_inbound()
+    assert sent_asks(w) == []
+    for t in (late + 1, t0 + 7 * 86400 + G.SLOT_S + 1):     # never "closed", as if the owner had seen it
+        w.clock.t = t
+        assert page(w, sess, doc["ask"])["state"] == "failed"
+
+
+def test_a_device_named_too_late_does_not_send_what_it_held(w):
+    """Named in the same moment its held ask ran out of time, before any round of the queue marked it: it fails."""
+    auth, sess, _ = w.register()
+    t0 = w.clock.t
+    doc, _ = w.ask(auth, sess)
+    w.clock.t = t0 + 7 * 86400 - G.HELD_LATE_S
+    w.name(sess)
+    w.gate.push_inbound()
+    assert sent_asks(w) == [] and stored(w, doc["ask"])[:2] == (0, "not_checked")
+
+
+def test_a_held_ask_goes_before_desk_core_would_find_its_assertion_too_old(w):
+    """desk-core refuses an assertion older than ask_ttl (frontdesk/assertion.py): a held ask goes before that, or
+    fails, so none is sent only to be refused."""
+    auth, sess, _ = w.register()
+    t0 = w.clock.t
+    doc, _ = w.ask(auth, sess)
+    w.clock.t = t0 + 7 * 86400 - G.HELD_LATE_S - 1
+    w.name(sess)
+    w.gate.push_inbound()
+    (sent,) = sent_asks(w)
+    # its assertion's age as desk-core reads it on arrival: under ask_ttl by more than HELD_LATE_S, ten minutes or more
+    # for the queue to reach desk-core
+    assert int(w.clock.t * 1000) - sent["assertion"]["ts"] < (7 * 86400 - G.HELD_LATE_S) * 1000
+    assert G.HELD_LATE_S >= 600
+
+
+def test_a_held_ask_of_a_device_cut_off_since_does_not_go(w):
+    auth, sess, _ = w.register()
+    doc, _ = w.ask(auth, sess)
+    w.name(sess)
+    w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"]})
+    w.gate.push_inbound()
+    assert sent_asks(w) == [] and stored(w, doc["ask"])[0] == 1
+
+
+def test_an_ask_desk_core_refuses_has_failed_and_never_reads_as_waiting(w):
+    auth, sess, _ = w.register()
+    w.name(sess)
+    t0 = w.clock.t
+    doc, _ = w.ask(auth, sess)
+    w.gate.core = RefusingCore(w.core)
+    w.gate.push_inbound()
+    assert w.gate.store.q("SELECT * FROM inbound") == []
+    assert stored(w, doc["ask"]) == (0, "refused", 0, 0)
+    for t in (t0, t0 + G.SENT_FOR_S + 1, t0 + 7 * 86400 + G.SLOT_S + 1):
+        w.clock.t = t
+        item = page(w, sess, doc["ask"])
+        assert (item["state"], item["why"]) == ("failed", "refused"), t - t0
+    # and its row goes when a closed one's would
+    w.clock.t = t0 + 7 * 86400 + G.SLOT_S + G.VISIBLE_S + 1
+    w.gate.tick()
+    assert w.gate.store.one("SELECT 1 FROM asks WHERE id=?", (doc["ask"],)) is None
+
+
+def test_a_refused_ask_marks_only_itself(w):
+    auth, sess, _ = w.register()
+    w.name(sess)
+    first = w.ask(auth, sess)[0]["ask"]
+    w.gate.core = RefusingCore(w.core)
+    w.gate.push_inbound()
+    w.gate.core = w.core
+    second = w.ask(auth, sess, text="And on Saturday?")[0]["ask"]
+    w.gate.push_inbound()
+    assert page(w, sess, first)["state"] == "failed" and page(w, sess, second)["state"] == "sent"
+    assert [i["ask_id"] for i in sent_asks(w)] == [second]
+
+
+def test_desk_core_down_is_no_refusal(w):
+    auth, sess, _ = w.register()
+    w.name(sess)
+    w.core.up = False
+    doc, _ = w.ask(auth, sess)
+    w.gate.push_inbound()
+    assert page(w, sess, doc["ask"])["state"] == "sent" and stored(w, doc["ask"])[:2] == (0, None)
+
+
+def test_one_asker_may_hold_only_so_many(w, monkeypatch):
+    monkeypatch.setattr(G, "HELD_PER_ASKER", 2)
+    auth, sess, _ = w.register()
+    for i in range(2):
+        w.ask(auth, sess, text=f"Free on day {i}?")
+    with pytest.raises(G.Refuse) as e:
+        w.ask(auth, sess, text="One more?")
+    assert e.value.why == "busy"
+    # another asker's device, named, is not held up by hers
+    eli, eli_sess, _ = eli_device(w)
+    w.name(eli_sess)
+    assert w.ask(eli, eli_sess)[0]["state"] == "sent"
+    # once hers go, she may ask again
+    w.name(sess)
+    w.gate.push_inbound()
+    assert w.ask(auth, sess, text="One more?")[0]["state"] == "sent"
+
+
+def test_held_asks_count_toward_the_queues_cap(w, monkeypatch):
+    monkeypatch.setattr(G, "QUEUE_CAP", 2)
+    auth, sess, _ = w.register()
+    w.ask(auth, sess, text="Free on day 1?")
+    eli, eli_sess, _ = eli_device(w)
+    w.name(eli_sess)
+    w.core.up = False
+    w.ask(eli, eli_sess)
+    with pytest.raises(G.Refuse) as e:
+        w.ask(eli, eli_sess, text="And on Saturday?")
+    assert e.value.why == "busy"
+
+
+def test_a_store_from_before_held_asks_reads_as_before(tmp_path):
+    """Its asks went into the queue as they came: none is held, none known to have failed."""
+    w = World(tmp_path)
+    path = os.path.join(w.gate.cfg.queue_dir, "gate.db")
+    auth, sess, _ = w.register()
+    w.name(sess)
+    ask_id = w.ask(auth, sess)[0]["ask"]
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE asks DROP COLUMN failed")
+    db.execute("ALTER TABLE asks DROP COLUMN unnamed")
+    db.commit()
+    db.close()
+    w.gate.store = G.Store(path)
+    assert stored(w, ask_id)[:2] == (0, None) and page(w, sess, ask_id)["state"] == "sent"
+
+
+def test_the_session_tells_each_step_of_the_device_check_without_a_new_sign_in(w):
+    """The page repeats GET /v1/session while the device is unconfirmed: from it alone, on the same cookie, it learns
+    that the owner started the check, that its code is there, and that the owner confirmed the device."""
+    srv = Server(w.gate)
+    try:
+        auth, sess, cookie = w.register()
+
+        def session():
+            st, _, doc = srv.call("GET", "/v1/session", cookie=cookie)
+            assert st == 200, doc
+            assert doc["asker"] == "as_dana" and doc["cred"] == sess["cred"], doc
+            return doc["device"], doc["nonce"]
+        assert session() == ("registered", False)
+        body = {"asker": "as_dana", "cred_sha256": sess["cred"]}
+        w.owner.commit("askers", "asker.pending", "as_dana", body)
+        assert session() == ("pending", False)
+        w.owner.commit("askers", "asker.nonce", "as_dana", {**body, "nonce": P.b64u(os.urandom(8)), "ts": 1})
+        assert session() == ("pending", True)
+        w.owner.commit("askers", "asker.confirm", "as_dana", body)
+        assert session() == ("confirmed", False)             # GET /v1/nonce is null once confirmed
+    finally:
+        srv.close()
+
+
+def test_a_relayed_code_shows_on_the_session_before_the_chain_has_it(w):
+    srv = Server(w.gate)
+    try:
+        auth, sess, cookie = w.register()
+        w.gate.relay_nonce(w.narrow("asker.nonce", {"asker": "as_dana", "cred_sha256": sess["cred"],
+                                                    "nonce": P.b64u(os.urandom(8)), "ts": 1}, chain="askers"))
+        st, _, doc = srv.call("GET", "/v1/session", cookie=cookie)
+        assert st == 200 and doc["nonce"] is True, doc
+    finally:
+        srv.close()

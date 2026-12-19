@@ -26,7 +26,7 @@ class Says(Yes):
 
 
 def _asked(w):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     w.gate.push_inbound()
     w.auth = auth

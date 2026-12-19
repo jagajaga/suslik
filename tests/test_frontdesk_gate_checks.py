@@ -31,7 +31,7 @@ def _signed_ask(auth, c, ask=ASK, ts=None):
 
 
 def _asked(w):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     return auth, sess, doc["ask"], ask
 
@@ -45,7 +45,7 @@ def _login(w, auth, c):
 
 def test_an_ask_signed_over_another_time_than_its_challenges_is_refused(w):
     """The assertion is over H(gate_nonce ‖ ts ‖ ask), and ts must be the one the gate issued with that nonce."""
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     c = w.gate.challenge("ask", session=sess["id"])
     with pytest.raises(G.Refuse, match="assertion"):
         w.gate.ask(sess, _signed_ask(auth, c, ts=c["ts"] + 1))
@@ -64,7 +64,7 @@ def test_a_challenge_is_taken_only_for_its_own_kind(w):
 
 
 def test_a_challenge_used_after_its_time_is_refused(w):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     c, login = w.gate.challenge("ask", session=sess["id"]), w.gate.challenge("login", size=32)
     w.clock.t += G.CHALLENGE_TTL_S + 1
     with pytest.raises(G.Refuse, match="assertion"):
@@ -134,7 +134,7 @@ def test_an_ask_field_of_the_wrong_kind_is_refused_however_well_signed(w, field,
                                 "../UTC", "Europe/Lisbon ", 3600, ["UTC"]])
 def test_an_ask_without_a_time_zone_that_exists_is_refused_and_nothing_is_kept(w, tz):
     """By a code of its own, so that the page can say what is wrong. The same signed try still counts afterwards."""
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     c = w.gate.challenge("ask", session=sess["id"])
     a = auth.assert_(P.webauthn_challenge(c["nonce"], c["ts"], P.ask_sha256(ASK)))
     body = {"ask": {**ASK, "tz": tz}, "assertion": {**a, "gate_nonce": c["nonce"], "ts": c["ts"]}}
@@ -150,7 +150,7 @@ def test_an_ask_without_a_time_zone_that_exists_is_refused_and_nothing_is_kept(w
 @pytest.mark.parametrize("tz", ["Europe/Berlin", "UTC", "Asia/Calcutta", "Europe/Kiev", "Etc/GMT+3", "US/Eastern",
                                 "America/Argentina/Buenos_Aires"])
 def test_every_time_zone_that_exists_is_taken_by_its_old_name_too(w, tz):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     assert w.ask(auth, sess, tz=tz)[0]["state"] == "sent"
 
 

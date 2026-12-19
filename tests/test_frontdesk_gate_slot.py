@@ -37,7 +37,7 @@ class ChainSender(Yes):
 
 def _fetched(w):
     """An approved answer desk-gate has fetched and stored for its slot, not yet seen by anyone."""
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     ask_id = doc["ask"]
     w.gate.push_inbound()
@@ -242,7 +242,7 @@ def test_chains_that_cannot_be_read_at_the_slot_hold_it_and_refuse_nothing(tmp_p
 def test_an_automatic_answer_is_checked_again_at_its_release_moment(tmp_path):
     w = World(tmp_path)
     sw = w.switch()
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     ask_id = doc["ask"]
     w.clock.t += G.MIN_AFTER_ASK_S + 60
@@ -279,7 +279,7 @@ def test_no_answer_shows_after_its_ask_closed(tmp_path):
     after the close (the gate was down) is refused there. Either way the page goes from waiting to closed, never to
     answered after it."""
     w = World(tmp_path)
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     ask_id = doc["ask"]
     close_at = w.gate.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]

@@ -4,7 +4,9 @@ same for allowed, refused, over-budget, held, unconfirmed and unverified asks, a
 senders' check refused and desk-core sent again (the refusal notice of PROTOCOL.md §12 goes to desk-core only), and for
 one whose answer passed at the fetch and was refused at its slot (taken back, the notice, sent again, refused again).
 desk-gate knows none of these; what differs is what desk-core and the chains do around it, so each category is made of that: desk-core slow to take the
-ask, down, closing it at once, the device pending or unknown. A two-sample (Kolmogorov-Smirnov) test compares each
+ask, down, closing it at once, the device pending or unknown. The holding reply's latency is the same for all of them;
+the states are too, but for a device the askers chain never named, whose asks desk-gate holds (its own state, which
+GET /v1/session tells its asker anyway). A two-sample (Kolmogorov-Smirnov) test compares each
 category's latencies with the allowed asks'.
 
 In CI the delay is scaled down (the holding reply's shape is what is measured, not its size), 150 asks each, with the
@@ -26,6 +28,11 @@ from gate_kit import ORIGIN, RP, World
 
 FULL = os.environ.get("GATE_TIMING_FULL") == "1"
 CATEGORIES = ("allowed", "refused", "over_budget", "held", "unconfirmed", "unverified", "reissued", "slot")
+
+
+def shown(unnamed: bool, state: str) -> str:
+    """The state the page sees for an ask that reads as `state` from a device the chain names."""
+    return {"closed": "failed"}.get(state, "held") if unnamed else state
 
 
 def ks(a: list[float], b: list[float]) -> float:
@@ -113,6 +120,7 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
         monkeypatch.setattr(G, "JITTER_S", 0.04)
     monkeypatch.setattr(G, "RATE_MAX", 10 ** 6)
     monkeypatch.setattr(G, "QUEUE_CAP", 10 ** 6)
+    monkeypatch.setattr(G, "HELD_PER_ASKER", 10 ** 6)
     # the senders' check refuses every approved answer: older than the newest head, as after a day signer's run; the
     # slot category's pass at the fetch and are stale at their slot (as past home midnight)
     def sender(item, state, ledger, now):
@@ -187,7 +195,7 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
     def seen(c):                                           # as the category's device sees its asks
         return {a["state"] for cred, in w.gate.store.q("SELECT DISTINCT cred FROM asks WHERE asker=?", (f"as_{c}",))
                 for a in w.gate.asks({"asker": f"as_{c}", "cred": cred})}
-    assert all(sorted(seen(c)) == ["waiting"] for c in CATEGORIES)
+    assert all(sorted(seen(c)) == [shown("unverified" == c, "waiting")] for c in CATEGORIES)
     while notices("stale") < 2 * n and time.monotonic() < deadline:
         w.clock.t = max(w.clock.t, (w.gate.store.one("SELECT MAX(deliver_at) FROM asks")[0] or 0) + 1)
         w.gate.tick()                                      # the slots: refused, taken back, the notice, sent again
@@ -209,7 +217,9 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
         d = ks(lat["allowed"], lat[cat])
         assert d < crit, f"{cat}: D={d:.3f} >= {crit:.3f}"
 
-    # the states the page sees: on the gate's clock alone, the same sequence for every category
+    # the states the page sees: on the gate's clock alone, the same sequence for every category, but for a device the
+    # askers chain never named. That is the asker's own device's state, which GET /v1/session tells her anyway: its
+    # asks are held, never sent, and fail once too late (test_frontdesk_gate_held.py), whatever desk-core would do
     def states(at):
         w.clock.t = at
         out = {}
@@ -219,4 +229,4 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
     for at, want in ((t0, ["sent"]), (t0 + G.SENT_FOR_S + 1, ["waiting"]),
                      (t0 + 7 * 86400 + G.SLOT_S + 1, ["closed"])):
         got = states(at)
-        assert all(v == want for v in got.values()), (at - t0, got)
+        assert all(v == [shown(c == "unverified", *want)] for c, v in got.items()), (at - t0, got)

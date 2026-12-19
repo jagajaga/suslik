@@ -12,6 +12,8 @@ What it does, and nothing else:
     2 s plus up to 1 s of jitter after it arrived, whatever happens next; states on its own clock (sent, then waiting,
     then closed at ask_ttl plus a random offset within a slot) unless a verified answer is delivered first;
   - the queue to desk-core (at most QUEUE_CAP asks waiting while desk-core is down), and outbound items polled from it;
+    an ask from a device the askers chain does not name yet is held until it does, and one that cannot reach the owner
+    (refused by desk-core, or held too long) reads as failed, never as waiting;
   - before anything leaves: its own checks (the direct narrowing path, the recipient, the ask's hash, the approver
     signature at the current head) and then the senders' check (frontdesk/sender.py `check_outbound`); delivery at
     the next slot; a signed receipt and a ledger row per delivered answer;
@@ -71,7 +73,15 @@ RELEASE_AHEAD_S = 5 * 60                # ... or this long before it
 MAX_MOMENTS_PER_DAY = 6                 # distinct release moments the gate takes in any 24 hours
 VISIBLE_S = 7 * 86400                   # a delivered answer stays 7 days after delivery
 INVITE_TTL_MS = 7 * 86400 * 1000        # an invite is valid 7 days unless its record says less
-QUEUE_CAP = 1000                        # asks waiting for desk-core while it is down
+QUEUE_CAP = 1000                        # asks waiting for desk-core while it is down, held ones included
+# An ask from a device the askers chain does not name yet is held here, not sent: desk-core takes asks only from devices
+# the chain names (pending or confirmed), and would refuse it. It goes once the owner's app names the device
+# (release_held). One asker may have this many held at once; past that her next ask is refused as busy, so one device
+# nobody named cannot fill the queue that every asker shares.
+HELD_PER_ASKER = 20
+# A held ask goes to desk-core no later than this before its assertion is too old for desk-core to take (ask_ttl, from
+# the assertion's ts): past it, it has failed (it never reached the owner), and the page says so.
+HELD_LATE_S = 3600
 MAX_TEXT = 1000
 MAX_BODY = 64 * 1024
 CHALLENGE_TTL_S = 300
@@ -410,7 +420,7 @@ CREATE TABLE IF NOT EXISTS sessions (id_sha256 TEXT PRIMARY KEY, asker TEXT NOT 
 CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, asker TEXT NOT NULL, cred TEXT NOT NULL,
   ask_sha256 TEXT NOT NULL, ask TEXT, assertion TEXT, received REAL NOT NULL, close_at REAL NOT NULL,
   queued INTEGER NOT NULL DEFAULT 1, deliver_at REAL, delivered INTEGER NOT NULL DEFAULT 0, answer TEXT,
-  visible_until REAL);
+  visible_until REAL, unnamed INTEGER NOT NULL DEFAULT 0, failed TEXT);
 CREATE TABLE IF NOT EXISTS inbound (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, item TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, asker TEXT NOT NULL,
@@ -466,6 +476,13 @@ class Store:
         # as another one's, cut off as after a reset (its asker registers a fresh passkey, as there)
         if "genesis" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN genesis TEXT")
+        # a store from before asks were held for a device the chain does not name, or marked failed: each of its asks
+        # went into the queue, and none is known to have failed
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(asks)")}
+        if "unnamed" not in cols:
+            self.db.execute("ALTER TABLE asks ADD COLUMN unnamed INTEGER NOT NULL DEFAULT 0")
+        if "failed" not in cols:
+            self.db.execute("ALTER TABLE asks ADD COLUMN failed TEXT")
         self.lock = threading.RLock()
         self._depth = 0                         # transactions nest: only the outermost begins and commits
 
@@ -872,19 +889,73 @@ class Gate:
             raise Refuse("tz")
         h = P.ask_sha256(ask)
         self.check_assertion(sess, body.get("assertion"), "ask", h)
+        # desk-core takes an ask only from a device the askers chain names (pending or confirmed). One it does not name
+        # yet is held here, not queued, and goes once it does (release_held): never sent only to be refused and lost
+        named = self.named(self.view(), sess["asker"], sess["cred"])
+        if named:
+            self.release_held()          # what this device asked before the chain named it goes first, in order
         with self.store.lock:
-            waiting = self.store.one("SELECT COUNT(*) FROM inbound WHERE kind='ask'")[0]
+            waiting = self.store.one("SELECT (SELECT COUNT(*) FROM inbound WHERE kind='ask') + "
+                                     "(SELECT COUNT(*) FROM asks WHERE unnamed=1)")[0]
             if waiting >= QUEUE_CAP:
+                raise Refuse("busy")
+            if not named and self.store.one("SELECT COUNT(*) FROM asks WHERE unnamed=1 AND asker=?",
+                                            (sess["asker"],))[0] >= HELD_PER_ASKER:
                 raise Refuse("busy")
             now = self.clock()
             ask_id = new_ask_id()
             close_at = now + self.cfg.ask_ttl_s + self.rand.uniform(0, SLOT_S)
-            self.store.q("INSERT INTO asks(id, asker, cred, ask_sha256, ask, assertion, received, close_at) "
-                         "VALUES(?,?,?,?,?,?,?,?)", (ask_id, sess["asker"], sess["cred"], h, json.dumps(ask),
-                                                     json.dumps(body["assertion"]), now, close_at))
-            self.enqueue("ask", {"type": "ask", "ask_id": ask_id, "asker": sess["asker"], "ask": ask,
-                                 "assertion": body["assertion"], "received_at": int(now * 1000)})
-        return {"state": "sent", "ask": ask_id}
+            with self.store.tx():
+                self.store.q("INSERT INTO asks(id, asker, cred, ask_sha256, ask, assertion, received, close_at, "
+                             "unnamed) VALUES(?,?,?,?,?,?,?,?,?)",
+                             (ask_id, sess["asker"], sess["cred"], h, json.dumps(ask), json.dumps(body["assertion"]),
+                              now, close_at, int(not named)))
+                if named:
+                    self.enqueue("ask", self._ask_item(ask_id, sess["asker"], ask, body["assertion"], now))
+        return {"state": "sent" if named else "held", "ask": ask_id}
+
+    @staticmethod
+    def _ask_item(ask_id: str, asker: str, ask: dict, assertion: dict, received: float) -> dict:
+        return {"type": "ask", "ask_id": ask_id, "asker": asker, "ask": ask, "assertion": assertion,
+                "received_at": int(received * 1000)}
+
+    @staticmethod
+    def named(v: View, asker: str, cred: str) -> bool:
+        """Whether the askers chain names this device for this asker (asker.pending or asker.confirm), as desk-core
+        needs before it takes an ask from it. Chains that cannot be read name nothing."""
+        return v.state is not None and v.known_creds.get(cred) == asker
+
+    def held_until(self, received: float) -> float:
+        """When a held ask has failed: HELD_LATE_S before desk-core would refuse its assertion as too old (ask_ttl)."""
+        return received + self.cfg.ask_ttl_s - HELD_LATE_S
+
+    def release_held(self) -> int:
+        """The held asks whose device the askers chain now names go into the queue to desk-core, oldest first, with
+        their own received time: on the page they read as any ask sent then. One whose device is cut off stays held
+        (a removal on the direct path may yet be cancelled). One still held at held_until has failed: it never reached
+        the owner, so its text goes and the page says so. Returns how many went into the queue."""
+        rows = self.store.q("SELECT id, asker, cred, ask, assertion, received FROM asks WHERE unnamed=1 "
+                            "ORDER BY received")
+        if not rows:
+            return 0
+        v, now, n = self.view(), self.clock(), 0
+        for ask_id, asker, cred, ask, assertion, received in rows:
+            if self.named(v, asker, cred) and not self.cut_off(v, asker, cred) and now < self.held_until(received):
+                with self.store.tx():
+                    if self.store.one("SELECT unnamed FROM asks WHERE id=?", (ask_id,)) == (1,):
+                        self.store.q("UPDATE asks SET unnamed=0 WHERE id=?", (ask_id,))
+                        self.enqueue("ask", self._ask_item(ask_id, asker, json.loads(ask), json.loads(assertion),
+                                                           received))
+                        n += 1
+            elif now >= self.held_until(received):
+                self.fail(ask_id, "not_checked")
+        return n
+
+    def fail(self, ask_id: str, why: str) -> None:
+        """An ask that will never reach the owner: `refused` (desk-core refused it) or `not_checked` (held until too
+        late, its device never named). Its text goes at once, and GET /v1/asks says `failed` with this reason."""
+        self.store.q("UPDATE asks SET failed=?, unnamed=0, ask=NULL, assertion=NULL WHERE id=? AND delivered=0",
+                     (why, ask_id))
 
     def asks(self, sess: dict) -> list[dict]:
         now = self.clock()
@@ -893,15 +964,22 @@ class Gate:
         # for good if that check refused it, the ask reads exactly like any ask not yet answered
         # a device the owner has not confirmed in the chain sees only the asks it sent itself
         mine = "" if (sess["asker"], sess.get("cred")) in self.view().confirmed else " AND cred=?"
-        for (ask_id, h, received, close_at, deliver_at, delivered, answer, visible_until, held) in self.store.q(
+        for (ask_id, h, received, close_at, deliver_at, delivered, answer, visible_until, held, unnamed,
+             failed) in self.store.q(
                 "SELECT id, ask_sha256, received, close_at, deliver_at, delivered, answer, visible_until, "
-                "id IN (SELECT ask FROM pending) FROM asks WHERE asker=?" + mine + " ORDER BY received",
+                "id IN (SELECT ask FROM pending), unnamed, failed FROM asks WHERE asker=?" + mine
+                + " ORDER BY received",
                 (sess["asker"],) + ((sess.get("cred"),) if mine else ())):
             item = {"id": ask_id, "ask_sha256": h, "received_at": int(received * 1000),
                     "no_answer_after": int((received + self.cfg.ask_ttl_s) * 1000)}
             if delivered and deliver_at <= now and not held:
                 item.update(state="answered", answer=json.loads(answer), answered_at=int(deliver_at * 1000),
                             visible_until=int(visible_until * 1000))
+            elif failed or (unnamed and now >= self.held_until(received)):
+                # never pending: what never reached the owner says so, whether or not release_held has run since
+                item.update(state="failed", why=failed or "not_checked")
+            elif unnamed:
+                item["state"] = "held"
             elif now >= close_at:
                 item["state"] = "closed"
             elif now >= received + SENT_FOR_S:
@@ -918,7 +996,9 @@ class Gate:
     def push_inbound(self) -> int:
         """Send what waits for desk-core, oldest first; stops at the first failure (desk-core down, or answering 5xx).
         An item desk-core refuses outright (a 4xx: one it cannot take, ever) is dropped and logged, so it never holds
-        up what waits behind it."""
+        up what waits behind it; an ask so refused has failed, and the page says so. The held asks whose device the
+        chain now names join the queue first (release_held)."""
+        self.release_held()
         sent = 0
         for seq, kind, item in self.store.q("SELECT seq, kind, item FROM inbound ORDER BY seq LIMIT 50"):
             took = self.core.inbound(json.loads(item))
@@ -926,9 +1006,12 @@ class Gate:
                 log(f"inbound {kind} refused by desk-core: dropped")
             elif took is not True:
                 break
-            self.store.q("DELETE FROM inbound WHERE seq=?", (seq,))
-            if kind == "ask":
-                self.store.q("UPDATE asks SET queued=0 WHERE id=?", (json.loads(item)["ask_id"],))
+            with self.store.tx():
+                self.store.q("DELETE FROM inbound WHERE seq=?", (seq,))
+                if kind == "ask":
+                    self.store.q("UPDATE asks SET queued=0 WHERE id=?", (json.loads(item)["ask_id"],))
+                    if took is not True:         # refused outright: it never reached the owner
+                        self.fail(json.loads(item)["ask_id"], "refused")
             sent += took is True
         return sent
 
@@ -2190,7 +2273,10 @@ class Handler(BaseHTTPRequestHandler):
         v = self.gate.view()
         device = "confirmed" if (sess["asker"], sess["cred"]) in v.confirmed else \
             "pending" if v.known_creds.get(sess["cred"]) == sess["asker"] else "registered"
-        self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device})
+        # whether GET /v1/nonce has this device's code now: with `device`, every step of the check in one cheap read
+        # the page repeats while it waits, so it learns of the code and of the confirmation without a reload
+        self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device,
+                         "nonce": self.gate.nonce_for(sess) is not None})
         return 200
 
     def _r_sign_out(self, sess, body, t0) -> int:

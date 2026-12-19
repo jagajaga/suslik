@@ -83,7 +83,7 @@ def test_the_invite_is_consumed_only_once_the_passkey_exists_and_only_once(w):
     with pytest.raises(G.Refuse):
         w.register(auth=W.SoftAuthenticator(RP, ORIGIN, uv=False))
     assert w.gate.invite(tok) is not None
-    auth, sess, cookie = w.register()
+    auth, sess, cookie = w.register(named=True)
     assert sess["asker"] == "as_dana"
     assert w.gate.invite(tok) is None
     with pytest.raises(G.Refuse) as e:
@@ -132,7 +132,7 @@ def test_sign_in_with_the_passkey_and_a_revoked_device_cannot(w):
 # ---------------------------------------------------------------------------------------------------- asks
 
 def test_an_ask_needs_its_own_assertion_over_exactly_its_canonical_form(w):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     assert doc["state"] == "sent" and doc["ask"].startswith("ak_")
     w.gate.push_inbound()
@@ -158,7 +158,7 @@ def test_an_ask_needs_its_own_assertion_over_exactly_its_canonical_form(w):
 
 def test_an_ask_id_is_in_the_one_form_desk_core_takes(w):
     """PROTOCOL.md §12: `ak_` and 16 upper-case base32 characters (desk-core refuses any other as bad_ask_id)."""
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     ids = [w.ask(auth, sess, text=f"Free on day {i}?")[0]["ask"] for i in range(3)]
     assert all(G.ASK_ID_RE.fullmatch(i) for i in ids) and len(set(ids)) == 3
     assert [json.loads(x)["ask_id"] for (x,) in w.gate.store.q("SELECT item FROM inbound WHERE kind='ask'")] == ids
@@ -178,7 +178,7 @@ def test_ask_text_limits(w):
 
 
 def test_the_queue_holds_asks_while_desk_core_is_down_up_to_its_cap(w, monkeypatch):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     w.core.up = False
     monkeypatch.setattr(G, "QUEUE_CAP", 3)
     ids = [w.ask(auth, sess, text=f"Free on day {i}?")[0]["ask"] for i in range(3)]
@@ -192,7 +192,7 @@ def test_the_queue_holds_asks_while_desk_core_is_down_up_to_its_cap(w, monkeypat
 
 
 def test_states_change_on_the_gates_clock_alone(w):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     t0 = w.clock.t
     ask_id = w.ask(auth, sess)[0]["ask"]
     state = lambda: {a["id"]: a for a in w.gate.asks(sess)}[ask_id]["state"]  # noqa: E731
@@ -210,7 +210,7 @@ def test_states_change_on_the_gates_clock_alone(w):
 
 
 def test_closes_fall_at_ask_ttl_plus_a_random_offset_within_a_slot(w):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     offsets = []
     for i in range(30):
         ask_id = w.ask(auth, sess, text=f"Free on day {i}?")[0]["ask"]
@@ -222,7 +222,7 @@ def test_closes_fall_at_ask_ttl_plus_a_random_offset_within_a_slot(w):
 # ---------------------------------------------------------------------------------------------------- release
 
 def _asked(w):
-    auth, sess, _ = w.register()
+    auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     return auth, sess, doc["ask"], ask
 
@@ -954,7 +954,7 @@ def test_a_suspended_asker_is_held_and_never_shown_it(w):
     (review P8). She stays signed in, asks and gets the holding reply, and keeps the answers already delivered. A new
     answer is refused (asker_suspended, a hold) at the fetch and again at its slot, so her ask reads like any ask not yet
     answered. Once lifted, answers go out again."""
-    auth, sess, cookie = w.register()
+    auth, sess, cookie = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     done = doc["ask"]
     w.gate.accept_answer(w.answer(done, ask))
