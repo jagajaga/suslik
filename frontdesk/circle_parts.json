@@ -1,5 +1,5 @@
 {
- "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (only that part's facts he marked go, and only with his approval of each answer). A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind yet; until it does the apps list the parts without kinds and make no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter.",
+ "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (only that part's facts he marked go, at whatever detail he wrote them, and only with his approval of each answer; such a level is worded level.marked, never as a detail the server does not check). A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind yet; until it does the apps list the parts without kinds and make no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter.",
  "version": 2,
  "kinds": [
   {
@@ -343,7 +343,7 @@
    "circle.anyone": "Anyone else",
    "circle.anyone.line": "People you don't know, or haven't confirmed yet",
    "circle.blocked": "Blocked",
-   "circle.blocked.line": "Nothing about you is shared with them. Their questions still come to you.",
+   "circle.blocked.line": "No circle shares anything with them. Their questions still come to you.",
    "type.availability": "Availability",
    "type.availability.1": "Free or busy",
    "type.availability.2": "Rough plans: morning, afternoon, evening, travel days",
@@ -354,14 +354,14 @@
    "type.whereabouts.2": "Area",
    "type.whereabouts.3": "Exact place",
    "type.work": "Work",
-   "type.work.1": "Role and employer",
+   "type.work.1": "What you marked in this part; you approve each answer",
    "type.work.2": "Current focus",
    "type.work.3": "Project specifics",
    "type.interests": "Interests and tastes",
-   "type.interests.1": "General",
+   "type.interests.1": "What you marked in this part; you approve each answer",
    "type.interests.2": "Specifics",
    "type.personal_life": "Personal life",
-   "type.personal_life.1": "Only that you're away or unavailable",
+   "type.personal_life.1": "What you marked in this part; you approve each answer",
    "type.personal_life.2": "General news",
    "type.personal_life.3": "Names and plans",
    "type.contact": "Contact details",
@@ -392,7 +392,8 @@
    "cell.off": "Off",
    "circle.work.one": "Work: {part}",
    "rule.other_parts_busy": "In a circle for one job, events and trips of your other parts show only as busy",
-   "rule.outside_work_hours": "Outside working hours, work circles get less"
+   "rule.outside_work_hours": "Outside working hours, work circles get less",
+   "level.marked": "What you marked in this part; you approve each answer"
   },
   "ru": {
    "circle.inner": "Самые близкие",
@@ -406,7 +407,7 @@
    "circle.anyone": "Все остальные",
    "circle.anyone.line": "Незнакомые или ещё не подтверждённые",
    "circle.blocked": "Заблокированные",
-   "circle.blocked.line": "Им ничего о вас не сообщается. Их вопросы всё равно приходят вам.",
+   "circle.blocked.line": "Ни один круг ничего им не открывает. Их вопросы всё равно приходят вам.",
    "type.availability": "Занятость",
    "type.availability.1": "Свободны или заняты",
    "type.availability.2": "Примерные планы: утро, день, вечер, дни в дороге",
@@ -417,14 +418,14 @@
    "type.whereabouts.2": "Район",
    "type.whereabouts.3": "Точное место",
    "type.work": "Работа",
-   "type.work.1": "Должность и работодатель",
+   "type.work.1": "То, что вы отметили в этой части; вы одобряете каждый ответ",
    "type.work.2": "Чем сейчас заняты",
    "type.work.3": "Подробности проектов",
    "type.interests": "Интересы и вкусы",
-   "type.interests.1": "В общих чертах",
+   "type.interests.1": "То, что вы отметили в этой части; вы одобряете каждый ответ",
    "type.interests.2": "Подробно",
    "type.personal_life": "Личная жизнь",
-   "type.personal_life.1": "Только что вы в отъезде или недоступны",
+   "type.personal_life.1": "То, что вы отметили в этой части; вы одобряете каждый ответ",
    "type.personal_life.2": "Общие новости",
    "type.personal_life.3": "Имена и планы",
    "type.contact": "Контакты",
@@ -455,7 +456,8 @@
    "cell.off": "Выключено",
    "circle.work.one": "Работа: {part}",
    "rule.other_parts_busy": "В круге одной работы события и поездки других ваших частей видны только как «занят»",
-   "rule.outside_work_hours": "В нерабочее время рабочие круги получают меньше"
+   "rule.outside_work_hours": "В нерабочее время рабочие круги получают меньше",
+   "level.marked": "То, что вы отметили в этой части; вы одобряете каждый ответ"
   }
  }
 }

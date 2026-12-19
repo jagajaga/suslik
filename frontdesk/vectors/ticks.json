@@ -60,6 +60,7 @@
      "whereabouts": "none"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -122,6 +123,7 @@
      "whereabouts": "none"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -186,6 +188,7 @@
      "whereabouts": "none"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -250,6 +253,7 @@
      "whereabouts": "none"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -322,6 +326,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -394,6 +399,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -468,6 +474,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -542,6 +549,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -616,6 +624,7 @@
      "whereabouts": "none"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   },
@@ -690,6 +699,7 @@
      "whereabouts": "none"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    }
   }
@@ -748,6 +758,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    },
    "ticks": {
@@ -796,6 +807,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    },
    "ticks": {
@@ -839,6 +851,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 5
    },
    "ticks": {
@@ -882,6 +895,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": true,
+    "registry": 2,
     "trip_lead_days": 3
    },
    "ticks": {
@@ -925,6 +939,7 @@
      "whereabouts": "country"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    },
    "ticks": {
@@ -932,7 +947,7 @@
     "levels": {
      "availability": 2,
      "contact": "ask",
-     "whereabouts": "ask"
+     "whereabouts": 1
     },
     "parts": {
      "ct_a": 1
@@ -968,6 +983,7 @@
      "whereabouts": "city"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    },
    "ticks": {
@@ -1011,6 +1027,7 @@
      "whereabouts": "none"
     },
     "quotes_auto": false,
+    "registry": 2,
     "trip_lead_days": 3
    },
    "ticks": {
@@ -1169,7 +1186,7 @@
   }
  ],
  "table": {
-  "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (only that part's facts he marked go, and only with his approval of each answer). A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind yet; until it does the apps list the parts without kinds and make no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter.",
+  "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (only that part's facts he marked go, at whatever detail he wrote them, and only with his approval of each answer; such a level is worded level.marked, never as a detail the server does not check). A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind yet; until it does the apps list the parts without kinds and make no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter.",
   "automatic": [
    "availability",
    "whereabouts",
@@ -1509,7 +1526,7 @@
     "circle.anyone": "Anyone else",
     "circle.anyone.line": "People you don't know, or haven't confirmed yet",
     "circle.blocked": "Blocked",
-    "circle.blocked.line": "Nothing about you is shared with them. Their questions still come to you.",
+    "circle.blocked.line": "No circle shares anything with them. Their questions still come to you.",
     "circle.family_friends": "Friends and family",
     "circle.family_friends.line": "Close friends and the wider family",
     "circle.inner": "Inner circle",
@@ -1520,6 +1537,7 @@
     "circle.work.line": "Colleagues, clients and collaborators of one job",
     "circle.work.one": "Work: {part}",
     "level.byApproval": "Suslik writes these answers from what you marked in this part, and you approve each one",
+    "level.marked": "What you marked in this part; you approve each answer",
     "level.notYet": "Not available yet",
     "never.beliefs": "Beliefs, politics, sex life, legal matters",
     "never.credentials": "Passwords, codes, ID and account numbers",
@@ -1549,10 +1567,10 @@
     "type.contact.2": "Personal phone and email",
     "type.contact.3": "Home address",
     "type.interests": "Interests and tastes",
-    "type.interests.1": "General",
+    "type.interests.1": "What you marked in this part; you approve each answer",
     "type.interests.2": "Specifics",
     "type.personal_life": "Personal life",
-    "type.personal_life.1": "Only that you're away or unavailable",
+    "type.personal_life.1": "What you marked in this part; you approve each answer",
     "type.personal_life.2": "General news",
     "type.personal_life.3": "Names and plans",
     "type.whereabouts": "Whereabouts and travel",
@@ -1560,7 +1578,7 @@
     "type.whereabouts.2": "Area",
     "type.whereabouts.3": "Exact place",
     "type.work": "Work",
-    "type.work.1": "Role and employer",
+    "type.work.1": "What you marked in this part; you approve each answer",
     "type.work.2": "Current focus",
     "type.work.3": "Project specifics"
    },
@@ -1572,7 +1590,7 @@
     "circle.anyone": "\u0412\u0441\u0435 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435",
     "circle.anyone.line": "\u041d\u0435\u0437\u043d\u0430\u043a\u043e\u043c\u044b\u0435 \u0438\u043b\u0438 \u0435\u0449\u0451 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043d\u043d\u044b\u0435",
     "circle.blocked": "\u0417\u0430\u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435",
-    "circle.blocked.line": "\u0418\u043c \u043d\u0438\u0447\u0435\u0433\u043e \u043e \u0432\u0430\u0441 \u043d\u0435 \u0441\u043e\u043e\u0431\u0449\u0430\u0435\u0442\u0441\u044f. \u0418\u0445 \u0432\u043e\u043f\u0440\u043e\u0441\u044b \u0432\u0441\u0451 \u0440\u0430\u0432\u043d\u043e \u043f\u0440\u0438\u0445\u043e\u0434\u044f\u0442 \u0432\u0430\u043c.",
+    "circle.blocked.line": "\u041d\u0438 \u043e\u0434\u0438\u043d \u043a\u0440\u0443\u0433 \u043d\u0438\u0447\u0435\u0433\u043e \u0438\u043c \u043d\u0435 \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442. \u0418\u0445 \u0432\u043e\u043f\u0440\u043e\u0441\u044b \u0432\u0441\u0451 \u0440\u0430\u0432\u043d\u043e \u043f\u0440\u0438\u0445\u043e\u0434\u044f\u0442 \u0432\u0430\u043c.",
     "circle.family_friends": "\u0414\u0440\u0443\u0437\u044c\u044f \u0438 \u0441\u0435\u043c\u044c\u044f",
     "circle.family_friends.line": "\u0411\u043b\u0438\u0437\u043a\u0438\u0435 \u0434\u0440\u0443\u0437\u044c\u044f \u0438 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u0430\u044f \u0441\u0435\u043c\u044c\u044f",
     "circle.inner": "\u0421\u0430\u043c\u044b\u0435 \u0431\u043b\u0438\u0437\u043a\u0438\u0435",
@@ -1583,6 +1601,7 @@
     "circle.work.line": "\u041a\u043e\u043b\u043b\u0435\u0433\u0438, \u043a\u043b\u0438\u0435\u043d\u0442\u044b \u0438 \u043f\u0430\u0440\u0442\u043d\u0451\u0440\u044b \u043f\u043e \u043e\u0434\u043d\u043e\u0439 \u0440\u0430\u0431\u043e\u0442\u0435",
     "circle.work.one": "\u0420\u0430\u0431\u043e\u0442\u0430: {part}",
     "level.byApproval": "Suslik \u043f\u0438\u0448\u0435\u0442 \u044d\u0442\u0438 \u043e\u0442\u0432\u0435\u0442\u044b \u0438\u0437 \u0442\u043e\u0433\u043e, \u0447\u0442\u043e \u0432\u044b \u043e\u0442\u043c\u0435\u0442\u0438\u043b\u0438 \u0432 \u044d\u0442\u043e\u0439 \u0447\u0430\u0441\u0442\u0438, \u0438 \u0432\u044b \u043e\u0434\u043e\u0431\u0440\u044f\u0435\u0442\u0435 \u043a\u0430\u0436\u0434\u044b\u0439",
+    "level.marked": "\u0422\u043e, \u0447\u0442\u043e \u0432\u044b \u043e\u0442\u043c\u0435\u0442\u0438\u043b\u0438 \u0432 \u044d\u0442\u043e\u0439 \u0447\u0430\u0441\u0442\u0438; \u0432\u044b \u043e\u0434\u043e\u0431\u0440\u044f\u0435\u0442\u0435 \u043a\u0430\u0436\u0434\u044b\u0439 \u043e\u0442\u0432\u0435\u0442",
     "level.notYet": "\u041f\u043e\u043a\u0430 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e",
     "never.beliefs": "\u0423\u0431\u0435\u0436\u0434\u0435\u043d\u0438\u044f, \u043f\u043e\u043b\u0438\u0442\u0438\u043a\u0430, \u0438\u043d\u0442\u0438\u043c\u043d\u0430\u044f \u0436\u0438\u0437\u043d\u044c, \u044e\u0440\u0438\u0434\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u0434\u0435\u043b\u0430",
     "never.credentials": "\u041f\u0430\u0440\u043e\u043b\u0438, \u043a\u043e\u0434\u044b, \u043d\u043e\u043c\u0435\u0440\u0430 \u0434\u043e\u043a\u0443\u043c\u0435\u043d\u0442\u043e\u0432 \u0438 \u0441\u0447\u0435\u0442\u043e\u0432",
@@ -1612,10 +1631,10 @@
     "type.contact.2": "\u041b\u0438\u0447\u043d\u044b\u0439 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u0438 \u043f\u043e\u0447\u0442\u0430",
     "type.contact.3": "\u0414\u043e\u043c\u0430\u0448\u043d\u0438\u0439 \u0430\u0434\u0440\u0435\u0441",
     "type.interests": "\u0418\u043d\u0442\u0435\u0440\u0435\u0441\u044b \u0438 \u0432\u043a\u0443\u0441\u044b",
-    "type.interests.1": "\u0412 \u043e\u0431\u0449\u0438\u0445 \u0447\u0435\u0440\u0442\u0430\u0445",
+    "type.interests.1": "\u0422\u043e, \u0447\u0442\u043e \u0432\u044b \u043e\u0442\u043c\u0435\u0442\u0438\u043b\u0438 \u0432 \u044d\u0442\u043e\u0439 \u0447\u0430\u0441\u0442\u0438; \u0432\u044b \u043e\u0434\u043e\u0431\u0440\u044f\u0435\u0442\u0435 \u043a\u0430\u0436\u0434\u044b\u0439 \u043e\u0442\u0432\u0435\u0442",
     "type.interests.2": "\u041f\u043e\u0434\u0440\u043e\u0431\u043d\u043e",
     "type.personal_life": "\u041b\u0438\u0447\u043d\u0430\u044f \u0436\u0438\u0437\u043d\u044c",
-    "type.personal_life.1": "\u0422\u043e\u043b\u044c\u043a\u043e \u0447\u0442\u043e \u0432\u044b \u0432 \u043e\u0442\u044a\u0435\u0437\u0434\u0435 \u0438\u043b\u0438 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b",
+    "type.personal_life.1": "\u0422\u043e, \u0447\u0442\u043e \u0432\u044b \u043e\u0442\u043c\u0435\u0442\u0438\u043b\u0438 \u0432 \u044d\u0442\u043e\u0439 \u0447\u0430\u0441\u0442\u0438; \u0432\u044b \u043e\u0434\u043e\u0431\u0440\u044f\u0435\u0442\u0435 \u043a\u0430\u0436\u0434\u044b\u0439 \u043e\u0442\u0432\u0435\u0442",
     "type.personal_life.2": "\u041e\u0431\u0449\u0438\u0435 \u043d\u043e\u0432\u043e\u0441\u0442\u0438",
     "type.personal_life.3": "\u0418\u043c\u0435\u043d\u0430 \u0438 \u043f\u043b\u0430\u043d\u044b",
     "type.whereabouts": "\u0413\u0434\u0435 \u0432\u044b \u0438 \u043f\u043e\u0435\u0437\u0434\u043a\u0438",
@@ -1623,7 +1642,7 @@
     "type.whereabouts.2": "\u0420\u0430\u0439\u043e\u043d",
     "type.whereabouts.3": "\u0422\u043e\u0447\u043d\u043e\u0435 \u043c\u0435\u0441\u0442\u043e",
     "type.work": "\u0420\u0430\u0431\u043e\u0442\u0430",
-    "type.work.1": "\u0414\u043e\u043b\u0436\u043d\u043e\u0441\u0442\u044c \u0438 \u0440\u0430\u0431\u043e\u0442\u043e\u0434\u0430\u0442\u0435\u043b\u044c",
+    "type.work.1": "\u0422\u043e, \u0447\u0442\u043e \u0432\u044b \u043e\u0442\u043c\u0435\u0442\u0438\u043b\u0438 \u0432 \u044d\u0442\u043e\u0439 \u0447\u0430\u0441\u0442\u0438; \u0432\u044b \u043e\u0434\u043e\u0431\u0440\u044f\u0435\u0442\u0435 \u043a\u0430\u0436\u0434\u044b\u0439 \u043e\u0442\u0432\u0435\u0442",
     "type.work.2": "\u0427\u0435\u043c \u0441\u0435\u0439\u0447\u0430\u0441 \u0437\u0430\u043d\u044f\u0442\u044b",
     "type.work.3": "\u041f\u043e\u0434\u0440\u043e\u0431\u043d\u043e\u0441\u0442\u0438 \u043f\u0440\u043e\u0435\u043a\u0442\u043e\u0432"
    }

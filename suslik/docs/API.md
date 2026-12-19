@@ -1558,7 +1558,10 @@ An intent missing from `intents` is not allowed; `"none"` is the same as leaving
 lists the contours (his parts) that quotes may come from: a quote is released only where **all** of its contours are
 allowed, and never from a `never_out` contour, whatever is listed. A confirmed trip needs whereabouts above `none` and
 every contour it carries allowed (a trip of a part this circle has off shows only as busy; a trip of no part goes with
-whereabouts alone), and none of them `never_out` or deleted.
+whereabouts alone, but only to a circle saved in the registry's form, `registry` in its `policy.set`: a circle signed
+before still needs a part), and none of them `never_out` or deleted. `policy.set` may carry `registry` (the
+registry's version, written by the apps' registry form); without it the circle reads back as `form: "old"`, each kind
+rounded up to the level that covers what goes.
 
 **The circles registry.** The owner never picks intents or precisions. `frontdesk/circle_parts.json` (the apps take it
 from `frontdesk/vectors/ticks.json`, pinned in their own code, never from this answer) defines the kinds of his data
@@ -1713,7 +1716,7 @@ otherwise the route named above.
 | askers | `asker.peer` | `<asker>` | `{person, root}` (phase 4) | `/peers/*` |
 | askers | `root.pin` | our root fingerprint | `{}` (phase 4) | `/peers/*` |
 | release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted}]}` | C (after every contour change, and at genesis) |
-| release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto}` | trust-circle routes |
+| release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto, registry?: int}` (`registry`: saved in the registry's form) | trust-circle routes |
 | release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions ("add …?": `once: true` only), C (`void: true` only: removes one remembered before) |
 | release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | trust-circle routes, people, C |
 | release | `circle.delete` | `circle:<circle>` | `{circle}` | `DELETE /trust-circles/:id` |

@@ -273,7 +273,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     `asker.peer` leaves her none, as every reader keeps one token per asker (`vectors/askers-fold.json`). A
     whole-asker revoke keeps her link shut until a re-invite replaces it.
 - `release`:
-  - `policy.set`, `policy.widen`, `circle.members` (ids only);
+  - `policy.set` (its optional `registry`: saved in the registry's form; only such a circle gets a confirmed trip of
+    no contour), `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;
   - `statement.mark`, `quote.mark`, `trip.confirm` (hashes, contours, receivers: `"by_part"` names every circle whose
     policy ticks all of the mark's contours, as it ticks them now);

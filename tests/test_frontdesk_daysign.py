@@ -615,8 +615,10 @@ def test_a_held_found_trip_is_listed_so_he_can_say_it_is_not_right(cal):
 
 
 def test_a_trip_of_no_part_goes_with_whereabouts_and_one_of_a_part_that_is_off_is_busy(cal):
-    """Whereabouts releases a confirmed trip of no part; a trip of a part this circle has off (another job's) is plain
-    busy, as is one of a deleted part; a circle without whereabouts still gets none."""
+    """Whereabouts releases a confirmed trip of no part, but only to a circle saved in the registry's form: a circle
+    signed before still needs a part, so trips confirmed with none stay busy there until he saves it again. A trip of
+    a part this circle has off (another job's) is plain busy, as is one of a deleted part; a circle without
+    whereabouts still gets none."""
     cal.w.commit("release", "contours.set", "contours", {"contours": [
         {"id": c, "version": 1, "never_out": c == "ct_never", "quotable_ok": False, "separate_storage": False,
          "deleted": c == "ct_gone"} for c in ("ct_open", "ct_never", "ct_work", "ct_gone")]})
@@ -625,6 +627,11 @@ def test_a_trip_of_no_part_goes_with_whereabouts_and_one_of_a_part_that_is_off_i
     _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_work",))          # a part this circle has off
     _trip(cal, "2027-02-01", "2027-02-02", contours=())                    # a trip of no part
     _trip(cal, "2027-02-08", "2027-02-09", contours=("ct_open", "ct_gone"))
+    out = cal.compute()                                                     # the circle is in the old form
+    assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-02-01")["state"] == "busy"
+    cal.w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False, "registry": 2,
+        "intents": {"availability": "segments", "whereabouts": "country"}})
     out = cal.compute()
     assert [t["from"] for t in out["people"][PERSON]["trips"]] == ["2027-02-01"]
     assert cal.day(out, PERSON, "2027-01-26")["state"] == "busy" and cal.day(out, PERSON, "2027-02-08")["state"] == "busy"

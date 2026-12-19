@@ -70,6 +70,14 @@ def test_the_registry_is_the_vectors_registry_and_refuses_what_would_mislead():
     words = copy.deepcopy(good)
     del words["words"]["ru"]["type.work.3"]
     bads.append(words)
+    # a level only his approval holds, worded as a detail the server does not check (the senders let any fact he
+    # marked go, at whatever detail he wrote it)
+    for kid, n in ((k["id"], lv["n"]) for k in good["kinds"] for lv in k["levels"] if lv.get("check") == "approval"):
+        claims = copy.deepcopy(good)
+        claims["words"]["en"][f"type.{kid}.{n}"] = "Role and employer"
+        bads.append(claims)
+    unchecked = kind("availability", n=1, check=None)                       # enforced, but nothing says how
+    bads.append(unchecked)
     for bad in bads:
         with pytest.raises(AssertionError):
             TK._check(bad)
@@ -107,11 +115,34 @@ def test_a_choice_makes_the_body_and_reads_back_to_itself():
         with pytest.raises(TK.TickError):
             TK.policy_body(CIRCLE, choice, contours)
     body = TK.policy_body(CIRCLE, {"levels": {}, "parts": {"ct_a": 1}}, contours)
-    assert set(body) == {"circle", "contours", "intents", "trip_lead_days", "quotes_auto"}     # the signed shape
+    assert set(body) == {"circle", "contours", "intents", "trip_lead_days", "quotes_auto", "registry"}  # signed shape
+    assert body["registry"] == TK.table()["version"]
     assert body["quotes_auto"] is False and body["contours"] == ["ct_a"]
     # a part grants only the quote intents, never a day or a place
     assert {i for i, p in body["intents"].items() if p != "none"} == {"recommendation", "preference", "status"}
     assert not any(b["on"] for b in TK.auto_bodies(CIRCLE, {"levels": {}, "parts": {"ct_a": 1}}, True))
+
+
+def test_a_circle_in_the_old_form_reads_back_as_telling_at_least_what_goes():
+    """A policy.set signed before the registry (no `registry`) is "old", whatever it says, and each kind reads back
+    rounded up: what goes is never more than the ticks show. A switch on that the cells would not set is "old" too."""
+    contours = {"ct_a": {}}
+    old = {"circle": CIRCLE, "contours": ["ct_a"], "trip_lead_days": 3, "quotes_auto": False,
+           "intents": {"availability": "segments", "whereabouts": "country", "status": "quotable"}}
+    tk = TK.ticks_of(old, {})
+    assert tk["levels"] == {"availability": 2, "whereabouts": 1, "contact": "ask"} and tk["parts"] == {"ct_a": 1}
+    assert TK.form_of(old, {}, contours) == "old"
+    assert TK.ticks_of({**old, "intents": {"availability": "free_busy_day"}}, {})["levels"]["availability"] == 1
+    assert TK.ticks_of({**old, "intents": {"plans": "free_busy_travel_day"}}, {})["levels"]["availability"] == 2
+    assert TK.ticks_of({**old, "intents": {}}, {})["levels"] == {"availability": "ask", "whereabouts": "ask",
+                                                                 "contact": "ask"}
+    choice = {"levels": {"availability": 2}, "parts": {"ct_a": 1}}
+    new = TK.policy_body(CIRCLE, choice, contours)
+    assert TK.form_of(new, {}, contours) == "ticks"
+    assert TK.form_of({k: v for k, v in new.items() if k != "registry"}, {}, contours) == "old"   # saved before it
+    assert TK.form_of(new, {"whereabouts": True}, contours) == "old"           # a switch no cell grants
+    assert TK.form_of(new, {"availability": True, "plans": True, "meeting_request": True}, contours) == "ticks"
+    assert TK.form_of(new, {"availability": True}, contours) == "old"         # not what Automatic signs
 
 
 def test_ready_made_circles_presets_and_one_work_circle_per_job():
@@ -211,6 +242,9 @@ def test_a_save_refuses_a_switch_for_another_circle_or_not_available_and_writes_
     assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
     new, new_content = _save(OTHER, choice, False, {})
     s, out = kit.call("POST", "/v1/trust-circles", kit.signed([*new[:2], leaves[-1]], content=new_content))
+    assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
+    # a new circle's save that also re-signs another circle's policy still switches only the new circle
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([*new[:2], leaves[1], leaves[-1]], content=new_content))
     assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
     quote = ("release", "auto_switch.set", f"auto:{CIRCLE}:status", {"circle": CIRCLE, "intent": "status", "on": True})
     s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed([*leaves, quote], content=content))

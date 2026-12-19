@@ -87,6 +87,13 @@ def _check(t: dict) -> dict:
             *(f"never.{n['id']}" for n in t["never"]), *(f"rule.{r}" for r in rules), "level.notYet", "never.title"]
     assert set(t["words"]["en"]) == set(t["words"]["ru"]) and set(keys) <= set(t["words"]["en"]), \
         set(keys) - set(t["words"]["en"])
+    # a level only his approval holds is worded as that, never as a detail the server does not check
+    for k in kinds.values():
+        for lv in k["levels"]:
+            assert lv.get("check") in (None, "server", "approval") and (lv.get("check") is None) != lv["enforced"]
+            if lv.get("check") == "approval":
+                assert all(t["words"][lang][f"type.{k['id']}.{lv['n']}"] == t["words"][lang]["level.marked"]
+                           for lang in ("en", "ru")), (k["id"], lv["n"])
     return t
 
 
@@ -178,7 +185,7 @@ def policy_body(circle: str, choice: dict, contours: dict) -> dict:
     g = _grants(eff)
     t = table()
     return {"circle": circle, "contours": on, "intents": {i: g.get(i, "none") for i in POLICY_INTENTS},
-            "trip_lead_days": t["trip_lead_days"], "quotes_auto": t["quotes_auto"]}
+            "trip_lead_days": t["trip_lead_days"], "quotes_auto": t["quotes_auto"], "registry": t["version"]}
 
 
 def auto_bodies(circle: str, choice: dict, automatic: bool) -> list[dict]:
@@ -188,29 +195,38 @@ def auto_bodies(circle: str, choice: dict, automatic: bool) -> list[dict]:
             for i in table()["automatic"]]
 
 
-def _holds(policy_intents: dict, grants: dict) -> bool:
-    return all(isinstance(policy_intents.get(i), str) and policy_intents[i] in R.LADDER[i]
-               and R.rank(i, policy_intents[i]) >= R.rank(i, p) for i, p in grants.items())
+def _covering(levels: list, intents: dict):
+    """The coarsest enforced level that grants at least what the policy lets go of this kind's intents (rounded up:
+    a circle in the old form never reads back as telling less than goes); `ask` when nothing of it goes. A policy
+    beyond every enforced level reads as the finest, and its form is "old" (form_of)."""
+    on = [lv for lv in levels if lv["enforced"]]
+    mine = {i for lv in on for i in lv["grants"]}
+    rk = (lambda i, p: R.rank(i, p) if isinstance(p, str) and p in R.LADDER.get(i, ()) else 0)
+    if not on or all(rk(i, intents.get(i)) == 0 for i in mine):
+        return "ask"
+    for lv in on:
+        if all(rk(i, intents.get(i)) <= rk(i, lv["grants"].get(i, "none")) for i in mine):
+            return lv["n"]
+    return on[-1]["n"]
 
 
 def ticks_of(policy: dict | None, auto: dict) -> dict:
-    """A circle's records read back: each kind at the finest enforced level whose grants the policy holds, each part
-    the policy names at the finest part level it holds; Automatic when any switch of the registry's is on."""
+    """A circle's records read back: each kind at the coarsest enforced level that covers what the policy lets go,
+    each part the policy names at the part level that covers it; Automatic when any switch of the registry's is
+    on."""
     pol = policy or {}
     intents = pol.get("intents") or {}
-    levels = {}
-    for k in kinds("kind"):
-        held = [lv["n"] for lv in _kind(k)["levels"] if lv["enforced"] and _holds(intents, lv["grants"])]
-        levels[k] = max(held) if held else "ask"
-    held = [lv["n"] for lv in _part_levels() if lv["enforced"] and _holds(intents, lv["grants"])]
-    parts = {c: (max(held) if held else "off") for c in sorted(pol.get("contours") or []) if isinstance(c, str)}
+    levels = {k: _covering(_kind(k)["levels"], intents) for k in kinds("kind")}
+    held = _covering(_part_levels(), intents)
+    parts = {c: ("off" if held == "ask" else held) for c in sorted(pol.get("contours") or []) if isinstance(c, str)}
     return {"levels": levels, "parts": parts, "automatic": any(bool(auto.get(i)) for i in table()["automatic"])}
 
 
 def form_of(policy: dict | None, auto: dict, contours: dict) -> str:
     """"ticks" when the records are exactly what their own read-back signs; "old" when the owner must check and save
     again (a precision no level makes, a part gone or never shared, the old lead or quotes setting, a switch the cells
-    would not set). A circle with no policy yet and no switch on has nothing to migrate."""
+    would not set, or a body saved before the registry). A circle with no policy yet and no switch on has nothing to
+    migrate."""
     if policy is None:
         return "old" if any(auto.values()) else "ticks"
     tk = ticks_of(policy, auto)
@@ -222,7 +238,9 @@ def form_of(policy: dict | None, auto: dict, contours: dict) -> str:
     intents = policy.get("intents") or {}
     got = {"contours": sorted(policy.get("contours") or []),
            "intents": {i: intents.get(i, "none") for i in POLICY_INTENTS},
-           "trip_lead_days": policy.get("trip_lead_days", 3), "quotes_auto": bool(policy.get("quotes_auto"))}
+           "trip_lead_days": policy.get("trip_lead_days", 3), "quotes_auto": bool(policy.get("quotes_auto")),
+           # saved in the registry's form: a trip of no part goes with whereabouts only then (sender, day signer)
+           "registry": table()["version"] if isinstance(policy.get("registry"), int) else None}
     if got != {k: v for k, v in want.items() if k != "circle"} or set(intents) - set(POLICY_INTENTS) - {"other"}:
         return "old"
     switches = {b["intent"]: b["on"] for b in auto_bodies("", choice, tk["automatic"])}
