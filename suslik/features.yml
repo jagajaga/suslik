@@ -1409,6 +1409,16 @@ features:
     ios: platform_specific
     platform_specific: "the Suslik server runs on a computer, not a phone"
     notes: "starts again at launch and login; the Mac stays awake while it runs (both can be turned off in Settings)"
+  - id: agents
+    title: "Personal agents: the Agents list, each agent's results in its layouts, its live stream, actions and settings"
+    android: missing
+    mac: missing
+    ios: missing
+    gateway: "GET /api/v1/agents/schema"
+    notes: "contract agents/v1: suslik/contracts/agents/v1 (schema + golden fixtures, vendored by the apps); the rest of the routes land with the server"
+    android_deferred: "jagajaga/suslik-android#66 Android: Personal agents"
+    mac_deferred: "jagajaga/suslik-mac#100 Mac: Personal agents"
+    ios_deferred: "jagajaga/suslik-mac#101 iPhone: Personal agents"
 gateway_internal:
   - "POST /api/v1/meetings/v1/transcripts"  # the gateway posts a live transcript when the meeting ends (live.js)
   - "GET /api/v1/meetings/v1/app-config"  # the meetings service's settings for its own old app; no Suslik app reads it
