@@ -169,8 +169,8 @@ MUTANTS = [
      [D + "test_the_table_ends_with_the_last_day_the_fetch_covers_whole", D + "test_the_last_whole_day_across_a_clock_change"]),
     ("the moment the fetch reaches is not used", "frontdesk/daysign.py", "    if covers_to:\n", "    if False:\n",
      [D + "test_the_table_ends_with_the_last_day_the_fetch_covers_whole"]),
-    ("a run forgets the moment its fetch reaches", "frontdesk/daysign.py", '                  meta.get("covers_to"))',
-     "                  None)", [D + "test_a_run_signs_no_day_past_the_fetch_s_own_end"]),
+    ("a run forgets the moment its fetch reaches", "frontdesk/daysign.py", 'meta.get("covers_to"), load_found(',
+     "None, load_found(", [D + "test_a_run_signs_no_day_past_the_fetch_s_own_end"]),
     # ---- starting over
     ("a reset leaves no log folders", "frontdesk/genesis.py", 'for c in (*P.CHAINS, "content", "names"):', "for c in ():",
      [G + "test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running"]),

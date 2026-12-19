@@ -331,6 +331,7 @@ CIRCLES_LEFT_OUT = ("circles/desk-open/ask.json", "circles/desk-open/out/x", "ci
                     "circles/enrol/x", "circles/enrol-in/x", "circles/enrol-app/x", "circles/check-in/flags/x",
                     "circles/check-in/auto/x", "circles/check-out/x", "circles/release/x", "circles/release-head/x",
                     "circles/days/x", "circles/days-head/x", "circles/calendar/events.jsonl",
+                    "circles/trips-found/candidates.json",
                     "circles/registry/names.json", "circles/jobs/desk-dirty.json", "circles/queue/x", "circles/log/names/x",
                     "circles/digest/export/x", "circles/digest/horizon/x",
                     "circles/llm-proxy/hashes.db", "circles/marks/desk-core/restored.json",
