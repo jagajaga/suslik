@@ -5,6 +5,7 @@ rule in a copy of frontdesk/, and the named tests must then fail (docs/CIRCLES.m
 from frontdesk_mutants import harness
 
 TESTS = "test_frontdesk_export.py"
+KEPT_OUT = "test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separate_storage"
 
 # (what breaks, file, text, replacement, the test nodes that must fail)
 MUTANTS = [
@@ -65,6 +66,15 @@ MUTANTS = [
     ("desk-export signs a fact labelled before its tier was asked", "export.py",
      " or row.tier is None or row.never is None:", ":",
      ["test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list"]),
+    ("desk-export signs a part row in separate storage", "export.py",
+     "        if any(c in separate for c in eff.contours) or not CN.is_canonical(text, (owner_lang,)) \\\n",
+     "        if not CN.is_canonical(text, (owner_lang,)) \\\n", [KEPT_OUT]),
+    ("desk-export signs a part row his definitions keep never shared", "export.py",
+     "        if eff.unsorted or eff.mentions_others or eff.never_out or not eff.contours or row.never:",
+     "        if eff.unsorted or eff.mentions_others or not eff.contours or row.never:", [KEPT_OUT]),
+    ("desk-export signs a part row of a part never shared or deleted since", "export.py",
+     "            if all(c in parts and rel.contour_ok(c) and TK.facts_of(", "            if all(c in parts and TK.facts_of(",
+     [KEPT_OUT]),
     ("desk-export's manifest leaves its part rows out", "export.py",
      '"parts": [o["id"] for o in parts.get(person, [])],', '"parts": [],',
      ["test_a_run_signs_part_rows_the_drafters_check_accepts"]),

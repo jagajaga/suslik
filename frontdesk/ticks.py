@@ -13,6 +13,7 @@ that could change it could make a level mean more than the owner saw.
     set2_body(circle, choice, contours) -> the policy.set2 body (the levels themselves, as signed)
     derive(body, contours) -> what a policy.set2 record means to every reader: its intents and contours as policy.set
         had them, and each part's level (never raises: a body it cannot read releases nothing)
+    readable(body, contours) -> whether derive reads that body as signed (desk-core appends no other)
     facts_of(kind, level) -> the finest tier of his facts in a part of that kind the drafter may read at that level
     policy_body(circle, choice, contours) -> the policy.set body (the old form, for apps that do not sign policy.set2)
     auto_bodies(circle, choice, automatic) -> the auto_switch.set bodies, one per automatic intent
@@ -153,7 +154,7 @@ def cap(levels: list, v) -> int | str:
     """The finest enforced level at or below v; a cell that releases nothing stays what it is (`never` falls back
     while it is not enforced)."""
     cells = table()["cells"]
-    if v in cells:
+    if isinstance(v, str) and v in cells:
         return v if cells[v]["enforced"] else cells[v]["until"]
     if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= len(levels):
         raise TickError(f"no level {v!r}")
@@ -241,6 +242,29 @@ def set2_body(circle: str, choice: dict, contours: dict) -> dict:
 EMPTY = dict(intents={}, contours=[], parts={}, kinds={}, registry=None)     # what a body it cannot read means
 
 
+def _read(body, contours: dict):
+    """A policy.set2 body as effective reads it with the contours as they are now, or None when it is not one: its
+    keys, a level for every kind and part (a number, or a cell that releases nothing: cap refuses anything else, a
+    map or a list too), every kind and level the registry's, every part one of his contours, the registry's version a
+    number. A part whose kind changed since he signed may have fewer levels now: its finest, never more."""
+    if not isinstance(body, dict) or set(body) != set(set2_body("", {}, {})) or not isinstance(body["circle"], str) \
+            or not isinstance(body["kinds"], dict) or not isinstance(body["parts"], dict) \
+            or not isinstance(body["registry"], int) or isinstance(body["registry"], bool):
+        return None
+    parts = {p: min(v, len(_levels_of(p, contours))) if isinstance(v, int) and not isinstance(v, bool) and v >= 1
+             else v for p, v in body["parts"].items()}
+    try:
+        return effective({"levels": body["kinds"], "parts": parts}, contours)
+    except TickError:
+        return None
+
+
+def readable(body, contours: dict) -> bool:
+    """Whether derive reads this policy.set2 body as signed. desk-core refuses any other before it is appended; a
+    reader given one anyway releases nothing (derive), and never fails on it."""
+    return _read(body, contours) is not None
+
+
 def derive(body: dict, contours: dict) -> dict:
     """What a policy.set2 record means: its intents and contours as a policy.set of the same choice, each part's
     level (`parts`, only parts that are on and still shareable) and each kind's (`kinds`). Capped again to what the
@@ -248,16 +272,8 @@ def derive(body: dict, contours: dict) -> dict:
     older record for the same circle."""
     t = table()
     out = {**EMPTY, "trip_lead_days": t["trip_lead_days"], "quotes_auto": t["quotes_auto"], "form": 2}
-    try:
-        if not isinstance(body, dict) or set(body) != set(set2_body("", {}, {})) or not isinstance(body["kinds"], dict) \
-                or not isinstance(body["parts"], dict) or not isinstance(body["registry"], int) \
-                or isinstance(body["registry"], bool):
-            return out
-        # a part whose kind changed since he signed may have fewer levels now: its finest, never more
-        parts = {p: min(v, len(_levels_of(p, contours))) if isinstance(v, int) and not isinstance(v, bool) and v >= 1
-                 else v for p, v in body["parts"].items()}
-        eff = effective({"levels": body["kinds"], "parts": parts}, contours)
-    except TickError:
+    eff = _read(body, contours)
+    if eff is None:
         return out
     parts = {p: v for p, v in eff["parts"].items() if v not in NONE and _shareable(p, contours)}
     g = _grants({"levels": eff["levels"], "parts": parts})

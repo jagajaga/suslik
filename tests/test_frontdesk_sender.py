@@ -2075,6 +2075,12 @@ def test_policy_set2_signs_levels_the_registry_reads_by_each_parts_kind(scene):
         _set2(w, {"ct_open": 1}, **bad)
         pol = S.release_state(w.state()).policy_for(PERSON)
         assert pol["intents"] == {} and pol["parts"] == {} and pol["where"] == "none", bad
+    # a level that is a map or a list (desk-core refuses it; one appended anyway): nothing goes, and no reader fails
+    for parts, kinds in (({"ct_open": {"n": 1}}, None), ({"ct_open": [1]}, None), ({"ct_open": 1}, {"availability": {}}),
+                         ({"ct_open": 1}, {"whereabouts": [1]})):
+        _set2(w, parts, kinds)
+        pol = S.release_state(w.state()).policy_for(PERSON)
+        assert pol["intents"] == {} and pol["parts"] == {} and pol["where"] == "none", (parts, kinds)
 
 
 def test_a_part_row_is_read_only_at_the_tier_its_circles_level_allows_and_never_sent(scene):
@@ -2105,6 +2111,14 @@ def test_a_part_row_is_read_only_at_the_tier_its_circles_level_allows_and_never_
     assert code(_part(w, tier=2, contours=["ct_open", "ct_hobby"])) == "policy_part"   # each part's tier holds
     assert code(_part(w, contours=["ct_open", "ct_never"])) == "policy_contour"
     assert code(_part(w, contours=["ct_far"])) == "policy_contour"
+    # a policy that still names a part the newest contours.set marks never shared or deleted (one derived before it)
+    for flag in ("never_out", "deleted"):
+        stale = S.release_state(w.state())
+        signed = stale.policy_for(PERSON)
+        stale.contours["ct_hobby"] = {**stale.contours["ct_hobby"], flag: True}
+        assert "ct_hobby" in signed["parts"] and "ct_hobby" not in stale.policy_for(PERSON)["parts"], flag
+        stale.policy_for = lambda person, ask=None: signed          # a policy that names it all the same
+        assert code(_part(w, contours=["ct_hobby"]), stale) == "policy_contour", flag
     assert code(_part(w, contours=[])) == "wrong_row"
     assert code(_part(w, never=["health"])) == "never_list"
     assert code(_part(w, tier=0)) == "wrong_row" and code(_part(w, tier=True)) == "wrong_row"
