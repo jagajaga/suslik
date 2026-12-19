@@ -153,7 +153,14 @@ modules_backup() {
     backup_status "st['last_restore_result'] == 'ok' and not t['problems'] and t['restored_counts'] == st['last_backup_stats']['graph_counts'] and (t['restored_counts']['entities'], t['restored_counts']['facts'], t['restored_counts']['episodes']) == (2, 1, 1)"
   check "restore test: SQLite online copies pass integrity_check, every staged file matches its checksum" \
     backup_status "t['sqlite_checked'] >= 1 and t['files_checksummed'] >= t['sqlite_checked'] + 1"
-  check "the people registry is among the SQLite copies" sh_in "ls $DATA/backups/staging/sqlite | grep -q 'people-registry__people.db'"
+  # the copies leave staging once restic holds them (#122); the kept manifest names each, and the restore test
+  # above restored and checksummed every file it lists
+  check "the people registry is among the SQLite copies the snapshot holds" sh_in "python3 - <<'PY'
+import json, sys
+m = json.load(open('$DATA/backups/staging/manifest.json'))
+sys.exit(0 if any(k.endswith('people-registry__people.db') and 'sqlite/' + k in m['sha256'] for k in m['sqlite']) else 1)
+PY"
+  check "the SQLite copies are not kept on the data disk after the upload" sh_in "[ ! -e $DATA/backups/staging/sqlite ]"
   [ "$(cypher 'MATCH (n:Entity) RETURN count(n)' | tail -1)" = 2 ] && ok "the live graph still has its data" || bad "the live graph after the backup"
   [ "$(inside docker inspect --format '{{.State.StartedAt}}' mybot-memgraph-1)" = "$started" ] \
     && ok "the live graph was never stopped or restarted" || bad "the backup restarted the live graph"

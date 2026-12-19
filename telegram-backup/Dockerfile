@@ -22,7 +22,7 @@ RUN echo "telegram-backup: no prebuilt Go tools for linux/${TARGETARCH:-$(dpkg -
  && TARGETARCH="$TARGETARCH" /src/tools/build.sh /out
 
 # What the prebuilt path and rclone need to download and unpack, on the image the final stage starts from.
-FROM --platform=$BUILDPLATFORM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS fetch
+FROM --platform=$BUILDPLATFORM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS fetch
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl unzip \
  && rm -rf /var/lib/apt/lists/*
@@ -50,7 +50,7 @@ RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
  && echo "${sum}  /tmp/rclone.zip" | sha256sum -c - \
  && unzip -j /tmp/rclone.zip '*/rclone' -d /out-rclone && chmod 0755 /out-rclone/rclone
 
-FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       7zip ca-certificates curl file jq perl rsync util-linux \
