@@ -21,6 +21,7 @@ ENTRY = "test_frontdesk_entrypoints.py"           # desk-core, desk-llm and the 
 RULES = "test_frontdesk_approver_rules.py"         # the approvers chain's 72-hour rules (chains.approver_rule)
 FED = "test_frontdesk_peers.py"                    # frontdesk/peers.py, the federation module, against a fake
 DEVICES = "test_frontdesk_devices.py"               # the devices' key-agreement keys and the wrapped audit keys (§14)
+TICKS = "test_circles_ticks.py"                    # a circle's ticks: the table, the read-back, one signed Save
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS, FED)      # PEERS uses FED's stand-in federation
 # what copy_tree copies, for the planner (scripts/ci-changes.py MUTANT_TARGETS); the kits and tests come from tests/
 COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
@@ -1401,6 +1402,27 @@ MUTANTS = [
      "        return 0", CORE, "request_goes"),
     ("an automatic answer tells a date he left out", "core_sched.py", ' or e["dropped"] or e["whole"]', ' or e["whole"]',
      CORE, "never_goes_automatically"),
+    # a circle's ticks (ticks.py) and its one signed Save (core_routes.py)
+    ("a save switches another circle", "core_routes.py", '            if body.get("circle") not in circles:',
+     "            if False:", TICKS, "refuses_a_switch"),
+    ("a save switches on while automatic answers are off", "core_routes.py",
+     "            if body.get(\"on\") and not desk.auto_answers:", "            if False:", TICKS, "refuses_a_switch"),
+    ("a save switches a quote intent on", "core_routes.py",
+     '            if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:', "            if False:", TICKS,
+     "refuses_a_switch"),
+    ("a switch off in a save skips the direct path", "core_routes.py",
+     'leaves=[i for i in last.values() if not i["leaf"]["body"].get("on")])', "leaves=[])", TICKS,
+     "switches_together"),
+    ("Automatic switches on what no tick grants", "ticks.py",
+     '"on": bool(automatic) and g.get(i, "none") != "none"}', '"on": bool(automatic)}', TICKS, "read_back"),
+    ("a never-shared part can be ticked", "ticks.py", "            if not _shareable(p, contours):",
+     "            if False:", TICKS, "read_back"),
+    ("a table may make a quote intent automatic", "ticks.py",
+     '    assert set(t["automatic"]) <= set(POLICY_INTENTS) - set(R.QUOTE_INTENTS), t["automatic"]', "", TICKS,
+     "never_go_by_themselves"),
+    ("an old form reads as the ticks", "ticks.py",
+     '    if got != {k: v for k, v in want.items() if k != "circle"} or', "    if False and", TICKS,
+     "ticks_and_form"),
 ]
 
 

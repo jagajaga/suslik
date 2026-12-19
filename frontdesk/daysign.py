@@ -666,10 +666,15 @@ def midnight_after(now: int, tz) -> int:
 def trip_allowed(trip: dict, person: str, pol: dict, rel: S.ReleaseState, today: dt.date) -> bool:
     lead = pol.get("trip_lead_days")
     lead = 3 if lead is None else int(lead)
-    return (not trip["blocked"] and R.rank("whereabouts", pol["where"]) > 0 and trip["contours"]
+    # a trip of his parts goes only where every one of them is on (another job's trip is plain busy); a trip he
+    # confirmed of no part goes with whereabouts alone only to a circle saved in the registry's form, which the owner
+    # signed knowing it; a found trip always has a part; a never_out or unsorted event over it (`blocked`) and the
+    # lead still hold it
+    return (not trip["blocked"] and R.rank("whereabouts", pol["where"]) > 0
+            and (bool(trip["contours"]) or (trip.get("detected") is None and pol.get("registry") is not None))
             and all(c in pol["contours"] and rel.contour_ok(c) for c in trip["contours"])
             and (trip.get("detected") is not None or rel.marks_hold(trip["contours"], trip["seq"]))
-            and rel.receives(person, trip["receivers"], trip["seq"])
+            and rel.receives(person, trip["receivers"], trip["seq"], trip["contours"])
             and trip["from"] >= today + dt.timedelta(days=lead))
 
 

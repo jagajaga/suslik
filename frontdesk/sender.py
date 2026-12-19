@@ -40,6 +40,7 @@ ROW_SIGNER = {"day": "day-signer", "trip": "day-signer", "flags": "day-signer", 
 FOUND_TRIP = re.compile(r"^tf_[0-9a-f]{32}$")  # a found trip's id: graph-tools/trip_detect.py's evidence hash
 PARSE_KEYS = {"asks", "about", "lang"}
 PART_KEYS = {"intent", "range", "slot", "topic"}
+BY_PART = "by_part"                        # a mark's receivers: every circle that ticks all of its parts
 
 
 class Refusal(Exception):
@@ -126,12 +127,17 @@ class ReleaseState:
         out["trip_lead_days"] = pol.get("trip_lead_days", 3)
         return out
 
-    def receives(self, person: str, receivers: dict | None, mark_seq: int) -> bool:
+    def receives(self, person: str, receivers, mark_seq: int, contours=()) -> bool:
         """A mark names this person, or their circle; a circle counts only for members who joined before the owner
-        signed the mark (adding a member is a widening, §5.6). A trip carries no receivers (`None`): its contours and
-        the person's whereabouts precision decide."""
+        signed the mark (adding a member is a widening, §5.6). `"by_part"`: every circle whose policy ticks all of the
+        mark's `contours` (at least one), whoever is in it now, as the circle's ticks say today. A trip carries no
+        receivers (`None`): the person's whereabouts precision decides."""
         if receivers is None:
             return True
+        if receivers == BY_PART:
+            circle = self.circle_of(person)
+            pol = self.policies.get(circle) if circle is not None else None
+            return pol is not None and bool(contours) and all(c in pol["contours"] for c in contours)
         if not isinstance(receivers, dict):
             return False
         if person in (receivers.get("people") or []):
@@ -160,7 +166,9 @@ def _ids(x) -> list:
     return [i for i in x if isinstance(i, str)] if isinstance(x, list) else []
 
 
-def _receivers(x) -> dict:
+def _receivers(x) -> dict | str:
+    if x == BY_PART:
+        return BY_PART
     x = x if isinstance(x, dict) else {}
     return {"circles": _ids(x.get("circles")), "people": _ids(x.get("people"))}
 
@@ -959,9 +967,10 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
             _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])
                   and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
             _need(obj.get("city") is None or obj.get("precision") == "city", "row_precision")
-            _need(t["contours"] and all(c in policy["contours"] for c in t["contours"]), "policy_contour")
+            # the whereabouts tick alone releases a confirmed trip; a part of it that is never shared, or gone, holds it
+            _need(all(rel.contour_ok(c) for c in t["contours"]), "policy_contour")
             _need(rel.marks_hold(t["contours"], t["seq"]), "contour_changed")
-            _need(rel.receives(person, t["receivers"], t["seq"]), "not_a_receiver")
+            _need(rel.receives(person, t["receivers"], t["seq"], t["contours"]), "not_a_receiver")
         elif k == "quote":
             _check_quote(obj, person, policy, rel)
         else:
@@ -1020,7 +1029,7 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
     _need(m["contours"] and all(c in policy["contours"] and rel.contour_ok(c, for_fact) for c in m["contours"]),
           "policy_contour")
     _need(rel.marks_hold(m["contours"], m["seq"]), "contour_changed")
-    _need(rel.receives(person, m["receivers"], m["seq"]), "not_a_receiver")
+    _need(rel.receives(person, m["receivers"], m["seq"], m["contours"]), "not_a_receiver")
 
 
 def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:

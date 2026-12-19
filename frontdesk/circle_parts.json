@@ -1,0 +1,13 @@
+{
+ "about": "The one table that turns a circle's ticks into its signed records (frontdesk/ticks.py; the apps copy it from frontdesk/vectors/ticks.json and must not get it from the server). `kinds`: the built-in parts every owner has, each with the precision it grants per intent; a named part is one of his own contours (`ct_…`), never listed here, and any of them ticked grants `named`. `automatic`: the intents Answers: Automatic switches on, where the ticks grant them. `circles`: circles an app may offer ready-made, each {word: a core_words.json key for its name, parts: kind ids, named: true to tick every named part he may share, automatic: bool}. Replace this file, run python3 frontdesk/make_release_vectors.py, and every reader follows.",
+ "version": 1,
+ "kinds": [
+  {"id": "calendar", "intents": {"availability": "segments", "plans": "segments", "meeting_request": "segments"}},
+  {"id": "travel", "intents": {"whereabouts": "city"}}
+ ],
+ "named": {"intents": {"recommendation": "quotable", "preference": "quotable", "status": "quotable"}},
+ "automatic": ["availability", "whereabouts", "plans", "meeting_request"],
+ "trip_lead_days": 3,
+ "quotes_auto": false,
+ "circles": []
+}

@@ -20,6 +20,7 @@ import devices as DV
 import plural as PL
 import proto as P
 import render as RN
+import ticks as TK
 from core_desk import DAY_MS, DECISION_VALID_MS, Desk
 from fdhttp import HttpError, Router
 
@@ -407,19 +408,51 @@ def owner_router(desk: Desk) -> Router:
         for cid, c in v.circles.items():
             if c.get("deleted"):
                 continue
+            auto = {i: on for (tc, i), on in v.auto.items() if tc == cid}
             out.append({"id": cid, "members": c.get("members") or [], "policy": c.get("policy"),
                         "urgent": bool(c.get("urgent")), "budgets": v.budgets.get(cid),
-                        "auto": S.auto_rows(desk, cid)})
-        presets = _presets(v)
+                        "auto": S.auto_rows(desk, cid), "ticks": TK.ticks_of(c.get("policy"), auto),
+                        "form": TK.form_of(c.get("policy"), auto, v.contours)})
+        named = [{"id": k, "never_out": bool(c.get("never_out")), "quotable_ok": bool(c.get("quotable_ok"))}
+                 for k, c in v.contours.items() if not c.get("deleted")]
         return 200, page(desk, "circles", {
-            "circles": out, "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()],
-            "presets": presets, "contours": [{"id": k, "never_out": bool(c.get("never_out")),
-                                              "quotable_ok": bool(c.get("quotable_ok"))}
-                                             for k, c in v.contours.items() if not c.get("deleted")],
+            "circles": out, "parts": [{"id": k, "kind": k} for k in TK.kinds()] + [
+                {**c, "kind": "named"} for c in named],
+            # `intents` and `contours`: for apps that still show the old form, until they read `parts` and `ticks`
+            "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()], "contours": named,
             "versions": {f"{c}:{o}": n for (c, o), n in st.versions.items()}})
     add("GET", "/v1/trust-circles", circles)
-    add("POST", "/v1/trust-circles", lambda q: (200, {"applied": _signed_change(
-        desk, q, {"circle.name", "policy.set", "circle.members"})}))
+
+    def _auto_leaves(checked, circles) -> None:
+        """The auto_switch.set leaves of a save: each for a circle this save is about, and on only where automatic
+        answers are available, for a template intent."""
+        for i in checked["changes"]:
+            body = i["leaf"]["body"]
+            if i["leaf"]["op"] != "auto_switch.set":
+                continue
+            if body.get("circle") not in circles:
+                raise HttpError(400, "bad_leaf", "a leaf names another circle")
+            if body.get("on") and not desk.auto_answers:
+                raise HttpError(409, "auto_unavailable", words(_lang(desk))["auto.unavailable"])
+            if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:
+                raise HttpError(422, "not_template", "only template intents answer automatically")
+
+    def _apply_with_auto(b, checked) -> dict:
+        out = desk.apply(b, checked)
+        last = {i["leaf"]["obj"]: i for i in checked["changes"] if i["leaf"]["op"] == "auto_switch.set"}
+        # a switch off goes on the direct path too; a switch off, then on again, is on
+        D.queue_signed_for_gate(desk, b, leaves=[i for i in last.values() if not i["leaf"]["body"].get("on")])
+        return out
+
+    # a new circle: its name, ticks and people, and its answers switches, under one signature
+    def new_circle(req):
+        b = _body(req)
+        checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set", "circle.members",
+                                                     "auto_switch.set"}))
+        _auto_leaves(checked, {i["leaf"]["body"].get("circle") for i in checked["changes"]
+                               if i["leaf"]["op"] != "auto_switch.set"})
+        return 200, {"applied": _apply_with_auto(b, checked)}
+    add("POST", "/v1/trust-circles", new_circle)
 
     def _for_circle(ops):
         def h(req):
@@ -428,10 +461,12 @@ def owner_router(desk: Desk) -> Router:
             for i in checked["changes"]:
                 if i["leaf"]["body"].get("circle", i["leaf"]["body"].get("scope")) != req["params"]["id"]:
                     raise HttpError(400, "bad_leaf", "a leaf names another circle")
-            return 200, {"applied": desk.apply(b, checked)}
+            _auto_leaves(checked, {req["params"]["id"]})
+            return 200, {"applied": _apply_with_auto(b, checked)}
         return h
+    # Save on a circle: its name, ticks, people, limits and answers switches, under one signature
     add("PATCH", "/v1/trust-circles/:id", _for_circle(
-        {"circle.name", "policy.set", "circle.members", "budgets.set"}))
+        {"circle.name", "policy.set", "circle.members", "budgets.set", "auto_switch.set"}))
     add("DELETE", "/v1/trust-circles/:id", _for_circle({"circle.delete"}))
     add("PUT", "/v1/trust-circles/:id/members", _for_circle({"circle.members"}))
     add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set"}))
@@ -447,18 +482,8 @@ def owner_router(desk: Desk) -> Router:
     def auto_put(req):
         b = _body(req)
         checked = desk.verify_envelope(b, frozenset({"auto_switch.set"}))
-        for i in checked["changes"]:
-            body = i["leaf"]["body"]
-            if body.get("circle") != req["params"]["id"]:
-                raise HttpError(400, "bad_leaf", "a leaf names another circle")
-            if body.get("on") and not desk.auto_answers:
-                raise HttpError(409, "auto_unavailable", words(_lang(desk))["auto.unavailable"])
-            if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:
-                raise HttpError(422, "not_template", "only template intents answer automatically")
-        out = desk.apply(b, checked)
-        last = {i["leaf"]["obj"]: i for i in checked["changes"]}            # a switch off, then on again, is on
-        D.queue_signed_for_gate(desk, b, leaves=[i for i in last.values() if not i["leaf"]["body"].get("on")])
-        return 200, {"applied": out}
+        _auto_leaves(checked, {req["params"]["id"]})
+        return 200, {"applied": _apply_with_auto(b, checked)}
     add("PUT", "/v1/trust-circles/:id/auto", auto_put)
 
     # -- people and askers
@@ -704,17 +729,6 @@ def _relay(desk: Desk, slot: str, value=None, take: bool = False):
     if take and cur:
         desk.db.set_meta(slot, None)
     return cur["value"] if cur else None
-
-
-def _presets(v: F.View) -> list:
-    """Generated by code from the owner's own contours and the intent ids; none ships (§6.2)."""
-    ok = sorted(k for k, c in v.contours.items() if not c.get("deleted") and not c.get("never_out"))
-    out = []
-    for i, level in enumerate((1, 2)):
-        intents = {it: p[min(level, len(p) - 1)] for it, p in F.PRECISIONS.items() if it in F.TEMPLATE_INTENTS}
-        out.append({"id": f"p{i + 1}", "policy": {"contours": ok if level > 1 else [], "intents": intents,
-                                                  "trip_lead_days": 3, "quotes_auto": False}, "line": ""})
-    return out
 
 
 # ------------------------------------------------------------------------------------------------ desk-gate

@@ -1,0 +1,1107 @@
+{
+ "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are ticks and the bodies they sign (policy.set, then one auto_switch.set per automatic intent, in this order); `refusals` are ticks that make no body; `readback` is records read back into ticks, and `form` \"old\" where the app shows the circle as saved in the old form, to check and save again. A part whose id starts with \"ct_\" is one of the owner's contours.",
+ "makes": [
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": false,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": true,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": false,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "calendar"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": true
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": true
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": true
+    }
+   ],
+   "automatic": true,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "calendar"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": false,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "calendar",
+    "travel"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": true
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": true
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": true
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": true
+    }
+   ],
+   "automatic": true,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "calendar",
+    "travel"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": false,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "ct_a"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a"
+    ],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": true,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "ct_a"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a"
+    ],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": false,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "calendar",
+    "travel",
+    "ct_a",
+    "ct_b"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a",
+     "ct_b"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": true
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": true
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": true
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": true
+    }
+   ],
+   "automatic": true,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "calendar",
+    "travel",
+    "ct_a",
+    "ct_b"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a",
+     "ct_b"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": false,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "ct_b",
+    "ct_a"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a",
+     "ct_b"
+    ],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  },
+  {
+   "auto": [
+    {
+     "circle": "tc_x",
+     "intent": "availability",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "whereabouts",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "plans",
+     "on": false
+    },
+    {
+     "circle": "tc_x",
+     "intent": "meeting_request",
+     "on": false
+    }
+   ],
+   "automatic": true,
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "ct_b",
+    "ct_a"
+   ],
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a",
+     "ct_b"
+    ],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   }
+  }
+ ],
+ "readback": [
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "ticks",
+   "policy": null,
+   "ticks": {
+    "automatic": false,
+    "parts": []
+   },
+   "why": "nothing signed yet"
+  },
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "ticks",
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": false,
+    "parts": [
+     "calendar",
+     "travel",
+     "ct_a"
+    ]
+   },
+   "why": "the table's own body, every switch off"
+  },
+  {
+   "auto": {
+    "availability": true,
+    "meeting_request": true,
+    "plans": true,
+    "whereabouts": true
+   },
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "ticks",
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": true,
+    "parts": [
+     "calendar",
+     "travel",
+     "ct_a"
+    ]
+   },
+   "why": "Automatic"
+  },
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "old",
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 5
+   },
+   "ticks": {
+    "automatic": false,
+    "parts": [
+     "calendar",
+     "travel",
+     "ct_a"
+    ]
+   },
+   "why": "an old lead"
+  },
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "old",
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": true,
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": false,
+    "parts": [
+     "calendar",
+     "travel",
+     "ct_a"
+    ]
+   },
+   "why": "old quotes setting"
+  },
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "old",
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_a"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "country"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": false,
+    "parts": [
+     "calendar",
+     "travel",
+     "ct_a"
+    ]
+   },
+   "why": "a precision the table does not make"
+  },
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "old",
+   "policy": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_never"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": false,
+    "parts": [
+     "calendar",
+     "travel",
+     "ct_never"
+    ]
+   },
+   "why": "a part never shared since"
+  },
+  {
+   "auto": {
+    "availability": true
+   },
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "old",
+   "policy": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": true,
+    "parts": []
+   },
+   "why": "a switch on that no tick grants"
+  },
+  {
+   "auto": {
+    "availability": true
+   },
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "old",
+   "policy": null,
+   "ticks": {
+    "automatic": true,
+    "parts": []
+   },
+   "why": "a switch with no policy"
+  }
+ ],
+ "refusals": [
+  {
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "ct_never"
+   ],
+   "why": "a part marked never shared"
+  },
+  {
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "ct_gone"
+   ],
+   "why": "a deleted part"
+  },
+  {
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "ct_none"
+   ],
+   "why": "a part not in the contours"
+  },
+  {
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "nothing"
+   ],
+   "why": "no such kind"
+  },
+  {
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "parts": [
+    "calendar",
+    "calendar"
+   ],
+   "why": "a part ticked twice"
+  }
+ ],
+ "table": {
+  "about": "The one table that turns a circle's ticks into its signed records (frontdesk/ticks.py; the apps copy it from frontdesk/vectors/ticks.json and must not get it from the server). `kinds`: the built-in parts every owner has, each with the precision it grants per intent; a named part is one of his own contours (`ct_\u2026`), never listed here, and any of them ticked grants `named`. `automatic`: the intents Answers: Automatic switches on, where the ticks grant them. `circles`: circles an app may offer ready-made, each {word: a core_words.json key for its name, parts: kind ids, named: true to tick every named part he may share, automatic: bool}. Replace this file, run python3 frontdesk/make_release_vectors.py, and every reader follows.",
+  "automatic": [
+   "availability",
+   "whereabouts",
+   "plans",
+   "meeting_request"
+  ],
+  "circles": [],
+  "kinds": [
+   {
+    "id": "calendar",
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments"
+    }
+   },
+   {
+    "id": "travel",
+    "intents": {
+     "whereabouts": "city"
+    }
+   }
+  ],
+  "named": {
+   "intents": {
+    "preference": "quotable",
+    "recommendation": "quotable",
+    "status": "quotable"
+   }
+  },
+  "quotes_auto": false,
+  "trip_lead_days": 3,
+  "version": 1
+ }
+}

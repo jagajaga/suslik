@@ -174,7 +174,7 @@ def compute(st: CH.State, circles_dir: str, check: PE.PersonCheck, facts: dict, 
                 continue                                   # a contour merged, split or deleted since the mark
             if any(c in separate for c in m["contours"]) and keyring is None:
                 continue
-            if not rel.receives(person, m["receivers"], m["seq"]):
+            if not rel.receives(person, m["receivers"], m["seq"], m["contours"]):
                 continue
             if not CN.is_canonical(text, (owner_lang,)) or check.names_someone(text):
                 continue

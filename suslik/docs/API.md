@@ -935,14 +935,13 @@ DELETE /api/v1/statements/:id                                           → the 
 
 Short sentences in his own words (at most 280 characters, at least one contour), about himself only: a statement that
 names someone else is refused with `400 {error, code: "names_someone"}` (the person check reads his people list and
-the people in memory). In phase 1 statements have no receivers and release nothing.
+the people in memory). The app marks a statement for release with `receivers: "by_part"`: it goes to every circle that
+ticks all of its parts; there is no per-person picker.
 
 `Words` is a flat map of the button and label texts the screens need; an app shows the key's text and never its own,
 and leaves out a control whose key is missing. Every answer carries the same map: `save`, `cancel`, `confirm`, `done`,
 `edit`, `add`, `rename`, `merge`, `split`, `delete`, `describe`, `addContour`, `name`, `description`, `right`, `moveTo`,
 `also`, `quote`, `unquote`, `review`, `findToQuote`, `search`, `floors`, `statements`, `unsorted`, `newStatement`,
-`whoMayKnow` (the receivers control of `statement.mark` and `quote.mark`; the app folds the current receivers from the
-verified release chain, the newest mark per statement or fact),
 `addStatement`, `statement`, `contours`, `contoursFor`, `confirmFloors`, `noFloor`, `suggested`, `reason`, `propose`,
 `proposeAgain`, `acceptProposal`, `proposal`, `neverOut` and `quotableOk` (the flags' labels on the proposal, whose items
 carry no `label`; also as `never_out`, `quotable_ok`), `byFloor`, `byModel`, `byOwner` (the `shares`), `splitFirst`,
@@ -1032,10 +1031,13 @@ reads come from the cache).
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
   `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
-  `circle`, `noCircle`, `members`, `policy`, `whatTheyCanAsk`, `whereFrom`, `presets`, `urgent`,
+  `circle`, `noCircle`, `members`, `policy`, `urgent`, the circle form's rows (`yourData`, each kind's
+  `part.<kind>` and its `part.<kind>.line`, `part.named.line` under a named part, `part.neverShared` beside one that
+  can't be ticked, `answers` with `answers.approve` and `answers.auto` and its `answers.auto.line`, and
+  `circle.oldForm`, the banner over a circle saved in the old form),
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
-  `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `tripLeadDays`, `askerHost`,
+  `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `askerHost`,
   `autoSwitch`, `autoRecommended`, `learnedFrom`, `dailySummary`, `save`, `cancel`, `confirm`, `done`,
   `delete`, `newCircle`, `people`, `enrol` (the button that sets circles up on this device: the genesis, or joining as
   an approver), `scan`, `recover`, `recoveryShown`, `recoveryTypeBack`, `devices`, `history`, `name`,
@@ -1075,8 +1077,7 @@ reads come from the cache).
   shows `narrow.server_refused` in place of `narrow.page`, without its tick. A signed write the server keeps refusing or failing on stays in
   sight with `queue.discard`, the button that drops it; `queue.expired` is the line for a decision not sent within its
   24 hours, and `queue.taken_back` the one for a decision he took back while it was still in the app's queue, whose
-  sending may have got through all the same. `quotesAuto` is the policy row for its quotes_auto: with it
-  off, a card that quotes is always for review.
+  sending may have got through all the same.
   Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
   `date.weekday_day` (the cards' form) and `date.range` (with its own dash and spacing), the same names and forms
@@ -1534,16 +1535,20 @@ person's budget or ledger. Needs the server (refused offline).
 GET /api/v1/trust-circles → {
   "title", "text", "empty", "words": Words,
   "circles": [Circle],
+  "parts": [{"id": "calendar", "kind": "calendar"}, {"id": "travel", "kind": "travel"},
+            {"id": "ct_…", "kind": "named", "never_out": false, "quotable_ok": true}],
   "intents": [{"id": "availability", "precisions": ["none", "free_busy_day", "free_busy_travel_day", "segments"]}, …],
-  "presets": [{"id": "p1", "policy": Policy, "line": "<what it allows, one sentence>"}],
   "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true}],
   "versions": {"<chain>:<obj>": n} }
 Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": false,
-          "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"}}
+          "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
+          "ticks": {"parts": ["calendar", "ct_…"], "automatic": false}, "form": "ticks" | "old"}
 Policy = {"contours": ["ct_…"], "intents": {"availability": "free_busy_day", "whereabouts": "country"},
           "trip_lead_days": 3, "quotes_auto": false}
 POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set (release) [+ circle.members (release)]
-PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set, circle.members, budgets.set
+                                          [+ auto_switch.set (release) for the same circle]
+PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set, circle.members, budgets.set,
+                                          auto_switch.set: one Save is one envelope
 DELETE /api/v1/trust-circles/:id          signed: circle.delete (release)
 PUT    /api/v1/trust-circles/:id/members  signed: circle.members (release)
 PUT    /api/v1/trust-circles/:id/policy   signed: policy.set (release)
@@ -1551,9 +1556,19 @@ GET    /api/v1/trust-circles/suggestions  (graph-tools) unnamed suggested groups
 ```
 
 An intent missing from `intents` is not allowed; `"none"` is the same as leaving it out. `contours`
-lists the contours that trips and quotes may come from: a trip or quote is released only where **all** of its contours
-are allowed, and never from a `never_out` contour, whatever is listed. Presets are generated by code from the owner's
-contours and the intent ids; none ships. **One circle per person.** The senders count a person who is on two circles'
+lists the contours that quotes may come from: a quote is released only where **all** of its contours are allowed, and
+never from a `never_out` contour, whatever is listed. A confirmed trip needs only whereabouts above `none` (the
+Travel tick), and none of its contours `never_out` or deleted.
+
+**Ticks.** The owner never picks intents or precisions: he ticks parts of his data (`parts`: the built-in kinds, and
+his own contours as `named` parts; one with `never_out` can't be ticked) and picks Answers: I approve each, or
+Automatic. The app turns the ticks into the `policy.set` body and one `auto_switch.set` per automatic intent by the
+table in `frontdesk/circle_parts.json`, which it takes from `frontdesk/vectors/ticks.json` (pinned in its own code,
+never from this answer), and signs them with the name and the people in one envelope to `PATCH` (or `POST` for a new
+circle). `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records are not
+exactly what their ticks sign (a circle saved before the ticks, or a part since marked never shared): the app shows
+`circle.oldForm` with the ticks pre-filled, and nothing changes until he saves. The app reads the ticks back from the
+verified chain itself; `ticks` and `form` only spare it the work. **One circle per person.** The senders count a person who is on two circles'
 lists in none, so nothing leaves for them until one list drops them (PROTOCOL.md §4). desk-core shows them in the circle
 whose list was signed last, so an app never signs the new list without the old one. Moving a person to another circle voids their widenings (the app
 lists them first) and redrafts their open asks. A move is one signature: the `circle.members` of the circle left and of
@@ -1700,9 +1715,9 @@ otherwise the route named above.
 | release | `wording.set` | `wording:<lang>` | `{lang, templates: {id: text}}` (empty map: the pack's own) | C |
 | release | `budgets.set` | `budgets:default`, `budgets:<circle>` or `budgets:<person>` | `Budgets` + `{scope}` | C, `PATCH /trust-circles/:id` |
 | release | `owner.name` | `owner.name` | `{name, lang}` (his display name, and the language his previews are in) | C |
-| release | `statement.mark` | `statement:<st>` | `{sha, contours, receivers: {circles: [tc], people: [pe]}}` | C |
+| release | `statement.mark` | `statement:<st>` | `{sha, contours, receivers: "by_part" \| {circles: [tc], people: [pe]}}` (`"by_part"`: every circle whose policy ticks all of `contours`, whoever is in it now) | C |
 | release | `quote.mark` | `quote:<key>` | `{key: "edge:<uuid>", sha256, contours, receivers}` | C |
-| release | `trip.confirm` | `trip:<tr>` | `{trip, sha, contours, receivers?, deleted: bool, from?, to?, country?}` (content: `{from, to, country, city}` as JSON text; without `receivers`, everyone whose policy allows all its contours and some whereabouts; `from`, `to` (YYYY-MM-DD), the trip's days, required on "Not right?" for a found trip: no found trip on those days is signed again) | C |
+| release | `trip.confirm` | `trip:<tr>` | `{trip, sha, contours, receivers?, deleted: bool, from?, to?, country?}` (content: `{from, to, country, city}` as JSON text; without `receivers`, everyone whose policy allows some whereabouts and has every contour it carries on: a trip of a part a circle has off is plain busy there, and a trip of no contour goes only to circles saved in the registry's form; a contour of it never shared or deleted holds it from everyone; `from`, `to` (YYYY-MM-DD), the trip's days, required on "Not right?" for a found trip: no found trip on those days is signed again) | C |
 | release | `auto_switch.set` | `auto:<circle>:<intent>` | `{circle, intent, on: bool}` | `PUT …/auto` (phase 3) |
 | release | `stop.all` | `stop` | `{on: true}` | C, and the direct path |
 | release | `lift.stop` | `stop` | `{stop: "<record hash>"}` | C |

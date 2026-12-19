@@ -367,11 +367,13 @@
    "method": "POST",
    "path": "/api/v1/trust-circles",
    "env_op": [
+    "auto_switch.set",
     "circle.members",
     "circle.name",
     "policy.set"
    ],
    "ops": [
+    "auto_switch.set",
     "circle.members",
     "circle.name",
     "policy.set"
@@ -392,12 +394,14 @@
    "method": "PATCH",
    "path": "/api/v1/trust-circles/:id",
    "env_op": [
+    "auto_switch.set",
     "budgets.set",
     "circle.members",
     "circle.name",
     "policy.set"
    ],
    "ops": [
+    "auto_switch.set",
     "budgets.set",
     "circle.members",
     "circle.name",

@@ -55,19 +55,18 @@ const SUMMARY_MS = 20_000;
 export const WORDS = {
   save: 'Save', cancel: 'Cancel', confirm: 'Confirm', done: 'Done', edit: 'Edit', add: 'Add',
   rename: 'Rename', merge: 'Merge into…', split: 'Split in two', delete: 'Delete', describe: 'Change the description',
-  addContour: 'Add a contour', name: 'Name', description: 'What belongs here',
+  addContour: 'Add a part', name: 'Name', description: 'What belongs here',
   right: 'Right', moveTo: 'Move to…', also: 'Also…', quote: 'May be quoted', unquote: 'Not to be quoted',
   review: 'Check labels', findToQuote: 'Find facts to quote', search: 'Search these facts',
   floors: 'Where things come from', statements: 'Things people may know about me', unsorted: 'Not sorted yet',
-  newStatement: 'Write one', statement: 'In your own words', contoursFor: 'Its contours',
-  whoMayKnow: 'Who may be told',
+  newStatement: 'Write one', statement: 'In your own words', contoursFor: 'Its parts',
   confirmFloors: 'Confirm', noFloor: 'No floor', suggested: 'Suggested', reason: 'Why',
-  propose: 'Suggest my contours', proposeAgain: 'Suggest again', acceptProposal: 'Use these contours',
-  proposal: 'Your proposed contours', never_out: 'Never leaves', quotable_ok: 'May be quoted', separate_storage: 'Locked away',
-  neverOut: 'Never leaves', quotableOk: 'May be quoted', addStatement: 'Write one', contours: 'Contours',
+  propose: 'Suggest my parts', proposeAgain: 'Suggest again', acceptProposal: 'Use these parts',
+  proposal: 'Your suggested parts', never_out: 'Never leaves', quotable_ok: 'May be quoted', separate_storage: 'Locked away',
+  neverOut: 'Never leaves', quotableOk: 'May be quoted', addStatement: 'Write one', contours: 'Parts of my data',
   byFloor: 'Set by where it comes from', byModel: 'Sorted by Suslik', byOwner: 'Sorted by you',
   splitFirst: 'First part', splitSecond: 'Second part', mergeInto: 'Merge into',
-  unsure: 'Suslik is not sure', sample: 'A random check of a confident label', unsortedWhy: 'Suslik found no contour for it',
+  unsure: 'Suslik is not sure', sample: 'A random check of a confident label', unsortedWhy: 'Suslik found no part for it',
   match: 'Matches your search', namesSomeone: 'Names someone else', statesDetail: 'States an exact time, place or routine',
   stale: 'This changed since you saw it. The list is fresh again.',
   needsServer: 'This needs a connection to your server, to show what it changes first.',
@@ -75,8 +74,8 @@ export const WORDS = {
 };
 
 const FLAG_HELP = {
-  never_out: 'Nothing with this contour ever leaves, whatever you allow later.',
-  quotable_ok: 'Facts with this contour may be marked to be quoted word for word, once you allow it.',
+  never_out: 'Nothing in this part ever leaves, whatever you allow later.',
+  quotable_ok: 'Facts in this part may be marked to be quoted word for word, once you allow it.',
   // what the keyring does today and no more: the vault's notes are not covered (docs/CIRCLES.md D14); in English and
   // Russian in frontdesk/core_words.json too (contour.lockedAwayHelp)
   separate_storage: 'Its facts and conversations are kept encrypted under a key of their own, and only what you allow can open them: your assistant while it reads mail, for example, cannot. Your notes are not covered: they stay readable in your vault, on your devices and to your assistant. None of this protects against someone who has the server itself or a copy of its disk.',
@@ -84,7 +83,7 @@ const FLAG_HELP = {
 
 const NO_KEYRING = 'Nothing can be locked away here: this server does not run the keyring, which keeps the keys.';
 // the help of a contour that has the flag all the same (from a version that offered it, or a merge with such a one)
-const NOT_LOCKED = 'This server does not run the keyring, so nothing new with this contour is encrypted.';
+const NOT_LOCKED = 'This server does not run the keyring, so nothing new in this part is encrypted.';
 
 /** The owner's flags on a contour, in the order the apps show them. separate_storage is phase 5 (docs/CIRCLES.md §11) and
  *  offered only where the keyring is on (SUSLIK_KEYRING=on): without it nothing is locked away. */
@@ -94,8 +93,8 @@ const REFUSED = {
   unsorted: 'It is not sorted yet.',
   mentions_others: 'It is about someone else.',
   names_someone: 'It names someone from your people.',
-  never_out: 'It has a contour that never leaves.',
-  not_quotable: 'One of its contours may not be quoted.',
+  never_out: 'It is in a part that never leaves.',
+  not_quotable: 'One of its parts may not be quoted.',
   not_fact: 'Only facts can be quoted.',
 };
 
@@ -179,7 +178,7 @@ export class Contours {
   contour (id) { return this.db.prepare('SELECT * FROM contour WHERE id = ?').get(id); }
   liveContour (id) {
     const c = this.contour(String(id || ''));
-    if (!c || c.deleted_at != null) throw new ContoursError(404, 'No such contour');
+    if (!c || c.deleted_at != null) throw new ContoursError(404, 'No such part');
     return c;
   }
 
@@ -244,7 +243,7 @@ export class Contours {
       throw new ContoursError(503, 'Memory cannot be reached just now. Try again in a minute.');
     }
     const j = await r.json().catch(() => ({}));
-    if (r.status === 404) throw new ContoursError(404, 'No such contour');
+    if (r.status === 404) throw new ContoursError(404, 'No such part');
     if (r.status === 400) throw new ContoursError(400, 'Type at least two letters to search');
     if (!r.ok) {
       this.log(`contours: graph-tools ${route} answered ${r.status}`);
@@ -318,20 +317,20 @@ export class Contours {
     } else if (total && done < total) state = 'labelling';
     const est = status.everything;
     const texts = {
-      start: 'Contours are your own labels for what your memory holds, so that later you can decide what may ever be shared, and with whom. Suslik suggests a first set from a sample of your memory; you change it as you like. Nothing is shared with anyone now.',
-      proposing: 'Suslik is reading a small sample of your memory to suggest contours. This takes a few minutes.',
+      start: 'Parts of your data are your own labels for what your memory holds, so that later you can decide what may ever be shared, and with whom. Suslik suggests a first set from a sample of your memory; you change it as you like. Nothing is shared with anyone now.',
+      proposing: 'Suslik is reading a small sample of your memory to suggest parts. This takes a few minutes.',
       proposal: 'Here is a first set. Rename, change, delete or add before anything is sorted.',
-      floors: 'Before sorting starts, say which contours everything from each source should carry at least.',
-      labelling: 'Suslik is sorting your memory into your contours, newest first. Check its labels when it is unsure.',
-      ready: 'Your memory is sorted into your contours. Check the labels Suslik was unsure about.',
+      floors: 'Before sorting starts, say which parts everything from each source should be in at least.',
+      labelling: 'Suslik is sorting your memory into your parts, newest first. Check its labels when it is unsure.',
+      ready: 'Your memory is sorted into your parts. Check the labels Suslik was unsure about.',
     };
     let banner = null;
-    if (pstate === 'failed' && !live.length) banner = { text: 'Suslik could not suggest contours this time. Ask again, or add your own.', tone: 'warning' };
+    if (pstate === 'failed' && !live.length) banner = { text: 'Suslik could not suggest parts this time. Ask again, or add your own.', tone: 'warning' };
     else if (live.length && !sum) banner = { text: 'The counts cannot be read just now; they come back when memory can be reached.', tone: 'warning' };
     else if (status.error && state === 'labelling') banner = { text: 'Sorting paused after some items failed; it tries again on its next run.', tone: 'warning' };
     const cost = status.cost || {};
     return {
-      state, title: 'Contours', text: texts[state], banner,
+      state, title: 'Parts of my data', text: texts[state], banner,
       estimate: est && Number(est.items) ? {
         items: est.items, seconds: est.seconds, usd: est.usd,
         text: `Sorting all ${plural(est.items, 'item', 'items')} in your memory takes ${duration(est.seconds)} and costs about ${money(est.usd)}, within a daily limit of ${money(cost.day_cap || 0)}.`,
@@ -385,13 +384,13 @@ export class Contours {
   proposals () {
     const { state, p } = this.proposalState();
     const texts = {
-      none: 'Suslik has not suggested contours yet.',
-      working: 'Suslik is reading a small sample of your memory to suggest contours. This takes a few minutes.',
+      none: 'Suslik has not suggested parts yet.',
+      working: 'Suslik is reading a small sample of your memory to suggest parts. This takes a few minutes.',
       ready: 'Suggested from a random sample of your memory. Each flag says why; you decide.',
-      failed: 'Suslik could not suggest contours this time.',
+      failed: 'Suslik could not suggest parts this time.',
     };
     return {
-      state, title: WORDS.proposal, text: texts[state], error: state === 'failed' ? 'Ask again, or add your own contours.' : null,
+      state, title: WORDS.proposal, text: texts[state], error: state === 'failed' ? 'Ask again, or add your own parts.' : null,
       contours: state === 'ready' ? p.contours.map((c, i) => ({ key: `p${i + 1}`, ...c, quotable_ok: { ...c.quotable_ok } })) : [],
       words: WORDS, made: state === 'ready' ? p.made : null,
     };
@@ -410,7 +409,7 @@ export class Contours {
 
   uniqueNames (names) {
     const folded = names.map((n) => n.normalize('NFKC').toLocaleLowerCase());
-    if (new Set(folded).size !== folded.length) throw new ContoursError(400, 'Two contours have one name');
+    if (new Set(folded).size !== folded.length) throw new ContoursError(400, 'Two parts have one name');
   }
 
   async create (body, by) {
@@ -433,7 +432,7 @@ export class Contours {
   }
 
   checkVersion (c, v) {
-    if (Number(v) !== c.version) throw new ContoursError(409, 'This contour changed since you saw it', { contour: this.contourView(c) });
+    if (Number(v) !== c.version) throw new ContoursError(409, 'This part changed since you saw it', { contour: this.contourView(c) });
   }
 
   async patch (id, body, by) {
@@ -489,7 +488,7 @@ export class Contours {
   async merge (body, by) {
     const a = this.liveContour(body?.from);
     const b = this.liveContour(body?.into);
-    if (a.id === b.id) throw new ContoursError(400, 'A contour cannot be merged into itself');
+    if (a.id === b.id) throw new ContoursError(400, 'A part cannot be merged into itself');
     this.checkVersion(a, body?.versions?.[a.id]);
     this.checkVersion(b, body?.versions?.[b.id]);
     this.change('contour.merge', { from: a.id, into: b.id, base_versions: { [a.id]: a.version, [b.id]: b.version } }, by, (seq, at) => {
@@ -507,7 +506,7 @@ export class Contours {
     const a = this.liveContour(body?.id);
     this.checkVersion(a, body?.version);
     const into = Array.isArray(body?.into) ? body.into : [];
-    if (into.length !== 2) throw new ContoursError(400, 'A split makes exactly two contours');
+    if (into.length !== 2) throw new ContoursError(400, 'A split makes exactly two parts');
     const parts = into.map((c) => ({ ...this.input({ ...c, never_out: !!a.never_out, separate_storage: !!a.separate_storage }), quotable_ok: 0 }));
     this.uniqueNames([...this.live().filter((x) => x.id !== a.id).map((x) => x.name), ...parts.map((p) => p.name)]);
     this.change('contour.split', { id: a.id, base_version: a.version, into: parts.map((p) => ({ ...p, description: sha(p.description) })) }, by, (seq, at) => {
@@ -587,7 +586,7 @@ export class Contours {
     });
     return {
       title: WORDS.floors,
-      text: 'Everything from a source carries at least the contours you set here; Suslik can only add to them. Nothing from a source is sorted until you confirm it, even with no contour.',
+      text: 'Everything from a source is in at least the parts you set here; Suslik can only add to them. Nothing from a source is sorted until you confirm it, even with no part.',
       words: WORDS, sources, contours: live.map((c) => ({ id: c.id, name: c.name })),
     };
   }
@@ -601,7 +600,7 @@ export class Contours {
       const source = String(f?.source || '');
       if (!known.has(source)) throw new ContoursError(400, `Unknown source ${source}`);
       const cs = Array.isArray(f.contours) ? [...new Set(f.contours.map(String))] : null;
-      if (!cs || cs.some((c) => !live.has(c))) throw new ContoursError(400, 'Every floor contour must be one of yours');
+      if (!cs || cs.some((c) => !live.has(c))) throw new ContoursError(400, 'Every floor part must be one of yours');
       return { source, contours: cs.sort() };
     });
     this.change('contour.floor', { floors: set }, by, (seq, at) => {
@@ -632,7 +631,7 @@ export class Contours {
     return {
       contour: unsorted ? { id: 'unsorted', name: WORDS.unsorted, quotable_ok: false } : { id: c.id, name: c.name, quotable_ok: !!c.quotable_ok },
       title: unsorted ? WORDS.unsorted : c.name,
-      text: unsorted ? 'Suslik found no contour for these. Move each to the right one.'
+      text: unsorted ? 'Suslik found no part for these. Move each to the right one.'
         : 'Suslik was unsure about these, and a few are a random check of confident labels. Your answer becomes the label.',
       empty: 'Nothing to check here now.',
       items: (got.items || []).map((i) => this.item(i, live, status)), more: !!got.more, words: WORDS,
@@ -649,8 +648,8 @@ export class Contours {
     return {
       contour: { id: c.id, name: c.name, quotable_ok: !!c.quotable_ok }, title: WORDS.findToQuote,
       text: c.quotable_ok ? 'Mark the facts you are happy to have quoted word for word. Nothing is shared now.'
-        : 'Facts of this contour may not be quoted; you can change that on the contour.',
-      empty: 'No fact of this contour has these words.',
+        : 'Facts in this part may not be quoted; you can change that on the part.',
+      empty: 'No fact in this part has these words.',
       items: (got.items || []).map((i) => this.item(i, live, status)), more: !!got.more, words: WORDS,
     };
   }
@@ -681,7 +680,7 @@ export class Contours {
       if (a.do === 'right') cs = (r.model || []).filter((c) => live.has(c));
       else if (a.do === 'move') cs = [a.contour];
       else cs = [...new Set([...(r.contours || []).filter((c) => live.has(c)), a.contour])];
-      if (!cs.length && !(r.floor || []).length) { refused.push({ ref: a.ref, why: 'Choose a contour for it.' }); continue; }
+      if (!cs.length && !(r.floor || []).length) { refused.push({ ref: a.ref, why: 'Choose a part for it.' }); continue; }
       apply.push({ type: 'label', kind, key, sha256: a.sha256, contours: cs.sort() });
     }
     if (apply.length) {
@@ -719,9 +718,9 @@ export class Contours {
     if (body?.contours !== undefined) {
       const live = new Set(this.live().map((c) => c.id));
       cs = Array.isArray(body.contours) ? [...new Set(body.contours.map(String))].sort() : null;
-      if (!cs || !cs.length || cs.some((c) => !live.has(c))) throw new ContoursError(400, 'Choose at least one of your contours');
+      if (!cs || !cs.length || cs.some((c) => !live.has(c))) throw new ContoursError(400, 'Choose at least one of your parts');
     }
-    if (!cs || !cs.length) throw new ContoursError(400, 'Choose at least one of your contours');
+    if (!cs || !cs.length) throw new ContoursError(400, 'Choose at least one of your parts');
     if (!old || text !== old.text) {
       const check = await this.tools('POST', '/circles/check', { text });
       if (check.names_someone) throw new ContoursError(400, 'This names someone from your people. Things people may know are about you only.', { code: 'names_someone' });
@@ -759,7 +758,7 @@ export class Contours {
 export function registerContours (api, contours) {
   const run = (fn) => async (req, reply) => {
     if (!contours?.enabled) return reply.code(404).send({ error: 'Not found' });
-    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner can see or change his contours' });
+    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner can see or change the parts of his data' });
     try {
       return await fn(req, reply);
     } catch (e) {

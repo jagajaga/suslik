@@ -275,7 +275,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;
-  - `statement.mark`, `quote.mark`, `trip.confirm` (hashes, contours, receivers);
+  - `statement.mark`, `quote.mark`, `trip.confirm` (hashes, contours, receivers: `"by_part"` names every circle whose
+    policy ticks all of the mark's contours, as it ticks them now);
   - `auto_switch.set`, `stop.all`, `lift.stop`, `heads.min`;
   - `keyring.grant`, `keyring.revoke` (`{principal: "component:<name>" | "profile:<id>", contour, unwrap: bool}`),
     with `obj = "keyring:<principal>:<contour>"`, so `base_version` counts per grant;

@@ -695,7 +695,8 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
             "reinvited", "budget.asks_day", "budget.days", "budget.scope.person", "homeTimeZone", "homeTimeZone.unset",
             "segment.morning", "segment.everyDay", "weekday.1", "wording.edited", "wording.placeholders",
             "wording.noPlaceholders", "narrow.waiting", "narrow.no_page", "grant.unnamed", "grant.unshown",
-            "name.unsigned", "sign.cancelled", "sign.keyGone", "quotesAuto", "withdrawQuote", "date.month.1", "date.day", "date.range"} <= keys
+            "name.unsigned", "sign.cancelled", "sign.keyGone", "withdrawQuote", "yourData", "answers.approve",
+            "part.neverShared", "circle.oldForm", "date.month.1", "date.day", "date.range"} <= keys
 
     def base(w):                                                   # a counted word is listed by its bare key
         return {k.split("#")[0] for k in w}

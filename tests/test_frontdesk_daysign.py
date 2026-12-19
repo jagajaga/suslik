@@ -614,6 +614,23 @@ def test_a_held_found_trip_is_listed_so_he_can_say_it_is_not_right(cal):
         assert json.load(f)["obj"]["state"] == "free"
 
 
+def test_whereabouts_alone_releases_a_trip_of_any_part_he_may_share(cal):
+    """The Travel tick (whereabouts above none) releases a confirmed trip whichever of his parts it came from, ticked
+    in the circle or not; a deleted part still holds it, and a circle without whereabouts still gets none."""
+    cal.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": c == "ct_never", "quotable_ok": False, "separate_storage": False,
+         "deleted": c == "ct_gone"} for c in ("ct_open", "ct_never", "ct_work", "ct_gone")]})
+    cal.ready()
+    cal.seen_all()
+    _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_work",))          # a part this circle does not tick
+    _trip(cal, "2027-02-01", "2027-02-02", contours=())                    # a trip of no part
+    _trip(cal, "2027-02-08", "2027-02-09", contours=("ct_work", "ct_gone"))
+    out = cal.compute()
+    assert [t["from"] for t in out["people"][PERSON]["trips"]] == ["2027-01-25", "2027-02-01"]
+    assert cal.day(out, PERSON, "2027-02-08")["state"] == "busy"
+    assert not out["people"][OTHER]["trips"]                                # its circle has no whereabouts
+
+
 def test_hidden_weekly_patterns_are_smoothed(cal):
     """§16.3 Aggregation: another person's weekly appointment never shows as a pattern."""
     cal.ready()
