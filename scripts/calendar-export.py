@@ -28,7 +28,9 @@ Horizon mode (circles, docs/CIRCLES.md §7.4 point 5; the scheduler's `calendar-
                          the unfiltered calendar list (the day signer decides whose each one is)
   * OUT/events.jsonl     every copy of every event from 24 h ago to --horizon days ahead, not deduplicated, with
                          calendar_id, organizer_self, event_type, transparency, self_response, updated, the
-                         assistant's tag, the organizer and the number of other attendees
+                         assistant's tag, the organizer and the number of other attendees; and, since Google's
+                         self flags are about the calendar a copy is on, organizer_me, creator_me and my_response:
+                         him by his accounts' addresses
   * OUT/settings.json    this fetch's own copy of the accounts' time zones
   It implies --upcoming-only and never writes the vault, data/calendar-*.jsonl or data/calendar-settings.json. It only
   fetches: the day signer, which has no network, reads it and verifies the signed logs.
@@ -170,12 +172,16 @@ def upcoming_record(account: str, cal_name: str, ev: dict) -> dict:
 ASSISTANT_TAG = "suslikAssistant"
 
 
-def horizon_record(account: str, cal_id: str, ev: dict) -> dict:
+def horizon_record(account: str, cal_id: str, ev: dict, mine: frozenset = frozenset()) -> dict:
     """One copy of one event, as the day signer reads it (frontdesk/daysign.py). Unknown fields stay empty, which the
-    day signer reads as "not organised by the owner": every overlap is then busy."""
+    day signer reads as "not organised by the owner": every overlap is then busy. Google's `self` flags are about the
+    calendar this copy is on, not about him: on someone else's calendar they are that person. So he is also found by
+    his addresses (`mine`, each account's primary calendar id, casefolded): `organizer_me`, `creator_me` and
+    `my_response` (the answer of the attendee with his address)."""
     start, end = ev.get("start") or {}, ev.get("end") or {}
     attendees = [a for a in ev.get("attendees", []) if not a.get("resource")]
     me = next((a for a in attendees if a.get("self")), {})
+    his = next((a for a in attendees if str(a.get("email") or "").casefold() in mine), {})
     private = ((ev.get("extendedProperties") or {}).get("private") or {})
     return {
         "account": account, "calendar_id": cal_id, "id": ev.get("id"), "uid": ev.get("iCalUID") or "",
@@ -184,6 +190,9 @@ def horizon_record(account: str, cal_id: str, ev: dict) -> dict:
         "all_day": "date" in start, "status": ev.get("status") or "",
         "organizer_self": (ev.get("organizer") or {}).get("self") is True,
         "organizer": (ev.get("organizer") or {}).get("email", ""),
+        "organizer_me": str((ev.get("organizer") or {}).get("email") or "").casefold() in mine,
+        "creator_me": str((ev.get("creator") or {}).get("email") or "").casefold() in mine,
+        "my_response": his.get("responseStatus", ""),
         "event_type": ev.get("eventType") or "", "transparency": ev.get("transparency") or "opaque",
         "self_response": me.get("responseStatus", ""), "updated": ev.get("updated") or "",
         "assistant": ASSISTANT_TAG in private, "others": sum(1 for a in attendees if not a.get("self")),
@@ -195,7 +204,7 @@ def horizon_record(account: str, cal_id: str, ev: dict) -> dict:
 def horizon(tokens: dict[str, str], sec: dict[str, str], days: int, out: str, dry_run: bool,
             now: datetime | None = None) -> None:
     now = now or datetime.now(timezone.utc)
-    cals_out, events, tzs = [], [], {}
+    cals_out, events, tzs, listed = [], [], {}, []
     for label, rtok in sorted(tokens.items()):
         try:
             tok = access_token(sec, rtok)
@@ -203,12 +212,17 @@ def horizon(tokens: dict[str, str], sec: dict[str, str], days: int, out: str, dr
         except RuntimeError as e:
             raise SystemExit(f"✗ {label}: {e}") from e       # a partial fetch would look like free days: stop
         tzs[label] = account_timezone(tok)
+        listed.append((label, tok, cals))
+    # his addresses: each account's primary calendar id (Google's is the account's address), for every copy
+    mine = frozenset(str(c.get("id")).casefold() for _, _, cals in listed for c in cals
+                     if c.get("primary") is True and c.get("id"))
+    for label, tok, cals in listed:
         for cal in cals:
             cals_out.append({"account": label, "id": cal.get("id"),
                              "name": cal.get("summaryOverride") or cal.get("summary") or cal.get("id", "?"),
                              "access_role": cal.get("accessRole", ""), "primary": bool(cal.get("primary")),
                              "generated": generated_calendar(cal), "data_owner": cal.get("dataOwner") or ""})
-            events += [horizon_record(label, cal["id"], e) for e in upcoming_events(tok, cal["id"], days, now)]
+            events += [horizon_record(label, cal["id"], e, mine) for e in upcoming_events(tok, cal["id"], days, now)]
             time.sleep(0.2)
     print(f"horizon: {len(cals_out)} calendars, {len(events)} event copies, {days} days")
     if dry_run:

@@ -25,11 +25,15 @@ TODAY = dt.date(2027, 1, 11)                       # NOW is 09:00 UTC on Monday 
 
 
 def ev(eid, start, end, cal=MINE, all_day=False, own=True, resp="accepted", transparency="opaque",
-       event_type="default", updated="1", assistant=False, others=0, summary="Invented event"):
+       event_type="default", updated="1", assistant=False, others=0, summary="Invented event", **by_address):
+    """One copy as scripts/calendar-export.py --horizon writes it. `own` and `resp` are Google's self flags, about the
+    calendar the copy is on; by default he is that calendar's owner, so his addresses say the same (`organizer_me`,
+    `creator_me`, `my_response`), unless given apart (someone else's calendar)."""
     return {"account": "personal", "calendar_id": cal, "id": eid, "uid": eid, "start": start, "end": end,
             "all_day": all_day, "status": "confirmed", "organizer_self": own, "event_type": event_type,
             "transparency": transparency, "self_response": resp, "updated": updated, "assistant": assistant,
-            "others": others, "summary": summary, "location": "", "time_zone": "UTC"}
+            "others": others, "summary": summary, "location": "", "time_zone": "UTC",
+            **{"organizer_me": own, "creator_me": own, "my_response": resp, **by_address}}
 
 
 class Cal:
@@ -247,8 +251,8 @@ def test_whose_calendar_it_is_is_decided_from_the_fetch():
 
 
 def test_on_a_shared_calendar_only_what_he_takes_part_in_counts():
-    """Someone else's plans on a shared calendar are not his; what he organised or is invited to (yes, maybe, not
-    answered yet) is. On his own calendar every event counts, whoever made it."""
+    """Someone else's plans on a shared calendar are not his; what he organised or made, or is invited to (yes, maybe,
+    not answered yet), by his address, is. On his own calendar every event counts, whoever made it."""
     for resp, own, kind, shared in (("", True, "default", True), ("", False, "default", False),
                                     ("accepted", False, "default", True), ("tentative", False, "default", True),
                                     ("needsAction", False, "default", True), ("declined", True, "default", False),
@@ -258,6 +262,63 @@ def test_on_a_shared_calendar_only_what_he_takes_part_in_counts():
         assert DS.counts(e, "mine") is (resp != "declined"), (resp, own, kind)
         assert DS.counts(e, None) is (resp != "declined"), (resp, own, kind)
         assert DS.counts(e, "not_mine") is False
+    e = ev("x", "2027-01-12T08:00:00Z", "2027-01-12T09:00:00Z", own=False, resp="", creator_me=True)
+    assert DS.counts(e, "shared") is True                                   # he made it there, Kim's calendar organises
+
+
+def test_on_kims_calendar_her_self_flags_say_nothing_about_him(cal):
+    """Google's organizer.self and attendees[].self are about the calendar a copy is on: on Kim's family calendar her
+    own events, and her answers, read as "self". The reviewer's probes: Kim's all-day event, an event Kim accepted, and
+    one Kim organised that HE declined, each made his day busy, unflagged. Only his address tells what is his."""
+    cal.cals = [{"account": "personal", "id": MINE, "name": "Mine", "access_role": "owner", "primary": True},
+                {"account": "personal", "id": SHARED, "name": "Family", "access_role": "writer",
+                 "data_owner": "kim@example.test"}]
+    kim = dict(cal=SHARED, own=True, resp="", organizer_me=False, creator_me=False, my_response="")
+    cal.events = [ev("kim-day", "2027-01-21", "2027-01-22", all_day=True, **kim),
+                  ev("kim-yes", "2027-01-22T08:00:00Z", "2027-01-22T23:00:00Z", **{**kim, "resp": "accepted"}),
+                  # Kim organised it and invited him; he declined: his copy (on his primary) and hers
+                  ev("no", "2027-01-25T08:00:00Z", "2027-01-25T23:00:00Z", own=False, resp="declined"),
+                  ev("no", "2027-01-25T08:00:00Z", "2027-01-25T23:00:00Z",
+                     **{**kim, "resp": "accepted", "my_response": "declined"}),
+                  # Kim invited him and he said yes: his own answer, by his address, on her copy too
+                  ev("yes", "2027-01-26T08:00:00Z", "2027-01-26T23:00:00Z",
+                     **{**kim, "resp": "accepted", "my_response": "accepted"})]
+    out = cal.compute()
+    assert not out["unclassified"]
+    for day in ("2027-01-21", "2027-01-22", "2027-01-25"):
+        assert cal.day(out, PERSON, day)["state"] == "free", day
+    assert cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+    assert DS.counts(cal.events[1], "shared") is False and DS.counts(cal.events[3], "shared") is False
+    assert DS.counts(cal.events[3], None) is False                           # his own no, on any calendar
+
+
+
+def test_an_event_a_delegate_made_on_his_calendar_is_not_his_own(cal):
+    """Google calls an event on his calendar "organised by self" whoever with write access put it there: an event
+    someone else made (`creator_me` false) is not his own, so any overlap makes its segment busy, as an invitation does.
+    An hour of his own in the morning is under half of it."""
+    cal.ready()
+    for creator, morning in ((True, "free"), (False, "busy")):
+        cal.events = [ev("d", "2027-01-12T08:00:00Z", "2027-01-12T09:00:00Z", creator_me=creator)]
+        assert segs(cal.compute({"d": SURE_OPEN}), PERSON, "2027-01-12")["morning"] == morning, creator
+
+@pytest.mark.parametrize("order", ["reader last", "reader first"])
+def test_one_calendar_listed_under_two_accounts_is_his_if_any_listing_proves_it(order):
+    """His personal primary, shared read-only into his work account: listed twice, once "mine" and once "not mine".
+    Whichever comes last, it is his. Listings that disagree any other way leave it unknown (flagged)."""
+    own = {"account": "personal", "id": "dana@example.test", "access_role": "owner", "primary": True}
+    read = {"account": "work", "id": "dana@example.test", "access_role": "reader"}
+    work = {"account": "work", "id": "dana@work.example", "access_role": "owner", "primary": True}
+    cals = [own, read, work] if order == "reader last" else [read, work, own]
+    assert DS.classes(cals, {"classes": {}})["dana@example.test"] == "mine"
+    fam_w = {"account": "personal", "id": "f@example.test", "access_role": "writer", "data_owner": "kim@example.test"}
+    fam_r = {"account": "work", "id": "f@example.test", "access_role": "reader"}
+    for two in ([fam_w, fam_r], [fam_r, fam_w]):
+        assert DS.classes([own, work, *two], {"classes": {}})["f@example.test"] is None
+    assert DS.classes([own, work, fam_w, {**fam_w, "account": "work"}], {"classes": {}})["f@example.test"] == "shared"
+    unknown = {"account": "work", "id": "f@example.test", "access_role": ""}
+    for two in ([fam_r, unknown], [unknown, fam_r], [fam_r, unknown, fam_r]):
+        assert DS.classes([own, work, *two], {"classes": {}})["f@example.test"] is None
 
 def test_titles_places_and_attendees_never_reach_a_row(cal):
     cal.ready()
@@ -361,7 +422,8 @@ def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names
     trip rests on (his notes alone tell the country): its place's town part, refused where the place does not plainly
     say one (DS.city_part), never a venue or a street. An invitation
     from someone else, his event on another day, one the assistant made, one on a calendar that is not his, one he
-    declined or cancelled, a title, a longer name or an event the trip does not cite names nothing."""
+    declined or cancelled, one someone else made on his calendar, a title, a longer name or an event the trip does not
+    cite names nothing."""
     cal.ready()
     _city_circle(cal)
     invite = ev("inv", "2027-01-26T10:00:00Z", "2027-01-26T11:00:00Z", own=False)
@@ -380,6 +442,9 @@ def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names
 
     assert city([invite, before]) is None
     assert city([invite, before, {**mine, "assistant": True}]) is None         # the assistant made it, not he
+    assert city([invite, before, {**mine, "creator_me": False}]) is None       # a delegate put it on his calendar
+    assert city([invite, before, {**mine, "organizer_self": False}]) is None   # he made it, someone else organises it
+    assert city([invite, before, {k: v for k, v in mine.items() if k != "creator_me"}]) is None   # an older fetch
     assert city([invite, before, mine]) == "Fredburg"
     assert city([invite, before, mine], cited=("inv", "pre")) is None           # his, but the trip does not rest on it
     assert city([mine], cited=()) is None                                       # from his notes alone: the country

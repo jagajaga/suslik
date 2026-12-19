@@ -110,8 +110,9 @@ def _day(s) -> date | None:
 
 def calendar_events(circles: Path, today: date) -> list[dict]:
     """The events from today to the horizon: one per id (the first copy), none cancelled or declined, each with `own`:
-    he organised it himself and it was not made from mail (only those may be shown to the model, and only with a
-    label that lets them out: Job.run). Missing or unreadable: none."""
+    he organised or made it himself, by his address (Google's self flags are about the calendar a copy is on: Kim's
+    events on Kim's calendar are "self" there), and it was not made from mail (only those may be shown to the model,
+    and only with a label that lets them out: Job.run). Missing or unreadable: none."""
     out, seen = [], set()
     try:
         lines = (circles / "calendar" / "events.jsonl").read_text(encoding="utf-8").splitlines()
@@ -125,14 +126,15 @@ def calendar_events(circles: Path, today: date) -> list[dict]:
             continue
         eid = e.get("id") if isinstance(e, dict) else None
         if not isinstance(eid, str) or eid in seen or e.get("status") == "cancelled" \
-                or e.get("self_response") == "declined":
+                or "declined" in (e.get("self_response"), e.get("my_response")):
             continue
         a, b = _day(e.get("start")), _day(e.get("end"))
         if a is None or b is None or b < today or a > last:
             continue
         seen.add(eid)
         out.append({"id": eid, "from": a, "to": b, "all_day": bool(e.get("all_day")),
-                    "own": e.get("organizer_self") is True and e.get("event_type") != "fromGmail",
+                    "own": (e.get("organizer_me") is True or e.get("creator_me") is True)
+                    and e.get("event_type") != "fromGmail",
                     "title": _line(e.get("summary")), "place": _line(e.get("location"))})
     out.sort(key=lambda e: (e["from"], e["id"]))
     return out

@@ -26,6 +26,9 @@ DIES = [J + f"test_a_client_that_dies_at_once_leaves_no_container_and_is_a_failu
 MAY_BE = J + "test_with_a_leftover_that_may_still_be_there_nothing_is_started"
 WAITED = I + "test_a_missing_calendar_is_waited_for_then_flags_every_day_until_it_is_back"
 ACCOUNT = I + "test_a_missing_account_stops_the_copy_until_it_answers_or_the_owner_says_so"
+CE = "scripts/calendar-export.py"
+ADDR = "test_calendar_horizon.py::test_him_on_each_copy_is_found_by_his_addresses"
+ADDRS = "test_calendar_horizon.py::test_the_horizon_knows_his_addresses_from_every_account_before_it_reads_an_event"
 
 # (what breaks, file, text, replacement, the tests that must fail)
 MUTANTS = [
@@ -184,10 +187,28 @@ MUTANTS = [
      "    os.unlink(os.path.join(anchor, RESETTING))\n",
      "    os.unlink(os.path.join(anchor, RESETTING))\n    os.rename(anchor, anchor + '.old')\n    os.mkdir(anchor)\n",
      [G + "test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running"]),
+    # ---- him on each copy, by his addresses (Google's self flags are about the calendar a copy is on)
+    ("his answer is the calendar's self attendee's", CE,
+     '    his = next((a for a in attendees if str(a.get("email") or "").casefold() in mine), {})',
+     "    his = me", [ADDR]),
+    ("the organizer is him by the calendar's flag", CE,
+     '"organizer_me": str((ev.get("organizer") or {}).get("email") or "").casefold() in mine,',
+     '"organizer_me": (ev.get("organizer") or {}).get("self") is True,', [ADDR]),
+    ("the creator is never him", CE, '"creator_me": str((ev.get("creator") or {}).get("email") or "").casefold() in mine,',
+     '"creator_me": False,', [ADDR]),
+    ("an address is compared case by case", CE,
+     '    his = next((a for a in attendees if str(a.get("email") or "").casefold() in mine), {})',
+     '    his = next((a for a in attendees if str(a.get("email") or "") in mine), {})', [ADDR]),
+    ("his addresses come only from the accounts read before", CE,
+     "        listed.append((label, tok, cals))\n",
+     "        listed.append((label, tok, cals))\n        mine = frozenset(str(c.get('id')).casefold() for c in cals"
+     " if c.get('primary') is True)\n        for cal in cals:\n            events += [horizon_record(label, cal['id'], e, "
+     "mine) for e in upcoming_events(tok, cal['id'], days, now)]\n        listed.pop()\n", [ADDRS]),
 ]
 TREES = ("config", "scripts", "frontdesk")
 COPIED = ("scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "frontdesk/job_status.py",
-          "frontdesk/dirty.py", "frontdesk/daysign.py", "frontdesk/genesis.py", "scripts/trip-detect.sh")  # what a
+          "frontdesk/dirty.py", "frontdesk/daysign.py", "frontdesk/genesis.py", "scripts/trip-detect.sh",
+          "scripts/calendar-export.py")  # what a
 # mutant changes
 OWN = re.compile(r"^E\s+(AssertionError|assert |Failed: DID NOT RAISE)", re.M)
 LIMIT_S = 240

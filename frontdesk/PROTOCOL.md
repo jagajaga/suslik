@@ -644,10 +644,18 @@ release objects:
   - "mine": his primary calendar, or one whose data owner is he (his account's primary calendar id is his address);
   - "shared": one he can write (`owner`, `writer`, `writerWithoutPrivateAccess`) whose data owner is someone else;
   - unclassified: any other (no access role, or no data owner for a calendar he can write). Its events count as plain
-    busy, and every range is flagged: fail-closed where the fetch does not say.
-  Events of "not mine" calendars never count; of shared ones only those he organised or is invited to (accepted,
-  tentative, or not answered yet); of his own every one (declined, cancelled and shown-as-free timed events never). An
-  event counts from the first run that reads it, and a change he has not looked at holds no day.
+    busy, and every range is flagged: fail-closed where the fetch does not say;
+  - one calendar listed under two of his accounts (his primary shared read-only into another): his if any listing
+    proves it, else unclassified where the listings disagree.
+  Google's `organizer.self` and `attendees[].self` are about the calendar a copy is on, not about him: on Kim's
+  calendar Kim's events and answers read as "self". So they count for him only on his own calendars; anywhere else he
+  is found by his accounts' addresses (`organizer_me`, `creator_me`, `my_response` in the fetch). Events of "not mine"
+  calendars never count; of shared ones only those he organised or made, or is invited to (accepted, tentative, or not
+  answered yet), by his address; of his own every one, so an invitation from anyone, one made from mail and the
+  assistant's make his days busy at once (busy releases nothing about them; a run of three such hidden days is
+  flagged). Declined (his own answer), cancelled and shown-as-free timed events never count. An event counts from the
+  first run that reads it, and a change he has not looked at holds no day. A found trip's city comes only from an
+  event on his own calendar that he organised and made himself (`creator_me`: not one a delegate put there).
 - **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least
   half of it, or any event he did not organise overlaps it; a day is busy when two of its three segments are, and
   `travel` only where the trip is released to this person at `free_busy_travel_day` or finer. Rows run from today

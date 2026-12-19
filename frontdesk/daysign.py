@@ -20,13 +20,19 @@ The rules, each fail-closed:
   look at what changed): his own word first where an older app signed one (`calendar.classify`); else "not mine" for
   a calendar Google generated (holidays, birthdays) or one he can only read; "mine" for his primary calendar and one
   whose data owner is he; "shared" for one he can write that someone else owns. Where the fetch does not tell (no
-  access role, or no data owner for a calendar he can write) the calendar is unclassified: fail-closed, below. Day
-  states come from the calendar as it is now: an event counts from the run that first reads it, and a change he has
-  not looked at holds no day.
+  access role, or no data owner for a calendar he can write) the calendar is unclassified: fail-closed, below. One
+  calendar listed under two of his accounts is his if any listing proves it, else unclassified where the listings
+  disagree (classes). Day states come from the calendar as it is now: an event counts from the run that first reads
+  it, and a change he has not looked at holds no day.
+- **Him, on each copy.** Google's `organizer.self` and `attendees[].self` mean "the calendar this copy is on", not the
+  signed-in owner: they say who he is only on his own calendars. On any other calendar he is found by his addresses
+  (scripts/calendar-export.py: `organizer_me`, `creator_me`, `my_response`, against each account's own address).
 - **Which events count** (§7.4 point 2): none from "not mine" calendars; plain busy from unclassified ones (and then
-  every range is flagged); on shared calendars only events he organised or is invited to (accepted, tentative or not
-  answered yet); on his own every event; declined events never; a timed event shown as free never; an all-day event
-  always; out-of-office always.
+  every range is flagged); on shared calendars only events he organised or made, or he is invited to (accepted,
+  tentative or not answered yet), by his address; on his own every event (an invitation from anyone, one made from
+  mail and the assistant's count at once: busy releases nothing about them, and a run of three such hidden days is
+  flagged); declined events (his answer) never; a timed event shown as free never; an all-day event always;
+  out-of-office always.
 - **Busy.** A segment is busy when the owner's own events cover at least half of it, or when any event he did not
   organise overlaps it at all (so an invitation of tuned length measures nothing). An all-day event makes its day
   busy. Every counted event is busy whatever its contour. A day is busy when two of its three segments are.
@@ -233,20 +239,45 @@ def calendar_class(c: dict, me: dict, said: dict) -> str | None:
 def classes(cals: list, ch: dict) -> dict:
     """calendar id -> calendar_class, for every calendar of the fetch."""
     me = {c.get("account"): c["id"] for c in cals if c.get("primary") is True}
-    return {c["id"]: calendar_class(c, me, ch["classes"]) for c in cals}
+    out: dict = {}
+    for c in cals:                       # one calendar may be listed under two of his accounts, each with its role
+        k = calendar_class(c, me, ch["classes"])
+        if c["id"] in out and out[c["id"]] != k:
+            k = "mine" if "mine" in (k, out[c["id"]]) else None   # his if any listing proves it, else unknown
+        out[c["id"]] = k
+    return out
+
+
+def by_him(e: dict, cls: str | None) -> bool:
+    """He organised this copy's event himself (not made from mail). On his own calendar Google's `organizer_self` says
+    so; on any other its self flags are about that calendar (Kim's events on Kim's calendar are "self" there), so only
+    his address does: he is the organizer, or he made it. On his own calendar an event someone he shares it with made
+    there (`creator_me` false) is not his either."""
+    if e.get("event_type") == "fromGmail":
+        return False
+    if cls == "mine":
+        return e.get("organizer_self") is True and e.get("creator_me") is not False
+    return e.get("organizer_me") is True or e.get("creator_me") is True
+
+
+def his_answer(e: dict, cls: str | None) -> str:
+    """His own answer to this copy's event: the self attendee's on his own calendar, else the attendee with his
+    address (an older fetch names none: no answer of his)."""
+    resp = e.get("self_response") if cls == "mine" else e.get("my_response")
+    return resp if isinstance(resp, str) else ""
 
 
 def counts(e: dict, cls: str | None) -> bool:
     """Does this copy of an event count as busy time (§7.4 point 2)?"""
     if cls == "not_mine" or e.get("status") == "cancelled":
         return False
-    resp = e.get("self_response") or ""
+    resp = his_answer(e, cls)
     if resp == "declined":
         return False
     if not e.get("all_day") and e.get("transparency") == "transparent" and e.get("event_type") != "outOfOffice":
         return False
     if cls == "shared":                                      # someone else's plans: only what he takes part in
-        return (e.get("organizer_self") is True and e.get("event_type") != "fromGmail") or resp in INVITED
+        return by_him(e, cls) or resp in INVITED
     return True                                              # his own, or unclassified: plain busy
 
 
@@ -327,7 +358,7 @@ def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseSt
         except (KeyError, ValueError):
             continue
         shared = any(cls_of.get(c.get("calendar_id")) in ("shared", None) for c in copies)
-        own = all(c.get("organizer_self") is True and c.get("event_type") != "fromGmail" for c in cnt) \
+        own = all(by_him(c, cls_of.get(c.get("calendar_id"))) for c in cnt) \
             and not (e.get("others") or 0) and not shared
         hidden = not own or hidden_by_label(e, labels, rel)
         out.append(Interval(a, b, own, hidden, bool(e.get("all_day")), trip_block=blocks_trip(e, labels, rel),
@@ -565,10 +596,10 @@ def names_city(e: dict, city: str) -> bool:
 def city_named(city: str | None, ids: list, lo: int, hi: int, cals: list, events: list, ch: dict,
                tz: ZoneInfo) -> bool:
     """One of HIS OWN events among the trip's evidence (`ids`), in these days, names the city (the owner's rule for
-    found trips): one he organised himself (not made from mail, nor by the assistant), on a calendar that is his
-    (calendar_class), counted (not declined or cancelled), and overlapping [lo, hi). Anyone can send him an invitation
-    that names a city: that never counts; nor does an event of his that the trip does not rest on (his notes alone
-    tell only the country)."""
+    found trips): one he organised and made himself (`creator_me`: not one a delegate or anyone he shares the calendar
+    with put on it; not made from mail, nor by the assistant), on a calendar that is his (calendar_class), counted (not
+    declined or cancelled), and overlapping [lo, hi). Anyone can send him an invitation that names a city: that never
+    counts; nor does an event of his that the trip does not rest on (his notes alone tell only the country)."""
     if not city:
         return False
     cls_of = classes(cals, ch)
@@ -576,8 +607,8 @@ def city_named(city: str | None, ids: list, lo: int, hi: int, cals: list, events
         if e.get("id") not in ids:
             continue
         cls = cls_of.get(e.get("calendar_id"))
-        if cls != "mine" or e.get("organizer_self") is not True or e.get("event_type") == "fromGmail" \
-                or e.get("assistant") or not counts(e, cls):
+        if cls != "mine" or e.get("organizer_self") is not True or e.get("creator_me") is not True \
+                or e.get("event_type") == "fromGmail" or e.get("assistant") or not counts(e, cls):
             continue
         try:
             a, b = _ms(e["start"], bool(e.get("all_day")), tz), _ms(e["end"], bool(e.get("all_day")), tz)
