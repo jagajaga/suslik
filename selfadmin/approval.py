@@ -122,7 +122,9 @@ def verify(code, now: float | None = None) -> tuple[bool, str]:
     current = int(now // STEP)
     ok = False
     if len(code) == 6 and code.isdigit():
-        for counter in range(current - WINDOW, current + WINDOW + 1):
+        # newest step first: a code two adjacent steps share (a few times a year) is then spent for both, not
+        # accepted once for the older step and again for the newer one
+        for counter in range(current + WINDOW, current - WINDOW - 1, -1):
             good = hmac.compare_digest(totp(secret, counter), code)
             if good and counter > st["last"]:
                 st["last"] = counter
