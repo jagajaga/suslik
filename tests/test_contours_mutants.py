@@ -12,8 +12,6 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 GT = ROOT / "graph-tools"
 
-TD = "test_trip_detect.py"
-
 # (what breaks, file, text, replacement, the test file that must fail)
 MUTANTS = [
     ("unsure items count as sorted", "contours.py", "        if unsure:\n            why.append(UNSURE)\n", "", "test_contours.py"),
@@ -53,43 +51,44 @@ MUTANTS = [
     ("the graph never flags someone else", "contour_label.py", "    if not owner:\n        return True\n", "    if not owner:\n        return False\n",
      "test_contour_label.py"),
     # ---- graph-tools/trip_detect.py: found trips (the owner's decisions of 2026-12-19; review of #247)
-    ("someone else's event is read", "trip_detect.py", 'or e.get("organizer_self") is not True', "or False", TD),
-    ("an event from mail is read", "trip_detect.py", 'or e.get("event_type") == "fromGmail":', "or False:", TD),
-    ("a declined event is read", "trip_detect.py", 'or e.get("self_response") == "declined" or', "or", TD),
+    ("someone else's event is read", "trip_detect.py", 'or e.get("organizer_self") is not True', "or False", "test_trip_detect.py"),
+    ("an event from mail is read", "trip_detect.py", 'or e.get("event_type") == "fromGmail":', "or False:", "test_trip_detect.py"),
+    ("a declined event is read", "trip_detect.py", 'or e.get("self_response") == "declined" or', "or", "test_trip_detect.py"),
     ("a hidden fact is shown", "trip_detect.py", 'facts = [f for f in every if shown(effs.get(f["key"]))]',
-     "facts = list(every)", TD),
+     "facts = list(every)", "test_trip_detect.py"),
     ("a never_out fact is shown", "trip_detect.py", "not eff.mentions_others and not eff.never_out", "not eff.mentions_others",
-     TD),
+     "test_trip_detect.py"),
     ("someone else's fact is shown", "trip_detect.py", "not eff.unsorted and not eff.mentions_others and",
-     "not eff.unsorted and", TD),
-    ("an unsorted fact is shown", "trip_detect.py", "eff is not None and not eff.unsorted and", "eff is not None and", TD),
-    ("a hidden fact on its days holds nothing", "trip_detect.py", " or any(a <= d <= b for d in hidden)", "", TD),
+     "not eff.unsorted and", "test_trip_detect.py"),
+    ("an unsorted fact is shown", "trip_detect.py", "eff is not None and not eff.unsorted and", "eff is not None and", "test_trip_detect.py"),
+    ("a hidden fact on its days holds nothing", "trip_detect.py", " or any(a <= d <= b for d in hidden)", "", "test_trip_detect.py"),
     ("a hidden fact on its first day holds nothing", "trip_detect.py", "any(a <= d <= b for d in hidden)",
-     "any(a < d <= b for d in hidden)", TD),
+     "any(a < d <= b for d in hidden)", "test_trip_detect.py"),
     ("a hidden fact on its last day holds nothing", "trip_detect.py", "any(a <= d <= b for d in hidden)",
-     "any(a <= d < b for d in hidden)", TD),
-    ("every day asks again", "trip_detect.py", "json.dumps([PROMPT, items])", "json.dumps([today.isoformat(), items])", TD),
+     "any(a <= d < b for d in hidden)", "test_trip_detect.py"),
+    ("every day asks again", "trip_detect.py", "json.dumps([PROMPT, items])", "json.dumps([today.isoformat(), items])", "test_trip_detect.py"),
     ("a trip over since is listed", "trip_detect.py", "            if b < today:\n                continue",
-     "            if False:\n                continue", TD),
-    ("an item can write a tag", "trip_detect.py", '.replace("<", "\\\\u003c")', "", TD),
-    ("an item is text, not JSON", "trip_detect.py", 'json.dumps(i, ensure_ascii=False)', "str(i)", TD),
-    ("any city goes", "trip_detect.py", '"city": city if city_ok(city) else None,', '"city": city or None,', TD),
-    ("a city of many words goes", "trip_detect.py", "and len(city.split()) <= CITY_WORDS \\", "and True \\", TD),
+     "            if False:\n                continue", "test_trip_detect.py"),
+    ("an item can write a tag", "trip_detect.py", '.replace("<", "\\\\u003c")', "", "test_trip_detect.py"),
+    ("an item is text, not JSON", "trip_detect.py", 'json.dumps(i, ensure_ascii=False)', "str(i)", "test_trip_detect.py"),
+    ("any city goes", "trip_detect.py", '"city": city if city_ok(city) else None,', '"city": city or None,', "test_trip_detect.py"),
+    ("a city of many words goes", "trip_detect.py", "and len(city.split()) <= CITY_WORDS \\", "and True \\", "test_trip_detect.py"),
     ("a long city goes", "trip_detect.py", "isinstance(city, str) and len(city) <= CITY_CHARS and",
-     "isinstance(city, str) and", TD),
+     "isinstance(city, str) and", "test_trip_detect.py"),
     ("a city with digits or commas goes", "trip_detect.py", "        and CITY.fullmatch(city) is not None",
-     "        and bool(city)", TD),
-    ("a trip past the window", "trip_detect.py", "today <= b and a <= last and a <= b", "today <= b and a <= b", TD),
-    ("a trip that cites what it was not given", "trip_detect.py", "len(ev) + len(fa) == cited", "True", TD),
-    ("a trip of any length", "trip_detect.py", "(b - a).days <= FOUND_MAX_DAYS", "True", TD),
+     "        and bool(city)", "test_trip_detect.py"),
+    ("a trip past the window", "trip_detect.py", "today <= b and a <= last and a <= b", "today <= b and a <= b", "test_trip_detect.py"),
+    ("a trip that cites what it was not given", "trip_detect.py", "len(ev) + len(fa) == cited", "True", "test_trip_detect.py"),
+    ("a trip of any length", "trip_detect.py", "(b - a).days <= FOUND_MAX_DAYS", "True", "test_trip_detect.py"),
     ("a trip's facts lend it no contours", "trip_detect.py", 'set().union(*(effs[k].contours for k in t["facts"]',
-     'set().union(*(() for k in t["facts"]', TD),
+     'set().union(*(() for k in t["facts"]', "test_trip_detect.py"),
 ]
 
 
 def run_copy(tmp_path, tests):
     shutil.copy(ROOT / "tests" / tests, tmp_path / tests)
-    env = {**os.environ, "PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")},     # not the gate's own files
+           "PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
                            str(tmp_path), "-c", os.devnull, str(tmp_path / tests)], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=300)

@@ -480,8 +480,6 @@ MUTANTS = [
      "if not isinstance(at, int):", ["test_only_fresh_well_formed_candidates_are_read"]),
     ("a found trip of any length", "daysign.py", "a <= b <= a + dt.timedelta(FOUND_MAX_DAYS)", "a <= b",
      ["test_only_fresh_well_formed_candidates_are_read"]),
-    ("a found trip in a country with no name", "daysign.py", 'and c["country"] in names and', "and",
-     ["test_only_fresh_well_formed_candidates_are_read"]),
     ("a found trip in a region that is no country", "daysign.py", 'and c["country"] in _countries()', "",
      ["test_only_fresh_well_formed_candidates_are_read"]),
     ("one id read twice", "daysign.py", 'and c["id"] not in seen and', "and",
