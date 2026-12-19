@@ -656,6 +656,29 @@ def test_a_reset_closes_the_app_path_and_only_the_owner_opens_it_again(app_desk)
         assert not (app_desk.circles / "anchor" / "genesis.cbor").exists()
 
 
+def test_a_reset_that_cannot_start_still_shuts_the_app_path(app_desk):
+    """A reset that stops before its login (another set-up holds the lock here) has already written CIRCLES_ENROL=terminal
+    and removed circles-enrol, which would otherwise keep serving the app path with the setting it started with."""
+    import fcntl
+    phone, env = App(app_desk), app_desk.at / "config" / "instance.env"
+    was = env.read_text()
+    other = os.open(app_desk.at / "scripts", os.O_RDONLY)
+    try:
+        _front_desk_start(app_desk)
+        assert phone.get()["path"] == "app" and _alive(app_desk.box / ENROL)
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        t = Terminal(app_desk, "--reset-approvers")
+        assert t.ended() == 2 and "already open in another terminal" in t.said and "Code:" not in t.said
+        assert "unpair the lost" in t.said and "\nCIRCLES_ENROL=terminal\n" in env.read_text()
+        assert not _alive(app_desk.box / ENROL)
+        st = phone.get()
+        assert st["path"] != "app" and not st.get("tofu_secret"), st
+    finally:
+        os.close(other)
+        env.write_text(was)
+        subprocess.run([str(app_desk.tmp / "bin" / "docker"), "rm", "-f", ENROL], check=False)
+
+
 def test_with_circles_enrol_app_the_app_sets_it_up_in_one_tap(app_desk):
     """Then the phone alone through the real gateway: no terminal, no code. circles-enrol sees only what it mounts, two
     phones post at once, one writes anchor/ once and the other hears that number through the real client, desk-core
