@@ -146,3 +146,43 @@ test('only changed media counts as a new revision and invalid galleries roll bac
   assert.equal(items[0].media[0].preview, undefined);
   assert.deepEqual(runs[0].counts, { found: 3, new: 1, changed: 1 });
 });
+
+test('match the deleted cron job by session id, reject partial billing and enforce the total limit', async () => {
+  for (const missingCostEntries of [0, 1]) {
+    const env = setup();
+    const report = await running(env);
+    env.runner.report({ ...report, summary: 'Complete' });
+    env.oc.request = async (method, params) => {
+      if (method === 'cron.runs') return { entries: [{ action: 'finished', status: 'ok',
+        sessionKey: report.sessionKey, sessionId: 'target', ts: start * 1000, usage: { input_tokens: 80 } }] };
+      assert.equal(method, 'sessions.usage');
+      assert.deepEqual(params, { startDate: '2026-03-08', endDate: '2026-03-08', limit: 1000 });
+      return { sessions: [{ sessionId: 'other', usage: { totalCost: 9 } },
+        { sessionId: 'target', usage: { totalCost: 2, missingCostEntries } }] };
+    };
+    env.agents.now = () => start + 75;
+    await env.runner.advance(report.agentId);
+    const { agent } = env.agents.get(report.agentId).bundle;
+    assert.equal(agent.budget.spentTotal, missingCostEntries ? 0 : 2);
+    assert.equal(agent.pauseReason, missingCostEntries ? 'error' : 'budget');
+    env.agents.now = () => start + 86400;
+    await env.runner.advance(report.agentId);
+    assert.equal(env.agents.get(report.agentId).bundle.agent.state, 'paused');
+  }
+});
+
+test('date and reported condition finish the agent and block run now', async () => {
+  for (const ends of [{ date: '2026-03-08' }, { condition: 'Done' }]) {
+    const { agents, runner } = setup();
+    const { agent: { id } } = await agents.draft({ template: 'research', ends, schedule: { everyMinutes: 30 } });
+    agents.command(id, 'start');
+    if (ends.condition) {
+      await runner.advance(id);
+      const runId = agents.get(id).bundle.runs[0].id;
+      runner.report({ agentId: id, runId, sessionKey: 'agent:main:cron:job1:run:r1', conditionMet: true, summary: 'Done' });
+      await runner.finish(id, runId, 0.1, 'ok');
+    }
+    assert.equal(agents.get(id).bundle.agent.state, 'finished');
+    assert.throws(() => agents.command(id, 'run'));
+  }
+});

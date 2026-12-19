@@ -108,10 +108,16 @@ export class AgentRunner {
       const entry = entries?.[0];
       if (!entry || entry.action !== 'finished') return;
       let cost = entry.usage?.costUsd;
-      if (cost == null && entry.sessionKey && entry.sessionId) {
-        const { sessions } = await this.oc.request('sessions.usage', { key: entry.sessionKey });
-        const usage = sessions?.find(x => x.sessionId === entry.sessionId)?.usage;
+      if (cost == null && entry.sessionId) {
+        // Isolated jobs have a run key that sessions.usage rejects. The
+        // session id still names the exact usage row after auto-deletion.
+        const { sessions } = await this.oc.request('sessions.usage', {
+          startDate: localDay(run.startedAt, 'UTC'), endDate: localDay(now, 'UTC'), limit: 1000,
+        });
+        const matches = sessions?.filter(x => x.sessionId === entry.sessionId) ?? [];
+        const usage = matches.length === 1 && matches[0].usage;
         if (usage && !usage.missingCostEntries) cost = usage.totalCost;
+        if (cost == null && now - Math.floor(entry.ts / 1000) < 60) return;
       }
       return this.finish(id, run.id, cost, entry.status);
     }
@@ -152,6 +158,7 @@ export class AgentRunner {
     run.status = known && job.reported && status === 'ok' ? 'ok' : 'error';
     if (!known) run.summary = 'Run cost unavailable. Check usage before resuming.';
     else if (!job.reported) run.summary = 'No report received';
+    store.refresh(s);
     b.spentToday += run.cost;
     b.spentTotal += run.cost;
     if (a.state === 'running') {
@@ -170,6 +177,14 @@ export class AgentRunner {
     const daily = a.notify.mode === 'summary-daily' && s.summaryDay !== day;
     if (daily) s.summaryDay = day;
     store.save(s, [['run', run]]);
+    if (warn && store.bridge.store) {
+      const chat = store.bridge.store.chatById(a.chatId);
+      if (chat && !chat.deleted) {
+        const warning = store.bridge.store.addMessage(a.chatId, { role: 'assistant', text: 'At least 80% of your research budget has been used.' });
+        store.bridge.emitMessage(warning);
+        store.bridge.emitChat(store.bridge.store.chatById(a.chatId));
+      }
+    }
     if (a.state !== 'stopped' && (warn || run.status === 'error' || daily || a.notify.mode === 'every-run' ||
       (job.matches && a.notify.push === 'matches'))) {
       await this.notify(1, { title: a.title, body: [warn && 'At least 80% of your budget used', run.summary].filter(Boolean).join('\n'),
