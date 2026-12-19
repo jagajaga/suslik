@@ -1479,6 +1479,7 @@ def test_a_trip_goes_with_whereabouts_only_where_every_part_of_it_is_on(scene):
     asks = [{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-20"}, "slot": None,
              "topic": None}]
     for contours, form, code in (([], {}, "policy_contour"), ([], {"registry": 2}, None),
+                                 ([], {"registry": True}, "policy_contour"),        # a bool is no version
                                  (["ct_open"], {}, None), (["ct_open"], {"registry": 2}, None),
                                  (["ct_far"], {"registry": 2}, "policy_contour"),
                                  (["ct_open", "ct_far"], {"registry": 2}, "policy_contour"),

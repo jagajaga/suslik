@@ -1560,8 +1560,9 @@ allowed, and never from a `never_out` contour, whatever is listed. A confirmed t
 every contour it carries allowed (a trip of a part this circle has off shows only as busy; a trip of no part goes with
 whereabouts alone, but only to a circle saved in the registry's form, `registry` in its `policy.set`: a circle signed
 before still needs a part), and none of them `never_out` or deleted. `policy.set` may carry `registry` (the
-registry's version, written by the apps' registry form); without it the circle reads back as `form: "old"`, each kind
-rounded up to the level that covers what goes.
+registry's version, an integer, written by the apps' registry form); without it the circle reads back as
+`form: "old"`, each kind rounded up to the level that covers what goes, and each part it lists at least on whenever
+its trips go (whereabouts above none).
 
 **The circles registry.** The owner never picks intents or precisions. `frontdesk/circle_parts.json` (the apps take it
 from `frontdesk/vectors/ticks.json`, pinned in their own code, never from this answer) defines the kinds of his data

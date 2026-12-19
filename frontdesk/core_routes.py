@@ -451,9 +451,11 @@ def owner_router(desk: Desk) -> Router:
         b = _body(req)
         checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set", "circle.members",
                                                      "auto_switch.set"}))
-        # its switches are the new circle's: the one this envelope names
-        _auto_leaves(checked, {i["leaf"]["body"].get("circle") for i in checked["changes"]
-                               if i["leaf"]["op"] == "circle.name"})
+        # its switches are the new circle's: the one circle this envelope names
+        named = [i["leaf"]["body"].get("circle") for i in checked["changes"] if i["leaf"]["op"] == "circle.name"]
+        if len(named) != 1:
+            raise HttpError(400, "bad_leaf", "a new circle is one circle.name")
+        _auto_leaves(checked, set(named))
         return 200, {"applied": _apply_with_auto(b, checked)}
     add("POST", "/v1/trust-circles", new_circle)
 

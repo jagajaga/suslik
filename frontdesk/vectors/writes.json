@@ -377,6 +377,9 @@
     "circle.members",
     "circle.name",
     "policy.set"
+   ],
+   "once": [
+    "circle.name"
    ]
   },
   {

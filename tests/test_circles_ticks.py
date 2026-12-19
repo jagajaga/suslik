@@ -136,10 +136,15 @@ def test_a_circle_in_the_old_form_reads_back_as_telling_at_least_what_goes():
     assert TK.ticks_of({**old, "intents": {"plans": "free_busy_travel_day"}}, {})["levels"]["availability"] == 2
     assert TK.ticks_of({**old, "intents": {}}, {})["levels"] == {"availability": "ask", "whereabouts": "ask",
                                                                  "contact": "ask"}
+    # a part listed with no quote intent still has its trips go wherever whereabouts does: it reads as on, never Off
+    trips_only = {**old, "intents": {"whereabouts": "country"}}
+    assert TK.ticks_of(trips_only, {})["parts"] == {"ct_a": 1} and TK.form_of(trips_only, {}, contours) == "old"
+    assert TK.ticks_of({**old, "intents": {"availability": "segments"}}, {})["parts"] == {"ct_a": "off"}
     choice = {"levels": {"availability": 2}, "parts": {"ct_a": 1}}
     new = TK.policy_body(CIRCLE, choice, contours)
     assert TK.form_of(new, {}, contours) == "ticks"
     assert TK.form_of({k: v for k, v in new.items() if k != "registry"}, {}, contours) == "old"   # saved before it
+    assert TK.form_of({**new, "registry": True}, {}, contours) == "old"       # not a version: as the senders read it
     assert TK.form_of(new, {"whereabouts": True}, contours) == "old"           # a switch no cell grants
     assert TK.form_of(new, {"availability": True, "plans": True, "meeting_request": True}, contours) == "ticks"
     assert TK.form_of(new, {"availability": True}, contours) == "old"         # not what Automatic signs
@@ -245,6 +250,12 @@ def test_a_save_refuses_a_switch_for_another_circle_or_not_available_and_writes_
     assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
     # a new circle's save that also re-signs another circle's policy still switches only the new circle
     s, out = kit.call("POST", "/v1/trust-circles", kit.signed([*new[:2], leaves[1], leaves[-1]], content=new_content))
+    assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
+    # ... and names exactly one circle: none, or another's name beside it, is refused
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed(new[1:2], content=new_content))
+    assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([*new[:2], leaves[0], leaves[-1]],
+                                                                content={**new_content, **content}))
     assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
     quote = ("release", "auto_switch.set", f"auto:{CIRCLE}:status", {"circle": CIRCLE, "intent": "status", "on": True})
     s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed([*leaves, quote], content=content))

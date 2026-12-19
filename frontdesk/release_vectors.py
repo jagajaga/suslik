@@ -187,7 +187,8 @@ def sender_vectors() -> dict:
         # carries no `registry`; NEW_CIRCLE's was saved in the registry's form. A trip of no part (`contours: []`)
         # goes only to a circle in the new form. A mark `by_part` goes to every circle that ticks all of its parts.
         w.commit("release", "contours.set", "contours", {"contours": [
-            contours[0], {**contours[1], "version": 2}, {**contours[0], "id": "ct_work"}]})
+            contours[0], {**contours[1], "version": 2}, {**contours[0], "id": "ct_work"},
+            {**contours[0], "id": "ct_wide"}]})
         w.commit("release", "policy.set", f"policy:{NEW_CIRCLE}", {
             "circle": NEW_CIRCLE, "intents": {"availability": "segments", "whereabouts": "country", "status": "quotable"},
             "contours": ["ct_open", "ct_work"], "trip_lead_days": 3, "registry": 2})
@@ -201,11 +202,17 @@ def sender_vectors() -> dict:
         salt = "c2FsdHNhbHRzYWx0c2FsdA"
         by_part = {}
         for sid, text, parts in (("st_bp", "I mostly cycle to work.", ["ct_open"]),
-                                 ("st_bq", "I lead the night shift.", ["ct_open", "ct_work"])):
+                                 ("st_bq", "I lead the night shift.", ["ct_open", "ct_work"]),
+                                 ("st_bs", "I sing in a choir.", ["ct_open", "ct_wide"])):
             sha = P.hx(P.dcbor({"salt": salt, "text": text}))
             mark = w.commit("release", "statement.mark", f"statement:{sid}", {"sha": sha, "contours": parts,
                                                                                "receivers": "by_part"})
             by_part[sid] = (text, sha, mark.hash)        # its row is signed with the others, after the last record
+        # PERSON alone may hear ct_wide (a widening), which CIRCLE does not tick: by_part still names only circles
+        # that tick every part, so st_bs passes his own policy and is refused as not his
+        w.commit("release", "policy.widen", f"widen:{PERSON}:ct_wide", {
+            "person": PERSON, "intent": None, "contour": "ct_wide", "precision": None, "from_ask": None,
+            "once": False, "void": False})
         ask_sha = P.ask_sha256(ASK)
         to = {"channel": "link", "asker": ASKER, "person": PERSON}
         remember = {}                   # one card's polite no with a Remember (asks.decide1), right and wrong
@@ -366,7 +373,8 @@ def sender_vectors() -> dict:
                                                    TODAY)), {}, NOW))
         status = w.parse(ask_sha, [{**asks[0], "intent": "status", "range": None}])       # a quote tells no day
         for sid, name in (("st_bp", "a quote marked by_part, every part of it ticked by this circle"),
-                          ("st_bq", "a quote marked by_part, one part of it not ticked by this circle")):
+                          ("st_bq", "a quote marked by_part, one part of it not ticked by this circle"),
+                          ("st_bs", "a quote marked by_part, every part his to hear, one not ticked by his circle")):
             q = w.quote_row(PERSON, sid, "statement", *by_part[sid], salt=salt)
             qs = {"0": [q["obj"]["id"]]}
             qparts = S.resolve_parts(status["obj"]["parse"], None, rel.policy_for(PERSON), qs, TODAY)

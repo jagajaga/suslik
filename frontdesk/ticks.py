@@ -195,6 +195,13 @@ def auto_bodies(circle: str, choice: dict, automatic: bool) -> list[dict]:
             for i in table()["automatic"]]
 
 
+def _registry(policy: dict):
+    """The registry version a policy.set was saved in, as the senders read it (an int, never a bool); None: the old
+    form."""
+    r = policy.get("registry")
+    return r if isinstance(r, int) and not isinstance(r, bool) else None
+
+
 def _covering(levels: list, intents: dict):
     """The coarsest enforced level that grants at least what the policy lets go of this kind's intents (rounded up:
     a circle in the old form never reads back as telling less than goes); `ask` when nothing of it goes. A policy
@@ -218,6 +225,9 @@ def ticks_of(policy: dict | None, auto: dict) -> dict:
     intents = pol.get("intents") or {}
     levels = {k: _covering(_kind(k)["levels"], intents) for k in kinds("kind")}
     held = _covering(_part_levels(), intents)
+    where = intents.get("whereabouts")
+    if held == "ask" and where in R.LADDER["whereabouts"] and R.rank("whereabouts", where) > 0:
+        held = min(lv["n"] for lv in _part_levels() if lv["enforced"])     # its trips go: at least on
     parts = {c: ("off" if held == "ask" else held) for c in sorted(pol.get("contours") or []) if isinstance(c, str)}
     return {"levels": levels, "parts": parts, "automatic": any(bool(auto.get(i)) for i in table()["automatic"])}
 
@@ -240,7 +250,7 @@ def form_of(policy: dict | None, auto: dict, contours: dict) -> str:
            "intents": {i: intents.get(i, "none") for i in POLICY_INTENTS},
            "trip_lead_days": policy.get("trip_lead_days", 3), "quotes_auto": bool(policy.get("quotes_auto")),
            # saved in the registry's form: a trip of no part goes with whereabouts only then (sender, day signer)
-           "registry": table()["version"] if isinstance(policy.get("registry"), int) else None}
+           "registry": table()["version"] if _registry(policy) is not None else None}
     if got != {k: v for k, v in want.items() if k != "circle"} or set(intents) - set(POLICY_INTENTS) - {"other"}:
         return "old"
     switches = {b["intent"]: b["on"] for b in auto_bodies("", choice, tk["automatic"])}
