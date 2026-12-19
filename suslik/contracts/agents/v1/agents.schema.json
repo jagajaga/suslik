@@ -103,7 +103,8 @@
         "total": { "type": "number", "minimum": 0 },
         "spentToday": { "type": "number", "minimum": 0 },
         "spentTotal": { "type": "number", "minimum": 0 },
-        "warned": { "type": "boolean", "description": "The 80% warning has been posted for the current limit." }
+        "warned": { "type": "boolean", "description": "The 80% warning has been posted for the current limit." },
+        "resumesAt": { "type": ["integer", "null"], "description": "Paused by the daily limit: when it resumes by itself (the next local midnight). null when the total is spent: the owner raises it." }
       }
     },
     "Source": {

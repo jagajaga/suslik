@@ -9,7 +9,7 @@
     "pauseReason": null,
     "schedule": { "everyMinutes": 240, "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "timeZone": "Europe/Berlin" },
     "ends": { "date": "2027-03-01" },
-    "budget": { "currency": "USD", "perDay": 0.5, "total": 10, "spentToday": 0.41, "spentTotal": 8.2, "warned": true },
+    "budget": { "currency": "USD", "perDay": 0.5, "total": 10, "spentToday": 0.41, "spentTotal": 8.2, "warned": true, "resumesAt": null },
     "sources": [{ "label": "Fare search", "url": "https://fares.example.com" }],
     "notify": { "mode": "new-only", "push": "matches" },
     "permissions": ["look", "teach"],
