@@ -259,3 +259,105 @@ def test_without_the_definitions_or_a_chain_nothing_is_signed(shop):
     shutil.move(os.path.join(shop.dir, "elsewhere"), os.path.join(shop.dir, "log", "changes"))
     EX.run(shop.dir, driver, NOW, shop.state)
     assert os.path.exists(os.path.join(shop.dir, "release-head", "head.json"))
+
+
+# ------------------------------------------------------------------------------------------------ part rows
+WORK = "Alex works as a nurse."
+
+
+def _set2(shop, parts):
+    """His parts with their kinds, and his circle signed with policy.set2."""
+    import ticks as TK
+    shop.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": c == "ct_vault",
+         "deleted": False, "kind": k} for c, k in (("ct_open", "work"), ("ct_vault", "work"),
+                                                   ("ct_hobby", "interests"))]})
+    shop.w.commit("release", "policy.set2", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, "kinds": {"availability": "ask", "whereabouts": "ask", "contact": "ask"}, "parts": parts,
+        "registry": TK.table()["version"]})
+
+
+def _labels(C, items):
+    """The labeller's snapshot as export.part_labels reads it: the owner's definitions and one row per fact."""
+    defs = C.defs_from({"seq": 1, "floors": {"chats": []}, "contours": [
+        {"id": c, "name": c, "version": 1} for c in ("ct_open", "ct_vault", "ct_hobby")]})
+    rows, at = {}, {}
+    for i, (uuid, text, contours, tier, never, mo) in enumerate(items):
+        rows[("edge", uuid)] = C.Row("edge", uuid, C.sha256(text), [[c, 0.9] for c in contours],
+                                     {c: 1 for c in contours}, 0, "chats", mentions_others=mo, tier=tier, never=never)
+        at[uuid] = i
+    return defs, rows, at
+
+
+def test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list(shop):
+    """For a circle signed with policy.set2, desk-export signs each fact the labeller sorted into parts that circle has
+    on, at a tier its level's `facts` allows (work level 1: general facts), about him alone, on no never-list
+    category, not in separate storage, and naming no one; the newest first. A circle signed with policy.set gets
+    none; a fact labelled before the labeller asked its tier gets none either."""
+    C = EX.contours_rule()
+    items = [("u-general", WORK, ["ct_open"], 1, [], False),
+             ("u-specific", "Alex leads the night shift this month.", ["ct_open"], 2, [], False),
+             ("u-money", "Alex earns more since the spring.", ["ct_open"], 1, ["money"], False),
+             ("u-others", "Alex works with a friend.", ["ct_open"], 1, [], True),
+             ("u-vault", "Alex keeps the ward keys.", ["ct_vault"], 1, [], False),
+             ("u-named", "Alex works with Dana.", ["ct_open"], 1, [], False),
+             ("u-hobby", "Alex rows on the river.", ["ct_open", "ct_hobby"], 1, [], False),
+             ("u-old", "Alex works nights.", ["ct_open"], None, None, False),
+             ("u-moved", "Alex works days.", ["ct_open"], 1, [], False)]
+    labels = _labels(C, items)
+    facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
+    facts["u-moved"] = {"text": "Alex works days and nights.", "envelope": None}     # changed since it was labelled
+    reg = PE.load_registry(shop.dir)
+    check = PE.PersonCheck(reg, *PE.graph_person_names(FakeDriver()))
+
+    def texts():
+        rel = S.release_state(shop.w.state())
+        out = EX.compute_parts(rel, C, labels, facts, check, set())
+        return [r["text"] for r in out.get(PERSON, [])]
+
+    assert texts() == []                                           # policy.set: no part rows
+    _set2(shop, {"ct_open": 1})
+    assert texts() == [WORK]
+    _set2(shop, {"ct_open": 2})
+    assert texts() == ["Alex leads the night shift this month.", WORK]
+    _set2(shop, {"ct_open": 2, "ct_hobby": 1})
+    assert "Alex rows on the river." in texts()
+    rel = S.release_state(shop.w.state())
+    [row] = [r for r in EX.compute_parts(rel, C, labels, facts, check, set())[PERSON] if r["text"] == WORK]
+    assert row == {"v": 1, "k": "part", "id": f"p:{PERSON}:edge:u-general", "person": PERSON, "key": "edge:u-general",
+                   "contours": ["ct_open"], "tier": 1, "never": [], "text": WORK, "sha256": C.sha256(WORK)}
+
+
+def test_a_run_signs_part_rows_the_drafters_check_accepts(shop, tmp_path):
+    """export.run reads labels/labels.db and defs/defs.json, signs each part row into release/<person>/parts/ and
+    lists it in the manifest; sender.check_part_row (the proxy's and desk-core's check) takes every one."""
+    C = EX.contours_rule()
+    _set2(shop, {"ct_open": 1})
+    st = shop.w.state()
+    with pytest.raises(RD.NotReady):
+        EX.run(shop.dir, FakeDriver({UUID: FACT}), NOW - 2 * HOUR, shop.state)
+    shop.w.commit("release", "heads.accept", "heads.accept",
+                  {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    os.makedirs(os.path.join(shop.dir, "labels"), exist_ok=True)
+    con = __import__("sqlite3").connect(os.path.join(shop.dir, "labels", "labels.db"))
+    con.executescript(C.SCHEMA)
+    C.add_tier_columns(con)
+    con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                "states_detail, source, episodes, at, labelled_at, tier, never) "
+                "VALUES ('edge', 'u-general', ?, '[[\"ct_open\", 0.9]]', 'model', 0.9, '{\"ct_open\": 1}', 0, 0, 0, "
+                "'chats', '[]', 1, 1, 1, '[]')", (C.sha256(WORK),))
+    con.commit()
+    con.close()
+    RD.write_json(os.path.join(shop.dir, "defs", "defs.json"), {"seq": 1, "floors": {"chats": []}, "contours": [
+        {"id": "ct_open", "name": "Work", "version": 1}]})
+    r = EX.run(shop.dir, FakeDriver({UUID: FACT, "u-general": WORK}), NOW, shop.state)
+    assert r["parts"] == 1
+    rel = S.release_state(shop.w.state())
+    man = S._signed(json.load(open(os.path.join(shop.dir, "release", PERSON, "manifest.json"))), "manifest", rel,
+                    "desk-export")
+    head = S._signed(json.load(open(os.path.join(shop.dir, "release-head", "head.json"))), "head", rel, "desk-export")
+    assert man["parts"] == [f"p:{PERSON}:edge:u-general"]
+    name = hashlib.sha256(man["parts"][0].encode()).hexdigest()
+    doc = json.load(open(os.path.join(shop.dir, "release", PERSON, "parts", f"{name}.json")))
+    obj = S.check_draft_row(doc, PERSON, rel.policy_for(PERSON), rel, None, head, NOW)
+    assert obj["text"] == WORK and obj["tier"] == 1

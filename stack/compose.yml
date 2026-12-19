@@ -1469,8 +1469,10 @@ services:
       - ${DATA_DIR}/circles/digest/export:/circles/digest/export
       # its own state: export_seq.json and digest_seq.json, counters that must never go back (backed up)
       - ${DATA_DIR}/circles/desk-export:/circles/desk-export
-      # code from the checkout the image does not carry (frontdesk/desk_people.py folds names with it)
+      # code from the checkout the image does not carry: frontdesk/desk_people.py folds names with the first,
+      # frontdesk/export.py sorts his facts into parts by the second (the one rule for effective contours)
       - ./openclaw/skills/people-registry/people_names.py:/people-registry/people_names.py:ro
+      - ./graph-tools/contours.py:/graph-tools/contours.py:ro
     networks:
       - graph
     command: ["/app/export.py", "run"]

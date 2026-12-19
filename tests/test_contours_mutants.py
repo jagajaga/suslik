@@ -93,6 +93,17 @@ MUTANTS = [
     ("a trip of any length", "trip_detect.py", "(b - a).days <= FOUND_MAX_DAYS", "True", "test_trip_detect.py"),
     ("a trip's facts lend it no contours", "trip_detect.py", 'set().union(*(effs[k].contours for k in t["facts"]',
      'set().union(*(() for k in t["facts"]', "test_trip_detect.py"),
+    ("a fact labelled before the tier was asked is not labelled again", "contours.py",
+     '    if row.kind == "edge" and (row.tier is None or row.never is None):\n        return True', "",
+     "test_contour_label.py"),
+    ("a missing tier reads as the least detailed", "contour_label.py",
+     "    tier = tier if tier in TIERS and not isinstance(tier, bool) else TIERS[-1]",
+     "    tier = tier if tier in TIERS and not isinstance(tier, bool) else TIERS[0]", "test_contour_label.py"),
+    ("a missing never list reads as none", "contour_label.py",
+     "        isinstance(c, str) for c in never) else sorted(NEVER_IDS)",
+     "        isinstance(c, str) for c in never) else []", "test_contour_label.py"),
+    ("a long item keeps its last part's tier", "contour_label.py",
+     "max(tier, t), never | set(nv)", "t, never | set(nv)", "test_contour_label.py"),
 ]
 
 

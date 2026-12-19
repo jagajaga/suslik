@@ -72,7 +72,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
-           "draft": "ff5a3ec4d876ed857eea903f2e3cf261c8e88ce8639a1b5811a9162d5b163871"}
+           "draft": "874adfd2327af9cf30e5fc366b1d9cf4344a0ae732d778697001e714a890cb11"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
@@ -88,7 +88,7 @@ DRAFT_KEYS = REQUEST_KEYS | {"rows", "manifest", "hisdays"}
 DRAFTS_PER_ASK = 3                         # a new draft only for new facts, and at most this many per signed ask
 DRAFT_KEEP_MS = 15 * 60_000                # a signed draft is given again for the same ask and facts, in memory only
 DRAFTS_KEPT = 256
-MAX_FACTS = {"day": 14, "trip": 4, "quote": 20}
+MAX_FACTS = dict(day=14, trip=4, quote=20, part=20)       # by row kind, in the order the writer reads them
 QUOTE_CHARS = 500
 MAX_ROWS_IN = 200
 READ_CHAINS = ("approvers", "askers", "release")       # what it mounts and verifies: never `changes`
@@ -663,8 +663,9 @@ class Proxy:
             try:
                 SND._need(isinstance(s, dict) and {"day-signer": days_head, "desk-export": export_head}.get(
                     s.get("by")) is not None, "no_head")
-                (obj,) = SND._rows([s], person, policy, told, rel, days_head, export_head, now,
-                                   READ_CHAINS).values()
+                # a part row by its own check (tier, never list, policy.set2 parts), any other as the senders do
+                obj = SND.check_draft_row(s, person, policy, rel, days_head, export_head, now, READ_CHAINS,
+                                          manifest=told)
                 if obj["k"] == "day":
                     SND._need(manifest is not None and SND.in_manifest(manifest, obj["date"], now), "outside_manifest")
                 elif obj["k"] == "trip":
@@ -689,8 +690,8 @@ class Proxy:
             except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
                 dropped += 1
         facts, refs = [], {}
-        order = {"day": 0, "trip": 1, "quote": 2}
-        n = {"day": 0, "trip": 0, "quote": 0}
+        order = {k: i for i, k in enumerate(MAX_FACTS)}          # days, trips, quotes, then his part rows
+        n = dict.fromkeys(order, 0)
         for o in sorted(kept, key=lambda o: (order[o["k"]], o.get("date") or o.get("from") or "", o["id"])):
             n[o["k"]] += 1
             ref = f"{o['k'][0]}{n[o['k']]}"
@@ -738,6 +739,8 @@ def fact_line(o: dict) -> str:
     if o["k"] == "trip":
         where = o.get("city") if o.get("precision") == "city" and isinstance(o.get("city"), str) else o.get("country")
         return f"Away {_day_name(o['from'])} to {_day_name(o['to'])}: in {where}"
+    if o["k"] == "part":                 # not for quoting: what the owner may be asked to approve in a reply
+        return f'A fact about the owner, to use in your own words, never quoted: "{o["text"]}"'
     said = "The owner's own words" if o.get("kind") == "statement" else "A fact the owner marked may be quoted"
     return f'{said}: "{o["text"]}"'
 

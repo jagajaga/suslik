@@ -444,8 +444,8 @@ class Desk:
                     self.db.x("DELETE FROM copied WHERE cred_sha=?", c)
             if r.op == "asker.confirm":
                 self.redraft(person=v.askers[r.body["asker"]].person if r.body.get("asker") in v.askers else None)
-            elif r.op in ("policy.set", "circle.members", "circle.delete", "policy.widen", "contours.set",
-                          "hold.lift", "budgets.set"):
+            elif r.op in ("policy.set", "policy.set2", "circle.members", "circle.delete", "policy.widen",
+                          "contours.set", "hold.lift", "budgets.set"):
                 self.redraft(person=r.body.get("person"))
             elif r.op == "asker.suspend" and r.body.get("asker") in v.askers:
                 self.redraft(person=v.askers[r.body["asker"]].person)        # held, or drafted again on a lift
@@ -1264,8 +1264,8 @@ class Desk:
         told = {"trips": [], "from": manifest["obj"]["from"]} if manifest else {"trips": []}   # a found trip's lead
         for x in rows:
             try:
-                (obj,) = SND._rows([x], person, policy, told, rel, heads,
-                                   (store.export_head or {}).get("obj"), self.clock()).values()
+                obj = SND.check_draft_row(x, person, policy, rel, heads, (store.export_head or {}).get("obj"),
+                                          self.clock(), manifest=told)
                 checked[obj["id"]] = DS.said_sha256(obj)
             except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
                 continue
@@ -1275,12 +1275,15 @@ class Desk:
                 "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
 
     def own_part_rows(self, store, person: str, parse: dict | None, o: dict) -> list:
-        """The owner's own parts the writer may read: only what he marked (the owner's decision, 2026-12-19): the
-        statements he wrote and the facts he marked "may be quoted", as desk-export signed them for this person (in
-        the contours the circle allows, never never_out, never naming others), the CONTEXT_QUOTES nearest the
-        question. A richer export later (every fact sorted into a ticked part) adds its signed rows here, and its own
-        row check beside sender._rows in the proxy; nothing else reads the owner's notes or memory."""
-        quotes = store.quotes(person)
+        """The owner's own parts the writer may read: the statements he wrote and the facts he marked "may be quoted",
+        as desk-export signed them for this person (in the contours the circle allows, never never_out, never naming
+        others), and, for a circle signed with policy.set2, his part rows: the facts sorted into a part that circle
+        has on, up to the tier its level allows and on no category of the never list (sender.check_part_row, which
+        the proxy runs again). The CONTEXT_QUOTES of each nearest the question; nothing else reads his memory."""
+        return self._nearest(store.quotes(person), o) + self._nearest(store.parts(person), o)
+
+    @staticmethod
+    def _nearest(quotes: list, o: dict) -> list:
         if len(quotes) <= CONTEXT_QUOTES:
             return quotes
         text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""

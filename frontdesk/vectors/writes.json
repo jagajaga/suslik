@@ -370,13 +370,15 @@
     "auto_switch.set",
     "circle.members",
     "circle.name",
-    "policy.set"
+    "policy.set",
+    "policy.set2"
    ],
    "ops": [
     "auto_switch.set",
     "circle.members",
     "circle.name",
-    "policy.set"
+    "policy.set",
+    "policy.set2"
    ],
    "once": [
     "circle.name"
@@ -401,14 +403,16 @@
     "budgets.set",
     "circle.members",
     "circle.name",
-    "policy.set"
+    "policy.set",
+    "policy.set2"
    ],
    "ops": [
     "auto_switch.set",
     "budgets.set",
     "circle.members",
     "circle.name",
-    "policy.set"
+    "policy.set",
+    "policy.set2"
    ],
    "of_path": true
   },
@@ -438,10 +442,12 @@
    "method": "PUT",
    "path": "/api/v1/trust-circles/:id/policy",
    "env_op": [
-    "policy.set"
+    "policy.set",
+    "policy.set2"
    ],
    "ops": [
-    "policy.set"
+    "policy.set",
+    "policy.set2"
    ],
    "of_path": true
   }
@@ -628,6 +634,11 @@
    "appended": true
   },
   "policy.set": {
+   "chain": "release",
+   "obj": "policy:<circle>",
+   "appended": true
+  },
+  "policy.set2": {
    "chain": "release",
    "obj": "policy:<circle>",
    "appended": true

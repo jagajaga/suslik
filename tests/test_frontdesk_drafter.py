@@ -855,3 +855,69 @@ def test_a_found_trip_reaches_the_writer_outside_the_lead_time_only(d):
     out = proxy.draft({**asked(kit, text="And where are you then?"), "rows": ctx["rows"], "manifest": None,
                        "hisdays": None})
     assert out["obj"]["dropped"] == len(ctx["rows"])              # no manifest: no day and no trip
+
+
+# ------------------------------------------------------------------------------------------------ his part rows
+def test_a_circle_signed_with_policy_set2_drafts_from_his_facts_up_to_its_tier_and_nothing_beyond(d, monkeypatch):
+    """desk-export signs his sorted facts for a policy.set2 circle (export.compute_parts); desk-core hands them to the
+    writer beside his days, and the proxy checks each again (sender.check_part_row) before the writer reads it: a fact
+    of the tier the part's level allows is told as one to put in his own words, never quoted; a finer one, one on the
+    never list, or any for a circle signed with policy.set, never reaches it."""
+    import sqlite3
+
+    import export as EX
+    import frontdesk_core_kit as K
+    import ticks as TK
+    kit, proxy, model, calls = d
+    kit.test_model = model
+    general, finer, money = "Alex works as a nurse.", "Alex leads the night shift on ward 7.", "Alex earns more now."
+
+    class Graph(K._NoGraph):
+        def run(self, q, **kw):
+            facts = {"u1": general, "u2": finer, "u3": money}
+            if "RELATES_TO" in q:
+                return [{"uuid": k, "fact": facts[k], "envelope": None} for k in kw["keys"] if k in facts]
+            return []
+    monkeypatch.setattr(K, "_NoGraph", Graph)
+    C = EX.contours_rule()
+    path = os.path.join(kit.dir, "labels", "labels.db")             # the kit's event labels, in the labeller's form
+    old = sqlite3.connect(path)
+    events = old.execute("SELECT key, contours, conf, mentions_others, by FROM label WHERE kind='event'").fetchall()
+    old.close()
+    os.unlink(path)
+    con = sqlite3.connect(path)
+    con.executescript(C.SCHEMA)
+    C.add_tier_columns(con)
+    con.executemany("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                    "states_detail, source, labelled_at) VALUES ('event', ?, '', ?, ?, ?, '{}', 0, ?, 0, 'calendar', 1)",
+                    [(k, cs, by, conf, mo) for k, cs, conf, mo, by in events])
+    for i, (key, text, tier, never) in enumerate((("u1", general, 1, "[]"), ("u2", finer, 3, "[]"),
+                                                  ("u3", money, 1, '["money"]'))):
+        con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                    "states_detail, source, episodes, at, labelled_at, tier, never) VALUES ('edge', ?, ?, "
+                    "'[[\"ct_work\", 0.9]]', 'model', 0.9, '{\"ct_work\": 1}', 0, 0, 0, 'chats', '[]', ?, 1, ?, ?)",
+                    (key, C.sha256(text), i, tier, never))
+    con.commit()
+    con.close()
+    with open(os.path.join(kit.dir, "defs", "defs.json"), "w", encoding="utf-8") as f:
+        json.dump({"seq": 1, "floors": {"chats": []}, "contours": [{"id": "ct_work", "name": "Work", "version": 1}]}, f)
+    kit.owner.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_work", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False, "kind": "work"}]})
+
+    def system_for(text):
+        kit.clock.t += 120_000
+        kit.release_run()
+        model.answers = [{**ANSWER, "kind": "holding", "text": "Let me come back to you.", "used": []}]
+        asked_card(kit, text=text)
+        kit.desk.suggest_again()
+        return model.bodies[-1]["system"]
+
+    system = system_for("What do you do?")                       # policy.set: his memory stays out
+    assert general not in system and finer not in system and money not in system
+    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", {
+        "circle": kit.circle, "kinds": {"availability": 2, "whereabouts": "ask", "contact": "ask"},
+        "parts": {"ct_work": 1}, "registry": TK.table()["version"]})
+    system = system_for("What do you do for work?")
+    assert f'[p1] A fact about the owner, to use in your own words, never quoted: "{general}"' in system
+    assert finer not in system and money not in system

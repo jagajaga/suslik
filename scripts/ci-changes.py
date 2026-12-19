@@ -317,11 +317,12 @@ MUTANT_TARGETS = {
                                                "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
                                                "tests/fixtures/instance.env", "tests/extension_guards.py",
                                                "tests/test_extension_mutants.py"),
-    "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
-    "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
+    "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py", "graph-tools/contours.py"),
+    "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py", "graph-tools/contours.py"),
     # the drafter's mutants: the copy of frontdesk/, the kits copy_tree puts beside it, and the one test file they run
     "tests/test_frontdesk_drafter_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
-                                                "tests/frontdesk_kit.py", "tests/test_frontdesk_drafter.py"),
+                                                "tests/frontdesk_kit.py", "tests/test_frontdesk_drafter.py",
+                                                "graph-tools/contours.py"),
     # circles' scheduled jobs and an experimental instance's inputs: what they break, and the tests each one runs
     "tests/test_circles_jobs_mutants.py": (
         "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "scripts/trip-detect.sh",
@@ -331,7 +332,7 @@ MUTANT_TARGETS = {
     "tests/test_circles_first_start_mutants.py": (
         "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
         "frontdesk/", "stack/public/asker/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
-        "tests/frontdesk_kit.py", "tests/gate_kit.py", "tests/test_circles_e2e.py", "tests/test_circles_undo.py",
+        "graph-tools/contours.py", "tests/frontdesk_kit.py", "tests/gate_kit.py", "tests/test_circles_e2e.py", "tests/test_circles_undo.py",
         "tests/test_circles_every_question.py", "tests/test_circles_late_flag.py", "tests/test_circles_open_list.py",
         "tests/test_circles_standing.py", "tests/test_circles_reading.py", "tests/test_circles_own_keys.py",
         "tests/test_circles_release_hold.py", "tests/test_circles_asked_day.py",

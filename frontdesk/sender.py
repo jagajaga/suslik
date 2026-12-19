@@ -29,6 +29,7 @@ import chains as CH
 import compkey
 import proto as P
 import render as R
+import ticks as TK
 
 DAY_MS = 24 * 3600 * 1000
 DECISION_TTL_MS = DAY_MS                   # a decision is valid for 24 hours (§8.2)
@@ -36,7 +37,8 @@ NONCE_TTL_MS = 2 * DAY_MS                  # nonces are kept 48 hours
 CLOCK_SKEW_MS = 5 * 60 * 1000
 MONTH_MS = 30 * DAY_MS
 DEFAULT_BUDGET = {"days_ask": 120, "days_month": 180, "gate_share": 100}      # suslik/docs/API.md "Budgets"
-ROW_SIGNER = {"day": "day-signer", "trip": "day-signer", "flags": "day-signer", "quote": "desk-export"}
+ROW_SIGNER = {"day": "day-signer", "trip": "day-signer", "flags": "day-signer", "quote": "desk-export",
+              "part": "desk-export"}
 FOUND_TRIP = re.compile(r"^tf_[0-9a-f]{32}$")  # a found trip's id: graph-tools/trip_detect.py's evidence hash
 PARSE_KEYS = {"asks", "about", "lang"}
 PART_KEYS = {"intent", "range", "slot", "topic"}
@@ -55,9 +57,11 @@ class Refusal(Exception):
 class ReleaseState:
     """What log/release/ (and the askers bindings) say now. Built only from verified records."""
     chains: CH.State
-    contours: dict = field(default_factory=dict)        # id -> {version, never_out, quotable_ok, separate_storage}
+    contours: dict = field(default_factory=dict)        # id -> {version, never_out, quotable_ok, separate_storage,
+    #                                                     kind (a part kind of the registry, or None)}
     contours_seq: int = 0
-    policies: dict = field(default_factory=dict)        # circle -> {intents, contours, trip_lead_days, seq}
+    policies: dict = field(default_factory=dict)        # circle -> {intents, contours, trip_lead_days, seq}; from a
+    #                                                     policy.set2 also {parts, kinds, form: 2, set2: its body}
     members: dict = field(default_factory=dict)         # circle -> set(person)
     person_circle: dict = field(default_factory=dict)   # person -> (circle, seq of the record that put them there)
     widenings: dict = field(default_factory=dict)       # person -> {obj: {intents, contours, seq}}
@@ -98,12 +102,13 @@ class ReleaseState:
         return cs[0] if len(cs) == 1 else None        # v1: one circle per person; two is a fault, so none
 
     def policy_for(self, person: str, ask: str | None = None) -> dict:
-        """{intents: {intent: precision}, contours: set, where, trip_lead_days, circle}. A person in no circle gets
-        nothing. Widenings made before the person's last move are void, as is one naming a contour that is gone,
+        """{intents: {intent: precision}, contours: set, where, trip_lead_days, circle, parts: {contour: level}}.
+        `parts` only from a policy.set2: a circle signed in the old form lets the drafter read no unmarked fact. A
+        person in no circle gets nothing. Widenings made before the person's last move are void, as is one naming a contour that is gone,
         merged, split or never_out. Monotonic: every contour must still be allowed by the newest contours.set."""
         circle = self.circle_of(person)
         out = {"intents": {}, "contours": set(), "where": "none", "trip_lead_days": None, "circle": circle,
-               "registry": None}
+               "registry": None, "parts": {}}
         if circle is None or circle not in self.policies:
             return out
         pol = self.policies[circle]
@@ -127,6 +132,7 @@ class ReleaseState:
         out["where"] = out["intents"].get("whereabouts", "none")
         out["trip_lead_days"] = pol.get("trip_lead_days", 3)
         out["registry"] = pol.get("registry")
+        out["parts"] = {c: n for c, n in (pol.get("parts") or {}).items() if self.contour_ok(c)}   # never widened
         return out
 
     def receives(self, person: str, receivers, mark_seq: int, contours=()) -> bool:
@@ -197,7 +203,7 @@ def release_state(st: CH.State) -> ReleaseState:
                     flags = {k: bool(c.get(k)) for k in ("never_out", "quotable_ok", "separate_storage", "deleted")}
                     changed = old is None or old.get("version") != c.get("version") or old.get("deleted") != \
                         flags["deleted"]
-                    new[cid] = {"version": c.get("version"), **flags,
+                    new[cid] = {"version": c.get("version"), **flags, "kind": TK.part_kind(cid, {cid: c}),
                                 "seq_changed": seq if changed else old.get("seq_changed", 0)}
                 rs.contours, rs.contours_seq = new, seq
             elif op == "policy.set":
@@ -208,6 +214,8 @@ def release_state(st: CH.State) -> ReleaseState:
                                             # saved in the registry's form (ticks.policy_body): its version
                                             "registry": b["registry"] if isinstance(b.get("registry"), int)
                                             and not isinstance(b["registry"], bool) else None}
+            elif op == "policy.set2":      # read by the registry once every contours.set is in (below)
+                rs.policies[b["circle"]] = {**TK.derive(None, {}), "seq": seq, "set2": b}
             elif op == "circle.members":
                 circle = b["circle"]
                 people = set(_ids(b.get("people")))
@@ -282,6 +290,9 @@ def release_state(st: CH.State) -> ReleaseState:
                 rs.undone[b["ask"]] = seq
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
+    for circle, pol in rs.policies.items():  # a policy.set2's levels mean what the registry says, by today's parts
+        if "set2" in pol:
+            rs.policies[circle] = {**TK.derive(pol["set2"], rs.contours), "seq": pol["seq"], "set2": pol["set2"]}
     for p, (circle, seq) in member_since.items():
         if p in rs.members.get(circle, set()):
             rs.person_circle[p] = (circle, seq)
@@ -1037,6 +1048,39 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
           "policy_contour")
     _need(rel.marks_hold(m["contours"], m["seq"]), "contour_changed")
     _need(rel.receives(person, m["receivers"], m["seq"], m["contours"]), "not_a_receiver")
+
+
+def check_part_row(s, person: str, policy: dict, rel: ReleaseState, head_rel, now: int, chains=P.CHAINS) -> dict:
+    """A part row: one of his facts, signed by desk-export for this person, for the drafter alone (never a row of an
+    answer: _rows refuses it). Fresh against the newest export head; about no category of the never list; of a tier
+    every one of its parts allows at the level this person's circle signed in policy.set2 (ticks.facts_of), each part
+    still shareable. The drafter's proxy and desk-core check it with this before the drafter reads it."""
+    _need(isinstance(s, dict) and s.get("by") == "desk-export", "wrong_signer")
+    obj = _signed(s, "row", rel, "desk-export")
+    _need(obj.get("k") == "part" and obj.get("person") == person, "wrong_row")
+    _fresh(obj, rel, head_rel, now, chains)
+    key, text, cs, tier = obj.get("key"), obj.get("text"), obj.get("contours"), obj.get("tier")
+    _need(isinstance(key, str) and key.startswith("edge:") and obj.get("id") == f"p:{person}:{key}", "wrong_row")
+    _need(isinstance(text, str) and CN.is_canonical(text), "not_canonical")
+    _need(obj.get("sha256") == P.hx(text.encode("utf-8")), "quote_hash")
+    _need(obj.get("never") == [], "never_list")
+    _need(isinstance(tier, int) and not isinstance(tier, bool) and 1 <= tier <= TK.table()["fact_tiers"], "wrong_row")
+    _need(isinstance(cs, list) and cs and len(set(cs)) == len(cs) and all(isinstance(c, str) for c in cs), "wrong_row")
+    parts = policy.get("parts") or {}
+    for c in cs:
+        _need(c in parts and rel.contour_ok(c), "policy_contour")
+        _need(TK.facts_of(rel.contours[c].get("kind"), parts[c]) >= tier, "policy_part")
+    return obj
+
+
+def check_draft_row(s, person: str, policy: dict, rel: ReleaseState, head_days, head_rel, now: int,
+                    chains=P.CHAINS, manifest: dict | None = None) -> dict:
+    """A row the drafter may read: a part row by check_part_row, any other by the senders' own row check (`manifest`:
+    the day manifest's `from`, which a found trip's lead counts from)."""
+    if isinstance(s, dict) and isinstance(s.get("obj"), dict) and s["obj"].get("k") == "part":
+        return check_part_row(s, person, policy, rel, head_rel, now, chains)
+    (obj,) = _rows([s], person, policy, manifest or {"trips": []}, rel, head_days, head_rel, now, chains).values()
+    return obj
 
 
 def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:

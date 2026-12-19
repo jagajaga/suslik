@@ -1,6 +1,6 @@
 {
- "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (only that part's facts he marked go, at whatever detail he wrote them, and only with his approval of each answer; such a level is worded level.marked, never as a detail the server does not check). A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind yet; until it does the apps list the parts without kinds and make no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter.",
- "version": 2,
+ "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (answers drafted from that part, each sent only with his approval; such a level is worded by its `facts` tier, level.marked for 0 and level.facts1-3 above, never as a detail the server does not check). A part level's `facts` is the finest tier of his facts in that part (1 general, 2 specific, 3 detailed, of `fact_tiers`; 0 none) the drafter may read for a circle signed with policy.set2: desk-export signs a part row only for such a fact and the drafter's proxy checks it again; facts he marked \"may be quoted\" go at any level, as before; a circle signed with policy.set gets none of them, only what he marked. A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind (`kind` on its contours.set entry); a part of no kind gets no unmarked facts and no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter, `by` what finds it: the labeller's categories, a part he marked never shared, or the people check.",
+ "version": 3,
  "kinds": [
   {
    "id": "availability",
@@ -69,15 +69,30 @@
       "recommendation": "quotable",
       "preference": "quotable",
       "status": "quotable"
-     }
+     },
+     "facts": 1
     },
     {
      "n": 2,
-     "enforced": false
+     "enforced": true,
+     "check": "approval",
+     "grants": {
+      "recommendation": "quotable",
+      "preference": "quotable",
+      "status": "quotable"
+     },
+     "facts": 2
     },
     {
      "n": 3,
-     "enforced": false
+     "enforced": true,
+     "check": "approval",
+     "grants": {
+      "recommendation": "quotable",
+      "preference": "quotable",
+      "status": "quotable"
+     },
+     "facts": 3
     }
    ],
    "per": "part"
@@ -93,11 +108,19 @@
       "recommendation": "quotable",
       "preference": "quotable",
       "status": "quotable"
-     }
+     },
+     "facts": 1
     },
     {
      "n": 2,
-     "enforced": false
+     "enforced": true,
+     "check": "approval",
+     "grants": {
+      "recommendation": "quotable",
+      "preference": "quotable",
+      "status": "quotable"
+     },
+     "facts": 3
     }
    ],
    "per": "part"
@@ -113,15 +136,30 @@
       "recommendation": "quotable",
       "preference": "quotable",
       "status": "quotable"
-     }
+     },
+     "facts": 0
     },
     {
      "n": 2,
-     "enforced": false
+     "enforced": true,
+     "check": "approval",
+     "grants": {
+      "recommendation": "quotable",
+      "preference": "quotable",
+      "status": "quotable"
+     },
+     "facts": 1
     },
     {
      "n": 3,
-     "enforced": false
+     "enforced": true,
+     "check": "approval",
+     "grants": {
+      "recommendation": "quotable",
+      "preference": "quotable",
+      "status": "quotable"
+     },
+     "facts": 3
     }
    ],
    "per": "part"
@@ -158,7 +196,7 @@
   }
  },
  "part_kinds": {
-  "enforced": false
+  "enforced": true
  },
  "rules": [
   {
@@ -307,27 +345,33 @@
  "never": [
   {
    "id": "credentials",
-   "enforced": false
+   "enforced": true,
+   "by": "labeller"
   },
   {
    "id": "money",
-   "enforced": false
+   "enforced": true,
+   "by": "labeller"
   },
   {
    "id": "health",
-   "enforced": false
+   "enforced": true,
+   "by": "labeller"
   },
   {
    "id": "beliefs",
-   "enforced": false
+   "enforced": true,
+   "by": "labeller"
   },
   {
    "id": "marked_private",
-   "enforced": false
+   "enforced": true,
+   "by": "contour"
   },
   {
    "id": "others",
-   "enforced": false
+   "enforced": true,
+   "by": "people"
   }
  ],
  "words": {
@@ -354,16 +398,16 @@
    "type.whereabouts.2": "Area",
    "type.whereabouts.3": "Exact place",
    "type.work": "Work",
-   "type.work.1": "What you marked in this part; you approve each answer",
-   "type.work.2": "Current focus",
-   "type.work.3": "Project specifics",
+   "type.work.1": "What you marked, and general facts from this part; you approve each answer",
+   "type.work.2": "What you marked, and general or specific facts from this part; you approve each answer",
+   "type.work.3": "What you marked, and every fact from this part, details too; you approve each answer",
    "type.interests": "Interests and tastes",
-   "type.interests.1": "What you marked in this part; you approve each answer",
-   "type.interests.2": "Specifics",
+   "type.interests.1": "What you marked, and general facts from this part; you approve each answer",
+   "type.interests.2": "What you marked, and every fact from this part, details too; you approve each answer",
    "type.personal_life": "Personal life",
    "type.personal_life.1": "What you marked in this part; you approve each answer",
-   "type.personal_life.2": "General news",
-   "type.personal_life.3": "Names and plans",
+   "type.personal_life.2": "What you marked, and general facts from this part; you approve each answer",
+   "type.personal_life.3": "What you marked, and every fact from this part, details too; you approve each answer",
    "type.contact": "Contact details",
    "type.contact.1": "Work channels",
    "type.contact.2": "Personal phone and email",
@@ -372,7 +416,7 @@
    "cell.ask.line": "Nothing is shared. The question comes to you.",
    "cell.never": "Never",
    "level.notYet": "Not available yet",
-   "level.byApproval": "Suslik writes these answers from what you marked in this part, and you approve each one",
+   "level.byApproval": "Suslik drafts these answers from your facts in this part, up to this level, and you approve each one",
    "preset.private": "Private",
    "preset.private.line": "Everyone but your inner circle gets one level less",
    "preset.balanced": "Balanced",
@@ -393,7 +437,10 @@
    "circle.work.one": "Work: {part}",
    "rule.other_parts_busy": "In a circle for one job, events and trips of your other parts show only as busy",
    "rule.outside_work_hours": "Outside working hours, work circles get less",
-   "level.marked": "What you marked in this part; you approve each answer"
+   "level.marked": "What you marked in this part; you approve each answer",
+   "level.facts1": "What you marked, and general facts from this part; you approve each answer",
+   "level.facts2": "What you marked, and general or specific facts from this part; you approve each answer",
+   "level.facts3": "What you marked, and every fact from this part, details too; you approve each answer"
   },
   "ru": {
    "circle.inner": "Самые близкие",
@@ -418,16 +465,16 @@
    "type.whereabouts.2": "Район",
    "type.whereabouts.3": "Точное место",
    "type.work": "Работа",
-   "type.work.1": "То, что вы отметили в этой части; вы одобряете каждый ответ",
-   "type.work.2": "Чем сейчас заняты",
-   "type.work.3": "Подробности проектов",
+   "type.work.1": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
+   "type.work.2": "То, что вы отметили, и общие или конкретные факты из этой части; вы одобряете каждый ответ",
+   "type.work.3": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ",
    "type.interests": "Интересы и вкусы",
-   "type.interests.1": "То, что вы отметили в этой части; вы одобряете каждый ответ",
-   "type.interests.2": "Подробно",
+   "type.interests.1": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
+   "type.interests.2": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ",
    "type.personal_life": "Личная жизнь",
    "type.personal_life.1": "То, что вы отметили в этой части; вы одобряете каждый ответ",
-   "type.personal_life.2": "Общие новости",
-   "type.personal_life.3": "Имена и планы",
+   "type.personal_life.2": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
+   "type.personal_life.3": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ",
    "type.contact": "Контакты",
    "type.contact.1": "Рабочие каналы",
    "type.contact.2": "Личный телефон и почта",
@@ -436,7 +483,7 @@
    "cell.ask.line": "Ничего не сообщается. Вопрос приходит вам.",
    "cell.never": "Никогда",
    "level.notYet": "Пока недоступно",
-   "level.byApproval": "Suslik пишет эти ответы из того, что вы отметили в этой части, и вы одобряете каждый",
+   "level.byApproval": "Suslik пишет эти ответы из ваших фактов в этой части, до этого уровня, и вы одобряете каждый",
    "preset.private": "Закрыто",
    "preset.private.line": "Все, кроме самых близких, получают на уровень меньше",
    "preset.balanced": "Сбалансировано",
@@ -457,7 +504,11 @@
    "circle.work.one": "Работа: {part}",
    "rule.other_parts_busy": "В круге одной работы события и поездки других ваших частей видны только как «занят»",
    "rule.outside_work_hours": "В нерабочее время рабочие круги получают меньше",
-   "level.marked": "То, что вы отметили в этой части; вы одобряете каждый ответ"
+   "level.marked": "То, что вы отметили в этой части; вы одобряете каждый ответ",
+   "level.facts1": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
+   "level.facts2": "То, что вы отметили, и общие или конкретные факты из этой части; вы одобряете каждый ответ",
+   "level.facts3": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ"
   }
- }
+ },
+ "fact_tiers": 3
 }

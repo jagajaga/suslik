@@ -327,8 +327,7 @@ def main(argv=None) -> int:
             print(f"draft-check: {e}")
             return JS.WAITING
         return 0
-    import export as EX
-    driver = EX._driver()
+    driver = RD.graph_driver()
     try:
         r = run(a.circles, driver, a.vault, stats=_stats(a.vault))
     except RD.NotReady as e:
