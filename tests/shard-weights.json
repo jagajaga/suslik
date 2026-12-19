@@ -316,6 +316,8 @@
 "tests/test_frontdesk_daysign.py": 27.7,
 "tests/test_frontdesk_devices.py": 12.3,
 "tests/test_frontdesk_draftcheck.py": 1.6,
+"tests/test_frontdesk_drafter.py": 11.4,
+"tests/test_frontdesk_drafter_mutants.py": 15.0,
 "tests/test_frontdesk_entrypoints.py": 2.9,
 "tests/test_frontdesk_export.py": 2.0,
 "tests/test_frontdesk_gate.py": 21.2,

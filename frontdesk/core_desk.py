@@ -23,6 +23,7 @@ import chains as CH
 import compkey
 import core_fold as F
 import core_ops as OPS
+import draft_schema as DS
 import parse_schema as PS
 import proto as P
 import render as R
@@ -42,6 +43,12 @@ LANGS = ("en", "ru")
 # how long after each failed try a question is read again: then every hour, until the ask ends
 READ_AGAIN_MS = (60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000)
 WAITING_PER_TICK = 20               # cards redraft_waiting drafts again in one pass of the clock
+# the drafter (suggest): the days a draft may be told, the owner's own words it may read, how often new facts are
+# looked for, and how many drafts one ask may have (the proxy keeps the same limit, llmproxy.DRAFTS_PER_ASK)
+CONTEXT_DAYS, CONTEXT_FIRST_DAYS, CONTEXT_QUOTES = 14, 7, 20
+SUGGEST_LOOK_MS = 60_000
+DRAFTS_PER_ASK = 3
+FACTS_WAIT_MS = 5 * 60_000          # a person's rows not there now (his midnight, a signer down): look again after this
 WRITING_MS = 30 * 60_000            # a card whose text went to the draft check this recently is one he is writing on
 RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
@@ -71,6 +78,26 @@ def channel_of(r) -> str:
     return (r["channel"] if "channel" in r.keys() else None) or "link"
 
 
+def facts_changed(old: dict | None, new: dict) -> bool:
+    """Whether the facts for an ask (Desk._facts_of) say something new since its last draft: the his-days statement
+    or the parts shared changed, a row it had says something else, a trip or the owner's own words came or went. His
+    days moving on are not new: at his midnight a day leaves the window and the next one comes in, so a day row is new
+    only on a day the last draft's window held, and one gone is never new."""
+    if old is None or old.get("rest") != new["rest"]:
+        return True
+
+    def inside(span, window) -> bool:
+        return span is None or window is None or (span[0] <= window[1] and span[1] >= window[0])
+    for i, h in new["rows"].items():
+        if i in old["rows"]:
+            if old["rows"][i] != h:
+                return True
+        elif inside(new["spans"].get(i), old.get("window")):
+            return True
+    return any(i not in new["rows"] and not i.startswith("d:") and inside(old["spans"].get(i), new["window"])
+               for i in old["rows"])
+
+
 class NoReading(Exception):
     """desk-llm gave no parse. `final`: it refused this very ask, so asking again changes nothing."""
 
@@ -81,8 +108,10 @@ class NoReading(Exception):
 
 class Desk:
     def __init__(self, circles_dir: str, host: str = "", llm=None, clock=now_ms, ttl_ms: int = DEFAULT_TTL_MS,
-                 audit_days: int = 365, rng=None, auto_answers: bool = False):
+                 audit_days: int = 365, rng=None, auto_answers: bool = False, drafter=None):
         self.dir, self.host, self.llm, self.clock = circles_dir, host, llm, clock
+        self.drafter = drafter                              # desk-llm's /v1/draft (core.drafter_client), or none
+        self._suggest_looked = 0                            # when suggest_again last looked for new facts
         self.ttl_ms, self.audit_days = ttl_ms, audit_days
         self.auto_answers = auto_answers                    # phase 3 can be switched on at all (core.py's SETTINGS)
         self.rng = rng or random.SystemRandom()
@@ -1054,6 +1083,8 @@ class Desk:
                 "hisdays_sha256": P.dhash(hisdays["obj"]) if hisdays else None, "device": dev, "first": first,
                 "widen": widen, "risk": risk, "ready": reason == "ready", "ready_reason": reason,
                 "state": "open", "received_at": r["received_at"], "expires_at": r["expires_at"],
+                # the written draft, a suggestion (suggest): its words are the owner's only once he signs them
+                "suggestion": self.suggestion_view(r, o, held, preview),
                 "heads": dict(st.heads), "export_seq": export_seq}
 
     @staticmethod
@@ -1132,6 +1163,265 @@ class Desk:
                 if read:                                             # only now is it known to be about today
                     self._tell_urgent(r, self.view(), o)
         return n
+
+    # ---------------------------------------------------------------------------------------------- the drafter
+
+    def suggestion_view(self, r, o: dict, held: str | None, preview: bool) -> dict | None:
+        """The card's `suggestion` (PROTOCOL.md §10): {state: "drafting" | "ready" | "failed", why, signed}, or None
+        where no draft is written: no drafter, an owner's preview, an ask held or over budget (it never reaches a
+        model, §7.6). An ask for the owner alone has none, and says so (`no_ai`). A ready draft whose facts the
+        person may no longer be told (_facts_still) is not shown (`changed`): Send is one tap. Nor is one whose
+        facts cannot be read now: a card is signed all the same."""
+        if preview or self.drafter is None or held in ("hold", "over_budget"):
+            return None
+        if r["owner_only"]:
+            return {"state": "failed", "why": "no_ai", "signed": None}
+        sug = o.get("suggestion") or {}
+        if sug.get("state") is None:
+            return {"state": "drafting", "why": None, "signed": None}
+        if sug["state"] == "ready":
+            try:
+                still = self._facts_still(r, o, sug)
+            except Exception:                   # the release store unreadable now: no draft shown, the card signed
+                still = False
+            if not still:
+                return {"state": "failed", "why": "changed", "signed": None}
+        return {"state": sug["state"], "why": sug.get("why"), "signed": sug.get("signed")}
+
+    def _facts_still(self, r, o: dict, sug: dict, ctx: dict | None = None) -> bool:
+        """Every fact a ready draft was written from may still be told as it was, whatever the draft says it used
+        (its text may tell more than it cites): each trip and quote it was given is among the rows read for it now,
+        passing the senders' check and saying the same, and so is each day row it was given that is still in the
+        window; a day that left the window at his midnight is past, not withdrawn. While the signers' word is not
+        there (his midnight) it cannot be told, and the person's policy unchanged is taken for it."""
+        ctx = ctx if ctx is not None else self.context_rows(r, o, self._parse_of_open(r, o))
+        if not ctx["current"]:
+            return sug.get("policy") == ctx["policy"]
+        first = ctx["window"][0] if ctx["window"] else None
+        for i, h in (sug.get("given") or {}).items():
+            if i.startswith("d:") and (first is None or i.rsplit(":", 1)[1] < first):
+                continue                        # a day of his past
+            if ctx["checked"].get(i) != h:
+                return False
+        return True
+
+    def _settled(self, r, o: dict) -> bool:
+        """Its reading is done: parsed, or tried no more. A reading still to come may name the days, so the draft
+        waits for it rather than spend one of its three."""
+        return o.get("parse") is not None or self.llm is None or (o.get("reading") or {"next_at": 0})["next_at"] is None
+
+    def _drafts(self, r) -> bool:
+        """An open ask the drafter writes for: not the owner's alone, not held or over budget."""
+        return self.drafter is not None and not r["owner_only"] and self.held_now(r) not in ("hold", "over_budget")
+
+    def context_rows(self, r, o: dict, parse: dict | None = None) -> dict:
+        """What the writer may read for this ask (the drafter design §2): {rows, manifest, hisdays}, signed objects
+        from the release store only, for the asking person only, never free text. desk-llm-proxy checks each again
+        against the policy and drops what fails, so this can narrow and never widen.
+
+        - day rows for the days the question names (the parse's ranges, and his days for them in the his-days
+          statement), from his today for at most CONTEXT_DAYS; none named: his today and the next six. The day signer
+          signs rows for a person only where the policy allows a day intent, at its precision;
+        - trip rows overlapping those days (signed only where the person may be told the trip);
+        - the owner's own parts: own_part_rows."""
+        st = self.state()
+        store = ReleaseStore(self.dir, st.components, self.clock())
+        person = r["person"]
+        rel = SND.release_state(st)
+        policy = rel.policy_for(person)
+        unticked = DS.not_ticked(policy)
+        manifest = store.day_manifest(person)
+        first = dt.date.fromisoformat(manifest["obj"]["from"]) if manifest else self.today(r["tz"])
+        last = first + dt.timedelta(days=CONTEXT_DAYS - 1)
+        his = None if channel_of(r) == "group" else store.hisdays(person, r["id"])
+        named, days = False, set()
+        spans = [a.get("range") for a in (parse or {}).get("asks") or []]
+        spans += [{"from": e["dates"][0], "to": e["dates"][-1]} for e in ((his or {}).get("obj") or {}).get("parts") or []
+                  if e.get("dates")]
+        for rg in spans:
+            if not isinstance(rg, dict):
+                continue
+            named = True
+            try:
+                a, b = max(dt.date.fromisoformat(rg["from"]), first), min(dt.date.fromisoformat(rg["to"]), last)
+            except (KeyError, TypeError, ValueError):
+                continue
+            days |= {a + dt.timedelta(days=i) for i in range((b - a).days + 1)}
+        if not named:
+            days = {first + dt.timedelta(days=i) for i in range(CONTEXT_FIRST_DAYS)}
+        days = sorted(days)[:CONTEXT_DAYS]
+        rows = [x for x in (store.day(person, d.isoformat()) for d in days) if x is not None]
+        if days:
+            rows += store.trips(person, {"from": days[0].isoformat(), "to": days[-1].isoformat()})[:4]
+        rows += self.own_part_rows(store, person, parse, o)
+        # the signers' word for this person is there now: at his midnight every day row and the manifest end
+        # together and are signed again minutes later, and a draft written in between would be written from nothing
+        days_out = "calendar" not in unticked or "travel" not in unticked
+        current = not (days_out and (manifest is None or not store.heads_ok())) and \
+            not ("own_parts" not in unticked and store.export_head is None)
+        # the rows the person may be told now, by the senders' own check under the policy as it is now (the proxy's)
+        heads, checked = (store.day_head or {}).get("obj"), {}
+        for x in rows:
+            try:
+                (obj,) = SND._rows([x], person, policy, {"trips": []}, rel, heads,
+                                   (store.export_head or {}).get("obj"), self.clock()).values()
+                checked[obj["id"]] = DS.said_sha256(obj)
+            except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return {"rows": rows, "manifest": manifest, "hisdays": his, "current": current, "unticked": unticked,
+                "checked": checked,
+                "window": [days[0].isoformat(), days[-1].isoformat()] if days else None,
+                "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
+
+    def own_part_rows(self, store, person: str, parse: dict | None, o: dict) -> list:
+        """The owner's own parts the writer may read: only what he marked (the owner's decision, 2026-12-19): the
+        statements he wrote and the facts he marked "may be quoted", as desk-export signed them for this person (in
+        the contours the circle allows, never never_out, never naming others), the CONTEXT_QUOTES nearest the
+        question. A richer export later (every fact sorted into a ticked part) adds its signed rows here, and its own
+        row check beside sender._rows in the proxy; nothing else reads the owner's notes or memory."""
+        quotes = store.quotes(person)
+        if len(quotes) <= CONTEXT_QUOTES:
+            return quotes
+        text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
+        tr = ((o.get("parse") or {}).get("obj") or {}).get("translations") or []
+        qt = {t.casefold() for t in _TOKEN.findall(" ".join([text] + [t.get("text", "") for t in tr
+                                                                     if isinstance(t, dict)]))}
+        scored = [(-sum(1 for t in _TOKEN.findall(q["obj"].get("text", "")) if t.casefold() in qt), q["obj"]["id"], q)
+                  for q in quotes]
+        return [q for _, _, q in sorted(scored, key=lambda x: (x[0], x[1]))[:CONTEXT_QUOTES]]
+
+    @staticmethod
+    def _facts_of(ctx: dict) -> dict:
+        """What a draft's facts say, row by row, kept with it to tell new facts from his days moving on."""
+        def span(x):
+            return [x.get("date") or x.get("from"), x.get("date") or x.get("to")] if x["k"] in ("day", "trip") else None
+        return {"rows": {x["obj"]["id"]: DS.said_sha256(x["obj"]) for x in ctx["rows"]},
+                "spans": {x["obj"]["id"]: span(x["obj"]) for x in ctx["rows"]}, "window": ctx["window"],
+                "rest": P.dhash({"his": DS.said_sha256(ctx["hisdays"]["obj"]) if ctx["hisdays"] else None,
+                                 "unticked": ctx["unticked"]})}
+
+    def _context_key(self, r, o: dict, ctx: dict) -> str:
+        policy = SND.release_state(self.state()).policy_for(r["person"])
+        return DS.context_sha256([x["obj"] for x in ctx["rows"]], (ctx["hisdays"] or {}).get("obj"),
+                                 DS.not_ticked(policy))
+
+    def _parse_of_open(self, r, o: dict) -> dict | None:
+        sub = self.view().substitutes.get(r["id"])
+        return sub if sub is not None else ((o.get("parse") or {}).get("obj") or {}).get("parse")
+
+    def suggest(self, ask_id: str) -> bool:
+        """Draft one written answer for an open ask, through desk-llm and desk-llm-proxy, from context_rows. Run by
+        the reader beside the worker (suggest_again), never inside a card's drafting, so a slow model delays no card.
+        The signed draft is kept with the ask's clear text in desk-open/ (`suggestion`), never in circles.db, and the
+        card is signed again to carry it, unless the owner is writing on it. No answer (the subscription paused, the
+        model away): tried again after READ_AGAIN_MS, then hourly, while the ask is open. The person's rows not there now
+        (context_rows `current`): no draft and no try spent, looked at again after FACTS_WAIT_MS. True when it drafted."""
+        r = self.db.one("SELECT * FROM asks WHERE id=?", ask_id)
+        o = self.read_open(ask_id)
+        if r is None or o is None or r["state"] != "open" or not self._drafts(r):
+            return False
+        ctx = self.context_rows(r, o, self._parse_of_open(r, o))
+        if not ctx["current"]:                                     # wait for the signers; no try is spent
+            with self.person_lock(r["person"]):
+                o = self.read_open(ask_id)
+                if o is None:
+                    return False
+                o["suggestion"] = {**(o.get("suggestion") or {"n": 0, "tries": 0}),
+                                   "next_at": self.clock() + FACTS_WAIT_MS}
+                self._write_open(ask_id, o)
+            return False
+        key, facts = self._context_key(r, o, ctx), self._facts_of(ctx)
+        if channel_of(r) == "group":
+            sig = {"kind": "peer", "asker": r["asker"], "frame": o["frame"], "group": o["group"],
+                   "root_pub": o.get("root_pub")}
+        else:
+            sig = {"kind": "assertion", "asker": r["asker"], "assertion": o["assertion"], "cred_pub": o["cred_pub"]}
+        got, why = None, None
+        try:                                                       # up to a minute or so, so under no lock
+            got = self.drafter(o["ask"], sig, ctx["rows"], ctx["manifest"], ctx["hisdays"])
+        except NoReading as e:
+            why = "final" if e.final else "later"
+        except Exception:                                          # unreachable, or too slow
+            why = "later"
+        st = self.state()
+        obj = None
+        if got is not None:
+            obj = DS.verify(got, st.components.get("desk-llm-proxy"), r["ask_sha256"], r["asker"],
+                            (SND.release_state(st).owner or {}).get("lang") or "en")
+            why = None if obj is not None else "final"
+        with self.person_lock(r["person"]):
+            o = self.read_open(ask_id)
+            if o is None:
+                return False
+            had = o.get("suggestion") or {"n": 0, "tries": 0}
+            sug = dict(had)
+            # a ready draft is kept only while every fact it was written from may still be told (_facts_still)
+            ready = had.get("state") == "ready" and self._facts_still(r, o, had, ctx)
+            if obj is not None:
+                sug.update(key=key, facts=facts, n=had.get("n", 0) + 1, tries=0, next_at=None)
+                # a ready draft stays for one that failed, while every fact it was written from may still be told;
+                # else the new draft (or none) replaces it, kept with the facts it was given as they passed the check
+                if not (ready and not obj["kind"]):
+                    sug.update(state="ready" if obj["kind"] else "failed", why=obj["why"], signed=got,
+                               policy=ctx["policy"], given=dict(ctx["checked"]))
+            elif why == "later":
+                tries = had.get("tries", 0) + 1
+                sug.update(tries=tries, next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])
+                if not ready:
+                    sug.update(state="failed", why="paused", signed=None)
+            else:                                                  # refused, used up, or not a draft: not again
+                sug.update(key=key, facts=facts, next_at=None)  # for these facts
+                if not ready:
+                    sug.update(state="failed", why="changed" if had.get("state") == "ready" else "model", signed=None)
+            o["suggestion"] = sug
+            self._write_open(ask_id, o)
+            if not self._writing(ask_id) and self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", ask_id):
+                self.draft_and_sign(ask_id)
+        return obj is not None
+
+    def suggest_again(self) -> bool:
+        """Draft the one open ask that is due, if any: one with no draft yet once its reading is done, one whose try
+        is due again, or, looked for once a SUGGEST_LOOK_MS, one whose facts changed (the owner shared a part, the
+        day signer signed new rows) while it has had fewer than DRAFTS_PER_ASK. A card whose draft came while the
+        owner was writing on it, or whose ask was held since it was signed, is signed again once he is not writing.
+        True when it asked the drafter."""
+        if self.drafter is None:
+            return False
+        now, due = self.clock(), []
+        look = now - self._suggest_looked >= SUGGEST_LOOK_MS
+        if look:
+            self._suggest_looked = now
+        for r in self.db.q("SELECT * FROM asks WHERE state='open' AND owner_only=0 ORDER BY received_at, id"):
+            o = self.read_open(r["id"])
+            if o is None:
+                continue
+            drafts = self._drafts(r)            # held since its card was signed: it is signed again, saying no draft
+            if drafts and not self._settled(r, o):
+                continue
+            sug = o.get("suggestion")
+            if drafts and sug is None:
+                due.append((0, r["received_at"], r["id"]))
+            elif drafts and sug.get("next_at") is not None:
+                if sug["next_at"] <= now:
+                    due.append((sug["next_at"], r["received_at"], r["id"]))
+            elif drafts and look and sug.get("n", 0) < DRAFTS_PER_ASK and self._new_facts(r, o, sug):
+                due.append((now, r["received_at"], r["id"]))
+            elif look or (sug or {}).get("state") != "ready":     # a ready one's facts: looked at once a minute
+                lc = self.load_card(r["id"])
+                if lc is not None and lc[0].get("suggestion") != self.suggestion_view(r, o, self.held_now(r), False) \
+                        and not self._writing(r["id"]):
+                    with self.person_lock(r["person"]):
+                        if self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", r["id"]):
+                            self.draft_and_sign(r["id"])
+        if due:
+            self.suggest(min(due)[2])
+        return bool(due)
+
+    def _new_facts(self, r, o: dict, sug: dict) -> bool:
+        """The facts for this ask say something new since its last draft (facts_changed), and the signers' word for
+        the person is there now."""
+        ctx = self.context_rows(r, o, self._parse_of_open(r, o))
+        return ctx["current"] and facts_changed(sug.get("facts"), self._facts_of(ctx))
 
     def _read_since(self, r, card: dict) -> bool:
         """The card says that its question was not read (or not yet), and that is no longer so."""

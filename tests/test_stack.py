@@ -2147,6 +2147,7 @@ DESK_MOUNT_SOURCES = {
                   "C/keys/federation-local": RO},
     "desk-llm": {"C/keys/desk-core-desk-llm/bearer": RO, "C/keys/desk-llm-desk-llm-proxy/bearer": RO},
     "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
+                       "C/days-head": RO, "C/release-head": RO,       # the drafter's row freshness: heads only
                        "C/pub/desk-llm-proxy": RW, "C/keys/desk-llm-proxy": RW, "C/keys/desk-llm-desk-llm-proxy": RO,
                        "C/keys/desk-llm-proxy-desk-egress": RO, "C/marks/desk-llm-proxy": RW, "C/llm-proxy": RW,
                        # the owner's Claude subscription: its code, OpenClaw's state and the shared cap (OWNER_TOKEN)

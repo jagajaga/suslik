@@ -8,22 +8,39 @@ cap every caller of the subscription shares (graphiti-feeder/subscription_cap.py
 instead. No other desk container gets either.
 
 It accepts only desk-llm's bearer and builds every provider request itself:
-  - one of three system prompts pinned by hash in the image (frontdesk/prompts/: the parse, and two independent
-    translations), followed by a fixed-format preamble it writes from its own clock, the signed ask's `tz` and `lang`,
-    and the owner's language from a signed `owner.name` record in log/release/. On the subscription the Claude Code
-    identity goes before it as a block of its own, as the subscription requires, pinned by hash too (IDENTITY_SHA256);
+  - one of four system prompts pinned by hash in the image (frontdesk/prompts/: the parse, two independent
+    translations, and the draft), followed by a fixed-format preamble it writes from its own clock, the signed ask's
+    `tz` and `lang`, and the owner's language from a signed `owner.name` record in log/release/. On the subscription
+    the Claude Code identity goes before it as a block of its own, as the subscription requires, pinned by hash too
+    (IDENTITY_SHA256);
+  - for a draft, after the preamble, a facts block it writes itself in a fixed form (fact_line) from rows desk-core
+    hands it, each of which it checks again as the senders do (sender._rows: signed by the day signer or desk-export
+    under the key the approver chain enrolled, for the person the askers chain binds the verified asker to, fresh
+    against the newest head of days-head/ and release-head/ it has seen, within the precision, contours and receivers
+    of that person's policy recomputed from log/release/; a day row inside the person's fresh day manifest, a trip
+    listed in it). A row that fails is dropped and counted, never read. A day row's clock times never go in. So the
+    writer holds nothing the senders would not let reach that person; desk-core can narrow the rows, never widen them;
   - exactly one user message, byte-equal to a text that carries a valid asker assertion (checked against log/askers/)
-    or an owner `preview` signature (checked against log/approvers/);
-  - the pinned model, fixed limits, thinking off, a structured output for the parse; no tools, no files, no betas but
+    or an owner `preview` signature (checked against log/approvers/); a draft only for an asker's text, never a
+    preview's;
+  - the pinned model for the parse and translations, and the owner's DRAFT_MODEL (a Claude model's name) for drafts;
+    fixed limits, thinking off, a structured output for the parse and the draft; no tools, no files, no betas but
     the subscription's own oauth one (OAUTH_BETA), which only lets its token in.
 It refuses `owner_only` asks and serves at most one parse and two translations per signed ask, whatever its text: two
-people may ask the same question, and one person twice. The record on disk holds one hash per signed ask (served_name),
-pruned once its signature is too old to be taken; an ask the provider gave no answer to was not served, and may be asked
-again. So is one the subscription's cap held back (its 429 back-off, its hard stop, a rejected status): it is not sent,
-never tried again in a loop. It schema-checks the parse and signs it bound to the ask's hash and to who asked. The
-record is not backed up: when the proxy starts with none (first start, or after a restore), it refuses every ask signed
-before that start, so a replay a fresh record could not see is refused all the same. Its only way out is desk-egress,
-to the provider's host.
+people may ask the same question, and one person twice. Drafts: one per signed ask and set of facts, and at most
+DRAFTS_PER_ASK per signed ask. The record on disk holds one hash per signed ask (served_name), and for drafts one per
+ask and facts and a count per ask, also under hashes; each is pruned once its signature is too old to be taken; an
+ask the provider gave no answer to was not served, and may be asked again. So is one the subscription's cap held back
+(its 429 back-off, its hard stop, a rejected status): it is not sent, never tried again in a loop. A draft sent and not
+answered in time counts against its ask's DRAFTS_PER_ASK (the model may have written it). The same ask and facts
+again within DRAFT_KEEP_MS get the draft already signed for them, kept in memory only, never on disk. It schema-checks
+the parse and signs it bound to the ask's hash and to who asked. It checks the draft (draft_schema.check: the text
+and its preview in canonical form, so no link, contact URI, control or hidden character; at most 1200 characters;
+only references to facts it gave; "not shared" only where the policy really does not share) and signs it as kind
+`draft`, bound to the ask's hash, the asker and the facts' hash; a draft that fails is signed with no text. A draft is
+a suggestion: nothing leaves unless the owner signs its exact text as his own words. The record is not backed up: when
+the proxy starts with none (first start, or after a restore), it refuses every ask signed before that start, so a
+replay a fresh record could not see is refused all the same. Its only way out is desk-egress, to the provider's host.
 """
 from __future__ import annotations
 
@@ -44,20 +61,37 @@ import assertion as AS
 import chains as CH
 import compkey
 import core_fold as F
+import draft_schema as DS
 import fdhttp as H
 import parse_schema as PS
 import proto as P
+import render as R
+import sender as SND
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
-           "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f"}
+           "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
+           "draft": "ff5a3ec4d876ed857eea903f2e3cf261c8e88ce8639a1b5811a9162d5b163871"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
+# what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
+DRAFT_MODEL = "claude-sonnet-5-5"
+MODEL_NAME = re.compile(r"^claude-[a-z0-9][a-z0-9.-]{0,62}$")
 PROVIDER_HOST = "api.anthropic.com"
 API_VERSION = "2023-06-01"
 PARSE_MAX_TOKENS, TRANSLATE_MAX_TOKENS = 1024, 2048
+DRAFT_MAX_TOKENS = 700
 LANGS = ("en", "ru")
 REQUEST_KEYS = {"text_obj", "signature"}
+# a draft's request: the signed ask, and the rows desk-core read for it from the release store, each checked here
+DRAFT_KEYS = REQUEST_KEYS | {"rows", "manifest", "hisdays"}
+DRAFTS_PER_ASK = 3                         # a new draft only for new facts, and at most this many per signed ask
+DRAFT_KEEP_MS = 15 * 60_000                # a signed draft is given again for the same ask and facts, in memory only
+DRAFTS_KEPT = 256
+MAX_FACTS = {"day": 14, "trip": 4, "quote": 20}
+QUOTE_CHARS = 500
+MAX_ROWS_IN = 200
+READ_CHAINS = ("approvers", "askers", "release")       # what it mounts and verifies: never `changes`
 SIG_KEYS = {"assertion": {"kind", "asker", "assertion", "cred_pub"}, "preview": {"kind", "signed"},
             "peer": {"kind", "asker", "frame", "group", "root_pub"}}
 FRAME_KEYS = {"v", "type", "id", "re", "to", "at", "body", "cosig"}
@@ -171,6 +205,8 @@ def preamble(today: dt.date, ask: dict, owner_lang: str, target: str | None = No
 # each of an ask's three calls; together they end before desk-core stops waiting (core.llm_client): an answer that
 # comes later would count as served and reach nobody
 PROVIDER_TIMEOUT_S = 18
+# a draft's one call: longer, and still within desk-core's wait for it (core.DRAFT_WAIT_S)
+DRAFT_TIMEOUT_S = 50
 
 
 class Provider:
@@ -179,17 +215,17 @@ class Provider:
     def __init__(self, key: str | None, egress: str | None, egress_bearer: str | None):
         self.key, self.egress, self.egress_bearer = key, egress, egress_bearer
 
-    def _post(self, body: dict, auth: dict):
+    def _post(self, body: dict, auth: dict, timeout: float = PROVIDER_TIMEOUT_S):
         """(the response, its bytes) of one POST with these authorisation headers."""
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         ctx = ssl.create_default_context()
         if self.egress:
             host, _, port = self.egress.rpartition(":")
-            conn = http.client.HTTPSConnection(host, int(port), timeout=PROVIDER_TIMEOUT_S, context=ctx)
+            conn = http.client.HTTPSConnection(host, int(port), timeout=timeout, context=ctx)
             proxy_auth = base64.b64encode(f"desk-llm-proxy:{self.egress_bearer}".encode()).decode()
             conn.set_tunnel(PROVIDER_HOST, 443, headers={"Proxy-Authorization": f"Basic {proxy_auth}"})
         else:
-            conn = http.client.HTTPSConnection(PROVIDER_HOST, 443, timeout=PROVIDER_TIMEOUT_S, context=ctx)
+            conn = http.client.HTTPSConnection(PROVIDER_HOST, 443, timeout=timeout, context=ctx)
         conn.request("POST", "/v1/messages", body=data, headers={
             "content-type": "application/json", **auth, "anthropic-version": API_VERSION})
         r = conn.getresponse()
@@ -202,8 +238,8 @@ class Provider:
             raise Refused("provider")
         return json.loads(raw or b"{}")
 
-    def __call__(self, body: dict) -> dict:
-        return self._answer(*self._post(body, {"x-api-key": self.key}))
+    def __call__(self, body: dict, timeout: float = PROVIDER_TIMEOUT_S) -> dict:
+        return self._answer(*self._post(body, {"x-api-key": self.key}, timeout))
 
 
 def subscription_body(body: dict, identity: str) -> dict:
@@ -240,7 +276,7 @@ class SubscriptionProvider(Provider):
         held = self.cap.paused(share=False)
         return held[0] if held else None
 
-    def __call__(self, body: dict) -> dict:
+    def __call__(self, body: dict, timeout: float = PROVIDER_TIMEOUT_S) -> dict:
         why = self.hold()
         if why:
             self._refuse(f"the subscription's cap holds: {why}")
@@ -249,7 +285,7 @@ class SubscriptionProvider(Provider):
             self._refuse("no Claude subscription token in OpenClaw's state (profile anthropic:manual)")
         self.waiting = ""
         r, raw = self._post(subscription_body(body, self.identity),
-                            {"authorization": f"Bearer {token}", "anthropic-beta": OAUTH_BETA})
+                            {"authorization": f"Bearer {token}", "anthropic-beta": OAUTH_BETA}, timeout)
         self.account(r.status, getattr(r, "headers", None) or {})
         return self._answer(r, raw)
 
@@ -289,9 +325,9 @@ def error_kind(raw: bytes) -> str:
     return kind if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,40}", kind) else ""
 
 
-def request_body(system: str, user_text: str, schema: dict | None, max_tokens: int) -> dict:
+def request_body(system: str, user_text: str, schema: dict | None, max_tokens: int, model: str = MODEL) -> dict:
     """Exactly these fields; nothing a caller supplies goes in but the signed text."""
-    body = {"model": MODEL, "max_tokens": max_tokens, "system": system,
+    body = {"model": model, "max_tokens": max_tokens, "system": system,
             "messages": [{"role": "user", "content": user_text}],
             "thinking": {"type": "disabled"}, "output_config": {"effort": "low"}}
     if schema is not None:
@@ -307,8 +343,13 @@ def _text(resp: dict) -> str:
 
 class Proxy:
     def __init__(self, circles_dir: str, host: str, provider, state_dir: str, clock=None,
-                 ttl_ms: int = 7 * 86400_000):
+                 ttl_ms: int = 7 * 86400_000, draft_model: str = DRAFT_MODEL):
         self.dir, self.host, self.provider, self.ttl_ms = circles_dir, host, provider, ttl_ms
+        if not MODEL_NAME.match(draft_model or ""):
+            raise SystemExit("desk-llm-proxy: DRAFT_MODEL is not a Claude model's name")
+        self.draft_model = draft_model
+        self.heads = {}                     # the newest signed head seen of each release signer, while it runs
+        self.drafted, self.drafting = {}, set()     # served name -> (when, the signed draft); those being written
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.state_dir = state_dir
         os.makedirs(state_dir, exist_ok=True)
@@ -325,10 +366,14 @@ class Proxy:
         except CH.ChainError as e:
             raise Refused("chains") from e
 
-    def check(self, req) -> tuple[dict, str, str, str, dict]:
-        """(the canonical ask, its hash, its name in the served record, the owner's language, who asked), or Refused.
-        Structural: unknown fields refuse. Who asked is the proxy's own reading of the proof it verified, never the
-        model's."""
+    def check(self, req) -> tuple[dict, str, str, str, dict, int]:
+        """(the canonical ask, its hash, its name in the served record, the owner's language, who asked, when it was
+        signed), or Refused. Structural: unknown fields refuse. Who asked is the proxy's own reading of the proof it
+        verified, never the model's."""
+        return self.check_against(req, self.chains())
+
+    def check_against(self, req, st: CH.State) -> tuple[dict, str, str, str, dict, int]:
+        """check, against the chains as the caller verified them for this one request."""
         if not isinstance(req, dict) or set(req) != REQUEST_KEYS:
             raise Refused("fields")
         ask, sig = req["text_obj"], req["signature"]
@@ -344,7 +389,6 @@ class Proxy:
             raise Refused("zone")
         if not isinstance(sig, dict) or sig.get("kind") not in SIG_KEYS or set(sig) != SIG_KEYS[sig["kind"]]:
             raise Refused("signature")
-        st = self.chains()
         now = self.clock()
         who = {"asker": None, "cred_sha256": None}          # an owner's preview: nobody asked
         if sig["kind"] == "peer":
@@ -473,6 +517,235 @@ class Proxy:
                "model": MODEL, "at": self.clock()}
         return compkey.sign_obj(self.priv, "desk-llm-proxy", "parse", obj)
 
+    # -- the drafter: one written reply per signed ask and set of facts, at most DRAFTS_PER_ASK
+    def draft(self, req) -> dict:
+        """A reply for the owner to read, written from only the rows the release signers signed for this asker's
+        person, each checked again here as the senders check it. desk-core gives the rows; it cannot widen them."""
+        if not isinstance(req, dict) or set(req) != DRAFT_KEYS:
+            raise Refused("fields")
+        st = self.chains()
+        ask, h, name, owner_lang, who, asked_at = self.check_against({k: req[k] for k in REQUEST_KEYS}, st)
+        if who["asker"] is None:            # an owner's preview: there is nobody to write to
+            raise Refused("asker")
+        rel = SND.release_state(st)
+        a = rel.askers.get(who["asker"])
+        if a is None or a["revoked"]:
+            raise Refused("asker")
+        person = a["person"]                # from the asker the proxy verified, never from desk-core
+        policy = rel.policy_for(person)     # this person's own; a widening for one other ask is not this one's
+        facts, refs, kept, his, dropped = self.facts(req, rel, person, policy, h)
+        unticked = DS.not_ticked(policy)
+        ctx = DS.context_sha256(kept, his, unticked)
+        one = served_name("draft", name, ctx)
+        again = self.claim_draft(name, one)
+        if again is not None:               # desk-core lost the answer (it restarted, or its wait ran out): the same
+            return again
+        try:
+            return self._write_draft(ask, h, name, one, ctx, owner_lang, who, asked_at, facts, refs, unticked, dropped)
+        finally:
+            with self.lock:
+                self.drafting.discard(one)
+
+    def _write_draft(self, ask, h, name, one, ctx, owner_lang, who, asked_at, facts, refs, unticked, dropped) -> dict:
+        today = dt.datetime.fromtimestamp(asked_at // 1000, P.zone(ask["tz"])).date()     # the day it was asked
+        reply_lang = ask["lang"] if ask["lang"] in LANGS else owner_lang
+        system = "\n\n".join((self.prompts["draft"], preamble(today, ask, owner_lang) +
+                               f"\nReply language: {reply_lang}", facts_block(facts, unticked)))
+        res = {"kind": None, "why": "model", "text": None, "preview": None, "used": [], "missing": []}
+        try:
+            out = json.loads(_text(self.provider(request_body(system, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS,
+                                                              self.draft_model), timeout=DRAFT_TIMEOUT_S)))
+            res = {**DS.check(out, refs, owner_lang, reply_lang, unticked), "why": None}
+        except TimeoutError as e:           # sent, and too slow: it may have been written, so the try counts
+            self.unclaim_draft(name, one, spent=True)
+            raise Refused("provider") from e
+        except (*NO_ANSWER, Refused) as e:  # not reached or held: no draft was written, and none counted
+            self.unclaim_draft(name, one)
+            raise Refused("provider") from e
+        except DS.Unsafe:                   # a link, a hidden character, too long, a fact it was not given
+            res["why"] = "unsafe_text"
+        except (ValueError, DS.SchemaError, TypeError, AttributeError):
+            pass                            # it answered, and not with a draft: that draft is spent
+        obj = {"v": 1, "k": "draft", "ask_sha256": h, "asker": who["asker"], "context_sha256": ctx, "dropped": dropped,
+               **res, "lang": reply_lang, "model": self.draft_model, "at": self.clock()}
+        signed = compkey.sign_obj(self.priv, "desk-llm-proxy", "draft", obj)
+        with self.lock:
+            now = self.clock()
+            self.drafted = {k: v for k, v in self.drafted.items() if now - v[0] < DRAFT_KEEP_MS}
+            while len(self.drafted) >= DRAFTS_KEPT:
+                del self.drafted[min(self.drafted, key=lambda k: self.drafted[k][0])]
+            self.drafted[one] = (now, signed)
+        return signed
+
+    def claim_draft(self, name: str, one: str) -> dict | None:
+        """This ask with these facts once, and the ask at most DRAFTS_PER_ASK times: its count is kept under a name
+        of its own, a hash too, beside the parse's. The same ask and facts again: the draft signed for them in the
+        last DRAFT_KEEP_MS (kept in memory, never on disk), "busy" while it is being written, else "served"."""
+        with self.lock:
+            if one in self.drafting:
+                raise Refused("busy")
+            kept = self.drafted.get(one)
+            if kept is not None and self.clock() - kept[0] < DRAFT_KEEP_MS:
+                return kept[1]
+            if os.path.exists(self._served(one)):
+                raise Refused("served")
+            count = self._served(served_name("drafts", name))
+            n = _count(count)
+            if n >= DRAFTS_PER_ASK:
+                raise Refused("drafts")
+            CH.write_atomic(count, json.dumps({"at": self.clock(), "n": n + 1}).encode())
+            CH.write_atomic(self._served(one), json.dumps({"at": self.clock()}).encode())
+            self.drafting.add(one)
+        return None
+
+    def unclaim_draft(self, name: str, one: str, spent: bool = False) -> None:
+        """These facts may be drafted again; the try is given back to the ask unless it was `spent` (sent, and no
+        answer in time: the model may have written it, and a slow model must not cost a call a try for ever)."""
+        with self.lock:
+            os.unlink(self._served(one))
+            if spent:
+                return
+            count = self._served(served_name("drafts", name))
+            CH.write_atomic(count, json.dumps({"at": self.clock(), "n": max(0, _count(count) - 1)}).encode())
+
+    def signed_heads(self, rel) -> dict:
+        """{signer: obj} of the newest head each release signer published (days-head/, release-head/), verified under
+        its enrolled key. The newest seen is kept while the proxy runs, so a head put back to an older one never lets
+        older rows in."""
+        comps = rel.chains.components
+
+        def good(doc, signer) -> bool:
+            return isinstance(doc, dict) and set(doc) == {"obj", "sig", "by"} and doc["by"] == signer and \
+                isinstance(doc["obj"], dict) and isinstance(doc["obj"].get("export_seq"), int) and \
+                not isinstance(doc["obj"]["export_seq"], bool) and isinstance(comps.get(signer), str) and \
+                isinstance(doc["sig"], str) and P.component_verify(comps[signer], signer, "head", doc["obj"], doc["sig"])
+        self.heads = {s: d for s, d in self.heads.items() if good(d, s)}      # a rotated key drops what it signed
+        for signer, sub in (("day-signer", "days-head"), ("desk-export", "release-head")):
+            d = os.path.join(self.dir, sub)
+            try:
+                names = sorted(n for n in os.listdir(d) if not n.startswith("."))
+            except OSError:
+                names = []
+            for n in names:
+                try:
+                    with open(os.path.join(d, n), "rb") as f:
+                        raw = f.read(1 << 20)
+                    doc = P.dcbor_decode(raw) if n.endswith(".cbor") else json.loads(raw)
+                except (OSError, ValueError):
+                    continue
+                if good(doc, signer) and (signer not in self.heads or
+                                          doc["obj"]["export_seq"] > self.heads[signer]["obj"]["export_seq"]):
+                    self.heads[signer] = doc
+        return {s: d["obj"] for s, d in self.heads.items()}
+
+    def facts(self, req, rel, person: str, policy: dict, ask_hash: str):
+        """(the facts, their references, the row objects kept, the his-days statement or None, how many were
+        dropped). Every row goes through the senders' own check (sender._rows): its signer, this person, fresh
+        against the newest head, within the policy's precision, contours and receivers. A day row also within the
+        person's fresh day manifest, a trip row listed in it. Anything else, and anything past MAX_FACTS, is dropped
+        and counted."""
+        rows, manifest_in, his_in = req["rows"], req["manifest"], req["hisdays"]
+        if not isinstance(rows, list) or len(rows) > MAX_ROWS_IN:
+            raise Refused("rows")
+        heads, now = self.signed_heads(rel), self.clock()
+        days_head, export_head = heads.get("day-signer"), heads.get("desk-export")
+        manifest = None
+        if manifest_in is not None and days_head is not None:
+            try:
+                manifest = SND._day_manifest({"manifest": manifest_in}, rel, person, days_head, now, READ_CHAINS)
+            except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
+                manifest = None
+        dropped = int(manifest_in is not None and manifest is None)
+        kept, ids = [], set()
+        for s in rows:
+            try:
+                SND._need(isinstance(s, dict) and {"day-signer": days_head, "desk-export": export_head}.get(
+                    s.get("by")) is not None, "no_head")
+                (obj,) = SND._rows([s], person, policy, {"trips": []}, rel, days_head, export_head, now,
+                                   READ_CHAINS).values()
+                if obj["k"] == "day":
+                    SND._need(manifest is not None and SND.in_manifest(manifest, obj["date"], now), "outside_manifest")
+                elif obj["k"] == "trip":
+                    SND._need(manifest is not None and obj["id"] in (manifest.get("trips") or []), "outside_manifest")
+                else:
+                    SND._need(len(obj["text"]) <= QUOTE_CHARS, "too_long")
+                SND._need(obj["id"] not in ids and sum(o["k"] == obj["k"] for o in kept) < MAX_FACTS[obj["k"]],
+                          "too_many")
+            except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
+                dropped += 1
+                continue
+            ids.add(obj["id"])
+            kept.append(obj)
+        his = None
+        if his_in is not None:
+            try:
+                o = SND._signed(his_in, "hisdays", rel, "day-signer")
+                SND._need(days_head is not None and o.get("k") == "hisdays" and o.get("person") == person
+                          and o.get("ask_sha256") == ask_hash and isinstance(o.get("parts"), list), "wrong_statement")
+                SND._fresh(o, rel, days_head, now, READ_CHAINS)
+                his = o
+            except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
+                dropped += 1
+        facts, refs = [], {}
+        order = {"day": 0, "trip": 1, "quote": 2}
+        n = {"day": 0, "trip": 0, "quote": 0}
+        for o in sorted(kept, key=lambda o: (order[o["k"]], o.get("date") or o.get("from") or "", o["id"])):
+            n[o["k"]] += 1
+            ref = f"{o['k'][0]}{n[o['k']]}"
+            refs[ref] = o["id"]
+            facts.append(f"[{ref}] {fact_line(o)}")
+        for e in (his or {}).get("parts") or []:
+            if isinstance(e, dict) and e.get("reason") is None and e.get("dates") and isinstance(e.get("n"), int):
+                facts.append(f"Part {e['n'] + 1} of the question is about the owner's days "
+                             f"{', '.join(_day_name(d) for d in e['dates'])}")
+        return facts, refs, kept, his, dropped
+
+
+def _count(path: str) -> int:
+    try:
+        with open(path, encoding="utf-8") as f:
+            n = json.load(f)["n"]
+        return n if isinstance(n, int) and not isinstance(n, bool) else DRAFTS_PER_ASK
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError, KeyError, TypeError):
+        return DRAFTS_PER_ASK               # a count it cannot read allows nothing more
+
+
+def _day_name(d: str) -> str:
+    """2027-01-19 as "Tue 2027-01-19" (the weekday in English, from the stdlib: this process never sets a locale)."""
+    return f"{calendar.day_abbr[dt.date.fromisoformat(d).weekday()]} {d}"
+
+
+DAY_STATE = {"free": "free", "busy": "busy", "travel": "away, travelling"}
+
+
+def fact_line(o: dict) -> str:
+    """One row as one line, in a fixed form and in English, from its fields alone. A day row's clock times (`times`,
+    `local`) never go in: with the asker's own clock they would tell his time zone, which only the day signer knows."""
+    if o["k"] == "day":
+        segs = o.get("segs")
+        if isinstance(segs, dict) and all(segs.get(s) in DAY_STATE for s in R.SEGMENTS):
+            told = ", ".join(f"{s} {DAY_STATE[segs[s]]}" for s in R.SEGMENTS)
+        else:
+            told = f"the whole day {DAY_STATE.get(o.get('state'), 'busy')}"
+        place = o.get("place")
+        where = f"; in the country {place['country']}" if isinstance(place, dict) and \
+            isinstance(place.get("country"), str) else ""
+        return f"Day {_day_name(o['date'])}, in the owner's own time: {told}{where}"
+    if o["k"] == "trip":
+        where = o.get("city") if o.get("precision") == "city" and isinstance(o.get("city"), str) else o.get("country")
+        return f"Away {_day_name(o['from'])} to {_day_name(o['to'])}: in {where}"
+    said = "The owner's own words" if o.get("kind") == "statement" else "A fact the owner marked may be quoted"
+    return f'{said}: "{o["text"]}"'
+
+
+def facts_block(facts: list, unticked: list) -> str:
+    lines = ["Facts about the owner (all you know):", *(facts or ["(none)"])]
+    if unticked:
+        lines.append(f"Not shared with this person: {', '.join(unticked)}")
+    return "\n".join(lines)
+
 
 def router(proxy: Proxy) -> H.Router:
     r = H.Router()
@@ -482,7 +755,15 @@ def router(proxy: Proxy) -> H.Router:
             return 200, proxy.parse(req["body"])
         except Refused as e:
             raise H.HttpError({"served": 409, "provider": 503}.get(e.code, 403), e.code) from e
+
+    def draft(req):
+        try:
+            return 200, proxy.draft(req["body"])
+        except Refused as e:
+            raise H.HttpError({"served": 409, "drafts": 409, "provider": 503, "busy": 503}.get(e.code, 403),
+                              e.code) from e
     r.add("POST", "/v1/parse", parse)
+    r.add("POST", "/v1/draft", draft)
     return r
 
 
@@ -506,6 +787,8 @@ SETTINGS = {
         "ASKER_HOST": {"required": False, "default": "", "about": "the asker host (the passkeys' RP ID)"},
         "PROXY_STATE": {"required": False, "default": "/state", "about": "its served record (llm-proxy/)"},
         "ASK_TTL_DAYS": {"required": False, "default": "7", "about": "how long an ask lives: the record's pruning"},
+        "DRAFT_MODEL": {"required": False, "default": "claude-sonnet-5-5",
+                        "about": "the Claude model that writes the drafts (the questions are read by MODEL)"},
         "PROXY_LISTEN": {"required": True, "default": None, "about": "its listener, on `desk-llm` (host:port)"},
     },
     "files": {
@@ -575,7 +858,7 @@ def main() -> None:
         provider, on = subscription_provider(s, egress, eb), "the owner's Claude subscription"
     H._log(f"desk-llm-proxy: questions are read on {on}")
     proxy = Proxy(s("CIRCLES_DIR"), s("ASKER_HOST"), provider, s("PROXY_STATE"),
-                  ttl_ms=int(s("ASK_TTL_DAYS")) * 86400_000)
+                  ttl_ms=int(s("ASK_TTL_DAYS")) * 86400_000, draft_model=s("DRAFT_MODEL") or DRAFT_MODEL)
     H.serve(router(proxy), host, port, H.read_bearer(H.setting_file(SETTINGS, "llm_bearer")), "desk-llm-proxy")
     H._log("desk-llm-proxy: listening")
     while True:

@@ -319,6 +319,9 @@ MUTANT_TARGETS = {
                                                "tests/test_extension_mutants.py"),
     "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
     "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
+    # the drafter's mutants: the copy of frontdesk/, the kits copy_tree puts beside it, and the one test file they run
+    "tests/test_frontdesk_drafter_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
+                                                "tests/frontdesk_kit.py", "tests/test_frontdesk_drafter.py"),
     # circles' scheduled jobs and an experimental instance's inputs: what they break, and the tests each one runs
     "tests/test_circles_jobs_mutants.py": (
         "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py",
