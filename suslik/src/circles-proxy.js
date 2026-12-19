@@ -3,7 +3,8 @@
 // Circles (phases 2 to 4): the owner's routes for asks, approval, circles, askers and connected Susliks, passed to desk-core
 // (frontdesk/core_routes.py) literally: /api/v1/<route> → <SUSLIK_DESK_URL>/v1/<route>, request and response bodies
 // unchanged (docs/API.md "Circles: asks, approval, circles, askers"; the circles design, jagajaga/suslik#94, §8.1,
-// §14.1). Owner only, behind the device token (requireDevice on the `api` scope): the assistant holds the bot-listener
+// §14.1), but for one field: GET /api/v1/asks's `first_asks[].suggested`, which only this gateway can fill (it reaches
+// graph-tools; desk-core never does), and only as a suggestion the owner signs or not (suggestCircles). Owner only, behind the device token (requireDevice on the `api` scope): the assistant holds the bot-listener
 // secret, not a device token, so it cannot reach any of these. The gateway holds no release store and can approve
 // nothing: every write that matters is an owner signature desk-core and the senders check themselves.
 //
@@ -51,6 +52,7 @@ export const CIRCLES_ROUTES = [
   ['get', '/api/v1/trust-circles/:id/auto'],
   ['put', '/api/v1/trust-circles/:id/auto'],
   ['post', '/api/v1/circles/people'],
+  ['post', '/api/v1/circles/people/:id/place'],
   ['get', '/api/v1/askers'],
   ['post', '/api/v1/askers/invites'],
   ['post', '/api/v1/askers/:id/nonce'],
@@ -128,8 +130,35 @@ function queryOf (req) {
   return i >= 0 ? req.url.slice(i) : '';
 }
 
-/** The owner's circles routes on the signed-in `api` scope. */
-export function registerCircles (api, desk) {
+/**
+ * "Put Nina in Friends and family?" (GET /api/v1/asks `first_asks`): each first-time asker's `suggested` circle, from
+ * how often the owner writes to them (graph-tools /circles/contact, through `contact`; desk-core never reads his
+ * messages). Only a circle desk-core names in `registry_circles` (one of his circles named as the ready-made one), and
+ * only with its reason's words: any doubt leaves `suggested` null, and the app offers "Choose a circle" alone.
+ */
+export async function suggestCircles (body, contact, log = () => {}) {
+  const rows = Array.isArray(body?.first_asks) ? body.first_asks : [];
+  const ids = [...new Set(rows.map((x) => x?.registry_id).filter((x) => typeof x === 'string' && x))];
+  if (!ids.length || typeof contact !== 'function') return body;
+  let people = null;
+  try { people = await contact(ids); } catch (e) { log(`circles: the contact read failed: ${e.name}`); }
+  if (!people || typeof people !== 'object') return body;
+  const circles = body.registry_circles && typeof body.registry_circles === 'object' ? body.registry_circles : {};
+  const words = body.words && typeof body.words === 'object' ? body.words : {};
+  for (const x of rows) {
+    if (!x || typeof x.registry_id !== 'string' || x.suggested != null || !Object.hasOwn(people, x.registry_id)) continue;
+    const s = people[x.registry_id];
+    if (!s || typeof s.circle !== 'string' || typeof s.reason !== 'string' || !Object.hasOwn(circles, s.circle)) continue;
+    const line = Object.hasOwn(words, `first.reason.${s.reason}`) ? words[`first.reason.${s.reason}`] : null;
+    if (typeof circles[s.circle] !== 'string' || typeof line !== 'string') continue;
+    x.suggested = { circle: circles[s.circle], kind: s.circle, reason: s.reason, line };
+  }
+  return body;
+}
+
+/** The owner's circles routes on the signed-in `api` scope. `contact`: graph-tools' read of how often he writes to
+ *  people (src/contours.js), for the suggested circle of a first-time asker; none, no suggestion. */
+export function registerCircles (api, desk, { contact = null } = {}) {
   const handler = (method, route) => async (req, reply) => {
     if (!desk?.enabled) return reply.code(404).send({ error: 'Not found' });
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Circles are only available to the owner' });
@@ -149,6 +178,7 @@ export function registerCircles (api, desk) {
       desk.log(`circles: ${method.toUpperCase()} ${route}: desk-core refused the gateway's bearer`);
       return reply.code(503).send(DESK_DOWN);
     }
+    if (method === 'get' && route === '/api/v1/asks' && r.status === 200) await suggestCircles(r.body, contact, desk.log);
     return reply.code(r.status).send(r.body);
   };
   for (const [method, route, limit] of CIRCLES_ROUTES) {

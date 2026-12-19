@@ -16,6 +16,7 @@ import core_ops as OPS
 import core_readers as RDS
 import core_release as RL
 import core_sched as S
+import desk_todo as TD
 import devices as DV
 import plural as PL
 import proto as P
@@ -318,7 +319,10 @@ def owner_router(desk: Desk) -> Router:
         w = words(_lang(desk))
         held_by = RDS.holding(desk, [r for r, _, _ in RDS.READERS]) if rows else []
         unset = RDS.unset(desk, w) if rows else []
+        v = desk.view()
         for x in rows:
+            if x["state"] == "open" and TD.waiting(v, x):
+                continue                       # a to-do above the cards, not a card: to_confirm, first_asks
             lc = desk.load_card(x["id"])
             if lc is None:                     # decided or closed: its question and card are gone (§7.6)
                 if state == "open" and x["state"] != "open":
@@ -354,7 +358,11 @@ def owner_router(desk: Desk) -> Router:
         return 200, page(desk, "asks", {"banner": None, "cards": items,
                                         "collapsed": [c for c in collapsed.values() if c["count"] > 1],
                                         "cursor": rows[-1]["id"] if len(rows) == 100 else None,
-                                        "updated": int(time.time())})
+                                        "updated": int(time.time()),
+                                        # the owner's to-dos above the cards (desk_todo): the open list's alone
+                                        "to_confirm": TD.to_confirm(desk, v, w) if state == "open" else [],
+                                        "first_asks": TD.first_asks(desk, v, w) if state == "open" else [],
+                                        "registry_circles": TD.registry_circles(desk, v) if state == "open" else {}})
     add("GET", "/v1/asks", asks)
 
     def digest(req):
@@ -498,6 +506,9 @@ def owner_router(desk: Desk) -> Router:
     # -- people and askers
     add("POST", "/v1/circles/people", lambda q: (200, {"applied": _signed_change(
         desk, q, {"person.name", "circle.members", "person.registry"})}))
+    # the first time someone in no circle asks: "Put Nina in Friends and family?" (desk_todo.place)
+    add("POST", "/v1/circles/people/:id/place", lambda q: (200, {**TD.place(desk, q["params"]["id"], _body(q)),
+                                                                  "words": words(_lang(desk))}))
 
     def askers(req):
         v = desk.view()

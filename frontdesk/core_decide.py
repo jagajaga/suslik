@@ -15,6 +15,7 @@ import unicodedata
 import chains as CH
 import core_fold as F
 import core_ops as OPS
+import desk_todo as TD
 import proto as P
 import render as R
 import sender as SND
@@ -1275,9 +1276,11 @@ def digest(desk: Desk) -> dict:
     moments = digest_moments(desk, today, v) + digest_moments(desk, today + dt.timedelta(days=1), v)
     last = max([m for m in moments if m <= now], default=None)
     nxt = min([m for m in moments if m > now], default=None)
-    cards = desk.db.q("SELECT id, expires_at FROM asks WHERE state='open'")
+    cards = desk.db.q("SELECT * FROM asks WHERE state='open'")
     ready, expiring, by = [], [], {g: 0 for g in DIGEST_GROUPS["groups"]}
     for c in cards:
+        if TD.waiting(v, c):               # a phone to confirm or a person to place first: no card in any count
+            continue
         lc = desk.load_card(c["id"])
         if lc is None:
             continue

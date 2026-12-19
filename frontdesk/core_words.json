@@ -424,7 +424,22 @@
   "suggestion.preview": "In your language:",
   "suggestion.send": "Send",
   "suggestion.edit": "Edit",
-  "suggestion.decline": "Decline"
+  "suggestion.decline": "Decline",
+  "confirm.title": "Opened your invite",
+  "confirm.line#one": "The phone that opened {person}'s invite asked {n} question. It reaches you once you confirm that phone is {person}'s.",
+  "confirm.line#other": "The phone that opened {person}'s invite asked {n} questions. They reach you once you confirm that phone is {person}'s.",
+  "confirm.line.none": "Confirm that the phone that opened {person}'s invite is {person}'s.",
+  "confirm.button": "Confirm it's {person}",
+  "first.title": "Asked for the first time",
+  "first.title.again": "Asked, and is in no circle yet",
+  "first.question": "Put {person} in {circle}?",
+  "first.question.none": "Which circle is {person} in?",
+  "first.reason.weekly": "Suggested because you message {person} every week.",
+  "first.reason.messaged": "Suggested because you have messaged {person} before.",
+  "first.waits": "Their question waits until you choose.",
+  "first.waits.more": "Their questions wait until you choose.",
+  "first.yes": "Yes",
+  "first.choose": "Choose a circle"
  },
  "ru": {
   "addDevice": "Добавить устройство",
@@ -883,6 +898,23 @@
   "suggestion.preview": "На вашем языке:",
   "suggestion.send": "Отправить",
   "suggestion.edit": "Изменить",
-  "suggestion.decline": "Отказать"
+  "suggestion.decline": "Отказать",
+  "confirm.title": "Приглашение открыто",
+  "confirm.line#one": "{person}: с телефона, открывшего приглашение, пришёл {n} вопрос. Вы увидите его, когда подтвердите, что это их телефон.",
+  "confirm.line#few": "{person}: с телефона, открывшего приглашение, пришло {n} вопроса. Вы увидите их, когда подтвердите, что это их телефон.",
+  "confirm.line#many": "{person}: с телефона, открывшего приглашение, пришло {n} вопросов. Вы увидите их, когда подтвердите, что это их телефон.",
+  "confirm.line#other": "{person}: с телефона, открывшего приглашение, пришло {n} вопроса. Вы увидите их, когда подтвердите, что это их телефон.",
+  "confirm.line.none": "{person}: подтвердите, что телефон, открывший приглашение, — их.",
+  "confirm.button": "Подтвердить: это {person}",
+  "first.title": "Первый вопрос",
+  "first.title.again": "Вопрос, а круга ещё нет",
+  "first.question": "{person}: добавить в круг «{circle}»?",
+  "first.question.none": "{person}: в какой круг добавить?",
+  "first.reason.weekly": "Предложено: {person} — вы пишете каждую неделю.",
+  "first.reason.messaged": "Предложено: {person} — вы уже переписывались.",
+  "first.waits": "Вопрос ждёт, пока вы не выберете.",
+  "first.waits.more": "Вопросы ждут, пока вы не выберете.",
+  "first.yes": "Да",
+  "first.choose": "Выбрать круг"
  }
 }

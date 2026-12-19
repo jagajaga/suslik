@@ -687,6 +687,19 @@ MUTANTS += [(what, file, text, repl, HELD) for what, file, text, repl in [
      '"nonce": self.gate.nonce_for(sess) is not None}', '"nonce": False}'),
     ("a store from before failed asks not given the column", "gate.py", '        if "failed" not in cols:',
      "        if False:"),
+    # what desk-core hears of the held asks: the count alone, after each change
+    ("a held ask not told to desk-core", "gate.py",
+     '                else:\n                    self.enqueue_held(sess["asker"], sess["cred"])', ""),
+    ("the count not told after a round", "gate.py", "            with self.store.tx():\n                self.enqueue_held(asker, cred)",
+     "            pass"),
+    ("a sent held ask leaves the count as it was", "gate.py",
+     "                        n += 1\n                        changed[(asker, cred)] = True", "                        n += 1"),
+    ("a failed held ask leaves the count as it was", "gate.py",
+     '                self.fail(ask_id, "not_checked")\n                changed[(asker, cred)] = True',
+     '                self.fail(ask_id, "not_checked")'),
+    ("the count of the whole asker, not of the phone", "gate.py",
+     '"SELECT COUNT(*) FROM asks WHERE unnamed=1 AND asker=? AND cred=?", (asker, cred))',
+     '"SELECT COUNT(*) FROM asks WHERE unnamed=1 AND asker=?", (asker,))'),
 ]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its

@@ -1,0 +1,302 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The owner's two to-dos above his questions (frontdesk/desk_todo.py; suslik/docs/API.md "Asks"), on the real
+desk-core: a phone that opened an invite and that he has not confirmed ("Tomas Vell · Opened your invite 10 min ago.
+The phone that opened Tomas's invite asked 1 question. It reaches you once you confirm that phone is Tomas's"), and
+someone in no circle who asked ("Put Nina in Friends and family?"). Until he acts neither question is a card, nothing
+is drafted for it, and no count of the digest holds it. Invented names, ids and keys only."""
+import os
+
+import pytest
+
+import assertion as AS
+import chains as CH
+import core_desk
+import proto as P
+from frontdesk_core_kit import NOW, Kit
+
+DAY = 86400_000
+
+
+@pytest.fixture
+def kit(tmp_path):
+    return Kit(tmp_path)
+
+
+def asks_page(kit):
+    s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
+    assert s == 200, out
+    return out
+
+
+def cards(kit):
+    return [c["card"]["obj"]["ask"] for c in asks_page(kit)["cards"] if c["card"]]
+
+
+def held(kit, sha, n, asker=None):
+    return kit.call("POST", "/v1/inbound", {"type": "held", "asker": asker or kit.asker, "cred_sha256": sha, "n": n},
+                    router=kit.gate)
+
+
+def another_device(kit):
+    """A second phone that opened the person's invite: registered with desk-core, not named in the askers chain."""
+    pub = P.pub_of(P.new_key())
+    s, out = kit.call("POST", "/v1/inbound", {"type": "register", "asker": kit.asker, "cred": "c2Vjb25k",
+                                              "cred_pub": pub}, router=kit.gate)
+    assert s == 200, out
+    return AS.cred_sha256(pub), pub
+
+
+def confirm(kit):
+    sha = AS.cred_sha256(kit.cred_pub)
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/confirm", kit.signed([
+        ("askers", "asker.confirm", kit.asker, {"asker": kit.asker, "cred_sha256": sha})]))
+    assert s == 200, out
+
+
+def circle(kit, cid, name, people=()):
+    h, row = CH.content_row(name)
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([
+        ("changes", "circle.name", f"circle:{cid}", {"circle": cid, "name_sha": h, "urgent": False}),
+        ("release", "policy.set", f"policy:{cid}", {"circle": cid, "contours": [], "trip_lead_days": 3,
+                                                    "intents": {"availability": "free_busy_day"},
+                                                    "quotes_auto": False}),
+        ("release", "circle.members", f"members:{cid}", {"circle": cid, "people": list(people)}),
+    ], content={h: P.dcbor_decode(row)}))
+    assert s == 200, out
+
+
+def members(kit, cid, people):
+    return kit.call("PUT", f"/v1/trust-circles/{cid}/members", kit.signed([
+        ("release", "circle.members", f"members:{cid}", {"circle": cid, "people": list(people)})]))
+
+
+def unplaced(kit):
+    """Dana, invited, her phone confirmed, and in no circle: taken out of the one she was put in."""
+    kit.setup_person()
+    s, out = members(kit, kit.circle, [])
+    assert s == 200, out
+    kit.days(kit.person, "2027-01-20", 3)
+
+
+def place(kit, cid, people, extra=()):
+    return kit.call("POST", f"/v1/circles/people/{kit.person}/place", kit.signed([
+        ("release", "circle.members", f"members:{cid}", {"circle": cid, "people": list(people)}), *extra]))
+
+
+# ── a phone to confirm ───────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_phone_that_opened_the_invite_is_a_to_do_with_what_desk_gate_holds_for_it(kit):
+    kit.setup_person()
+    kit.clock.t += 10 * 60_000
+    sha, pub = another_device(kit)
+    assert held(kit, sha, 1) == (200, {"ok": True})
+    (row,) = asks_page(kit)["to_confirm"]
+    assert row == {"asker": kit.asker, "person": kit.person, "circle": kit.circle, "cred_sha256": sha, "cred_pub": pub,
+                   "state": "registered", "opened_at": kit.clock(), "held": 1,
+                   "line": "The phone that opened {person}'s invite asked 1 question. It reaches you once you "
+                           "confirm that phone is {person}'s."}
+    assert held(kit, sha, 3)[0] == 200 and asks_page(kit)["to_confirm"][0]["held"] == 3     # the newest count
+    assert held(kit, sha, 0)[0] == 200
+    (row,) = asks_page(kit)["to_confirm"]
+    assert row["held"] == 0 and row["line"] == "Confirm that the phone that opened {person}'s invite is {person}'s."
+    assert kit.desk.db.q("SELECT * FROM held_asks") == []
+
+
+def test_its_questions_wait_out_of_the_cards_and_come_once_he_confirms(kit):
+    kit.setup_person(confirm=False)                      # named and its code sent: nonce_sent
+    kit.days(kit.person, "2027-01-20", 3)
+    a, s, _ = kit.ask()
+    assert s == 200
+    kit.desk.process_pending()
+    page = asks_page(kit)
+    assert page["cards"] == [] and page["first_asks"] == []
+    (row,) = page["to_confirm"]
+    assert (row["state"], row["held"]) == ("nonce_sent", 1)                  # desk-core's own, then desk-gate's
+    assert held(kit, row["cred_sha256"], 2)[0] == 200 and asks_page(kit)["to_confirm"][0]["held"] == 3
+    s, d = kit.call("GET", "/v1/asks/digest")
+    assert s == 200 and d["ready"] == [] and set(d["counts"].values()) == {0}
+    held(kit, row["cred_sha256"], 0)
+    confirm(kit)
+    page = asks_page(kit)
+    assert page["to_confirm"] == [] and cards(kit) == [a]
+    card = page["cards"][0]["card"]["obj"]
+    assert card["device"] == "confirmed" and card["ready_reason"] != "unconfirmed" and card["body"] is not None
+
+
+def test_no_phone_to_confirm_once_confirmed_revoked_or_copied(kit):
+    kit.setup_person()
+    assert asks_page(kit)["to_confirm"] == []                                # confirmed
+    sha, _ = another_device(kit)
+    kit.call("POST", "/v1/inbound", {"type": "cred_count", "cred_sha256": sha}, router=kit.gate)
+    assert asks_page(kit)["to_confirm"] == []                                # its passkey may have been copied
+    kit.desk.db.x("DELETE FROM copied")
+    assert len(asks_page(kit)["to_confirm"]) == 1
+    pub = P.pub_of(P.new_key())                                              # a third phone, before the revoke below
+    kit.call("POST", "/v1/inbound", {"type": "register", "asker": kit.asker, "cred": "dGhpcmQ", "cred_pub": pub},
+             router=kit.gate)
+    kit.clock.t += 60_000
+    s, out = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker, "cred_sha256": sha})]))
+    assert s == 200, out
+    # that device revoked; one device's revoke cuts off no other
+    assert [r["cred_sha256"] for r in asks_page(kit)["to_confirm"]] == [AS.cred_sha256(pub)]
+
+
+def test_a_phone_from_before_a_whole_revoke_stays_cut_off_after_a_re_invite(kit):
+    kit.setup_person()
+    another_device(kit)
+    kit.clock.t += 60_000
+    s, out = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker})]))
+    assert s == 200, out
+    assert asks_page(kit)["to_confirm"] == []
+    kit.clock.t += 60_000
+    s, out = kit.call("POST", "/v1/askers/invites", kit.signed([
+        ("askers", "asker.invite", kit.asker, {"asker": kit.asker, "person": kit.person,
+                                               "token_sha256": P.hx(os.urandom(16)), "expires_at": NOW + 9 * DAY,
+                                               "fingerprint": kit.owner.state().fingerprint})]))
+    assert s == 200, out
+    assert asks_page(kit)["to_confirm"] == []                                # desk-gate cuts it off: nothing to confirm
+    kit.clock.t += 60_000
+    pub = P.pub_of(P.new_key())
+    kit.call("POST", "/v1/inbound", {"type": "register", "asker": kit.asker, "cred": "dGhpcmQ", "cred_pub": pub},
+             router=kit.gate)
+    assert [r["cred_sha256"] for r in asks_page(kit)["to_confirm"]] == [AS.cred_sha256(pub)]     # a new one is
+
+
+def test_a_held_count_is_exactly_its_four_fields_and_a_device_desk_core_knows(kit):
+    kit.setup_person()
+    sha, _ = another_device(kit)
+    for bad in ({"n": True}, {"n": 21}, {"n": -1}, {"n": 1.0}, {"cred_sha256": sha.upper()}, {"cred_sha256": sha[:63]},
+                {"extra": 1}, {"asker": None}):
+        body = {"type": "held", "asker": kit.asker, "cred_sha256": sha, "n": 1, **bad}
+        s, out = kit.call("POST", "/v1/inbound", body, router=kit.gate)
+        assert (s, out.get("code")) == (400, "bad_held"), bad
+    assert held(kit, sha, core_desk.HELD_MAX)[0] == 200
+    other = AS.cred_sha256(P.pub_of(P.new_key()))
+    assert held(kit, other, 2) == (200, {"ok": True})                        # unknown: answered alike, nothing kept
+    assert held(kit, sha, 2, asker="as_BBBBBBBB") == (200, {"ok": True})     # another asker's: the same
+    assert [dict(r) for r in kit.desk.db.q("SELECT cred_sha, n FROM held_asks")] == \
+        [{"cred_sha": sha, "n": core_desk.HELD_MAX}]
+
+
+# ── someone in no circle who asked ──────────────────────────────────────────────────────────────────────────────
+
+def test_a_person_in_no_circle_who_asks_is_a_to_do_and_their_question_waits(kit):
+    unplaced(kit)
+    a, _, _ = kit.ask()
+    kit.desk.process_pending()
+    page = asks_page(kit)
+    assert page["cards"] == [] and page["to_confirm"] == []
+    (row,) = page["first_asks"]
+    assert row == {"person": kit.person, "registry_id": None, "circle": None, "asks": [a], "count": 1,
+                   "asked_at": kit.clock(), "first": True, "suggested": None,
+                   "line": "Their question waits until you choose."}
+    assert kit.card(a)[0]["body"] is None                                    # nothing drafted for them
+    s, d = kit.call("GET", "/v1/asks/digest")
+    assert s == 200 and set(d["counts"].values()) == {0}
+    kit.clock.t += 60_000
+    b, _, _ = kit.ask(text="And on the 22nd?")
+    kit.desk.process_pending()
+    (row,) = asks_page(kit)["first_asks"]
+    assert row["asks"] == [a, b] and row["count"] == 2 and row["asked_at"] == kit.clock() - 60_000
+    assert row["line"] == "Their questions wait until you choose."
+
+
+def test_first_only_when_nothing_was_asked_before_and_desk_core_still_keeps_all_they_asked(kit):
+    unplaced(kit)
+    kit.desk.db.x("INSERT INTO asks(id, asker, person, received_at, expires_at, state) VALUES(?,?,?,?,?,?)",
+                  "ak_EARLIER", kit.asker, kit.person, kit.clock() - DAY, kit.clock(), "closed")
+    kit.ask()
+    kit.desk.process_pending()
+    assert asks_page(kit)["first_asks"][0]["first"] is False                 # asked before
+    kit.desk.db.x("DELETE FROM asks WHERE id='ak_EARLIER'")
+    assert asks_page(kit)["first_asks"][0]["first"] is True
+    kit.desk.audit_days = 0                                                  # invited before what desk-core keeps
+    kit.clock.t += 1
+    assert asks_page(kit)["first_asks"][0]["first"] is False
+
+
+def test_placing_them_releases_their_question_as_a_card(kit):
+    unplaced(kit)
+    a, _, _ = kit.ask()
+    kit.desk.process_pending()
+    s, out = place(kit, kit.circle, [kit.person])
+    assert s == 200, out
+    assert (out["person"], out["circles"], out["released"]) == (kit.person, [kit.circle], [a])
+    page = asks_page(kit)
+    assert page["first_asks"] == [] and cards(kit) == [a]
+    assert page["cards"][0]["card"]["obj"]["circle"] == kit.circle
+    kit.days(kit.person, "2027-01-20", 3)                                    # the next run has rows for them now
+    kit.desk.redraft_waiting()
+    card = asks_page(kit)["cards"][0]["card"]["obj"]
+    assert card["circle"] == kit.circle and card["body"] is not None           # drafted for that circle
+
+
+def test_placing_adds_that_person_alone_to_a_circle_as_it_is(kit):
+    unplaced(kit)
+    circle(kit, "tc_FRIENDSAA", "Friends and family", people=["pe_OTHERAAA"])
+    kit.ask()
+    kit.desk.process_pending()
+    assert place(kit, "tc_FRIENDSAA", [kit.person])[1]["code"] == "bad_members"               # drops someone
+    assert place(kit, "tc_FRIENDSAA", ["pe_OTHERAAA", kit.person, "pe_THIRDAAA"])[1]["code"] == "bad_members"
+    assert place(kit, "tc_FRIENDSAA", ["pe_OTHERAAA", kit.person, kit.person])[1]["code"] == "bad_members"
+    assert place(kit, "tc_NOSUCHAA", [kit.person])[1]["code"] == "unknown_circle"
+    other = [("changes", "person.name", f"person:{kit.person}", {"person": kit.person, "name_sha": "0" * 64})]
+    assert place(kit, "tc_FRIENDSAA", ["pe_OTHERAAA", kit.person], extra=other)[1]["code"] == "op_not_here"
+    wrong = [("release", "circle.members", f"members:{kit.circle}", {"circle": kit.circle, "people": []})]
+    assert place(kit, "tc_FRIENDSAA", ["pe_OTHERAAA", kit.person], extra=wrong)[1]["code"] == "bad_members"
+    s, out = place(kit, "tc_FRIENDSAA", ["pe_OTHERAAA", kit.person])
+    assert s == 200, out
+    s, out = place(kit, kit.circle, [kit.person])
+    assert (s, out["code"]) == (409, "placed")                               # a move goes through /circles/changes
+    s, out = kit.call("POST", "/v1/circles/people/pe_NOBODYAA/place", kit.signed([
+        ("release", "circle.members", f"members:{kit.circle}", {"circle": kit.circle, "people": ["pe_NOBODYAA"]})]))
+    assert (s, out["code"]) == (404, "unknown_person")
+
+
+def test_placing_in_several_circles_lists_them_in_each_and_releases_once(kit):
+    unplaced(kit)
+    circle(kit, "tc_FRIENDSAA", "Friends and family", people=["pe_OTHERAAA"])
+    a, _, _ = kit.ask()
+    kit.desk.process_pending()
+    both = [("release", "circle.members", f"members:{kit.circle}", {"circle": kit.circle, "people": [kit.person]})]
+    s, out = place(kit, "tc_FRIENDSAA", ["pe_OTHERAAA", kit.person], extra=both)
+    assert s == 200, out
+    assert (out["circles"], out["released"]) == (["tc_FRIENDSAA", kit.circle], [a])
+    v = kit.desk.view()
+    assert v.circles["tc_FRIENDSAA"]["members"] == ["pe_OTHERAAA", kit.person]
+    assert v.circles[kit.circle]["members"] == [kit.person]
+    assert asks_page(kit)["first_asks"] == [] and cards(kit) == [a]
+
+
+def test_a_deleted_circle_takes_nobody(kit):
+    unplaced(kit)
+    circle(kit, "tc_GONEAAAA", "Work", people=[kit.person])
+    s, out = kit.call("DELETE", "/v1/trust-circles/tc_GONEAAAA", kit.signed([
+        ("release", "circle.delete", "circle:tc_GONEAAAA", {"circle": "tc_GONEAAAA"})]))
+    assert s == 200, out
+    a, _, _ = kit.ask()                                                      # its list places nobody: in no circle
+    kit.desk.process_pending()
+    assert [r["asks"] for r in asks_page(kit)["first_asks"]] == [[a]]
+    assert place(kit, "tc_GONEAAAA", [kit.person])[1]["code"] == "unknown_circle"
+
+
+def test_the_ready_made_circles_are_his_circles_named_so_and_only_one_of_each(kit):
+    kit.setup_person()                                                       # the kit's circle is "Inner circle"
+    circle(kit, "tc_FRIENDSAA", "Friends and family")
+    circle(kit, "tc_KNOWNAAA", "Знакомые")                                    # in Russian
+    circle(kit, "tc_MINEAAAA", "Climbing friends")                           # one of his own
+    circle(kit, "tc_WORKAAAA", "Work ")                                      # spaces around a name do not count
+    assert asks_page(kit)["registry_circles"] == {"inner": kit.circle, "family_friends": "tc_FRIENDSAA",
+                                                  "known": "tc_KNOWNAAA", "work": "tc_WORKAAAA"}
+    circle(kit, "tc_FRIENDSBB", "Friends and family")                        # two of one name: neither
+    assert "family_friends" not in asks_page(kit)["registry_circles"]
+
+
+def test_the_closed_list_has_no_to_dos(kit):
+    unplaced(kit)
+    kit.ask()
+    kit.desk.process_pending()
+    s, out = kit.call("GET", "/v1/asks", query={"state": "closed"})
+    assert s == 200 and (out["to_confirm"], out["first_asks"], out["registry_circles"]) == ([], [], {})

@@ -282,8 +282,9 @@ def post_asks(c):
     assert st == 200 and re.fullmatch(r"ak_[A-Z2-7]{16}", doc["ask"]), (c.state, st, doc)
     row = c.w.gate.store.one("SELECT asker, cred FROM asks WHERE id=?", (doc["ask"],))
     assert row == (c.asker, c.cred)                  # the session's asker and device, never the body's
-    if c.state == "registered":                      # the chain names no device of it yet: held, not forwarded
-        assert doc["state"] == "held" and len(c.w.gate.store.q("SELECT 1 FROM inbound")) == queued
+    if c.state == "registered":                      # the chain names no device of it yet: held, not forwarded; desk-core
+        kinds = [k for (k,) in c.w.gate.store.q("SELECT kind FROM inbound ORDER BY seq")][queued:]   # hears the count
+        assert doc["state"] == "held" and kinds == ["held"]
     else:                                            # forwarded: desk-core decides
         assert doc["state"] == "sent" and len(c.w.gate.store.q("SELECT 1 FROM inbound")) == queued + 1
 

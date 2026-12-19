@@ -1275,6 +1275,16 @@ features:
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: asks.first_askers
+    title: "Asks: the to-dos above the questions: a phone that opened an invite to confirm (its questions wait for it), and someone in no circle who asked, put in a circle in one tap (Suslik suggests one from how often the owner writes to them)"
+    android: missing
+    mac: missing
+    ios: missing
+    gateway: "POST /api/v1/circles/people/:id/place"
+    notes: "GET /api/v1/asks `to_confirm`, `first_asks` (docs/API.md \"Asks\"); the suggested circle comes from graph-tools through the gateway; without circles every route answers 404 and the apps show nothing"
+    android_deferred: "jagajaga/suslik-android#51 Android: the rest of Settings ▸ Circles"
+    mac_deferred: "jagajaga/suslik-mac#69 Mac and iPhone: the rest of Settings ▸ Circles"
+    ios_deferred: "jagajaga/suslik-mac#69 Mac and iPhone: the rest of Settings ▸ Circles"
   - id: asks.release_hold
     title: "Asks: release a probe hold on a person's questions"
     android: done

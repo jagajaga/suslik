@@ -418,9 +418,9 @@ class TelegramSenders:
         return {cid: c["writers"] for cid, c in self.chats().items() if c["kind"] == "group"}
 
     def chats(self) -> dict[str, dict]:
-        """chat id -> {kind: group|private|channel, writers: {names}, days: {YYYY-MM-DD},
+        """chat id -> {kind: group|private|channel, writers: {names}, days: {YYYY-MM-DD}, mine: {YYYY-MM-DD},
         talk: {owner, other, commands}} for every chat note (talk: messages the owner and the others
-        wrote, and how many of the owner's were bot commands)."""
+        wrote, and how many of the owner's were bot commands; mine: the days the owner wrote in it)."""
         out: dict[str, dict] = {}
         if not self.root or not os.path.isdir(self.root):
             return out
@@ -445,12 +445,13 @@ class TelegramSenders:
                     if not hit or hit[0] != m:
                         hit = (m, *self._read(path))
                         self.files[path] = hit
-                    _, cid, kind, writers, days, talk = hit
+                    _, cid, kind, writers, days, talk, mine = hit
                     if cid:
-                        c = out.setdefault(cid, {"kind": kind, "writers": set(), "days": set(),
+                        c = out.setdefault(cid, {"kind": kind, "writers": set(), "days": set(), "mine": set(),
                                                  "talk": {"owner": 0, "other": 0, "commands": 0}})
                         c["writers"] |= writers
                         c["days"] |= days
+                        c["mine"] |= mine
                         for k, v in talk.items():
                             c["talk"][k] += v
             for gone in set(self.files) - seen:
@@ -458,9 +459,10 @@ class TelegramSenders:
         return out
 
     _DAY = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2}) \d{2}:\d{2} · ", re.M)
+    _DAY_SENDER = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2}) \d{2}:\d{2} · (.+?)\*\*\s*$", re.M)
 
     def _read(self, path: str):
-        none = (None, None, set(), set(), {})
+        none = (None, None, set(), set(), {}, set())
         try:
             head = _vs.head(path, 1500)
             cid = re.search(r"^chat_id:\s*(-?[\w-]+)\s*$", head, re.M)
@@ -484,8 +486,9 @@ class TelegramSenders:
                     talk["commands"] += 1
             else:
                 talk["other"] += 1
+        mine = {d for d, n in self._DAY_SENDER.findall(text) if self.owner and n.strip() == self.owner}
         return (cid.group(1).lstrip("-"), kind, {n.strip() for n in self._SENDER.findall(text) if n.strip()},
-                set(self._DAY.findall(text)), talk)
+                set(self._DAY.findall(text)), talk, mine)
 
 
 def _common_labels(names: list[str]) -> tuple[str, ...]:
@@ -736,9 +739,7 @@ class Graphs:
             wa = {}
         phones = {k: v for k, v in (wa.get("phones") or {}).items() if isinstance(v, dict)}
         wa_chats = self.wa_senders.chats()
-        # WhatsApp's export writes a line into every chat on the day it was made: that day is no sign of life
-        wa_ends = Counter(max(c["days"]) for c in wa_chats.values() if c["days"])
-        wa_export = next((d for d, n in wa_ends.most_common(1) if n >= 5 and n * 4 >= len(wa_chats)), None)
+        wa_export = wa_export_day(wa_chats)
 
         def wa_days(cid):
             days = sorted(wa_chats[cid]["days"])
@@ -1868,6 +1869,53 @@ class Graphs:
         memo[pid] = why
         return why
 
+    # ── the circle Suslik suggests for someone who asks for the first time (frontdesk/desk_todo.py) ──
+    def contact(self, ids) -> dict:
+        """{people: {registry id: {circle, reason}}} for those of `ids` (at most CONTACT_IDS) the owner writes to in
+        their own chat (Telegram or WhatsApp): `weekly` (he wrote to them in each of the last CONTACT_WEEKS weeks,
+        counted back from today) suggests Friends and family, `messaged` (he wrote to them at least once) People I
+        know. Any other id, and anyone he never wrote to, is left out: no reason, no suggestion. Only the days he
+        wrote count, never theirs, so "you message Nina every week" is true; with no OWNER_NAME none are known."""
+        ids = [i for i in (ids or [])[:CONTACT_IDS] if isinstance(i, str) and _PERSON_ID.fullmatch(i)]
+        if not ids:
+            return {"people": {}}
+        pl = self.eng._people()
+        tg = self.senders.chats()
+        wa = self.wa_senders.chats()
+        wa_export = wa_export_day(wa)
+        try:
+            with open(self.wa_meta_file, encoding="utf-8") as fh:
+                phones = {k: v for k, v in (json.load(fh).get("phones") or {}).items() if isinstance(v, dict)}
+        except (OSError, ValueError, AttributeError):
+            phones = {}
+        today = self.now().date()
+        out = {}
+        for pid in dict.fromkeys(ids):
+            try:
+                p = pl.person(pid)
+            except Exception:
+                p = None
+            if p is None or getattr(p, "owner", False):
+                continue
+            days = set()
+            for uid in getattr(p, "tg", ()) or ():
+                c = tg.get(str(uid).lstrip("-"))
+                if c and c["kind"] == "private":
+                    days |= c["mine"]
+            for cid, c in wa.items():
+                phone = re.sub(r"\D", "", cid)
+                if c["kind"] == "private" and phone and (phones.get(phone) or {}).get("person") is not None:
+                    try:
+                        q = pl.person(phones[phone]["person"])
+                    except Exception:
+                        q = None
+                    if q is not None and q.id == p.id:
+                        days |= c["mine"] - {wa_export}
+            reason = contact_reason(days, today)
+            if reason:
+                out[pid] = {"circle": CONTACT_CIRCLES[reason], "reason": reason}
+        return {"people": out}
+
     def is_junk(self, pid) -> bool:
         return self.junk_of(pid) is not None
 
@@ -2169,6 +2217,36 @@ def junk_reason(name: str) -> str | None:
         if rx.search(name or ""):
             return why
     return None
+
+
+CONTACT_IDS = 50                 # people one contact() call answers for
+CONTACT_WEEKS = 4                # "every week": he wrote to them in each of the last this many weeks
+CONTACT_CIRCLES = {"weekly": "family_friends", "messaged": "known"}    # frontdesk/circle_parts.json's circle ids
+_PERSON_ID = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+
+
+def wa_export_day(wa_chats: dict) -> str | None:
+    """WhatsApp's export writes a line into every chat on the day it was made: that day is no sign of life. It is the
+    newest day of most chats (5 at least, a quarter of them)."""
+    ends = Counter(max(c["days"]) for c in wa_chats.values() if c["days"])
+    return next((d for d, n in ends.most_common(1) if n >= 5 and n * 4 >= len(wa_chats)), None)
+
+
+def contact_reason(days: set, today: date) -> str | None:
+    """Why Suslik suggests a circle, from the days (YYYY-MM-DD) the owner wrote to someone: "weekly" when he wrote in
+    each of the last CONTACT_WEEKS weeks (week k is the 7 days ending 7k days before today), "messaged" when he wrote
+    at least once, else None. A day after today (a clock behind) counts for nothing."""
+    seen = set()
+    for d in days:
+        try:
+            ago = (today - date.fromisoformat(d)).days
+        except (TypeError, ValueError):
+            continue
+        if ago >= 0:
+            seen.add(ago // 7)
+    if all(k in seen for k in range(CONTACT_WEEKS)):
+        return "weekly"
+    return "messaged" if seen else None
 
 
 def chat_junk_reason(chat: dict | None) -> str | None:

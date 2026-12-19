@@ -1093,10 +1093,11 @@ reads come from the cache).
   `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:key`, `POST /api/v1/approvers/recovery/rotate` and
   `POST /api/v1/approvers/recovery/cancel`. A revocation still goes to the direct path at once ("The direct path",
   below).
-- **Lines.** A `line` or `text` the server returns is already filled, except these three, which the app fills from a
+- **Lines.** A `line` or `text` the server returns is already filled, except these, which the app fills from a
   field beside the line, in its own zone and from its own names: `decided.line` ({time}, from `slot_at`; with `slot_at`
-  null the line has no {time}), an invite's `line` ({date}, from `opened_at`) and a collapsed group's `line`
-  ({person}, from `person`).
+  null the line has no {time}), an invite's `line` ({date}, from `opened_at`), and the `line` of a collapsed group, a
+  declined card, a phone to confirm (`to_confirm`) and a first-time asker's `suggested` circle (`first_asks`;
+  {person}, from the row's `person`).
 - **Versions.** Cards, records and leaves carry `v: 1`. An app that meets a `v` it does not know shows "Update the
   app to decide this card" (`card.update`, app-local) and offers nothing but Deny.
 
@@ -1348,7 +1349,20 @@ or a Mac shows its own QR and typed code) happens between the two devices; the e
 ```json
 GET /api/v1/asks?state=open|closed&cursor= → {
   "title", "text", "empty", "words": Words, "banner": null | {"text", "tone": "info" | "warning"},
-  "cards": [CardItem], "collapsed": [Collapsed], "cursor": null | "<opaque>", "updated": 1795620000 }
+  "cards": [CardItem], "collapsed": [Collapsed], "cursor": null | "<opaque>", "updated": 1795620000,
+  "to_confirm": [ToConfirm], "first_asks": [FirstAsk],          // the open list's to-dos above the cards; [] when closed
+  "registry_circles": {"family_friends": "tc_…"} }              // ready-made circle id → his circle of that name
+ToConfirm = {"asker": "as_…", "person": "pe_…", "circle": "tc_…" | null, "cred_sha256": "<hex>",
+             "cred_pub": "<base64url SEC1>", "state": "registered" | "pending" | "nonce_sent",
+             "opened_at": 1795620000000,                        // when the phone opened the invite (its passkey came)
+             "held": 1,                                         // its questions that wait for the confirm
+             "line": "<'The phone that opened {person}'s invite asked 1 question. It reaches you once …'>"}
+FirstAsk = {"person": "pe_…", "registry_id": null | "<id>", "circle": null,
+            "asks": ["ak_…"], "count": 1, "asked_at": 1795620000000,   // the oldest waiting question's time
+            "first": true,                                      // nothing asked before, as far as desk-core can know
+            "suggested": null | {"circle": "tc_…", "kind": "family_friends" | "known",
+                                 "reason": "weekly" | "messaged", "line": "<'Suggested because you message {person} every week.'>"},
+            "line": "<'Their question waits until you choose.'>"}
 CardItem = {
   "card": {"obj": Card, "sig": "<base64url>", "by": "desk-core"},
   "card_sha256": "<hex>",
@@ -1414,6 +1428,31 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   instead. `updated` is the server's time of this answer in whole seconds, not of the last change.
 - **`state`**: `open`, `sent`, `closed`, `changed` ("This ask changed": the rows, recipients or the person's state
   changed between signing and sending; decide again).
+- **The to-dos above the cards** (the Questions tab, `frontdesk/desk_todo.py`). An open question that is not a card
+  yet is in neither `cards`, `collapsed` nor any count of the digest:
+  - **`to_confirm`**, a phone to confirm: every device that opened an invite of a link asker not revoked, that he has
+    neither confirmed nor revoked, and whose passkey is not flagged as copied (that one's row on the person says so).
+    `held` counts the questions it asked that wait for the confirm: those desk-gate holds while the askers chain does
+    not name the device (its `held` item, PROTOCOL.md §12) and those desk-core has from it while it is `pending` or
+    `nonce_sent`. "Confirm it's {person}" is the commit before reveal below (`POST /api/v1/askers/:id/nonce`, then
+    the number he taps, `POST /api/v1/askers/:id/confirm`); `asker.confirm` redrafts them, and they come as cards. The
+    words are `confirm.title`, `confirm.button` and `line` (`{person}` filled by the app).
+  - **`first_asks`**, a person to place: everyone in no circle whose question waits (from a confirmed device, or a
+    connected Suslik), the oldest first. There is no default circle: nothing is shared with a person in no circle, and
+    nothing is drafted for them. The question waits until he puts them in one or more circles, `POST
+    /api/v1/circles/people/:id/place` (below), whose answer lists the questions that became cards. A circle he
+    deleted places nobody. `first` is true
+    only when nothing was asked before and the person's first invite is inside the window desk-core keeps asks for
+    (`AUDIT_DAYS`): older, an ask may be forgotten, so the app says `first.title.again`, never "for the first time".
+    `suggested` is filled by the gateway, never by desk-core, which never reads his messages: graph-tools'
+    `POST /circles/contact {ids}` reads, from his Telegram and WhatsApp chat notes, the days he himself wrote to the
+    person's registry id. `weekly` (he wrote in each of the last 4 weeks, counted back from today) suggests Friends
+    and family, `messaged` (he wrote at least once) People I know. It names a circle only through
+    `registry_circles`: each ready-made circle of `frontdesk/circle_parts.json` that exactly one of his circles is
+    named as, in a language Suslik speaks. A circle he renamed, a person with no registry id, one he never wrote to,
+    graph-tools not answering within 4 s: `suggested` is null, and the app asks `first.question.none` with "Choose a
+    circle" alone. A reason is shown only with its circle, in `suggested.line`. Words: `first.title`,
+    `first.question` (`{circle}` the circle's name), `first.yes`, `first.choose`, `line`.
 - **`learned`** (phase 3, "Rules learned from approvals"): see below.
 
 ```json
@@ -1594,6 +1633,9 @@ moves its members to no circle. A person in no circle gets nothing released.
 ```json
 POST /api/v1/circles/people     signed: person.name (changes) [+ circle.members (release)] [+ person.registry (changes)]
      → the person (below)
+POST /api/v1/circles/people/:id/place   signed: circle.members (release), one for each circle: its people as they
+     are and this person   → {"applied", "person": "pe_…", "circles": ["tc_…"], "released": ["ak_…"],
+     "words"}
 GET  /api/v1/askers → {"title", "text", "empty", "words": Words, "host": "<asker host>" | null,
                        "can_invite": true, "invite_refused": null | "<why>", "people": [Person]}
 Person = {"id": "pe_…", "circle": "tc_…" | null, "registry_id": null | "<id>", "names": {"person": "<hint>"},
@@ -1636,7 +1678,15 @@ The app records the hash, signs `asker.pending {asker, cred_sha256}` first, and 
 and signs `asker.nonce {asker, cred_sha256, nonce, ts}`; desk-gate relays the signed nonce to the page, which shows the
 6-digit code (PROTOCOL.md §7). The owner types the code the asker reads out; the app checks it against
 `proto.confirmation_code(cred_pub, asker, nonce)` and signs `asker.confirm`. Pending devices get no drafts;
-confirming redrafts their held asks.
+confirming redrafts their held asks. Until then the device is on `GET /api/v1/asks`'s `to_confirm`, and its questions
+are not cards.
+
+**Placing someone who asked for the first time** ("Put Nina in Friends and family?", `first_asks` on
+`GET /api/v1/asks`): Yes, or the circles he chooses (one or more: a person may be in several, and gets what any of
+them allows), signs each circle's `circle.members` with its people as they are and the person, to `POST
+/api/v1/circles/people/:id/place`. Refused: 404 `unknown_person` or `unknown_circle` (a deleted one too), 409 `placed`
+when the person is in a circle already (changing their circles is `POST /api/v1/circles/changes`, which lists their
+widenings first), 422 `bad_members` for a list that drops or adds anyone else, 400 `op_not_here` for another op. Applied, the person's waiting questions are drafted and come as cards: `released`.
 
 ### Settings ▸ Circles
 

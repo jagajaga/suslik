@@ -54,6 +54,7 @@ RENEW_MS = 30 * 60_000              # a card's flag statement this near its end 
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES, PROBE_OTHER = 5, 3, 4, 5
 POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
+HELD_MAX = 20                       # the most asks desk-gate holds for one asker (gate.HELD_PER_ASKER)
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
 _TOKEN = re.compile(r"[^\W_]+")
 
@@ -483,7 +484,27 @@ class Desk:
             return D.taken_back(self, body)
         if body.get("type") == "cred_count":
             return self._cred_count(body)
+        if body.get("type") == "held":
+            return self._held(body)
         raise HttpError(400, "bad_type")
+
+    def _held(self, b: dict) -> dict:
+        """How many asks desk-gate holds now for a device the askers chain does not name yet (PROTOCOL.md §12): the
+        count alone, on that device's row in the owner's to-do (GET /v1/asks `to_confirm`). The newest count replaces
+        the one before; 0 clears it. A device desk-core does not know changes nothing (and is answered the same)."""
+        sha, asker, n = b.get("cred_sha256"), b.get("asker"), b.get("n")
+        if set(b) != {"type", "asker", "cred_sha256", "n"} or not isinstance(sha, str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(asker, str) \
+                or not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= HELD_MAX:
+            raise HttpError(400, "bad_held", "{type: \"held\", asker, cred_sha256, n}")
+        if not self.db.one("SELECT 1 FROM creds WHERE cred_sha=? AND asker=?", sha, asker):
+            return {"ok": True}
+        if n:
+            self.db.x("INSERT OR REPLACE INTO held_asks(cred_sha, asker, n, at) VALUES(?,?,?,?)", sha, asker, n,
+                      self.clock())
+        else:
+            self.db.x("DELETE FROM held_asks WHERE cred_sha=?", sha)
+        return {"ok": True}
 
     def _cred_count(self, b: dict) -> dict:
         """desk-gate refused a sign-in whose passkey's signature count did not go up: the passkey may have been
