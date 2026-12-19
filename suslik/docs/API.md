@@ -2051,6 +2051,26 @@ approved, never a closed one, and closes an open one after sending.
 `sessionKey` (the bot's `suslik_card_close` tool) only a card of that session's chat (404 otherwise); a send tool
 closes by id. An answered or already closed card is left as it is (`closed: false`, its `state`).
 
+## Personal agents
+
+An agent is data, never code: a goal, a schedule, the fields it finds, the layouts that show them and the actions on
+them. The contract is `agents/v1`, a JSON Schema in `suslik/contracts/agents/v1/agents.schema.json` with golden
+fixtures beside it (`fixtures/*.json`, each a Bundle: one agent with its runs, items and rules). The apps vendor both
+and test their renderers against the fixtures; `src/agents-contract.js` checks them here (the schema, then the
+references a schema cannot see: every key a layout or item names is one of the agent's fields, every status is in its
+pipeline, every action is one its permissions allow).
+
+| | |
+|---|---|
+| `GET /api/v1/agents/schema` | the contract itself (`$defs`: Agent, Schedule, Budget, Layout, Value, ResultItem, Action, Rule, Run, Step, StreamEvent) |
+
+- Layouts are a closed set drawn natively: `cards`, `table`, `tracker`, `checklist`, `report`, `map`. Any other type
+  is drawn as a plain list of each item's title and fields, so an older app never breaks on a newer agent.
+- Field values are typed (`text`, `money`, `number`, `date`, `image`, `link`, `geo`, `status`); timestamps are Unix
+  seconds.
+- Actions: `look` runs in the app; `teach` goes to the agent's memory and applies from its next run; `act` is never
+  done directly: the agent prepares it and the owner approves a Send/Approve card in the Inbox first.
+
 ## Widgets
 
 The bot can attach a mini-app to a reply: one self-contained HTML document that the app runs under the bubble (a game,

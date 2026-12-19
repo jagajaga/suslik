@@ -1,0 +1,109 @@
+{
+  "schema": "agents/v1",
+  "agent": {
+    "id": "ag_cards1",
+    "title": "Flat to rent",
+    "emoji": "🏠",
+    "goal": "Find a two-room flat to rent in Example City under 1500 a month, near a park, available from next month.",
+    "state": "running",
+    "pauseReason": null,
+    "schedule": { "everyMinutes": 60, "activeHours": { "from": "08:00", "to": "22:00" }, "timeZone": null },
+    "ends": { "date": "2027-02-01", "condition": "I sign a lease" },
+    "budget": { "currency": "USD", "perDay": 1.5, "total": 30, "spentToday": 0.42, "spentTotal": 6.1, "warned": false },
+    "sources": [{ "label": "Listings site A", "url": "https://listings-a.example.com" }, { "label": "Listings site B", "url": "https://listings-b.example.com" }],
+    "notify": { "mode": "new-only", "push": "matches" },
+    "permissions": ["look", "teach", "act"],
+    "fields": [
+      { "key": "title", "label": "Title", "type": "text" },
+      { "key": "price", "label": "Rent", "type": "money" },
+      { "key": "rooms", "label": "Rooms", "type": "number" },
+      { "key": "area", "label": "Area", "type": "number", "unit": "m²" },
+      { "key": "district", "label": "District", "type": "text" },
+      { "key": "available", "label": "Available", "type": "date" },
+      { "key": "photos", "label": "Photos", "type": "image" },
+      { "key": "url", "label": "Listing", "type": "link" },
+      { "key": "where", "label": "Where", "type": "geo" }
+    ],
+    "pipeline": [
+      { "id": "new", "label": "New" },
+      { "id": "shortlisted", "label": "Shortlisted" },
+      { "id": "contacted", "label": "Contacted" },
+      { "id": "viewing", "label": "Viewing" },
+      { "id": "rejected", "label": "Not for me", "final": true }
+    ],
+    "actions": [
+      { "id": "open", "label": "Open", "icon": "open", "kind": "look", "payload": { "open": "url" } },
+      { "id": "like", "label": "More like this", "icon": "thumbs_up", "kind": "teach", "payload": { "feedback": "up", "setStatus": "shortlisted" } },
+      { "id": "dislike", "label": "Not this", "icon": "thumbs_down", "kind": "teach", "payload": { "feedback": "down", "setStatus": "rejected", "ask": true } },
+      { "id": "contact", "label": "Ask for a viewing", "icon": "send", "kind": "act", "payload": { "intent": "Write to the lister asking for a viewing this week" } }
+    ],
+    "layouts": [
+      { "id": "cards", "type": "cards", "title": "Finds", "titleField": "title", "subtitleField": "district", "imageField": "photos", "primaryField": "price", "metaFields": ["rooms", "area", "available"], "sort": { "field": "price", "dir": "asc" } },
+      { "id": "map", "type": "map", "title": "Map", "titleField": "title", "geoField": "where" }
+    ],
+    "chatId": 101,
+    "createdFrom": 7,
+    "template": "rental",
+    "createdAt": 1797000000,
+    "updatedAt": 1797086400,
+    "lastRunAt": 1797086400,
+    "nextRunAt": 1797090000,
+    "counts": { "items": 2, "new": 1, "runs": 24 }
+  },
+  "runs": [
+    {
+      "id": "run_c24", "agentId": "ag_cards1", "startedAt": 1797086400, "endedAt": 1797086520, "status": "ok", "cost": 0.08,
+      "summary": "2 checked, 1 new", "counts": { "found": 2, "new": 1, "changed": 0 },
+      "steps": [
+        { "id": 301, "runId": "run_c24", "ts": 1797086405, "kind": "info", "text": "Opened Listings site A, filter: 2 rooms, up to 1500", "link": "https://listings-a.example.com/search?rooms=2" },
+        { "id": 302, "runId": "run_c24", "ts": 1797086450, "kind": "skip", "text": "Skipped a ground-floor flat (your rule)", "ruleId": "rule_1" },
+        { "id": 303, "runId": "run_c24", "ts": 1797086500, "kind": "find", "text": "New: two rooms by the park, 1390", "itemId": "it_c2", "screenshot": "https://media.example.com/shots/303.png" }
+      ]
+    }
+  ],
+  "items": [
+    {
+      "id": "it_c1", "agentId": "ag_cards1", "key": "https://listings-a.example.com/l/1001", "layout": null,
+      "fields": {
+        "title": { "type": "text", "value": "Bright two-room flat" },
+        "price": { "type": "money", "amount": 1450, "currency": "EUR", "period": "month" },
+        "rooms": { "type": "number", "value": 2 },
+        "area": { "type": "number", "value": 54, "unit": "m²" },
+        "district": { "type": "text", "value": "North district" },
+        "available": { "type": "date", "value": "2027-01-15" },
+        "photos": { "type": "image", "urls": ["https://media.example.com/l/1001/1.jpg", "https://media.example.com/l/1001/2.jpg"] },
+        "url": { "type": "link", "url": "https://listings-a.example.com/l/1001", "label": "Listings site A" },
+        "where": { "type": "geo", "lat": 0.01, "lon": 0.02, "label": "North district" }
+      },
+      "status": "shortlisted", "match": true, "unread": false,
+      "firstSeen": 1796990000, "lastChanged": 1797000100,
+      "history": [
+        { "ts": 1796990000, "kind": "seen", "text": "Found", "runId": "run_c20" },
+        { "ts": 1797000000, "kind": "changed", "text": "Rent went down", "changes": { "price": { "from": 1500, "to": 1450 } }, "runId": "run_c21" },
+        { "ts": 1797000100, "kind": "status", "text": "Shortlisted", "actionId": "like" }
+      ],
+      "actions": []
+    },
+    {
+      "id": "it_c2", "agentId": "ag_cards1", "key": "https://listings-b.example.com/offer/77", "layout": null,
+      "fields": {
+        "title": { "type": "text", "value": "Two rooms by the park" },
+        "price": { "type": "money", "amount": 1390, "currency": "EUR", "period": "month" },
+        "rooms": { "type": "number", "value": 2 },
+        "area": { "type": "number", "value": 48, "unit": "m²" },
+        "district": { "type": "text", "value": "Park district" },
+        "photos": { "type": "image", "urls": ["https://media.example.com/o/77/1.jpg"] },
+        "url": { "type": "link", "url": "https://listings-b.example.com/offer/77" },
+        "where": { "type": "geo", "lat": 0.015, "lon": 0.025 }
+      },
+      "status": "new", "match": true, "unread": true,
+      "firstSeen": 1797086500, "lastChanged": 1797086500,
+      "history": [{ "ts": 1797086500, "kind": "seen", "text": "Found", "runId": "run_c24" }],
+      "actions": [{ "id": "call", "label": "Call", "icon": "call", "kind": "act", "payload": { "intent": "Prepare a short message to the lister by phone" } }]
+    }
+  ],
+  "rules": [
+    { "id": "rule_1", "agentId": "ag_cards1", "text": "No ground-floor flats", "kind": "rule", "itemId": null, "createdAt": 1796995000, "active": true },
+    { "id": "rule_2", "agentId": "ag_cards1", "text": "👍 Bright two-room flat", "kind": "feedback", "itemId": "it_c1", "createdAt": 1797000100, "active": true }
+  ]
+}

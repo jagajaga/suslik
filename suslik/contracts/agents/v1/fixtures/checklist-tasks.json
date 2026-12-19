@@ -1,0 +1,71 @@
+{
+  "schema": "agents/v1",
+  "agent": {
+    "id": "ag_list1",
+    "title": "Renewal paperwork",
+    "emoji": "📋",
+    "goal": "Keep track of what is left for my document renewal, check the official page weekly for changed requirements, and tick things off as I finish them.",
+    "state": "paused",
+    "pauseReason": "budget",
+    "schedule": { "everyMinutes": 10080, "activeHours": { "from": "09:00", "to": "10:00" }, "days": ["mon"], "timeZone": null },
+    "ends": { "condition": "Every item is done" },
+    "budget": { "currency": "USD", "perDay": 0.2, "total": 2, "spentToday": 0, "spentTotal": 2, "warned": true },
+    "sources": [{ "label": "Official requirements page", "url": "https://gov.example.com/renewal" }],
+    "notify": { "mode": "summary-daily", "push": "none" },
+    "permissions": ["look", "teach", "act"],
+    "fields": [
+      { "key": "task", "label": "Task", "type": "text" },
+      { "key": "due", "label": "Due", "type": "date" },
+      { "key": "note", "label": "Note", "type": "text" },
+      { "key": "url", "label": "Link", "type": "link" }
+    ],
+    "pipeline": [{ "id": "todo", "label": "To do" }, { "id": "done", "label": "Done", "final": true }],
+    "actions": [
+      { "id": "tick", "label": "Done", "icon": "check", "kind": "teach", "payload": { "setStatus": "done" } },
+      { "id": "open", "label": "Open", "icon": "link", "kind": "look", "payload": { "open": "url" } }
+    ],
+    "layouts": [
+      { "id": "list", "type": "checklist", "title": "To do", "titleField": "task", "subtitleField": "note", "metaFields": ["due"], "doneStatus": "done" },
+      { "id": "later", "type": "timeline", "title": "Timeline", "titleField": "task" }
+    ],
+    "chatId": 103,
+    "createdFrom": null,
+    "template": null,
+    "createdAt": 1797000000,
+    "updatedAt": 1797086400,
+    "lastRunAt": 1797000000,
+    "nextRunAt": null,
+    "counts": { "items": 3, "new": 0, "runs": 2 }
+  },
+  "runs": [
+    { "id": "run_l2", "agentId": "ag_list1", "startedAt": 1797000000, "endedAt": 1797000040, "status": "budget", "cost": 0.3, "summary": "Paused: the total budget is spent" }
+  ],
+  "items": [
+    {
+      "id": "it_l1", "agentId": "ag_list1", "key": "photo", "layout": null,
+      "fields": { "task": { "type": "text", "value": "New photo in the required size" }, "due": { "type": "date", "value": "2027-01-10" } },
+      "status": "done", "firstSeen": 1796900000, "lastChanged": 1796990000,
+      "history": [{ "ts": 1796900000, "kind": "seen", "text": "Added" }, { "ts": 1796990000, "kind": "status", "text": "Done", "actionId": "tick" }],
+      "actions": []
+    },
+    {
+      "id": "it_l2", "agentId": "ag_list1", "key": "form", "layout": null,
+      "fields": {
+        "task": { "type": "text", "value": "Fill in the application form" },
+        "note": { "type": "text", "value": "The form changed on the official page" },
+        "url": { "type": "link", "url": "https://gov.example.com/renewal/form" }
+      },
+      "status": "todo", "unread": true, "firstSeen": 1796900000, "lastChanged": 1797000030,
+      "history": [{ "ts": 1796900000, "kind": "seen", "text": "Added" }, { "ts": 1797000030, "kind": "changed", "text": "The form changed", "changes": { "note": { "to": "The form changed on the official page" } } }],
+      "actions": []
+    },
+    {
+      "id": "it_l3", "agentId": "ag_list1", "key": "fee", "layout": null,
+      "fields": { "task": { "type": "text", "value": "Pay the fee" }, "due": { "type": "date", "value": "2027-01-20" } },
+      "status": "todo", "firstSeen": 1796900000, "lastChanged": 1796900000,
+      "history": [{ "ts": 1796900000, "kind": "seen", "text": "Added" }],
+      "actions": [{ "id": "pay", "label": "Prepare payment", "icon": "send", "kind": "act", "payload": { "intent": "Prepare the fee payment for approval" } }]
+    }
+  ],
+  "rules": []
+}
