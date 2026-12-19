@@ -324,7 +324,7 @@ MUTANT_TARGETS = {
                                                 "tests/frontdesk_kit.py", "tests/test_frontdesk_drafter.py"),
     # circles' scheduled jobs and an experimental instance's inputs: what they break, and the tests each one runs
     "tests/test_circles_jobs_mutants.py": (
-        "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py",
+        "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "scripts/trip-detect.sh",
         "config/instance_settings.sh", "config/instance_settings.py", "frontdesk/",
         "tests/test_circles_jobs.py", "tests/test_desk_inputs.py", "tests/test_frontdesk_daysign.py",
         "tests/test_frontdesk_genesis.py", "tests/frontdesk_kit.py"),
@@ -336,7 +336,8 @@ MUTANT_TARGETS = {
         "tests/test_circles_standing.py", "tests/test_circles_reading.py", "tests/test_circles_own_keys.py",
         "tests/test_circles_release_hold.py", "tests/test_circles_asked_day.py",
         "tests/test_circles_removed_device.py", "tests/test_frontdesk_core.py", "tests/test_frontdesk_llm.py"),
-    "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
+    "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py",
+                                       "graph-tools/trip_detect.py", "tests/test_trip_detect.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
     "tests/test_frontdesk_gate_mutants*.py": ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py",
                                               "stack/public/asker-edge.Caddyfile", "connectors/",

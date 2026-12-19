@@ -7,7 +7,7 @@
              "exclude": [{"store": "circles", "glob": "desk-open"}, {"store": "circles", "glob": "check-in"},
                          {"store": "circles", "glob": "check-out"}, {"store": "circles", "glob": "release"},
                          {"store": "circles", "glob": "release-head"}, {"store": "circles", "glob": "days"},
-                         {"store": "circles", "glob": "days-head"}, {"store": "circles", "glob": "calendar"},
+                         {"store": "circles", "glob": "days-head"}, {"store": "circles", "glob": "calendar"}, {"store": "circles", "glob": "trips-found"},
                          {"store": "circles", "glob": "registry"}, {"store": "circles", "glob": "jobs"},
                          {"store": "circles", "glob": "queue"},
                          {"store": "circles", "glob": "llm-proxy"}, {"store": "circles", "glob": "digest"},

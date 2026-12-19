@@ -1261,9 +1261,10 @@ class Desk:
             not ("own_parts" not in unticked and store.export_head is None)
         # the rows the person may be told now, by the senders' own check under the policy as it is now (the proxy's)
         heads, checked = (store.day_head or {}).get("obj"), {}
+        told = {"trips": [], "from": manifest["obj"]["from"]} if manifest else {"trips": []}   # a found trip's lead
         for x in rows:
             try:
-                (obj,) = SND._rows([x], person, policy, {"trips": []}, rel, heads,
+                (obj,) = SND._rows([x], person, policy, told, rel, heads,
                                    (store.export_head or {}).get("obj"), self.clock()).values()
                 checked[obj["id"]] = DS.said_sha256(obj)
             except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):

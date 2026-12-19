@@ -37,6 +37,7 @@ CLOCK_SKEW_MS = 5 * 60 * 1000
 MONTH_MS = 30 * DAY_MS
 DEFAULT_BUDGET = {"days_ask": 120, "days_month": 180, "gate_share": 100}      # suslik/docs/API.md "Budgets"
 ROW_SIGNER = {"day": "day-signer", "trip": "day-signer", "flags": "day-signer", "quote": "desk-export"}
+FOUND_TRIP = re.compile(r"^tf_[0-9a-f]{32}$")  # a found trip's id: graph-tools/trip_detect.py's evidence hash
 PARSE_KEYS = {"asks", "about", "lang"}
 PART_KEYS = {"intent", "range", "slot", "topic"}
 
@@ -67,6 +68,13 @@ class ReleaseState:
     statements: dict = field(default_factory=dict)      # record hash -> {sha, contours, receivers, seq, obj}
     quotes: dict = field(default_factory=dict)          # record hash -> {key, sha256, contours, receivers, seq, obj}
     trips: dict = field(default_factory=dict)           # record hash -> {trip, sha, contours, receivers?, seq}
+    trips_owned: dict = field(default_factory=dict)     # trip id -> seq of the owner's newest trip.confirm naming
+                                                        # it, deleted ones too: his word on that trip overrides a
+                                                        # found one with the same id ("Not right?")
+    trip_spans: list = field(default_factory=list)      # [from, to] of every trip.confirm body that names its
+                                                        # dates ("Not right?" does): no found trip on those days
+    trip_shas: list = field(default_factory=list)       # the content of every trip.confirm ever signed, moved
+                                                        # and deleted ones too (the day signer reads their dates)
     current: dict = field(default_factory=dict)         # obj -> record hash of its newest record
     auto: dict = field(default_factory=dict)            # (circle, intent) -> {on, seq, hash}
     stops: dict = field(default_factory=dict)           # stop record hash -> seq (not lifted)
@@ -238,6 +246,11 @@ def release_state(st: CH.State) -> ReleaseState:
                                            "receivers": _receivers(b.get("receivers"))}
             elif op == "trip.confirm":
                 rs.trips = {h: m for h, m in rs.trips.items() if m["obj"] != obj}
+                rs.trips_owned[str(b["trip"])] = seq
+                if _iso(b.get("from")) and _iso(b.get("to")) and b["from"] <= b["to"]:
+                    rs.trip_spans.append((b["from"], b["to"]))   # his word on these days, whatever the id
+                if isinstance(b.get("sha"), str) and b["sha"] not in rs.trip_shas:
+                    rs.trip_shas.append(b["sha"])
                 if not b.get("deleted"):
                     rs.trips[rec.hash] = {"trip": b["trip"], "sha": b.get("sha"), "obj": obj, "seq": seq,
                                           "contours": _ids(b.get("contours")),
@@ -936,6 +949,9 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
             _need(place is None or (isinstance(place, dict) and set(place) == {"country"}
                                     and R.rank("whereabouts", policy["where"]) >= R.rank("whereabouts", "country")),
                   "row_precision")
+        elif k == "trip" and obj.get("detected") is not None:
+            _need(obj["id"] == f"t:{person}:{obj.get('trip')}", "wrong_row")
+            _check_found_trip(obj, policy, manifest, rel)
         elif k == "trip":
             _need(obj["id"] == f"t:{person}:{obj.get('trip')}", "wrong_row")
             t = rel.trips.get(obj.get("record"))
@@ -954,6 +970,31 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
     for tid in manifest.get("trips") or []:          # a left-out trip shows: every listed trip must come along
         _need(tid in out, "left_out_row")
     return out
+
+
+def _check_found_trip(obj: dict, policy: dict, manifest: dict, rel: ReleaseState) -> None:
+    """A trip the day signer found (`detected`: graph-tools/trip_detect.py's id), not one the owner confirmed: no
+    record of his binds it, so its row carries its own contours. It goes only while he has said nothing about that
+    id or those days (a `trip.confirm` naming it, edited or deleted, or one whose body names days it meets: "Not
+    right?" signs its dates, as the id changes with the evidence; `trip_overridden`), at his whereabouts
+    precision, within the policy's contours, and never inside the circle's lead time (`trip_lead`): during a trip
+    "where are you?" stays "busy". Never in an automatic answer: auto_body refuses one in a part's dates."""
+    tid, a, b = obj.get("trip"), obj.get("from"), obj.get("to")
+    _need(isinstance(tid, str) and FOUND_TRIP.match(tid) is not None and obj["detected"] == tid
+          and obj.get("record") is None and _iso(a) and _iso(b) and a <= b, "wrong_row")
+    _need(tid not in rel.trips_owned, "trip_overridden")
+    _need(not any(lo <= b and hi >= a for lo, hi in rel.trip_spans), "trip_overridden")
+    _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])
+          and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
+    _need(obj.get("precision") == "city" or obj.get("city") is None, "row_precision")
+    cs = obj.get("contours")
+    _need(isinstance(cs, list) and cs and all(isinstance(c, str) and c in policy["contours"] and rel.contour_ok(c)
+                                              for c in cs), "policy_contour")
+    lead = policy.get("trip_lead_days")
+    lead = 3 if lead is None else int(lead)
+    _need(_iso(manifest.get("from"))
+          and dt.date.fromisoformat(a) >= dt.date.fromisoformat(manifest["from"]) + dt.timedelta(days=lead),
+          "trip_lead")
 
 
 def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> None:
@@ -1097,6 +1138,8 @@ def auto_body(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang:
         _need(part["range"] is not None, "no_range")
         for d in R.dates_of(part["range"]):
             _need(manifest["from"] < d.isoformat() <= manifest["to"], "today")
+        for t in R.trips_in(rows, person, part["range"]):      # a found trip goes only in a draft he approves
+            _need(t.get("detected") is None, "auto_found_trip")
     flag = item.get("flag")
     _need(flag is not None, "flagged")
     fobj = _check_flag(flag, parts, {}, False, person, rel, head_days,

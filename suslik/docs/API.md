@@ -1049,7 +1049,7 @@ reads come from the cache).
   `body.proposed` (the text as canonical.py writes it is shown for approval). In Settings the server fills each
   calendar's, trip's and the asker address's line from these words: `calendar.mine`, `calendar.shared`,
   `calendar.not_mine` or `isThisYourCalendar`,
-  `line.trip.confirmed`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.
+  `line.trip.confirmed`, `line.trip.found` or `line.trip.held`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.
   `device.passkey` ("Passkey · added {date}") titles a device row, {date} being its registration. The asker page's
   own words (every key starting with "asker.", in every language here) are the source of its pinned words.js.
   Limits (budgets.set): `budget.asks_day`, `budget.asks_month`, `budget.first_week_day`, `budget.first_week_total`,
@@ -1622,7 +1622,17 @@ GET   /api/v1/circles-settings → {
                                              // every language there is a pack for; templates {}: he changed none
   "calendars": [{"id", "class": "mine" | "shared" | "not_mine" | null, "line"}],
   "segments": {"tz": "<IANA zone>" | null, "days": [{"weekday": 1, "morning": ["08:00", "13:00"], …}]},
-  "trips": [{"id": "tr_…", "sha", "state": "confirmed" | "candidate", "line"}],
+  "trips": [{"id": "tr_…", "sha", "state": "confirmed", "line"}
+            | {"id": "tf_…", "sha": null, "state": "candidate" | "held", "from", "to",
+               "country": "<ISO 3166-1 alpha-2>", "city": null | "<as some circle may hear it>", "line"}],
+            // a trip Suslik found in his calendar and notes (he is never asked "Is this a trip?"): candidate, the
+            // day signer signed it for someone; held, it told no one and its days show busy to everyone. "Not
+            // right?" signs trip.confirm {trip: <its id>, contours: [], deleted: true, from, to, country} (its
+            // dates: its id is the hash of its evidence and changes with it, his word on those days does not), and
+            // an edit one with his own content and dates: either way no found trip on those days is signed or
+            // listed again, nor on the days the found trip had (the day signer keeps them). This matches the days
+            // only, never the country: "Not right?" on DE 25-27 Jan also keeps a found FR 26-28 Jan out (it fails
+            // closed; `country` is recorded, not compared). Every trip.confirm may carry `from` and `to`.
   "budgets": Budgets, "asker_host": {"name": null | "<host>", "can_set": false, "line"},
   "auto_explainer": {"title", "text"} }
 POST  /api/v1/circles/changes   signed: any of the ops in the table below marked "changes route"
@@ -1692,7 +1702,7 @@ otherwise the route named above.
 | release | `owner.name` | `owner.name` | `{name, lang}` (his display name, and the language his previews are in) | C |
 | release | `statement.mark` | `statement:<st>` | `{sha, contours, receivers: {circles: [tc], people: [pe]}}` | C |
 | release | `quote.mark` | `quote:<key>` | `{key: "edge:<uuid>", sha256, contours, receivers}` | C |
-| release | `trip.confirm` | `trip:<tr>` | `{trip, sha, contours, receivers?, deleted: bool}` (content: `{from, to, country, city}` as JSON text; without `receivers`, everyone whose policy allows all its contours and some whereabouts) | C |
+| release | `trip.confirm` | `trip:<tr>` | `{trip, sha, contours, receivers?, deleted: bool, from?, to?, country?}` (content: `{from, to, country, city}` as JSON text; without `receivers`, everyone whose policy allows all its contours and some whereabouts; `from`, `to` (YYYY-MM-DD), the trip's days, required on "Not right?" for a found trip: no found trip on those days is signed again) | C |
 | release | `auto_switch.set` | `auto:<circle>:<intent>` | `{circle, intent, on: bool}` | `PUT …/auto` (phase 3) |
 | release | `stop.all` | `stop` | `{on: true}` | C, and the direct path |
 | release | `lift.stop` | `stop` | `{stop: "<record hash>"}` | C |

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Mutants of circles' scheduled jobs and of an experimental instance's inputs: each breaks one rule of
 scripts/circles-jobs.sh, scripts/experimental.py, scripts/desk-inputs.py, frontdesk/job_status.py, frontdesk/dirty.py,
-frontdesk/daysign.py or frontdesk/genesis.py in a copy of what their tests read, and the named tests must then fail at an
+frontdesk/daysign.py, frontdesk/genesis.py or scripts/trip-detect.sh in a copy of what their tests read, and the named tests must then fail at an
 assertion of theirs. A crash or a time-out of the tests is no catch."""
 import os
 import re
@@ -169,8 +169,14 @@ MUTANTS = [
      [D + "test_the_table_ends_with_the_last_day_the_fetch_covers_whole", D + "test_the_last_whole_day_across_a_clock_change"]),
     ("the moment the fetch reaches is not used", "frontdesk/daysign.py", "    if covers_to:\n", "    if False:\n",
      [D + "test_the_table_ends_with_the_last_day_the_fetch_covers_whole"]),
-    ("a run forgets the moment its fetch reaches", "frontdesk/daysign.py", '                  meta.get("covers_to"))',
-     "                  None)", [D + "test_a_run_signs_no_day_past_the_fetch_s_own_end"]),
+    ("a run forgets the moment its fetch reaches", "frontdesk/daysign.py", 'meta.get("covers_to"), load_found(',
+     "None, load_found(", [D + "test_a_run_signs_no_day_past_the_fetch_s_own_end"]),
+    # ---- found trips: off until his app has "Not right?"
+    ("trip-detect runs where he did not turn it on", "scripts/trip-detect.sh",
+     '[ "${SUSLIK_TRIP_DETECT:-}" = 1 ] || exit 0\n', "",
+     [J + f"test_trip_detect_runs_only_where_he_turned_it_on[{c}]" for c in ("by default", "turned off")]),
+    ("trip-detect runs where circles is off", "scripts/trip-detect.sh", '[ -n "${SUSLIK_CIRCLES_DIR:-}" ] || exit 0\n', "",
+     [J + "test_trip_detect_runs_only_where_he_turned_it_on[circles off]"]),
     # ---- starting over
     ("a reset leaves no log folders", "frontdesk/genesis.py", 'for c in (*P.CHAINS, "content", "names"):', "for c in ():",
      [G + "test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running"]),
@@ -181,7 +187,8 @@ MUTANTS = [
 ]
 TREES = ("config", "scripts", "frontdesk")
 COPIED = ("scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "frontdesk/job_status.py",
-          "frontdesk/dirty.py", "frontdesk/daysign.py", "frontdesk/genesis.py")      # what a mutant changes
+          "frontdesk/dirty.py", "frontdesk/daysign.py", "frontdesk/genesis.py", "scripts/trip-detect.sh")  # what a
+# mutant changes
 OWN = re.compile(r"^E\s+(AssertionError|assert |Failed: DID NOT RAISE)", re.M)
 LIMIT_S = 240
 CHUNK = 8

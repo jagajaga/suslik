@@ -817,3 +817,41 @@ def test_desk_core_shows_no_draft_that_is_not_the_proxys_for_this_ask(d):
                      (kit.owner.comp_keys["desk-llm-proxy"], dict(good["obj"], extra=1)),
                      (kit.owner.comp_keys["desk-llm-proxy"], dict(good["obj"], kind="send"))):
         assert DS.verify(compkey.sign_obj(key, "desk-llm-proxy", "draft", obj), pub, h, kit.asker, "en") is None
+
+
+def test_a_found_trip_reaches_the_writer_outside_the_lead_time_only(d):
+    """A trip Suslik found (graph-tools/trip_detect.py) goes only in a draft he approves: desk-core hands its row to
+    the proxy, and both check it as the senders do, its lead time counted from the manifest's `from` (his today).
+    Without that date every found trip was dropped (`trip_lead`); inside the lead time it still is."""
+    import reader as RD
+    kit, proxy, model, calls = d
+    found = "tf_" + "1f" * 16
+    intents = {"availability": "segments", "whereabouts": "country"}
+    kit.owner.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False}]})
+    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
+        "circle": kit.circle, "contours": ["ct_open"], "intents": intents, "trip_lead_days": 3, "quotes_auto": False})
+    RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
+        {"id": found, "from": "2027-01-20", "to": "2027-01-21", "country": "DE", "city": None, "events": [],
+         "contours": ["ct_open"], "held": False}]})
+    kit.days(kit.person, "2027-01-20", 3)
+    a = asked_card(kit)
+    r, o = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a), kit.desk.read_open(a)
+    ctx = kit.desk.context_rows(r, o, kit.parse)
+    trip_id = f"t:{kit.person}:{found}"
+    assert [x["obj"]["id"] for x in ctx["rows"] if x["obj"]["k"] == "trip"] == [trip_id]
+    assert trip_id in ctx["checked"]                              # desk-core's own check keeps it too
+    out = proxy.draft({**asked(kit), "rows": ctx["rows"], "manifest": ctx["manifest"], "hisdays": None})
+    assert out["obj"]["dropped"] == 0
+    assert "[t1] Away Wed 2027-01-20 to Thu 2027-01-21: in DE" in model.bodies[-1]["system"]
+    # the same row, checked as if his today were two days later: inside the lead time, refused
+    trip = next(x for x in ctx["rows"] if x["obj"]["k"] == "trip")
+    rel = SND.release_state(kit.owner.state())
+    with pytest.raises(SND.Refusal) as why:
+        SND._rows([trip], kit.person, rel.policy_for(kit.person), {"trips": [], "from": "2027-01-18"}, rel,
+                  proxy.signed_heads(rel).get("day-signer"), None, kit.clock())
+    assert why.value.code == "trip_lead"
+    out = proxy.draft({**asked(kit, text="And where are you then?"), "rows": ctx["rows"], "manifest": None,
+                       "hisdays": None})
+    assert out["obj"]["dropped"] == len(ctx["rows"])              # no manifest: no day and no trip

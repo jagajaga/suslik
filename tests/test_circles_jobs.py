@@ -833,3 +833,30 @@ def test_the_doctor_shows_the_jobs_where_the_front_desk_is_a_profile(box, monkey
     settings["COMPOSE_PROFILES"] = ""
     ins.cmd_doctor(["circles"])
     assert "not switched on" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("settings, runs", [
+    ("SUSLIK_CIRCLES_DIR=/circles\n", False),                          # circles on, trips not turned on: the default
+    ("SUSLIK_CIRCLES_DIR=/circles\nSUSLIK_TRIP_DETECT=0\n", False),
+    ("SUSLIK_CIRCLES_DIR=\nSUSLIK_TRIP_DETECT=1\n", False),            # circles off
+    ("SUSLIK_CIRCLES_DIR=/circles\nSUSLIK_TRIP_DETECT=1\n", True),
+], ids=["by default", "turned off", "circles off", "turned on"])
+def test_trip_detect_runs_only_where_he_turned_it_on(tmp_path, settings, runs):
+    """scripts/trip-detect.sh finds his trips only where circles is on and he turned it on (SUSLIK_TRIP_DETECT=1):
+    off until his app has "Not right?". A run that may start opens its lock (held here, so nothing more starts)."""
+    import fcntl
+    for f in ("scripts/trip-detect.sh", "config/instance_settings.sh"):
+        (tmp_path / f).parent.mkdir(exist_ok=True)
+        shutil.copy(ROOT / f, tmp_path / f)
+    (tmp_path / "config" / "instance.env").write_text(settings)
+    (tmp_path / "data").mkdir()
+    lock = tmp_path / "data" / ".trip-detect.lock"
+    lock.write_text("untouched")
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+    with open(lock, "r+") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        r = subprocess.run(["bash", str(tmp_path / "scripts" / "trip-detect.sh")], env=env, capture_output=True,
+                           text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert (lock.read_text() == "") is runs
+    assert not (tmp_path / "data" / "trip-detect.log").exists()

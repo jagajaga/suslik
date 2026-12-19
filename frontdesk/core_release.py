@@ -11,6 +11,7 @@ Layout (fd-release writes it; PROTOCOL.md §9's objects, one {obj, sig, by} per 
   days/<person>/manifest.json                 the day signer's manifest: from, to, trips (what senders take)
   days/flags/<person>_<from>_<to>.json        a flag statement
   days/hisdays/<person>_<ask>.json            a his-days statement: which of his days the question is about
+  days/found.json                             the trips Suslik found, signed for someone or held (Settings)
   release-head/head.json                      desk-export's head
   release/<person>/manifest.json              desk-export's manifest: quotes, quote_stats (what desk-core ranks)
   release/<person>/quotes/<sha256 of id>.json a quote row
@@ -119,6 +120,21 @@ class ReleaseStore:
                     and o.get("to", "") >= rng["from"]:
                 out.append(s)
         return out
+
+    def found_trips(self) -> list:
+        """The trips the day signer found and did not drop (`days/found.json`, signed, of its newest run): each
+        {id, from, to, country, city, held}, `held` when no one may receive it and its days show busy to everyone.
+        What Settings lists with "Not right?". Missing, stale or malformed: none."""
+        s = self._signed(os.path.join("days", "found.json"), "day-signer", "found")
+        o = s["obj"] if s is not None and self._fresh(s, self.day_head) else {}
+        out = []
+        for t in o.get("trips") or [] if o.get("k") == "found" else []:
+            if isinstance(t, dict) and isinstance(t.get("id"), str) and _SAFE.match(t["id"]) \
+                    and all(isinstance(t.get(k), str) for k in ("from", "to", "country")) \
+                    and (t.get("city") is None or isinstance(t["city"], str)) and isinstance(t.get("held"), bool):
+                out.append({"id": t["id"], "from": t["from"], "to": t["to"], "country": t["country"],
+                            "city": t.get("city"), "held": t["held"]})
+        return sorted(out, key=lambda t: (t["from"], t["id"]))
 
     def flag(self, person: str, rng: dict):
         s = self._signed(os.path.join("days", "flags", f"{person}_{rng['from']}_{rng['to']}.json"), "day-signer",

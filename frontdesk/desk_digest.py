@@ -31,7 +31,9 @@ import sender as S
 
 MAX_SEEN = 200
 MAX_TITLE = 200
-KINDS = ("calendar", "trip", "event", "seen", "lapsed")   # no builder makes "trip" or "event" questions yet: known gaps
+# no builder makes "event" questions yet (a known gap), nor "trip" ones: by the owner's decision Suslik finds his trips
+# itself and never asks "Is this a trip?" (daysign.found_trips); the kind stays for the apps' words
+KINDS = ("calendar", "trip", "event", "seen", "lapsed")
 
 
 def plain(text) -> str:

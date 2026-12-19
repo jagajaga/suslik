@@ -51,6 +51,7 @@
   "/srv/bot/data/circles/days",
   "/srv/bot/data/circles/days-head",
   "/srv/bot/data/circles/calendar",
+  "/srv/bot/data/circles/trips-found",
   "/srv/bot/data/circles/registry",
   "/srv/bot/data/circles/jobs",
   "/srv/bot/data/circles/queue",

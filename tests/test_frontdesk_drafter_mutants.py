@@ -49,6 +49,7 @@ UNREADABLE = "test_a_card_is_signed_though_the_drafts_facts_cannot_be_read"
 WORDS = "test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn"
 UNTICKED = "test_a_ready_draft_whose_days_he_no_longer_shares_is_withdrawn_after_the_third"
 GAP_POLICY = "test_in_his_midnight_gap_a_ready_draft_stays_only_under_the_same_policy"
+FOUND = "test_a_found_trip_reaches_the_writer_outside_the_lead_time_only"
 
 # (what breaks, file, text, replacement, the test that must fail)
 MUTANTS = [
@@ -141,7 +142,7 @@ MUTANTS = [
     ("a day row gone is new facts", "core_desk.py", 'not i.startswith("d:") and ', "", GONE),
     # desk-core: a ready draft only while the facts it used may still be told as it says
     ("desk-core takes the rows unchecked by the policy as it is now", "core_desk.py",
-     '                (obj,) = SND._rows([x], person, policy, {"trips": []}, rel, heads,\n'
+     '                (obj,) = SND._rows([x], person, policy, told, rel, heads,\n'
      '                                   (store.export_head or {}).get("obj"), self.clock()).values()',
      '                obj = x["obj"]', UNTICKED),
     ("a failed draft replaces a ready one", "core_desk.py", 'if not (ready and not obj["kind"]):', "if True:", READY),
@@ -168,6 +169,13 @@ MUTANTS = [
      '            return sug.get("policy") == ctx["policy"]', "            return True", GAP_POLICY),
     ("desk-core asks for drafts without end", "core_desk.py", 'sug.get("n", 0) < DRAFTS_PER_ASK and', "True and",
      THREE),
+    # a found trip's lead time counts from the manifest's `from` (his today), in the proxy and in desk-core
+    ("the proxy checks a found trip with no today", "llmproxy.py",
+     'told = {"trips": [], "from": manifest["from"]} if manifest is not None else {"trips": []}',
+     'told = {"trips": []}', FOUND),
+    ("desk-core checks a found trip with no today", "core_desk.py",
+     'told = {"trips": [], "from": manifest["obj"]["from"]} if manifest else {"trips": []}',
+     'told = {"trips": []}', FOUND),
 ]
 NODES = sorted({m[4] for m in MUTANTS})
 CHUNK = 6

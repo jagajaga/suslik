@@ -112,6 +112,7 @@ for containers the scheduler starts).
 | `meetings-feeder` | `feeder` | graph, egress |
 | `connectors-feeder` | `feeder` | graph, egress |
 | `contour-label` | `feeder` | graph, egress |
+| `trip-detect` | `feeder` | graph, egress |
 | `gmail-feeder` | `feeder` | graph, egress |
 | `whatsapp-feeder` | `feeder` | graph, egress |
 | `maps-feeder` | `feeder` | graph, egress |

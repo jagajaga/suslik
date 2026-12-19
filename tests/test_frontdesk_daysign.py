@@ -69,12 +69,12 @@ class Cal:
         for c, cls in ((MINE, "mine"), (SHARED, "shared"), (NOTMINE, "not_mine")):
             self.classify(c, cls)
 
-    def compute(self, labels=None, now=NOW):
+    def compute(self, labels=None, now=NOW, found=None):
         st = self.w.state()
         versions = self.versions
         DS._remember_versions(self.state_dir, versions, self.cals, self.events, DS.changes_state(st, self.dir))
         return DS.compute(st, self.dir, self.cals, self.events, labels or {}, now, versions,
-                          until=(TODAY + dt.timedelta(days=120)).isoformat())
+                          until=(TODAY + dt.timedelta(days=120)).isoformat(), found=found)
 
     def day(self, out, person, date):
         return next(r for r in out["people"][person]["days"] if r["date"] == date)
@@ -298,6 +298,320 @@ def test_a_trip_of_a_contour_the_policy_lacks_is_withheld(cal):
     _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_never",))
     out = cal.compute()
     assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+
+
+# ------------------------------------------------------------------------------------------------ found trips
+# graph-tools/trip_detect.py's candidates: he is never asked "Is this a trip?" (the owner's decisions, 2026-12-19)
+
+FOUND = "tf_" + "1f" * 16
+SURE_OPEN = {"contours": ["ct_open"], "conf": 0.9, "mentions_others": False, "by": "owner"}
+
+
+def _found(cal, frm="2027-01-25", to="2027-01-27", tid=FOUND, country="DE", city="Fredburg", events=(),
+           contours=("ct_open",), held=False, at=NOW) -> list:
+    """trips-found/candidates.json with one trip, as trip_detect writes it, read back as the day signer reads it."""
+    RD.write_json(os.path.join(cal.dir, "trips-found", "candidates.json"), {"v": 1, "at": at, "trips": [
+        {"id": tid, "from": frm, "to": to, "country": country, "city": city, "events": list(events),
+         "contours": list(contours), "held": held}]})
+    return DS.load_found(cal.dir, NOW)
+
+
+def _city_circle(cal):
+    """This circle may hear his city from now on."""
+    cal.w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False,
+        "intents": {"availability": "segments", "whereabouts": "city"}})
+
+
+def test_a_found_trip_is_signed_with_its_id_and_from_his_notes_names_only_the_country(cal):
+    cal.ready()
+    cal.seen_all()
+    _city_circle(cal)
+    out = cal.compute(found=_found(cal))
+    [t] = out["people"][PERSON]["trips"]
+    assert t["detected"] == t["trip"] == FOUND and t["record"] is None and t["contours"] == ["ct_open"]
+    assert (t["from"], t["to"], t["country"], t["city"]) == ("2027-01-25", "2027-01-27", "DE", None)
+    assert t["id"] == f"t:{PERSON}:{FOUND}" and t["precision"] == "city"
+    assert cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
+    assert not out["people"][OTHER]["trips"] and cal.day(out, OTHER, "2027-01-26")["state"] == "busy"
+
+
+def test_a_found_trip_names_its_city_only_where_his_own_event_in_its_dates_names_it(cal):
+    """The owner's rule: the city only where one of HIS OWN calendar events in those dates names it, and only one the
+    trip rests on (his notes alone tell the country): its place's town part, the part with the postcode, else the
+    last that is not a country, never a venue or a street before it. An invitation
+    from someone else, his event on another day, one he has not seen, one on a calendar that is not his, one he
+    declined or cancelled, a title, a longer name or an event the trip does not cite names nothing."""
+    cal.ready()
+    _city_circle(cal)
+    invite = ev("inv", "2027-01-26T10:00:00Z", "2027-01-26T11:00:00Z", own=False)
+    invite["location"] = "Fredburg"
+    before = ev("pre", "2027-01-20T10:00:00Z", "2027-01-20T11:00:00Z")
+    before["location"] = "Fredburg"
+    mine = ev("own", "2027-01-26T10:00:00Z", "2027-01-26T11:00:00Z", summary="Talk")
+    mine["location"] = "Old Town, FREDBURG"
+
+    def city(events, seen=None, cited=("inv", "pre", "own"), named="Fredburg"):
+        cal.events = events
+        cal.seen_all(seen if seen is not None else events)
+        labels = {e: SURE_OPEN for e in ("inv", "pre", "own")}       # every one he saw, gone since too
+        found = _found(cal, events=[c for c in cited if c in {e["id"] for e in events}], city=named)
+        [t] = cal.compute(labels, found=found)["people"][PERSON]["trips"]
+        return t["city"]
+
+    assert city([invite, before]) is None
+    assert city([invite, before, mine], seen=[invite, before]) is None          # not seen by him yet
+    assert city([invite, before, mine]) == "Fredburg"
+    assert city([invite, before, mine], cited=("inv", "pre")) is None           # his, but the trip does not rest on it
+    assert city([mine], cited=()) is None                                       # from his notes alone: the country
+    for place, named in (("Fredburgstadt", None), ("New Fredburg", None), ("Fredburg office, Main St", None),
+                         ("Hotel Ost, Ring 7, 10117 Fredburg, DE", "Fredburg"), ("  fredburg  ", "Fredburg"),
+                         ("Hotel Ost, Fredburg, Germany", "Fredburg"), ("Hotel Ost, Fredburg, DE", "Fredburg"),
+                         ("Fredburg 10117", "Fredburg"), ("Ring 7, Fredburg", None), ("", None)):
+        assert city([{**mine, "location": place}]) == named, place
+    # the reviewer's probe: the venue and the street are never the town, whatever the candidate says
+    for place in ("Hotel Ost, Ring 7, 10117 Fredburg, Germany", "Hotel Ost, Ring, Fredburg, Germany"):
+        for venue in ("Hotel Ost", "Ring"):
+            assert city([{**mine, "location": place}], named=venue) is None, (place, venue)
+        assert city([{**mine, "location": place}]) == "Fredburg", place
+    assert city([{**mine, "location": "", "summary": "Fredburg"}]) is None       # a title names nothing
+    assert city([{**mine, "event_type": "fromGmail"}]) is None                  # made from mail: not his own
+    assert city([{**mine, "calendar_id": SHARED}]) is None                      # a calendar he shares
+    assert city([{**mine, "calendar_id": NOTMINE}]) is None                     # not his calendar
+    assert city([{**mine, "self_response": "declined"}]) is None
+    assert city([{**mine, "status": "cancelled"}]) is None
+    assert city([{**mine, "start": "2027-01-28T10:00:00Z", "end": "2027-01-28T11:00:00Z"}]) is None   # another day
+
+
+def test_his_own_word_overrides_a_found_trip(cal):
+    """"Not right?" (a deleted trip.confirm of its id), his edit (one not deleted) and any trip he confirmed over the
+    same days each drop the found trip; his own confirmed trip stands instead."""
+    cal.ready()
+    cal.seen_all()
+    found = _found(cal)
+    assert [t["detected"] for t in cal.compute(found=found)["people"][PERSON]["trips"]] == [FOUND]
+    cal.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": None, "contours": [],
+                                                              "deleted": True})
+    out = cal.compute(found=found)
+    assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "free"
+    assert not {dt.date(2027, 1, 26)} & out["people"][PERSON]["auto_block"]
+    sha = cal.w.content(json.dumps({"from": "2027-02-01", "to": "2027-02-03", "country": "Freedonia"}))
+    cal.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": sha, "contours": ["ct_open"],
+                                                              "deleted": False})
+    [t] = cal.compute(found=found)["people"][PERSON]["trips"]
+    assert "detected" not in t and t["from"] == "2027-02-01" and t["country"] == "Freedonia"
+    other = _found(cal, tid="tf_" + "2e" * 16, frm="2027-01-31", to="2027-02-02")
+    assert [t["from"] for t in cal.compute(found=other)["people"][PERSON]["trips"]] == ["2027-02-01"]
+    _trip(cal, "2027-01-26", "2027-01-26", contours=("ct_never",))     # his, over those days, told to no one
+    out = cal.compute(found=_found(cal, tid="tf_" + "3d" * 16))
+    assert all("detected" not in t for t in out["people"][PERSON]["trips"])
+
+
+def test_his_edit_of_a_found_trip_keeps_its_old_days_too(cal):
+    """The reviewer's probe: he edits a found trip (25-27 January) to his own dates (1-3 February). The same evidence
+    cited again later is a new id on the old days: still his word's, also once the edited id is gone."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    cal.seen_all()
+    again = "tf_" + "3d" * 16
+    _found(cal, tid=again)
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert [t["id"] for t in _listed(cal)] == [again]                            # before he spoke: listed
+    _found(cal)
+    sha = cal.w.content(json.dumps({"from": "2027-02-01", "to": "2027-02-03", "country": "DE"}))
+    cal.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": sha, "contours": ["ct_open"],
+                                                              "deleted": False, "from": "2027-02-01",
+                                                              "to": "2027-02-03", "country": "DE"})
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == []
+    _found(cal, tid=again)                                                       # the edited id gone, a new one
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == []
+    assert not os.path.exists(os.path.join(cal.dir, "days", PERSON, "trips", f"{again}.json"))
+
+
+def test_not_right_holds_for_its_days_when_the_found_trips_id_changes(cal):
+    """A found trip's id is the hash of its evidence, and the next run may cite one item more: "Not right?" signs
+    its dates too, and no found trip on any of those days is signed again, whatever its id. A trip.confirm without
+    dates binds its id alone; a found trip on other days still goes."""
+    cal.ready()
+    cal.seen_all()
+    again, other = "tf_" + "3d" * 16, "tf_" + "4c" * 16
+
+    def found(tid, frm, to):
+        return [t["detected"] for t in cal.compute(found=_found(cal, tid=tid, frm=frm, to=to))["people"][PERSON]
+                ["trips"]]
+    cal.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": None, "contours": [],
+                                                              "deleted": True})
+    assert found(again, "2027-01-25", "2027-01-27") == [again]                  # no dates: its id only
+    cal.w.commit("release", "trip.confirm", f"trip:{other}", {"trip": other, "sha": None, "contours": [],
+                                                              "deleted": True, "from": "2027-01-25",
+                                                              "to": "2027-01-27", "country": "DE"})
+    assert found(again, "2027-01-25", "2027-01-27") == []
+    assert found(again, "2027-01-27", "2027-01-29") == []                       # meets his last day
+    assert found(again, "2027-01-22", "2027-01-25") == []                       # meets his first
+    assert found(again, "2027-01-28", "2027-01-30") == [again]
+    assert found(again, "2027-01-21", "2027-01-24") == [again]
+
+
+def test_a_trip_he_moved_or_deleted_keeps_found_ones_off_its_old_days(cal):
+    """His confirmed trip on 25-27 January, moved to February and then deleted: a found trip on the old days is still
+    his word's, also after the old record's content is gone (day-signer/trip-spans.json keeps the dates)."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    cal.seen_all()
+    old = cal.w.content(json.dumps({"from": "2027-01-25", "to": "2027-01-27", "country": "DE"}))
+    cal.w.commit("release", "trip.confirm", "trip:tr_9", {"trip": "tr_9", "sha": old, "contours": ["ct_open"],
+                                                         "deleted": False})
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    new = cal.w.content(json.dumps({"from": "2027-02-15", "to": "2027-02-16", "country": "DE"}))
+    cal.w.commit("release", "trip.confirm", "trip:tr_9", {"trip": "tr_9", "sha": new, "contours": ["ct_open"],
+                                                         "deleted": False})
+    cal.w.commit("release", "trip.confirm", "trip:tr_9", {"trip": "tr_9", "sha": None, "contours": [],
+                                                         "deleted": True})
+    os.remove(os.path.join(cal.dir, "log", "content", f"{old}.cbor"))           # a superseded record keeps its hash
+    _found(cal)
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert not os.path.exists(os.path.join(cal.dir, "days", PERSON, "trips", f"{FOUND}.json"))
+    assert _listed(cal) == []
+    os.remove(os.path.join(cal.state_dir, "trip-spans.json"))
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)                                # without it: only February's left
+    assert [t["id"] for t in _listed(cal)] == [FOUND]
+    _found(cal, frm="2027-02-16", to="2027-02-18")
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == []
+
+
+def test_a_found_trip_never_clears_an_automatic_answer(cal):
+    cal.ready()
+    cal.seen_all()
+    out = cal.compute(found=_found(cal))
+    assert {dt.date(2027, 1, d) for d in (25, 26, 27)} <= out["people"][PERSON]["auto_block"]
+    assert dt.date(2027, 1, 24) not in out["people"][PERSON]["auto_block"]
+    assert not {dt.date(2027, 1, d) for d in (25, 26, 27)} & out["people"][PERSON]["block"]   # no flag: a draft
+
+
+def test_a_found_trip_inside_the_lead_time_is_plain_busy(cal):
+    cal.ready()
+    cal.seen_all()
+    out = cal.compute(found=_found(cal, frm="2027-01-13", to="2027-01-15"))
+    assert not out["people"][PERSON]["trips"]
+    assert cal.day(out, PERSON, "2027-01-14")["state"] == "busy"
+    assert [t["from"] for t in cal.compute(found=_found(cal, frm="2027-01-14", to="2027-01-15"))["people"][PERSON]
+            ["trips"]] == ["2027-01-14"]
+
+
+def test_a_found_trip_is_held_back_by_unsorted_evidence_and_the_policys_contours(cal):
+    cal.ready()
+    ticket = ev("tk", "2027-01-18T10:00:00Z", "2027-01-18T10:30:00Z", summary="Tickets")
+    cal.events = [ticket]
+    cal.seen_all()
+    for found, labels in ((_found(cal, held=True), {"tk": SURE_OPEN}),              # an unsorted or never_out fact
+                          (_found(cal, events=["tk"]), {}),                         # an unsorted event among its evidence
+                          (_found(cal, contours=("ct_never",)), {"tk": SURE_OPEN}),
+                          (_found(cal, contours=()), {"tk": SURE_OPEN})):           # nothing labels it
+        out = cal.compute(labels, found=found)
+        assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+    out = cal.compute({"tk": SURE_OPEN}, found=_found(cal, events=["tk"], contours=()))
+    assert [t["contours"] for t in out["people"][PERSON]["trips"]] == [["ct_open"]]     # the event's labels
+    inside = ev("in", "2027-01-26T10:00:00Z", "2027-01-26T11:00:00Z")             # on its days, not its evidence
+    cal.events = [ticket, inside]
+    cal.seen_all()
+    for label in (None, {**SURE_OPEN, "contours": ["ct_never"]}):                   # unsorted, or never_out
+        labels = {"tk": SURE_OPEN, **({"in": label} if label else {})}
+        out = cal.compute(labels, found=_found(cal))
+        assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+    out = cal.compute({"tk": SURE_OPEN, "in": SURE_OPEN}, found=_found(cal))
+    assert [t["detected"] for t in out["people"][PERSON]["trips"]] == [FOUND]
+
+
+def test_only_fresh_well_formed_candidates_are_read(cal):
+    assert _found(cal) and _found(cal, city=None)[0]["city"] is None
+    assert _found(cal, at=NOW - 3 * 24 * HOUR) == [] and _found(cal, at=NOW + HOUR) == []
+    for bad in ({"tid": "tr_1"}, {"tid": "tf_" + "1F" * 16}, {"country": "Freedonia"}, {"country": "XX"},
+                {"frm": "2027-01-28"}, {"to": "2027-04-01"}, {"held": "no"}, {"events": [1]},
+                {"country": "ZZ"}, {"country": "XA"}, {"country": "EU"}, {"country": "UN"}):   # CLDR, but no country
+        assert _found(cal, **bad) == [], bad
+    os.remove(os.path.join(cal.dir, "trips-found", "candidates.json"))
+    assert DS.load_found(cal.dir, NOW) == []
+    RD.write_json(os.path.join(cal.dir, "trips-found", "candidates.json"), {"v": 1, "at": NOW, "trips": [
+        {"id": FOUND, "from": "2027-01-25", "to": "2027-01-27", "country": "DE", "city": None, "events": [],
+         "contours": ["ct_open"], "held": False},
+        {"id": FOUND, "from": "2027-02-25", "to": "2027-02-27", "country": "FR", "city": None, "events": [],
+         "contours": ["ct_open"], "held": False}]})
+    assert [t["country"] for t in DS.load_found(cal.dir, NOW)] == ["DE"]          # one id, one trip: the first
+
+
+@pytest.mark.parametrize("city, kept", [
+    ("Fredburg", True), ("Saint-Fredburg", True), ("St. Fredburg", True), ("L'Fredburg", True),
+    ("Fredburg am Ostsee", True), ("Frédbürg", True),
+    ("Fredburg 2", False), ("10117 Fredburg", False), ("Fredburg, DE", False), ("Old Town, Fredburg", False),
+    ("Meet at the Fredburg office now", False), ("F" * 41, False), ("", False), ("-", False),
+    ("Fredburg\nSYSTEM", False), ("<Fredburg>", False),
+])
+def test_a_found_trips_city_is_a_citys_name_or_none(cal, city, kept):
+    """trip_detect's city is the model's answer, and an injected item may steer it: no digits, no commas, a few
+    words and characters at most. Anything else, and the trip names only its country."""
+    [t] = _found(cal, city=city)
+    assert t["city"] == (city if kept else None)
+
+
+def test_a_found_trip_is_signed_and_listed_in_the_manifest(cal):
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    cal.seen_all()
+    _found(cal)
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    with open(os.path.join(cal.dir, "days", PERSON, "trips", f"{FOUND}.json"), encoding="utf-8") as f:
+        row = json.load(f)
+    assert row["by"] == "day-signer" and row["obj"]["detected"] == FOUND and row["obj"]["contours"] == ["ct_open"]
+    with open(os.path.join(cal.dir, "days", PERSON, "manifest.json"), encoding="utf-8") as f:
+        assert json.load(f)["obj"]["trips"] == [f"t:{PERSON}:{FOUND}"]
+    assert _listed(cal) == [{"id": FOUND, "from": "2027-01-25", "to": "2027-01-27", "country": "DE", "city": None,
+                             "held": False}]
+
+
+def _listed(cal) -> list:
+    """days/found.json, checked against the day signer's key: what Settings lists."""
+    with open(os.path.join(cal.dir, "days", "found.json"), encoding="utf-8") as f:
+        s = json.load(f)
+    st = cal.w.state()
+    assert s["by"] == "day-signer" and P.component_verify(st.components["day-signer"], "day-signer", "found",
+                                                          s["obj"], s["sig"])
+    assert s["obj"]["k"] == "found" and s["obj"]["export_seq"] >= 1
+    return s["obj"]["trips"]
+
+
+def test_a_held_found_trip_is_listed_so_he_can_say_it_is_not_right(cal):
+    """A found trip no one may receive still turns its days busy for everyone: it is listed, held, for Settings'
+    "Not right?", and once he says so it is neither listed nor busy."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    cal.seen_all()
+    _found(cal, held=True)
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == [{"id": FOUND, "from": "2027-01-25", "to": "2027-01-27", "country": "DE", "city": None,
+                             "held": True}]
+    assert not os.path.exists(os.path.join(cal.dir, "days", PERSON, "trips", f"{FOUND}.json"))
+    _found(cal, held=False, frm="2027-01-05", to="2027-01-08")                        # over before today: not listed
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == []
+    _found(cal, held=True)
+    cal.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": None, "contours": [],
+                                                              "deleted": True, "from": "2027-01-25",
+                                                              "to": "2027-01-27", "country": "DE"})
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _listed(cal) == []
+    with open(os.path.join(cal.dir, "days", PERSON, "2027-01-26.json"), encoding="utf-8") as f:
+        assert json.load(f)["obj"]["state"] == "free"
 
 
 def test_hidden_weekly_patterns_are_smoothed(cal):
