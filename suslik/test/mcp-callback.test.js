@@ -30,3 +30,16 @@ test('MCP callback forwards only one state and code to the configured gateway', 
     assert.doesNotMatch(result.body, /private|secret|abcdef/);
   }
 });
+
+test('the MCP skill gives the owner a native sign-in link and separate answers', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { normalizeCard, validateAnswer } = await import('../src/cards.js');
+  const skill = readFileSync(new URL('../../openclaw/skills/mcp-oauth-connect/SKILL.md', import.meta.url), 'utf8');
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=xyz&redirect_uri=https%3A%2F%2Fexample.org%2Foauth%2Fmcp%2Fcallback';
+  const card = normalizeCard(JSON.parse(skill.split('```json')[1].split('```')[0].replace('AUTHORIZATION_URL', url)));
+  assert.equal(card.options[0].url, url);
+  assert.equal(card.options[0].style, 'primary');
+  assert.throws(() => validateAnswer(card, { action: 'option', option: 'signin' }));
+  assert.equal(validateAnswer(card, { action: 'option', option: 'check' }).option, 'check');
+  assert.deepEqual(card.options.filter(o => !o.url).map(o => o.id), ['check', 'cancel']);
+});

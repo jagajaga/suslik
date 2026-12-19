@@ -1430,6 +1430,7 @@ gateway_internal:
   - "GET /api/v1/connect/google/callback"  # the browser's redirect after Google's consent
   - "GET /api/v1/connect/google/from-setup"  # the setup page's one-time "Sign in with Google" link, opened in a browser
   - "GET /api/v1/connect/oauth/callback"  # the browser's redirect after an add-on's OAuth consent
+  - "GET /oauth/mcp/callback"  # browser redirect after per-requester MCP consent
   - "GET /api/v1/meetings/speedtest"  # the speed test page in the phone's browser (meetings.speedtest opens it)
   - "POST /api/v1/meetings/speedtest/up"  # the speed test page posts here
   - "GET /api/v1/meetings/healthz"  # the meetings service's health check
