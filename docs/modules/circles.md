@@ -42,6 +42,30 @@ the open asks' clear text, the marks and the component keys (`connectors/platfor
 signer's own state (`day-signer/`: the automatic answers' ledger) and desk-export's (`desk-export/`: its sequence
 counters, which must never go back).
 
+## Turn it on in the app
+
+`./install module add circles` also sets `CIRCLES_ENROL=app`. Then, in the app, Settings ▸ Circles ▸ **Turn on
+circles** is one tap: you save the recovery code, and the app takes this server's keys as it finds them (trust on first
+use) and writes the set-up once. Nobody can set it up a second time over it, and no app tap undoes it.
+
+What this does not protect against: a server that someone had already broken into before you turned circles on. The
+code and the number in the terminal guarded against that; your sign-in to the app does not. So compare the
+**set-up number**: the app shows it in Settings ▸ Circles, and
+
+```bash
+./install module status circles
+```
+
+prints it on the server. Different numbers: someone else set circles up first. Your app also refuses a set-up that is
+not its own and says so.
+
+To set it up by comparing a code and a number in the terminal instead, run `./install module login circles` (it works
+with either setting). While it runs, the app meets only its code; if it ends with circles still not set up (the code
+expired, or Ctrl-C) and the setting is still `app`, it says that the one-tap path is open again.
+`./install set CIRCLES_ENROL=terminal` takes the one-tap path away at once, and `./install set CIRCLES_ENROL=app` gives it
+back. The setup page cannot set `CIRCLES_ENROL`. Servers made by the setup page's cloud path and the Mac app take the
+one-tap path unless `CIRCLES_ENROL=terminal`.
+
 ## Keep the recovery code, and add a second device
 
 The app shows a recovery code once, when you set circles up. It is the way back in when you lose a device.
@@ -50,7 +74,10 @@ The app shows a recovery code once, when you set circles up. It is the way back 
 - **You lost the code, but still have an approving device:** that device keeps working. Nothing can replace the code,
   so add a second device now (Settings ▸ Circles ▸ Approving devices). Then losing one doesn't lock you out.
 - **You lost the code and every approving device:** circles starts from scratch. Run
-  `./install module login circles --reset-approvers` on the server. Approving devices, invite links, your circles and
+  `./install module login circles --reset-approvers` on the server. It first closes the one-tap path for good
+  (`CIRCLES_ENROL=terminal`): a lost phone may still be signed in to this server, and with the path open it could set
+  circles up as its only approver. So sign the lost phone out (the app's list of signed-in devices, on another phone)
+  before anything else; only `./install set CIRCLES_ENROL=app` opens the one tap again. Approving devices, invite links, your circles and
   what each may get, the names of circles, contours and people, limits, wording, automatic answers, quote marks, trips,
   calendar answers and home hours are not carried over: you set them up again. The contours themselves stay in Memory.
 

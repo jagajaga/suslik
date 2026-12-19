@@ -23,7 +23,7 @@ import { FakeOpenClaw } from './fake-openclaw.js';
 const SECRET = Buffer.from('12345678901234567890');
 
 /** desk-core, in memory: records each call and answers with what it got. */
-function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUnsigned = false } = {}) {
+function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUnsigned = false, state = {} } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
@@ -42,16 +42,16 @@ function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUns
       return { status: 400, json: async () => ({ error: 'the body carries the owner\'s envelope as `signed`', code: 'bad_request' }) };
     }
     return { status: 200, json: async () => ({ path: u.pathname, echo: init.body ? JSON.parse(init.body) : null, words: { send: 'Send' },
-      ...(u.pathname === '/v1/circles/state' && { genesis_form: 2 }) }) };
+      ...(u.pathname === '/v1/circles/state' && { genesis_form: 2, ...state }) }) };
   };
   return { fetchImpl, calls };
 }
 
-async function setup ({ down = false, strangeBearer = false, connect = null, refuseUnsigned = false, setup: setupService = null } = {}) {
+async function setup ({ down = false, strangeBearer = false, connect = null, refuseUnsigned = false, setup: setupService = null, deskState = {} } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-'));
   fs.writeFileSync(path.join(tmp, 'desk.bearer'), 'gw-desk-bearer\n');
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
-  const fake = fakeDesk({ down, strangeBearer, refuseUnsigned });
+  const fake = fakeDesk({ down, strangeBearer, refuseUnsigned, state: deskState });
   const circlesDesk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'desk.bearer'), fetchImpl: fake.fetchImpl, connect, setup: setupService });
   const db = openDb(':memory:');
   const store = new Store(db);
@@ -223,6 +223,28 @@ test('without suslik-connect the genesis goes to circles-setup while a set-up is
   assert.ok(limits.GET <= 2000 && limits.POST <= 10_000, 'an address that answers nothing never holds the app up');
 });
 
+test('the app path through circles-setup: the POST that wrote anchor/ is never refused as set up, and carries the number desk-core reads', async () => {
+  const open = { state: 'done', path: 'app', fingerprint: 'ab', short_fingerprint: '11111 11111 11111 11111' };
+  const setupService = { call: async () => open };
+  const ask = async (app, h, method) => {
+    const r = await app.inject({ method, url: '/api/v1/circles/genesis', headers: h, payload: method === 'POST' ? {} : undefined });
+    return [r.statusCode, r.json()];
+  };
+  let { app, h } = await setup({ setup: setupService });                            // desk-core has not looked yet
+  assert.deepEqual(await ask(app, h, 'POST'), [200, { ...open, state: 'confirmed' }]);
+  const read = { genesis: 'done', fingerprint: 'cd', short_fingerprint: '22222 22222 22222 22222' };
+  ({ app, h } = await setup({ setup: setupService, deskState: read }));
+  for (const method of ['POST', 'GET']) {
+    // the genesis desk-core verifies is the one the app compares its own with: a foreign one fails there, loudly
+    assert.deepEqual(await ask(app, h, method), [200, { ...open, fingerprint: read.fingerprint, short_fingerprint: read.short_fingerprint }]);
+  }
+  // circles-setup has ended (set up): a late bundle hears the number that is there
+  ({ app, h } = await setup({ setup: { call: async () => { throw Object.assign(new Error('gone'), { code: 'connector_unreachable' }); } }, deskState: read }));
+  const [status, body] = await ask(app, h, 'POST');
+  assert.equal(status, 409);
+  assert.deepEqual({ ...body, error: undefined }, { error: undefined, code: 'anchored', fingerprint: read.fingerprint, short_fingerprint: read.short_fingerprint });
+});
+
 test('a genesis refused for its clock keeps the server\'s time, which the app makes the bundle again at', async () => {
   const connect = { client: new ConnectClient({ url: 'http://connect', tokenFile: '/nonexistent', fetchImpl: async () => new Response(
     JSON.stringify({ error: 'The clock is wrong.', code: 'clock', server_time: 1795620000000 }), { status: 422, headers: { 'content-type': 'application/json' } }) }) };
@@ -230,6 +252,25 @@ test('a genesis refused for its clock keeps the server\'s time, which the app ma
   const r = await app.inject({ method: 'POST', url: '/api/v1/circles/genesis', headers: h, payload: { bundle: { v: 1 }, blob: 'AA' } });
   assert.equal(r.statusCode, 422);
   assert.deepEqual(r.json(), { error: 'The clock is wrong.', code: 'clock', server_time: 1795620000000 });
+});
+
+test('a refused second set-up keeps the number that is there, through the real ConnectClient: suslik-connect and circles-enrol', async () => {
+  const body = { error: 'circles is already set up on this server', code: 'anchored', fingerprint: 'ab'.repeat(32),
+    short_fingerprint: '12345 67890 12345 67890' };
+  const answering = (b) => new ConnectClient({ url: 'http://connect', tokenFile: '/nonexistent', fetchImpl: async () => new Response(
+    JSON.stringify(b), { status: 409, headers: { 'content-type': 'application/json' } }) });
+  const post = async (opts) => {
+    const { app, h } = await setup(opts);
+    const r = await app.inject({ method: 'POST', url: '/api/v1/circles/genesis', headers: h, payload: { bundle: { v: 1 }, blob: 'AA' } });
+    return [r.statusCode, r.json()];
+  };
+  assert.deepEqual(await post({ connect: { client: answering(body) } }), [409, body], 'suslik-connect');
+  assert.deepEqual(await post({ setup: answering(body) }), [409, body], 'circles-enrol, on an experimental instance');
+  // a number of another form, and anything else in the refusal, stays behind
+  const odd = { ...body, fingerprint: 'AB'.repeat(32), short_fingerprint: '1234 567890 12345 67890', other: 'x' };
+  assert.deepEqual(await post({ connect: { client: answering(odd) } }), [409, { error: body.error, code: 'anchored' }]);
+  assert.deepEqual(await post({ connect: { client: answering({ ...body, fingerprint: 'ab'.repeat(33) }) } }),
+    [409, { ...body, fingerprint: undefined }].map((x) => JSON.parse(JSON.stringify(x))));
 });
 
 test('desk-core\'s events become inbox items of kind asks: no question text, suslik://asks, their own limit', async () => {

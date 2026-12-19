@@ -31,7 +31,7 @@ from test_front_desk_reach import Installation, _ask, gateway_dir  # noqa: E402,
 
 ROUTE = "/api/v1/circles/genesis"
 PROJECT = "exp"
-SETUP, LOGIN = f"{PROJECT}-circles-setup-1", f"{PROJECT}-circles-login"
+SETUP, LOGIN, ENROL = f"{PROJECT}-circles-setup-1", f"{PROJECT}-circles-login", f"{PROJECT}-circles-enrol-1"
 DOCKER = r'''#!%(python)s
 import json, os, pathlib, signal, subprocess, sys, time
 sys.path.insert(0, %(tests)r)
@@ -55,8 +55,12 @@ if argv[0] == "rm":
         if pid(name): os.kill(pid(name), signal.SIGKILL)
         (box / name).unlink(missing_ok=True)
     sys.exit()
+if "config" in argv:            # as compose: a service whose profile is off (experimental-off) is in no list
+    print(json.dumps({"services": {}})); sys.exit()
+if "ps" in argv:
+    sys.exit()
 at = next(i for i, a in enumerate(argv) if a in ("up", "run"))
-name = next(a for a in argv[at:] if a in ("circles-setup", "circles-login", "suslik-connect"))
+name = next(a for a in argv[at:] if a in ("circles-setup", "circles-enrol", "circles-login", "suslik-connect"))
 if (box / "no-image").exists():
     sys.exit("No such image")
 if name == "suslik-connect":
@@ -73,11 +77,13 @@ for v in s["volumes"]:                                          # what it mounts
 env = {"PATH": os.environ["PATH"], "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
        **{k: filled(v, os.environ).replace("/circles", f"{view}/circles") for k, v in s["environment"].items()}}
 os.chdir(os.path.join(%(at)r, "frontdesk"))
-if name == "circles-setup":
-    if pid(%(setup)r): sys.exit()                               # as compose: what runs unchanged is left running
+if name in ("circles-setup", "circles-enrol"):
+    own = {"circles-setup": %(setup)r, "circles-enrol": %(enrol)r}[name]
+    if pid(own): sys.exit()                                     # as compose: what runs unchanged is left running
+    if pid(%(setup)r) or pid(%(enrol)r): sys.exit("Address already in use")     # the two share one address
     with open(box / "setup.log", "ab") as log:
         p = subprocess.Popen([sys.executable, *s["command"]], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-    (box / %(setup)r).write_text(str(p.pid))
+    (box / own).write_text(str(p.pid))
     for _ in range(100):
         if not subprocess.run([sys.executable, *s["healthcheck"]["test"][2:]], env=env, capture_output=True).returncode: sys.exit()
         time.sleep(0.1)
@@ -185,7 +191,7 @@ class Instance:
         env_file(self.at / "config" / "instance.env", self.inst.settings)
         docker = tmp / "bin" / "docker"
         docker.write_text(DOCKER % {"python": sys.executable, "tests": os.path.join(ROOT, "tests"), "box": str(self.box),
-                                    "at": str(self.at), "setup": SETUP})
+                                    "at": str(self.at), "setup": SETUP, "enrol": ENROL})
         docker.chmod(0o755)
         self.env = {"PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "HOME": str(tmp), "PYTHONUNBUFFERED": "1",
                     "PYTHONDONTWRITEBYTECODE": "1"}
@@ -196,7 +202,7 @@ class Instance:
         return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
 
     def running(self) -> list[str]:
-        return [n for n in (SETUP, LOGIN) if (self.box / n).exists()]
+        return [n for n in (SETUP, LOGIN, ENROL) if (self.box / n).exists()]
 
 
 EXPERIMENTAL = {"COMPOSE_PROJECT_NAME": PROJECT, "COMPOSE_PROFILES": "experimental-circles", "EXPERIMENTAL_GATEWAY_PORT": "18793",
@@ -216,7 +222,7 @@ def desk(tmp_path_factory, gateway_dir):                                        
         yield d
     finally:
         d.inst.stop()
-        subprocess.run([str(tmp / "bin" / "docker"), "rm", "-f", SETUP, LOGIN], check=False)
+        subprocess.run([str(tmp / "bin" / "docker"), "rm", "-f", SETUP, LOGIN, ENROL], check=False)
 
 
 @pytest.fixture
@@ -510,13 +516,13 @@ def services(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("services")
     settings = {**EXPERIMENTAL, "STACK_LAYOUT": "hardened", "MODULES": "suslik", "DATA_DIR": "/srv/exp/data", "STATE_DIR": "/srv/exp/state",
                 "VAULT_HOST_DIR": "/srv/exp/vault", "OWNER_NAME": "Alex", "ASKER_PUBLIC_NAME": "ask.example.test", "STACK_NET": "10.213.9", "OPENCLAW_CONFIG_DIR": str(tmp / "home"), "SETUP_STATE_DIR": "/srv/exp/setup",
-                "EXPERIMENTAL_OF_DATA_DIR": "/srv/main", "EXPERIMENTAL_OF_ASSISTANT_DIR": "/srv/main-home"}
+                "EXPERIMENTAL_OF_DATA_DIR": "/srv/main", "EXPERIMENTAL_OF_ASSISTANT_DIR": "/srv/main-home", "CIRCLES_ENROL": "app"}
     env, args = handed_over(tmp, settings)
     return {n: json.loads(filled(json.dumps(service(n, args)), env)) for n in
-            ("circles-setup", "circles-login", "desk-core", "suslik-gateway", "suslik-connect")}
+            ("circles-setup", "circles-login", "circles-enrol", "desk-core", "suslik-gateway", "suslik-connect")}
 
 
-@pytest.mark.parametrize("name", ["circles-setup", "circles-login"])
+@pytest.mark.parametrize("name", ["circles-setup", "circles-login", "circles-enrol"])
 def test_both_are_locked_down_and_no_up_starts_them(services, name):
     s = services[name]
     assert s["image"] == services["desk-core"]["image"] and "build" not in s
@@ -528,13 +534,195 @@ def test_both_are_locked_down_and_no_up_starts_them(services, name):
 
 
 def test_the_service_sees_the_session_and_the_place_for_the_bundle_and_no_more(services):
+    """The terminal path's service writes no anchor, also where the app path is on: that is circles-enrol's."""
     s, root = services["circles-setup"], "/srv/exp/data/circles/"
     assert sorted(s["volumes"]) == [root + "enrol-in:/circles/enrol-in", root + "enrol:/circles/enrol:ro",
                                     root + "keys/suslik-gateway-circles-setup:/circles/keys/suslik-gateway-circles-setup:ro"]
+    assert "CIRCLES_ENROL" not in s["environment"] and s["command"] == ["circles_setup.py"]
     assert list(s["networks"]) == ["desk"]                              # no way out: an internal network
     gw = services["suslik-gateway"]
     assert "desk" in gw["networks"] and gw["environment"]["SUSLIK_CIRCLES_SETUP_URL"] == "http://" + s["environment"]["SETUP_LISTEN"]
     assert services["circles-login"]["network_mode"] == "none" and "networks" not in services["circles-login"]
+
+
+def test_the_app_path_s_service_sees_what_writing_a_genesis_writes_and_no_more(services):
+    """circles-enrol: the published keys and the open session read-only, its first-use secret, and what
+    genesis.write_anchor writes. Never log/, a component's keys/, enrol-in/ or the rest. The gateway reaches it where it
+    reaches circles-setup; the setting comes from this instance's own settings."""
+    s, setup, root = services["circles-enrol"], services["circles-setup"], "/srv/exp/data/circles/"
+    assert sorted(s["volumes"]) == sorted([
+        root + "enrol:/circles/enrol:ro", root + "keys/suslik-gateway-circles-setup:/circles/keys/suslik-gateway-circles-setup:ro",
+        root + "pub:/circles/pub:ro", root + "enrol-app:/circles/enrol-app", root + "anchor:/circles/anchor",
+        root + "devices:/circles/devices", root + "marks:/circles/marks", root + "digest:/circles/digest"])
+    assert s["environment"] == {**setup["environment"], "CIRCLES_ENROL": "app"} and s["command"] == ["circles_setup.py", "--app"]
+    assert s["networks"] == setup["networks"] and s["healthcheck"] == setup["healthcheck"]
+
+
+@pytest.fixture(scope="module")
+def app_desk(tmp_path_factory, gateway_dir):                                               # noqa: F811 (the fixture)
+    """An experimental instance whose host wrote CIRCLES_ENROL=app."""
+    tmp = tmp_path_factory.mktemp("app-path")
+    (tmp / "inst").mkdir()
+    d = Instance(tmp, gateway_dir, CIRCLES_ENROL="app")
+    try:
+        made = d.inst.stack_init("--front-desk")
+        assert made.returncode == 0, made.stderr
+        d.inst.desk_core()
+        d.inst.gateway()
+        G.published(str(d.circles), make=True)      # each component publishes its key as it starts; desk-core's is there
+        yield d
+    finally:
+        d.inst.stop()
+        subprocess.run([str(tmp / "bin" / "docker"), "rm", "-f", SETUP, LOGIN, ENROL], check=False)
+
+
+def _alive(pid_file) -> bool:
+    try:
+        os.kill(int(pid_file.read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _front_desk_start(desk) -> None:
+    """What the front desk's start does there for the app path (scripts/experimental.py circles_app_path)."""
+    up = subprocess.run(["scripts/stack", "up", "-d", "--no-build", "--no-deps", "circles-enrol"], cwd=desk.at,
+                        env=desk.env, capture_output=True, text=True)
+    assert up.returncode == 0, up.stdout + up.stderr
+
+
+def test_a_login_in_the_terminal_shuts_the_app_path_while_it_runs_and_opens_it_again_after(app_desk):
+    """The two services share one address: the login removes circles-enrol before circles-setup starts, its session alone
+    is answered, and once it ends with circles still not set up, circles-enrol runs again and the login says so."""
+    phone = App(app_desk)
+    _front_desk_start(app_desk)
+    assert phone.get()["path"] == "app" and _alive(app_desk.box / ENROL)
+    (app_desk.box / "code-lives-s").write_text("4")
+    t = Terminal(app_desk)
+    t.code()
+    st = phone.get()
+    assert (st["state"], st["path"], st["tofu_secret"]) == ("waiting", "terminal", None) and st["session"]
+    assert not _alive(app_desk.box / ENROL) and _alive(app_desk.box / SETUP)
+    t.until("The code expired")
+    assert t.ended() == 1
+    (app_desk.box / "code-lives-s").unlink()
+    assert "the app can set it up again" in t.said
+    assert _alive(app_desk.box / ENROL) and not (app_desk.box / SETUP).exists()
+    st = phone.get()
+    assert (st["state"], st["path"]) == ("waiting", "app") and st["tofu_secret"]
+    assert not (app_desk.circles / "anchor" / "genesis.cbor").exists()
+
+
+def _set(desk, value: str) -> str:
+    """`./install set CIRCLES_ENROL=...`, typed on the server."""
+    r = subprocess.run(["./install", "set", f"CIRCLES_ENROL={value}"], cwd=desk.at, env=desk.env, capture_output=True,
+                       text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def test_a_reset_closes_the_app_path_and_only_the_owner_opens_it_again(app_desk):
+    """A lost phone may still be signed in. --reset-approvers writes CIRCLES_ENROL=terminal and removes circles-enrol
+    before its code, says to unpair the lost phone, and an expired login leaves the app path shut. `./install set` then
+    starts and stops circles-enrol, though `scripts/stack config` lists no service of the experimental-off profile."""
+    phone, env = App(app_desk), app_desk.at / "config" / "instance.env"
+    was = env.read_text()
+    try:
+        _front_desk_start(app_desk)
+        assert phone.get()["path"] == "app" and _alive(app_desk.box / ENROL)
+        (app_desk.box / "code-lives-s").write_text("2")
+        t = Terminal(app_desk, "--reset-approvers")
+        t.code()
+        assert "unpair the lost" in t.said and "./install set CIRCLES_ENROL=app" in t.said
+        assert not _alive(app_desk.box / ENROL) and "\nCIRCLES_ENROL=terminal\n" in env.read_text()
+        t.until("The code expired")
+        assert t.ended() == 1
+        (app_desk.box / "code-lives-s").unlink()
+        assert "the app can set it up again" not in t.said and not _alive(app_desk.box / ENROL)
+        st = phone.get()
+        assert st["path"] != "app" and not st.get("tofu_secret"), st
+        said = _set(app_desk, "app")
+        assert "circles-enrol started" in said and _alive(app_desk.box / ENROL)
+        st = phone.get()
+        assert (st["state"], st["path"]) == ("waiting", "app") and st["tofu_secret"]
+        said = _set(app_desk, "terminal")
+        assert "circles-enrol stopped" in said and not _alive(app_desk.box / ENROL)
+        st = phone.get()
+        assert st["path"] != "app" and not st.get("tofu_secret"), st
+    finally:
+        env.write_text(was)
+        (app_desk.box / "code-lives-s").unlink(missing_ok=True)
+        subprocess.run([str(app_desk.tmp / "bin" / "docker"), "rm", "-f", ENROL], check=False)
+        assert not (app_desk.circles / "anchor" / "genesis.cbor").exists()
+
+
+def test_a_reset_that_cannot_start_still_shuts_the_app_path(app_desk):
+    """A reset that stops before its login (another set-up holds the lock here) has already written CIRCLES_ENROL=terminal
+    and removed circles-enrol, which would otherwise keep serving the app path with the setting it started with."""
+    import fcntl
+    phone, env = App(app_desk), app_desk.at / "config" / "instance.env"
+    was = env.read_text()
+    other = os.open(app_desk.at / "scripts", os.O_RDONLY)
+    try:
+        _front_desk_start(app_desk)
+        assert phone.get()["path"] == "app" and _alive(app_desk.box / ENROL)
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        t = Terminal(app_desk, "--reset-approvers")
+        assert t.ended() == 2 and "already open in another terminal" in t.said and "Code:" not in t.said
+        assert "unpair the lost" in t.said and "\nCIRCLES_ENROL=terminal\n" in env.read_text()
+        assert not _alive(app_desk.box / ENROL)
+        st = phone.get()
+        assert st["path"] != "app" and not st.get("tofu_secret"), st
+    finally:
+        os.close(other)
+        env.write_text(was)
+        subprocess.run([str(app_desk.tmp / "bin" / "docker"), "rm", "-f", ENROL], check=False)
+
+
+def test_with_circles_enrol_app_the_app_sets_it_up_in_one_tap(app_desk):
+    """Then the phone alone through the real gateway: no terminal, no code. circles-enrol sees only what it mounts, two
+    phones post at once, one writes anchor/ once and the other hears that number through the real client, desk-core
+    reads it, and circles-enrol ends by itself."""
+    phone, other = App(app_desk), App(app_desk)
+    _front_desk_start(app_desk)
+    st = phone.get()
+    assert (st["state"], st["path"], st["session"], st["components_mac"]) == ("waiting", "app", None, None), st
+    comps, secret, code = st["components"], st["tofu_secret"], P.typed_code(P.unb64u(st["tofu_secret"]))
+    assert comps == G.published(str(app_desk.circles), make=False) and set(comps) == set(G.PHASE2)
+    assert other.get()["tofu_secret"] == secret                         # the same attempt
+    got = {}
+    both = [threading.Thread(target=lambda a=a: got.__setitem__(a, a.post(None, code, comps))) for a in (phone, other)]
+    for x in both:
+        x.start()
+    for x in both:
+        x.join(30)
+    (won, (status, done)), (lost, (late, refused)) = sorted(got.items(), key=lambda kv: kv[1][0])
+    own = P.fingerprint(P.dcbor(won.genesis))
+    assert status == 200 and done["state"] in ("confirmed", "done") and done["fingerprint"] == own, done
+    assert (late, refused["code"], refused["fingerprint"], refused["short_fingerprint"]) == (
+        409, "anchored", own, P.short_fingerprint(own)), refused
+    assert P.fingerprint(P.dcbor(lost.genesis)) != own                 # the other phone sees a number not its own
+    first = P.dcbor(won.genesis)
+    assert (app_desk.circles / "anchor" / "genesis.cbor").read_bytes() == first
+    assert (app_desk.circles / "anchor" / "recovery-blob.cbor").read_bytes() == won.blob
+    assert not (app_desk.circles / "enrol-app" / "tofu.json").exists()
+    for _ in range(100):
+        if (st := phone.get())["state"] == "done":
+            break
+        time.sleep(0.1)
+    assert (st["state"], st["fingerprint"], st["short_fingerprint"]) == ("done", own, P.short_fingerprint(own))
+    for _ in range(100):
+        if not _alive(app_desk.box / ENROL):
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("circles-enrol still runs once circles is set up")
+    # once only, with nobody left but desk-core: a late bundle still hears the number that is there
+    status, r = phone.post(None, code, comps)
+    assert (status, r["code"], r["fingerprint"]) == (409, "anchored", own)
+    assert (app_desk.circles / "anchor" / "genesis.cbor").read_bytes() == first
+    logs = (app_desk.box / "setup.log").read_text() + app_desk.inst.said("gateway")
+    assert secret not in logs and code not in logs                     # the first-use secret is in no log
 
 
 def test_a_set_up_stopped_before_its_recovery_blob_is_not_called_finished(tmp_path):

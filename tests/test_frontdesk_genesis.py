@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The circles genesis (frontdesk/genesis.py): the terminal login, suslik-connect's once-only `circles` login for the
-app path, and SETUP_ORIGIN from scripts/setup_boot.py. Invented keys only."""
+app path (and circles-setup's, on an experimental instance), SETUP_ORIGIN from scripts/setup_boot.py and the host-written
+CIRCLES_ENROL. Invented keys only."""
 from __future__ import annotations
 
 import importlib.util
 import json
 import os
 import threading
-import time
 import time
 import urllib.error
 import urllib.request
@@ -325,6 +325,310 @@ def test_the_app_path_is_refused_on_a_linux_server(tmp_path):
     assert e.value.code == "not_app_path" and not G.anchored(d)
 
 
+@pytest.mark.parametrize("origin", ["cloud", "mac", "linux"])
+def test_circles_enrol_terminal_closes_the_app_path_on_every_server(tmp_path, origin):
+    """`--reset-approvers` writes CIRCLES_ENROL=terminal (scripts/installer.py close_app_path): a lost phone may still be
+    signed in, so not even a cloud or Mac server hands out a secret or takes a bundle until the owner opens it again."""
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    st = G.app_get(d, origin, enrol="terminal")
+    assert (st["state"], st["path"], st["tofu_secret"]) == ("none", "terminal", None)
+    g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, origin, {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, enrol="terminal")
+    assert (e.value.status, e.value.code) == (409, "not_app_path") and not G.anchored(d)
+    assert G.app_path(origin, "") is (origin != "linux") and G.app_path(origin, "app") is True
+
+
+# ---------------------------------------------------------------------------------------------- one tap, self-hosted
+
+def _app_enrol(d, origin="linux", enrol="app", now=None):
+    st = G.app_get(d, origin, now=now, enrol=enrol)
+    assert (st["state"], st["path"]) == ("waiting", "app"), st
+    return st, P.unb64u(st["tofu_secret"])
+
+
+@pytest.mark.parametrize("enrol", ["", "terminal", "APP", "app ", "yes", "cloud", "mac"])
+def test_a_self_hosted_server_refuses_the_app_path_without_the_setting(tmp_path, enrol):
+    """Only CIRCLES_ENROL=app, exactly, opens it: with anything else a linux server hands out no secret and takes no
+    bundle, whatever the bundle is under."""
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    st = G.app_get(d, "linux", enrol=enrol)
+    assert (st["state"], st["path"], st["tofu_secret"]) == ("none", "terminal", None)
+    assert not os.path.exists(os.path.join(d, "enrol-app", "tofu.json"))
+    g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, "linux", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, enrol=enrol)
+    assert (e.value.status, e.value.code) == (409, "not_app_path")
+    assert not G.anchored(d) and not os.path.exists(os.path.join(d, "devices"))
+    assert G.app_path("linux", enrol) is False and G.app_path("linux", "app") is True
+
+
+def test_with_the_setting_a_self_hosted_server_takes_one_tap_and_the_anchor_once(tmp_path):
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    st, secret = _app_enrol(d)
+    assert st["components"] == G.published(d, make=False) and st["components_mac"] is None and st["session"] is None
+    assert st["text"] == G._words()["text.genesis.app"] and "terminal" not in st["text"]
+    g, blob = bundle_for(st["components"], secret)
+    done = G.app_post(d, "linux", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, enrol="app")
+    fp = P.fingerprint(P.dcbor(g))
+    assert (done["state"], done["path"], done["tofu_secret"]) == ("done", "app", None)
+    assert (done["fingerprint"], done["short_fingerprint"]) == (fp, P.short_fingerprint(fp))
+    assert not os.path.exists(os.path.join(d, "enrol-app", "tofu.json"))
+    with open(os.path.join(d, "anchor", "genesis.cbor"), "rb") as f:
+        assert f.read() == P.dcbor(g)
+    with open(os.path.join(d, "anchor", "recovery-blob.cbor"), "rb") as f:
+        assert f.read() == P.unb64u(blob)
+    # a second POST, the same bundle or another one under the same secret: 409, and nothing in anchor/ changes
+    g2, blob2 = bundle_for(st["components"], secret)
+    for body in ({"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, {"bundle": g2, "blob": blob2, "agree_pubs": agree_pubs(g2)}):
+        with pytest.raises(G.GenesisError) as e:
+            G.app_post(d, "linux", body, enrol="app")
+        assert (e.value.status, e.value.code) == (409, "anchored")
+    with open(os.path.join(d, "anchor", "genesis.cbor"), "rb") as f:
+        assert f.read() == P.dcbor(g)
+    with open(os.path.join(d, "anchor", "recovery-blob.cbor"), "rb") as f:
+        assert f.read() == P.unb64u(blob)
+    again = G.app_get(d, "linux", enrol="app")
+    assert (again["state"], again["tofu_secret"], again["fingerprint"]) == ("done", None, fp)
+    # the terminal refuses too: no second genesis from either side
+    out = []
+    assert G.login(d, say=out.append, ask=lambda q: "yes") == 1 and "already set up" in out[0]
+
+
+def test_whoever_sets_it_up_first_the_others_hear_that_number_and_not_their_own(tmp_path):
+    """Trust on first use: someone with the gateway who enrols before the owner gets the anchor. The owner's app then
+    hears, on its GET and on its own POST, the fingerprint of the genesis that is there, never one of its own bundle,
+    and refuses it (the app's own-fingerprint check, which needs the server's number to be that one)."""
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    st, secret = _app_enrol(d)
+    first, first_blob = bundle_for(st["components"], secret)
+    mine, my_blob = bundle_for(st["components"], secret)
+    G.app_post(d, "linux", {"bundle": first, "blob": first_blob, "agree_pubs": agree_pubs(first)}, enrol="app")
+    theirs, own = P.fingerprint(P.dcbor(first)), P.fingerprint(P.dcbor(mine))
+    assert theirs != own
+    seen = G.app_get(d, "linux", enrol="app")
+    assert (seen["state"], seen["fingerprint"], seen["short_fingerprint"]) == ("done", theirs, P.short_fingerprint(theirs))
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, "linux", {"bundle": mine, "blob": my_blob, "agree_pubs": agree_pubs(mine)}, enrol="app")
+    assert (e.value.status, e.value.code) == (409, "anchored")
+    assert e.value.extra == {"fingerprint": theirs, "short_fingerprint": P.short_fingerprint(theirs)}
+    # also when the two POSTs meet: the slower one's write is refused with the faster one's number
+    d2 = str(tmp_path / "race")
+    publish_all(d2)
+    st2, secret2 = _app_enrol(d2)
+    a, a_blob = bundle_for(st2["components"], secret2)
+    b, b_blob = bundle_for(st2["components"], secret2)
+    real = G.write_anchor
+
+    def first_in(dd, genesis, blob, agree):
+        real(dd, P.dcbor(a), P.unb64u(a_blob), G.agree_rows(dd, a, agree_pubs(a)))     # lands between check and write
+        return real(dd, genesis, blob, agree)
+    G.write_anchor = first_in
+    try:
+        with pytest.raises(G.GenesisError) as e:
+            G.app_post(d2, "linux", {"bundle": b, "blob": b_blob, "agree_pubs": agree_pubs(b)}, enrol="app")
+    finally:
+        G.write_anchor = real
+    fa = P.fingerprint(P.dcbor(a))
+    assert (e.value.code, e.value.extra["fingerprint"]) == ("anchored", fa)
+    with open(os.path.join(d2, "anchor", "recovery-blob.cbor"), "rb") as f:
+        assert f.read() == P.unb64u(a_blob)
+
+
+def test_a_login_in_the_terminal_is_answered_before_the_app_path(tmp_path):
+    """The terminal path stays, for a reset too: while `./install module login circles` waits, the app meets its
+    session (scan, compare), not a first-use secret; once it has ended unanswered, the app path is open again."""
+    d = str(tmp_path / "circles")
+    t = Terminal(d).start()
+    st = G.app_get(d, "linux", enrol="app")
+    assert (st["state"], st["path"], st["tofu_secret"]) == ("waiting", "terminal", None) and st["session"]
+    g, blob = bundle_for(st["components"], os.urandom(16))
+    with pytest.raises(G.GenesisError) as e:                  # a first-use bundle with no session: not now
+        G.app_post(d, "linux", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, enrol="app")
+    assert e.value.code == "no_session" and not G.anchored(d)
+    g, blob = bundle_for(st["components"], t.secret)
+    got = G.app_post(d, "linux", {"session": st["session"], "bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)},
+                     enrol="app")
+    assert got["state"] == "received" and got["path"] == "terminal"
+    assert t.join() == 0 and G.anchored(d)
+    # a login that ended (expired, refused) or one killed long ago hands the app path back
+    d = str(tmp_path / "again")
+    publish_all(d)
+    for session, now, app in ((None, NOW, True), ({"state": "waiting", "expires_at": NOW + 5}, NOW, False),
+                              ({"state": "waiting", "expires_at": NOW - 1}, NOW, True),
+                              ({"state": "received", "expires_at": NOW - 60}, NOW, False),
+                              ({"state": "confirmed", "expires_at": NOW - G.WRITE_AGE_MS / 1000 - 1}, NOW, True),
+                              ({"state": "expired", "expires_at": NOW + 5}, NOW, True),
+                              ({"state": "refused", "expires_at": NOW + 5}, NOW, True),
+                              ({"state": "waiting"}, NOW, True), ("not json", NOW, True)):
+        p = os.path.join(d, "enrol", "session.json")
+        if session is None:
+            if os.path.exists(p):
+                os.unlink(p)
+        else:
+            CH.write_atomic(p, (json.dumps({"id": "s1", **session}) if isinstance(session, dict) else session).encode())
+        assert G.app_get(d, "linux", now=now, enrol="app")["path"] == ("app" if app else "terminal"), session
+
+
+def test_status_on_the_host_shows_the_set_up_number_the_app_shows(tmp_path):
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    for origin, enrol, words in (("linux", "", "Run ./install module login circles"), ("linux", "app", "Turn it on in the app"),
+                                 ("cloud", "", "Turn it on in the app")):
+        out = []
+        assert G.status(d, origin, enrol, say=out.append) == 3 and words in out[0], (origin, enrol)
+    st, secret = _app_enrol(d)
+    g, blob = bundle_for(st["components"], secret)
+    G.app_post(d, "linux", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, enrol="app")
+    out = []
+    assert G.status(d, "linux", "app", say=out.append) == 0
+    fp = P.fingerprint(P.dcbor(g))
+    assert f"Set-up number: {P.short_fingerprint(fp)}\n" in out[0] and fp in out[0]
+    assert P.short_fingerprint(fp) == G.app_get(d, "linux", enrol="app")["short_fingerprint"]
+    os.unlink(os.path.join(d, "anchor", "recovery-blob.cbor"))
+    out = []
+    assert G.status(d, "linux", "app", say=out.append) == 1 and "--reset-approvers" in out[1]
+
+
+def test_circles_setup_serves_the_app_path_only_with_the_setting(tmp_path):
+    """An experimental instance's two services, one code: the routes, with the setting as each service is given it."""
+    import circles_setup as S
+    d = str(tmp_path / "circles")
+    publish_all(d)
+
+    def call(router, method, body=None):
+        h, _, _ = router.match(method, S.PATH)
+        try:
+            return h({"body": body})
+        except Exception as e:                                       # fdhttp.HttpError
+            return e.status, e.code
+    assert call(S.router(d, ""), "GET")[1]["path"] == "terminal"
+    g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+    assert call(S.router(d, ""), "POST", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}) == (409, "not_app_path")
+    code, st = call(S.router(d, "app"), "GET")
+    assert (code, st["path"], st["state"]) == (200, "app", "waiting")
+    g, blob = bundle_for(st["components"], P.unb64u(st["tofu_secret"]))
+    code, done = call(S.router(d, "app"), "POST", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)})
+    assert (code, done["state"]) == (200, "done") and G.anchored(d)
+    assert call(S.router(d, "app"), "POST", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}) == (409, "anchored")
+
+
+def _setup_main(tmp_path, monkeypatch, name, *, app, enrol, anchored, **kw):
+    """circles_setup.main in a thread, on its own copy of the circles directory, its address one this test already holds
+    (a service that binds it fails, and the failure is kept), or a free one."""
+    import socket
+    import circles_setup as S
+    e = tmp_path / name
+    (e / "keys" / "suslik-gateway-circles-setup").mkdir(parents=True)
+    (e / "keys" / "suslik-gateway-circles-setup" / "bearer").write_text("x" * 43)
+    if anchored:
+        (e / "anchor").mkdir()
+        (e / "anchor" / "genesis.cbor").write_bytes(b"a genesis")
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    held.listen()
+    monkeypatch.setenv("CIRCLES_DIR", str(e))
+    monkeypatch.setenv("CIRCLES_ENROL", enrol)
+    monkeypatch.setenv("SETUP_LISTEN", f"127.0.0.1:{held.getsockname()[1] if kw.pop('held', False) else 0}")
+    failed = []
+
+    def run():
+        try:
+            S.main(app=app, look_s=0.05, **kw)
+        except BaseException as x:                                   # noqa: BLE001 (kept for the test to see)
+            failed.append(x)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, e, failed, held
+
+
+def test_circles_enrol_serves_nothing_where_it_is_set_up_or_without_the_setting(tmp_path, monkeypatch):
+    """Started anyway (a stale front-desk start, `./install set CIRCLES_ENROL=terminal` recreating it), it ends at once
+    and never takes the address."""
+    for name, enrol, anchored in (("set-up", "app", True), ("terminal", "terminal", False), ("unset", "", False)):
+        t, _, failed, held = _setup_main(tmp_path, monkeypatch, name, app=True, enrol=enrol, anchored=anchored, held=True)
+        t.join(5)
+        held.close()
+        assert not t.is_alive() and failed == [], (name, failed)
+
+
+def test_circles_enrol_lives_until_circles_is_set_up_and_circles_setup_its_login_s_life(tmp_path, monkeypatch):
+    # (a shutdown itself takes up to half a second: each one stays well past that)
+    t, e, failed, held = _setup_main(tmp_path, monkeypatch, "app", app=True, enrol="app", anchored=False, life_s=0.2)
+    time.sleep(1.5)
+    assert t.is_alive() and not failed                                  # not set up: it stays, whatever life_s says
+    (e / "anchor").mkdir()
+    (e / "anchor" / "genesis.cbor").write_bytes(b"a genesis")
+    t.join(5)
+    assert not t.is_alive() and not failed
+    held.close()
+    # circles-setup, for a login (a reset, also with the setting and set up): the login's life, the setting not read
+    at = time.monotonic()
+    t, e, failed, held = _setup_main(tmp_path, monkeypatch, "terminal", app=False, enrol="app", anchored=True, life_s=3)
+    time.sleep(1.2)
+    assert t.is_alive() and not failed
+    t.join(10)
+    assert not t.is_alive() and not failed and 3 <= time.monotonic() - at < 8
+    held.close()
+
+
+def test_a_reset_leaves_the_app_path_no_moment_between_the_two_genesis(tmp_path, monkeypatch):
+    """--reset-approvers where the app path is open: the login's session is written before the old genesis goes, so an
+    app that looks in between meets the terminal path, gets no first-use secret, and its bundle is refused."""
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    st, secret = _app_enrol(d)
+    g, blob = bundle_for(st["components"], secret)
+    G.app_post(d, "linux", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}, enrol="app")
+    seen, real = [], G.start_over
+
+    def with_an_app_in_the_gap(dd):
+        stamp = real(dd)
+        st = G.app_get(dd, "linux", enrol="app")
+        seen.append((st["state"], st["path"], st["tofu_secret"]))
+        g2, blob2 = bundle_for(G.published(dd, make=False), P.unb64u(st["tofu_secret"]) if st["tofu_secret"] else os.urandom(16))
+        try:
+            G.app_post(dd, "linux", {"bundle": g2, "blob": blob2, "agree_pubs": agree_pubs(g2)}, enrol="app")
+            seen.append("taken")
+        except G.GenesisError as e:
+            seen.append(e.code)
+        return stamp
+    monkeypatch.setattr(G, "start_over", with_an_app_in_the_gap)
+    assert G.login(d, say=lambda s: None, ask=lambda q: "RESET", reset=True, wait_s=2, poll_s=0.01) == 1
+    assert seen == [("waiting", "terminal", None), "no_session"] and not G.anchored(d)
+
+
+def test_a_login_says_when_another_genesis_was_written_while_it_waited(tmp_path):
+    d = str(tmp_path / "circles")
+    t = Terminal(d).start()
+    g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+    G.write_anchor(d, P.dcbor(g), P.unb64u(blob), G.agree_rows(d, g, agree_pubs(g)))
+    assert t.join() == 1
+    said = "\n".join(t.out)
+    assert "set up meanwhile by another genesis" in said and P.short_fingerprint(P.fingerprint(P.dcbor(g))) in said
+    assert "expired" not in said and G.app_get(d, "linux")["state"] == "done"
+
+
+@pytest.mark.parametrize("env, words", [({}, "Run ./install module login circles"),
+                                        ({"CIRCLES_ENROL": "app"}, "Turn it on in the app"),
+                                        ({"SETUP_ORIGIN": "cloud"}, "Turn it on in the app"),
+                                        ({"CIRCLES_ENROL": "terminal"}, "Run ./install module login circles")])
+def test_genesis_status_reads_how_the_server_is_set_up_from_its_environment(tmp_path, monkeypatch, capsys, env, words):
+    """What `./install module status circles` hands it with -e (tests/test_installer.py) is what it goes by."""
+    d = tmp_path / "circles"
+    publish_all(str(d))
+    for k in ("SETUP_ORIGIN", "CIRCLES_ENROL"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in {"CIRCLES_DIR": str(d), **env}.items():
+        monkeypatch.setenv(k, v)
+    assert G.main(["status"]) == 3
+    assert words in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------------------------------------- suslik-connect
 
 def _connector():
@@ -334,11 +638,13 @@ def _connector():
     return C
 
 
-@pytest.mark.parametrize("origin", ["cloud", "mac", "linux", None])
-def test_the_connector_circles_login_route(tmp_path, origin):
+@pytest.mark.parametrize("origin, enrol", [("cloud", None), ("mac", None), ("linux", None), (None, None), ("linux", "app"),
+                                           (None, "app"), ("linux", "terminal"), ("linux", "")])
+def test_the_connector_circles_login_route(tmp_path, origin, enrol):
     C = _connector()
     data = tmp_path / "data"
-    settings = {"DATA_DIR": str(data), **({"SETUP_ORIGIN": origin} if origin else {})}
+    settings = {"DATA_DIR": str(data), **({"SETUP_ORIGIN": origin} if origin else {}),
+                **({"CIRCLES_ENROL": enrol} if enrol is not None else {})}
 
     class Host(C.Host):
         def settings(self):
@@ -363,13 +669,16 @@ def test_the_connector_circles_login_route(tmp_path, origin):
         publish_all(d)
         status, st = call("GET")
         assert status == 200
-        if origin in ("cloud", "mac"):
-            assert st["state"] == "waiting" and st["tofu_secret"]
+        if origin in ("cloud", "mac") or enrol == "app":
+            assert st["state"] == "waiting" and st["tofu_secret"] and st["path"] == "app"
             g, blob = bundle_for(st["components"], P.unb64u(st["tofu_secret"]))
             status, done = call("POST", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)})
             assert status == 200 and done["state"] == "done" and G.anchored(d)
+            fp = P.fingerprint(P.dcbor(g))
+            assert done["fingerprint"] == fp
             assert call("POST", {"bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)}) == (
-                409, {"error": "circles is already set up on this server", "code": "anchored"})
+                409, {"error": "circles is already set up on this server", "code": "anchored", "fingerprint": fp,
+                      "short_fingerprint": P.short_fingerprint(fp)})
         else:
             assert st["state"] == "none" and st["tofu_secret"] is None and st["path"] == "terminal"
             g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
@@ -393,3 +702,7 @@ def test_setup_origin_comes_from_the_machine_never_from_the_answers():
     assert B.setup_origin(False, "Linux") == "linux"
     src = open(os.path.join(ROOT, "scripts", "setup_boot.py"), encoding="utf-8").read()
     assert 'merged["SETUP_ORIGIN"] = setup_origin(self.cloud_server)' in src
+    # nor CIRCLES_ENROL: the page cannot open the app path on a server of the owner's
+    given = {"CIRCLES_ENROL": "app", "SETUP_ORIGIN": "cloud", "OWNER_NAME": "Alex Example"}
+    merged = B.merge_answers(given, "suslik.example.org", "https://setup.example.org")
+    assert "CIRCLES_ENROL" not in merged and merged["OWNER_NAME"] == "Alex Example"

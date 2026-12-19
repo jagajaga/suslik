@@ -210,6 +210,9 @@ circles is not switched on. suslik-connect is off here, so for as long as the co
 service beside it (`circles-setup`, 96 MB) takes the app's enrolment from the gateway and leaves it for the login in the
 terminal, which checks it. It needs the front desk's image, which ship brings: nothing is pulled or built. A code lasts
 15 minutes. After that, run the command again: the recovery code the app already showed stays good.
+With `CIRCLES_ENROL=app` in this instance's settings, the front desk's start (`scripts/experimental.py front-desk`)
+also starts `circles-enrol` (the same 96 MB, at the same address) while circles is not set up, so the app sets it up in one tap (docs/modules/circles.md,
+"Turn it on in the app"); it ends as soon as circles is set up.
 
 **The asker host.** public-edge is off here. The machine's own front door terminates TLS for the asker name, which is
 set on the machine only, and proxies it to desk-edge on the loopback (`EXPERIMENTAL_ASKER_PORT`, default 18794).

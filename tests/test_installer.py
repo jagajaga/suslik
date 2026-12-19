@@ -1211,6 +1211,89 @@ def test_circles_is_never_removed_from_under_federation(tmp_path, monkeypatch):
     assert ran == []
 
 
+@pytest.mark.parametrize("before, after", [("", "app"), ("CIRCLES_ENROL=terminal\n", "terminal"), ("CIRCLES_ENROL=app\n", "app")])
+def test_adding_circles_turns_on_the_one_tap_set_up_unless_the_owner_chose_the_terminal(tmp_path, monkeypatch, before, after):
+    """CIRCLES_ENROL is written here, on the host, and only when it is empty (frontdesk/genesis.py app_path)."""
+    _on_a_server(tmp_path, monkeypatch, "suslik")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + before)
+    assert ins.cmd_module(["add", "circles"]) == 0
+    got = ins.settings_now()
+    assert (got["MODULES"], got["CIRCLES_ENROL"]) == ("suslik,circles", after)
+    about = lambda v: [p for p in ins.validate_settings({**got, "CIRCLES_ENROL": v}) if "CIRCLES_ENROL" in p]  # noqa: E731
+    assert about("yes") and about("APP") and not about(after) and not about("")
+
+
+def test_adding_another_module_leaves_circles_enrol_alone(tmp_path, monkeypatch):
+    _on_a_server(tmp_path, monkeypatch, "suslik")
+    assert ins.cmd_module(["add", "backup", "--no-start"]) == 0
+    assert "CIRCLES_ENROL" not in (tmp_path / "instance.env").read_text()
+
+
+@pytest.mark.parametrize("experimental", [False, True])
+def test_module_status_circles_reads_the_set_up_number_where_the_login_runs(tmp_path, monkeypatch, experimental):
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + "CIRCLES_ENROL=app\n" + ("EXPERIMENTAL_OF_DATA_DIR=/srv/main\n" if experimental else ""))
+    assert ins.cmd_module(["status", "circles"]) == 0
+    ((name, args, _, _),) = ran
+    data = ins.settings_now()["DATA_DIR"]
+    assert name == "stack" and args[:2] == ["run", "--rm"] and "up" not in args
+    assert args[args.index("-e") + 1:][:3] == ["SETUP_ORIGIN=linux", "-e", "CIRCLES_ENROL=app"]
+    if experimental:
+        assert args[-3:] == ["circles-login", "genesis.py", "status"] and args[args.index("--pull") + 1] == "never"
+    else:
+        assert args[-4:] == ["suslik-connect", "python3", "frontdesk/genesis.py", "status"]
+        assert args.count("-e") == 3 and f"CIRCLES_DIR={os.path.join(data, 'circles')}" in args
+    # off: nothing run
+    ran.clear()
+    env.write_text(env.read_text().replace("MODULES=suslik,circles", "MODULES=suslik").replace("EXPERIMENTAL_OF_DATA_DIR=/srv/main\n", ""))
+    assert ins.cmd_module(["status", "circles"]) == 2 and ran == []
+
+
+def _a_login(tmp_path, monkeypatch, capsys, enrol: str, login_rc: int, *flags: str):
+    """`./install module login circles` on a main installation (suslik-connect runs the login): what the setting said
+    when the login started, and what the terminal said."""
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + (f"CIRCLES_ENROL={enrol}\n" if enrol else ""))
+    seen, real = [], ins.run
+
+    def run(cmd, **kw):
+        if "genesis.py" in " ".join(cmd):
+            seen.append(ins.settings_now().get("CIRCLES_ENROL"))
+            return subprocess.CompletedProcess(cmd, login_rc, "", "")
+        return real(cmd, **kw)
+    monkeypatch.setattr(ins, "run", run)
+    capsys.readouterr()
+    assert ins.cmd_module(["login", "circles", *flags]) == login_rc
+    assert seen and ran is not None
+    return seen[0], capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enrol", ["app", "", "terminal"])
+@pytest.mark.parametrize("login_rc", [0, 1])
+def test_a_reset_closes_the_app_path_before_the_login_and_for_good(tmp_path, monkeypatch, capsys, enrol, login_rc):
+    """A lost phone may still be signed in: --reset-approvers writes CIRCLES_ENROL=terminal on the host before the login
+    starts (frontdesk/genesis.py app_path: on every server), says so and what to do, and an expired or interrupted login
+    does not open it again; only `./install set CIRCLES_ENROL=app` does."""
+    during, said = _a_login(tmp_path, monkeypatch, capsys, enrol, login_rc, "--reset-approvers")
+    assert during == "terminal" == ins.settings_now()["CIRCLES_ENROL"]
+    assert "unpair the lost\nphone first" in said and "./install set CIRCLES_ENROL=app" in said
+    assert ins.APP_PATH_OPEN not in said
+
+
+@pytest.mark.parametrize("enrol, login_rc, open_again", [("app", 1, True), ("app", 0, False), ("", 1, False),
+                                                          ("terminal", 1, False)])
+def test_a_login_that_ends_unfinished_says_the_app_path_is_open_again(tmp_path, monkeypatch, capsys, enrol, login_rc,
+                                                                     open_again):
+    """On a main installation suslik-connect answers the app path again as soon as the login's session is over; the
+    terminal says so (docs/modules/circles.md). A plain login leaves the setting alone."""
+    during, said = _a_login(tmp_path, monkeypatch, capsys, enrol, login_rc)
+    assert (during or "") == enrol == (ins.settings_now().get("CIRCLES_ENROL") or "")
+    assert (ins.APP_PATH_OPEN in said) is open_again and "unpair" not in said
+
+
 def _experimental_secret(tmp_path, monkeypatch, profiles, *flags, front_desk_rc=0):
     """`./install secret DESK_LLM_API_KEY` on an experimental instance (docs/CHANNELS.md): no assistant there, so no
     model key of its own in secrets.env, and graph.env set by hand."""

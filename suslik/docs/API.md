@@ -1136,8 +1136,13 @@ the scheduled ones: `at` is the last run, `ok_at` the last that did what was due
 
 `host_path` says how this server runs the genesis: `terminal` (a server with a shell: the owner runs
 `./install module login circles` on the host) or `app` (a server made by the setup page's cloud path or the Mac app,
-`SETUP_ORIGIN=cloud|mac` in `config/instance.env`: trust on first use, through suslik-connect's once-only `circles`
-login). `approver` is the server's view of the key in `X-Approver-Key` (the requesting device's approver key id, sent
+`SETUP_ORIGIN=cloud|mac` in `config/instance.env`, or a self-hosted one whose installer wrote `CIRCLES_ENROL=app`:
+trust on first use, through suslik-connect's once-only `circles` login). The genesis answer's `path` (below) is the one
+to follow: desk-core does not read these settings.
+
+**The set-up number** is `short_fingerprint`: Settings ▸ Circles shows it once circles is set up, and
+`./install module status circles` prints the same number on the host. Comparing the two, at any time, is on the app
+path what the QR and the number in the terminal did at set-up. `approver` is the server's view of the key in `X-Approver-Key` (the requesting device's approver key id, sent
 on every circles request once the device has one); the app works the banner out itself from the chain, and the field is
 only a hint.
 
@@ -1205,12 +1210,20 @@ only a hint.
    `anchor/recovery-blob.cbor`. The app polls `GET /api/v1/circles/genesis` (every 2 s while shown) until `done`, then
    checks that `fingerprint` is its own.
 
-**The app path** (`host_path: "app"`, trust on first use). `GET /api/v1/circles/genesis` answers with `path: "app"`,
-the components as published, `components_mac: null`, and `tofu_secret`: a fresh enrolment secret that suslik-connect
-made for this attempt (base64url, 16 bytes). The app shows the trust-on-first-use warning (`tofu.*`, app-local) before
-anything else, then posts the same bundle, its `hmac` under `tofu_secret`. suslik-connect writes `anchor/` only if it
-does not exist (once only: no reset, no delete; switching the module off never clears it), and answers `state: "done"`.
-Refused (`409 {code: "not_app_path"}`) unless `SETUP_ORIGIN` says `cloud` or `mac`.
+**The app path** (`path: "app"`, trust on first use: "Turn on circles" is one tap). `GET /api/v1/circles/genesis`
+answers with `path: "app"`, the components as published, `components_mac: null`, and `tofu_secret`: a fresh enrolment
+secret that suslik-connect made for this attempt (base64url, 16 bytes). The app shows the one-line trust-on-first-use
+warning (`text`) before anything else, then posts the same bundle, its `hmac` under `tofu_secret`. suslik-connect
+writes `anchor/` only if it does not exist (once only: no reset, no delete; switching the module off never clears it),
+and answers `state: "done"` (through circles-enrol on an experimental instance: `confirmed` until desk-core has read
+it) with the fingerprint, which the app checks is its own. A second bundle gets
+`409 {code: "anchored", fingerprint, short_fingerprint}`, those of the genesis that is there: when it is not the app's
+own, someone set this server up first, and the app says so and stops. Refused (`409 {code: "not_app_path"}`) unless
+`SETUP_ORIGIN` says `cloud` or `mac`, or `CIRCLES_ENROL` says `app`, and always where `CIRCLES_ENROL` says `terminal`.
+Only the host writes `CIRCLES_ENROL` (`./install module add circles` writes `app` when it is empty; `--reset-approvers`
+writes `terminal`, as a lost phone may still be signed in; the setup page's answers never carry it). While a login
+waits in the terminal (`./install module login circles`, also `--reset-approvers`), its session answers instead, with
+`path: "terminal"`.
 
 **Re-runs on the host.** `./install module login circles --new-recovery-code` (the owner lost the code, still has the
 server: a new blob, signed `recovery.rotate` from the host terminal's own one-time recovery approver, shown with the

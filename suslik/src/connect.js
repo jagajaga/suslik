@@ -76,6 +76,7 @@ const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.d
 const BACKUP_KEY = /^[\x20-\x7e]{1,4096}$/;
 const EXPORT_REQUEST = /^[a-f0-9]{16,32}$/;      // a signed change's id (scripts/backup_key.py REQUEST)
 const DIGEST = /^[a-f0-9]{64}$/;
+const SHORT_FINGERPRINT = /^\d{5} \d{5} \d{5} \d{5}$/;      // circles' set-up number (frontdesk/proto.py short_fingerprint)
 const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
 const HTTPS = /^https:\/\/[^\s]+$/;
 // Telegram's login link (the QR code's text): opened on the device Telegram runs on, it asks to log the server in
@@ -137,6 +138,11 @@ function pickExtra (extra) {
   if (Array.isArray(extra.reasons)) out.reasons = extra.reasons.slice(0, 12).map((r) => String(r).slice(0, 300));
   if (Number.isInteger(extra.retryAfterSec) && extra.retryAfterSec > 0) out.retryAfterSec = Math.min(extra.retryAfterSec, 86_400);
   if (Number.isSafeInteger(extra.server_time) && extra.server_time > 0) out.server_time = extra.server_time;
+  // circles' 409 `anchored`: the number of the genesis that is there, which the app compares with its own
+  if (typeof extra.fingerprint === 'string' && DIGEST.test(extra.fingerprint)) out.fingerprint = extra.fingerprint;
+  if (typeof extra.short_fingerprint === 'string' && SHORT_FINGERPRINT.test(extra.short_fingerprint)) {
+    out.short_fingerprint = extra.short_fingerprint;
+  }
   return out;
 }
 

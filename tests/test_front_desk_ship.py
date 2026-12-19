@@ -285,7 +285,7 @@ def test_the_directories_alone_are_all_the_services_mount_and_nothing_else(tmp_p
     _, args = handed_over(tmp_path, {**_on(tmp_path), "STATE_DIR": str(tmp_path / "s")} | {
         "EXPERIMENTAL_OF_ASSISTANT_DIR": "/srv/main-home", "OPENCLAW_CONFIG_DIR": "/srv/exp/home", "STACK_NET": "10.213.9",
         "SETUP_STATE_DIR": "/srv/exp/setup", "COMPOSE_PROJECT_NAME": "exp", "EXPERIMENTAL_GATEWAY_PORT": "18793"})
-    for s in (*exp.FRONT_DESK, "circles-setup", "circles-login"):
+    for s in (*exp.FRONT_DESK, "circles-setup", "circles-login", "circles-enrol"):
         for v in service(s, args).get("volumes") or []:
             src = v.split(":")[0]
             if src.startswith("${DATA_DIR}/"):
@@ -390,6 +390,69 @@ def test_the_images_count_before_the_pull_and_not_after_it(monkeypatch):
     assert exp.front_desk(dry_run=True, room_only=True) == exp.front_desk(dry_run=True) == 0
     assert asked == [exp.RELEASE_IMAGES_GB, 0]
     assert exp.room_problem(CAPS, 60 * GB, {"docker": 5 * GB, "data": 80 * GB}, FLOORS, 0) is None
+
+
+@pytest.mark.parametrize("enrol, anchored, up_rc, healthy, rc, started", [
+    ("app", False, 0, True, 0, True), ("app", True, 0, True, 0, False), ("", False, 0, True, 0, False),
+    ("terminal", False, 0, True, 0, False), ("app", False, 1, True, 1, True), ("app", False, 0, False, 1, True)])
+def test_the_app_path_s_service_starts_only_with_the_setting_and_until_circles_is_set_up(
+        tmp_path, monkeypatch, enrol, anchored, up_rc, healthy, rc, started):
+    """CIRCLES_ENROL=app on an experimental instance: circles-enrol is the app path (frontdesk/circles_setup.py --app)."""
+    (tmp_path / "circles" / "anchor").mkdir(parents=True)
+    if anchored:
+        (tmp_path / "circles" / "anchor" / "genesis.cbor").write_bytes(b"a genesis")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CIRCLES_ENROL", enrol)
+    ups = []
+    monkeypatch.setattr(exp, "stack", lambda *a, **k: ups.append(a) or subprocess.CompletedProcess(a, up_rc))
+    monkeypatch.setattr(exp, "wait_healthy", lambda service, s: healthy)
+    assert exp.circles_app_path() == rc
+    assert ups == ([("up", "-d", "--no-build", "--no-deps", "circles-enrol")] if started else [])
+
+
+def test_the_front_desk_s_start_leaves_the_address_to_a_login_open_in_a_terminal(tmp_path, monkeypatch):
+    """circles-setup and circles-enrol share one address: while `./install module login circles` holds its lock on
+    scripts/ (scripts/installer.py circles_lock), the start leaves the app path to that login, which opens it when it
+    ends, and is no failure."""
+    import fcntl
+    (tmp_path / "circles" / "anchor").mkdir(parents=True)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CIRCLES_ENROL", "app")
+    ups = []
+    monkeypatch.setattr(exp, "stack", lambda *a, **k: ups.append(a) or subprocess.CompletedProcess(a, 0))
+    monkeypatch.setattr(exp, "wait_healthy", lambda service, s: True)
+    login = os.open(os.path.join(exp.ROOT, "scripts"), os.O_RDONLY)
+    try:
+        fcntl.flock(login, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert exp.circles_app_path() == 0 and ups == []
+    finally:
+        os.close(login)
+    assert exp.circles_app_path() == 0 and ups == [("up", "-d", "--no-build", "--no-deps", "circles-enrol")]
+    fcntl.flock(held := os.open(os.path.join(exp.ROOT, "scripts"), os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.close(held)                                                      # and it let go of it
+
+
+@pytest.mark.parametrize("enrol_rc", [0, 1])
+def test_the_front_desk_s_start_opens_the_app_path_and_says_when_it_could_not(tmp_path, monkeypatch, enrol_rc):
+    """front_desk(): its services, then circles-enrol where the app path is on and circles not set up; its failure is the
+    start's failure."""
+    (tmp_path / "circles" / "anchor").mkdir(parents=True)
+    monkeypatch.setenv("COMPOSE_PROFILES", PROFILE)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CIRCLES_ENROL", "app")
+    monkeypatch.setattr(exp, "settings_problems", lambda *a: [])
+    monkeypatch.setattr(exp.settings, "push_hosts_problem", lambda *a: None)
+    monkeypatch.setattr(exp, "front_desk_room", lambda *a: None)
+    monkeypatch.setattr(exp.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))     # stack-init
+    ups = []
+
+    def stack(*a, **k):
+        ups.append(a[-1])
+        return subprocess.CompletedProcess(a, enrol_rc if a[-1] == "circles-enrol" else 0)
+    monkeypatch.setattr(exp, "stack", stack)
+    monkeypatch.setattr(exp, "wait_healthy", lambda service, s: True)
+    assert exp.front_desk(dry_run=False) == enrol_rc
+    assert ups == [*exp.FRONT_DESK, "circles-enrol"]
 
 
 @pytest.mark.parametrize("profiles", ["", PROFILE, f"a,{PROFILE}", f"experimental-x {PROFILE}", f"{PROFILE}-2", "circles"])

@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -845,6 +846,34 @@ def front_desk(dry_run: bool, room_only: bool = False) -> int:
         log(f"front desk: not healthy: {', '.join(failed)} (docker logs {container(failed[0])})")
         return 1
     log(f"front desk: {len(FRONT_DESK)} services healthy")
+    return circles_app_path()
+
+
+ENROL_SERVICE = "circles-enrol"          # the app path (frontdesk/circles_setup.py --app); scripts/installer.py's too
+
+
+def circles_app_path() -> int:
+    """CIRCLES_ENROL=app (written on the host only) and no genesis yet: circles-enrol, which lets the app set circles up
+    on first use and ends once it is set up. Nothing otherwise."""
+    if get("CIRCLES_ENROL") != "app" or os.path.exists(os.path.join(get("DATA_DIR"), "circles", "anchor", "genesis.cbor")):
+        return 0
+    # circles-setup has the same address while a login runs in a terminal: that login holds this lock and opens the
+    # app path itself when it ends (scripts/installer.py circles_lock)
+    lock = os.open(os.path.join(ROOT, "scripts"), os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"front desk: a set-up of circles is open in a terminal; it starts {ENROL_SERVICE} itself when it ends")
+            return 0
+        if stack("up", "-d", "--no-build", "--no-deps", ENROL_SERVICE, check=False).returncode or \
+                not wait_healthy(ENROL_SERVICE, FRONT_DESK_HEALTHY_S):
+            log(f"front desk: {ENROL_SERVICE} did not start, so the app cannot set circles up yet "
+                f"(docker logs {container(ENROL_SERVICE)})")
+            return 1
+    finally:
+        os.close(lock)
+    log(f"front desk: circles is not set up yet; {ENROL_SERVICE} takes the app's set-up")
     return 0
 
 
