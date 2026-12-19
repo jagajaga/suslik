@@ -513,7 +513,8 @@ This opt-in path requires OpenClaw support for static OAuth client credentials, 
 and per-requester MCP. Set `GOOGLE_MCP_CLIENT_ID` and `GOOGLE_MCP_CLIENT_SECRET` in the installation's
 private secrets file for a dedicated Google web client. Enable the requested Google MCP APIs and scopes.
 The connector accepts service names whose endpoints follow `https://<service>mcp.googleapis.com/mcp/v1`.
-It passes credentials through standard input to OpenClaw. Keep its configuration private.
+It also accepts full HTTPS URLs on a single googleapis.com subdomain with a path of /mcp, /v1/mcp or
+/mcp/v1 (including other numeric versions). It passes credentials through standard input to OpenClaw. Keep its configuration private.
 
 Set OpenClaw's `gateway.publicOrigin` to the public HTTPS origin. Register
 `https://<public host>/oauth/mcp/callback` on that client. Route just this exact GET path to the

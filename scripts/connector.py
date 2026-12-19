@@ -875,8 +875,14 @@ class Connector:
     def google_mcp(self, body: dict) -> dict:
         """Register a per-requester Google MCP. The owner still grants access on Google's consent screen."""
         service, account, scopes = (body.get(k) for k in ("service", "account", "scopes"))
+        # Names are shorthand for Workspace. Other Google APIs publish their own MCP path.
+        # Match the entire URL before using it. Never accept arbitrary origins, ports, queries or user info.
+        short = isinstance(service, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,30}", service)
+        url = f"https://{service}mcp.googleapis.com/mcp/v1" if short else service
+        endpoint = isinstance(url, str) and re.fullmatch(
+            r"https://([a-z][a-z0-9-]{0,61}[a-z0-9])\.googleapis\.com/(?:v[0-9]+(?:beta[0-9]*)?/)?mcp(?:/v[0-9]+)?", url)
         if (set(body) != {"service", "account", "scopes"}
-                or not isinstance(service, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", service)
+                or not endpoint
                 or not isinstance(account, str) or not re.fullmatch(r"[a-zA-Z0-9._+-]{1,64}@[a-zA-Z0-9.-]{1,150}", account)
                 or not isinstance(scopes, list) or not 1 <= len(scopes) <= 16
                 or any(not isinstance(s, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", s) for s in scopes)):
@@ -887,8 +893,8 @@ class Connector:
         if not client or not secret:
             raise Refused(409, "not_configured", "The Google MCP client is not set up")
         account = account.lower()
-        name = f"google-{service}-" + hashlib.sha256(account.encode()).hexdigest()[:16]
-        entry = {"url": f"https://{service}mcp.googleapis.com/mcp/v1", "transport": "streamable-http",
+        name = f"google-{endpoint[1][:20]}-" + hashlib.sha256(f"{url} {account}".encode()).hexdigest()[:16]
+        entry = {"url": url, "transport": "streamable-http",
                  "auth": "oauth", "oauth": {"identity": "per-requester", "clientId": client, "clientSecret": secret,
                  "scope": " ".join("https://www.googleapis.com/auth/" + s for s in sorted(set(scopes))),
                  "authorizationParams": {"access_type": "offline", "prompt": "consent", "login_hint": account}}}

@@ -8,7 +8,8 @@ user-invocable: false
 
 For an owner request to add a Google MCP account, use the bundled helper once with the service prefix, email and
 minimum approved scope names. For example, `python3 {baseDir}/google.py gmail owner@example.org gmail.readonly`
-or `python3 {baseDir}/google.py drive owner@example.org drive.readonly`. Use the printed server name.
+or `python3 {baseDir}/google.py drive owner@example.org drive.readonly`. For a different Google API, pass its
+official HTTPS MCP endpoint on a single googleapis.com subdomain in place of the prefix. Use the printed server name.
 Each account gets a separate entry. Never read or request a client secret. If registration fails, report the
 error and stop. A 409 means the server needs a Google MCP web client.
 

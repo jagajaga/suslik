@@ -2019,6 +2019,14 @@ def test_google_mcp(host, conn):
     assert cfg["oauth"]["clientSecret"] == "never-echo"
     assert cfg["oauth"]["scope"] == "https://www.googleapis.com/auth/gmail.readonly"
     assert first == conn.google_mcp(body)
+    assert first == conn.google_mcp({**body, "service": cfg["url"]})
+    alternate = "https://example.googleapis.com/mcp"
+    second = conn.google_mcp({**body, "service": alternate})
+    assert json.loads(host.inputs[-1])["mcp"]["servers"][second["server"]]["url"] == alternate
+    for url in (alternate + "?redirect=x", alternate + "/../anything", "https://example.googleapis.com.attacker.test/mcp",
+                "https://user:pass@example.googleapis.com/mcp", "http://example.googleapis.com/mcp"):
+        with pytest.raises(C.Refused):
+            conn.google_mcp({**body, "service": url})
     assert first != conn.google_mcp({**body, "account": "two@example.org"})
     host.answers["exec"] = (1, "never-echo")
     with pytest.raises(C.Refused) as exc:
