@@ -893,10 +893,11 @@ class Connector:
         if not client or not secret:
             raise Refused(409, "not_configured", "The Google MCP client is not set up")
         account = account.lower()
-        name = f"google-{endpoint[1][:20]}-" + hashlib.sha256(f"{url} {account}".encode()).hexdigest()[:16]
+        name = f"google-v1-{endpoint[1][:20]}-" + hashlib.sha256(f"{url} {account}".encode()).hexdigest()[:16]
         entry = {"url": url, "transport": "streamable-http",
                  "auth": "oauth", "oauth": {"identity": "per-requester", "clientId": client, "clientSecret": secret,
-                 "scope": " ".join("https://www.googleapis.com/auth/" + s for s in sorted(set(scopes))),
+                 "expectedGoogleEmail": account,
+                 "scope": "openid email " + " ".join("https://www.googleapis.com/auth/" + s for s in sorted(set(scopes))),
                  "authorizationParams": {"access_type": "offline", "prompt": "consent", "login_hint": account}}}
         gateway = f"{self.project()}-openclaw-gateway-1"
         rc, _ = self.host.run(["docker", "exec", "-i", gateway, "openclaw", "config", "patch", "--stdin",

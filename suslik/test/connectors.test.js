@@ -608,6 +608,7 @@ test('log lines never carry the OAuth callback\'s state or code', async () => {
   await app.inject({ url: '/oauth/mcp/callback?error=denied&state=STATE-STATE-STATE-1&code=CODE-SECRET-9' });
   const text = lines.join('');
   assert.match(text, /\/api\/v1\/connect\/oauth\/callback/, 'the request is logged');
+  assert.match(text, /\/oauth\/mcp\/callback/, 'the MCP request is logged');
   assert.ok(!text.includes('CODE-SECRET-9') && !text.includes('STATE-STATE-STATE-1'));
 });
 

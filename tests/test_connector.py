@@ -2017,7 +2017,9 @@ def test_google_mcp(host, conn):
     assert cfg["url"] == "https://gmailmcp.googleapis.com/mcp/v1"
     assert cfg["oauth"]["identity"] == "per-requester"
     assert cfg["oauth"]["clientSecret"] == "never-echo"
-    assert cfg["oauth"]["scope"] == "https://www.googleapis.com/auth/gmail.readonly"
+    assert cfg["oauth"]["scope"] == "openid email https://www.googleapis.com/auth/gmail.readonly"
+    assert cfg["oauth"]["expectedGoogleEmail"] == "one@example.org"
+    assert first["server"].startswith("google-v1-")
     assert first == conn.google_mcp(body)
     assert first == conn.google_mcp({**body, "service": cfg["url"]})
     alternate = "https://example.googleapis.com/mcp"
