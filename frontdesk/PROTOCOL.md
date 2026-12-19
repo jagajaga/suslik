@@ -449,7 +449,17 @@ release objects:
 - **Trip row**: `{v, k: "trip", id: "t:<person>:<trip id>", person, precision, trip, from, to, country, city,
   record, export_seq, heads, not_after}`.
   - `city` is non-null only at whereabouts `city`.
-  - `record` is the hash of the owner's `trip.confirm` record.
+  - `record` is the hash of the owner's `trip.confirm` record, or `null` for a trip Suslik found itself.
+  - A found trip (graph-tools/trip_detect.py writes `trips-found/candidates.json`; the owner is never asked "Is this a
+    trip?") also carries `detected`, its id (`tf_` + 32 hex: the hash of its evidence, equal to `trip`), and
+    `contours`, its own (no record of his binds them). The day signer signs one only while no `trip.confirm` of his
+    names that id (edited, or deleted: "Not right?") and no trip he confirmed meets its days; its `country` is an ISO
+    3166-1 alpha-2 code, told by CLDR's name in the body's language; its `city` only where one of his own calendar
+    events in its dates names that city (his notes alone tell the country); and its days say `auto: false` in every
+    flag statement. A sender refuses one whose id the owner has spoken about (`trip_overridden`), one starting inside
+    the circle's lead time from the manifest's `from` (`trip_lead`), one with a contour the policy does not allow
+    (`policy_contour`), and one in the dates of an automatic answer's part (`auto_found_trip`): it goes only in a
+    draft he approves.
 - **Quote row**: `{v, k: "quote", id: "q:<person>:<statement or fact id>", person, kind: "statement" | "fact", text,
   sha256, salt, mark, export_seq, heads, not_after}`.
   - `mark` is the hash of the `statement.mark` or `quote.mark` record that confirmed it for this person.
@@ -790,13 +800,13 @@ It names no time: the sender draws it (§12, `slot`).
   `bad_parse`, `no_parse`, `no_template`, `no_range`, `past`, `bad_adjust`, `widens_policy`, `widens_range`,
   `policy_intent`, `policy_contour`, `not_a_receiver`, `row_precision`, `wrong_row`, `wrong_signer`,
   `unknown_signer`, `bad_component_signature`, `signed_shape`, `stale`, `older_than_head`, `below_heads_min`,
-  `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
+  `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `trip_overridden`, `trip_lead`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
   `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
   `one_of_two_days`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
-  `auto_blocked`, `auto_bind`.
+  `auto_blocked`, `auto_bind`, `auto_found_trip`.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
   which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
   lifted. `asker_revoked` voids it, as every code does but the freshness ones (`older_than_head`, `stale`,

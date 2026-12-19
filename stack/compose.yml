@@ -1502,6 +1502,7 @@ services:
       - ${DATA_DIR}/circles/log:/circles/log:ro
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
       - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
+      - ${DATA_DIR}/circles/trips-found:/circles/trips-found:ro
       # of desk-core's check-in/, only what it reads: the flag and his-days requests and the automatic answers it
       # co-signs
       - ${DATA_DIR}/circles/check-in/auto:/circles/check-in/auto:ro
@@ -1976,6 +1977,54 @@ services:
       - graph
       - egress
     entrypoint: ["python", "contour_label.py"]
+    command: ["run"]
+
+  # trip-detect (graph-tools/trip_detect.py): finds the owner's trips in his calendar and his memory, so circles never
+  # asks "Is this a trip?". A one-off run started by scripts/trip-detect.sh (connectors/platform/graph/connector.json),
+  # at most one model call a day. Bolt and the graph's model, as contour-label has; it reads the calendar horizon, his
+  # definitions and the labels, and writes only trips-found/, which the day signer reads and decides from.
+  trip-detect:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
+    # run only (`docker-compose run trip-detect`), like contour-label: no `up` starts it
+    profiles: ["feeder"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 512m
+    cap_drop:
+      - ALL
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/graph.env
+        required: false
+    volumes:
+      - *config
+      - ./graphiti-feeder:/graphiti-feeder:ro
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
+      - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/trips-found:/circles/trips-found
+    environment:
+      <<: [*graph-env, *subscription-env]
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      GRAPHITI_FEEDER_DIR: /graphiti-feeder
+      CIRCLES_DIR: /circles
+      TRIP_DETECT_STATE: /circles/trips-found
+      CONTOUR_LABEL_MODEL: ${CONTOUR_LABEL_MODEL:-}
+      GRAPH_TOOLS_PEOPLE: "0"
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      - memgraph
+    networks:
+      - graph
+      - egress
+    entrypoint: ["python", "trip_detect.py"]
     command: ["run"]
 
   gmail-feeder:

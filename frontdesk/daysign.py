@@ -30,9 +30,14 @@ The rules, each fail-closed:
   busy. Every counted event is busy whatever its contour. A day is busy when two of its three segments are.
 - **Smoothing.** A weekday segment (or a day of the month) busy from hidden events (never_out, unsorted, about someone
   else) in three or more weeks of the ±8-week window around a day shows busy in every week of that window.
-- **Trips** are the owner's `trip.confirm` records only, released to a person whose policy allows every contour of the
-  trip and some whereabouts, not under way or inside the circle's lead time, and not overlapping a never_out or
-  unsorted event; otherwise their days are plain busy. Travel shows only at `free_busy_travel_day` or finer.
+- **Trips** are the owner's `trip.confirm` records, and the trips Suslik found itself (`trips-found/candidates.json`,
+  graph-tools/trip_detect.py; he is never asked "Is this a trip?"). Either is released to a person whose policy allows
+  every contour of the trip and some whereabouts, not under way or inside the circle's lead time, and not overlapping
+  a never_out or unsorted event; otherwise their days are plain busy. Travel shows only at `free_busy_travel_day` or
+  finer. A found trip is signed with `detected: <id>`; his own word wins over it: a `trip.confirm` naming its id
+  ("Not right?", edited or deleted) or any trip he confirmed over the same days drops it. It names its city only
+  where one of his own events in its dates names that city; from his notes alone, only the country. Its days never
+  clear an automatic answer (flag statements say `auto: false` over them): it goes only in a draft he approves.
 - **Blocking flags** fire on a run of three or more fully busy days caused by hidden or unseen events, on an
   unseen change, and while any calendar is unclassified.
 - **Automatic answers** (phase 3) are co-signed only after the day signer renders the answer itself from its own
@@ -59,6 +64,7 @@ import signal
 import sqlite3
 import sys
 import time
+import unicodedata
 from zoneinfo import ZoneInfo
 
 import canonical as CN
@@ -82,6 +88,8 @@ _SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 POLL_S = 5                         # check-in/auto/ is read this often
 RECOMPUTE_S = 15 * 60              # and every row, flag and head signed afresh this often, or at once on a change
 HEARTBEAT_MAX_S = 120              # --check passes while the heartbeat is younger: a full recompute can take a while
+FOUND_MAX_AGE_MS = 2 * 24 * 3600 * 1000   # trips-found/candidates.json older than this is not used (trip_detect runs
+FOUND_MAX_DAYS = 62                       # daily); and a found trip longer than this is not a trip
 AUTO_KEEP_MS = 24 * 3600 * 1000    # days/auto/<ask>.json goes a day after its release moment
 KEPT_MS = 35 * 60 * 1000           # his yesterday's row stays this long after his midnight: one slot, and some
 LEDGER_KEEP_MS = 31 * 24 * 3600 * 1000
@@ -467,6 +475,99 @@ def trips_for(rel: S.ReleaseState, circles_dir: str, ivs: list[Interval], tz: Zo
     return out
 
 
+def load_found(circles_dir: str, now: int) -> list[dict]:
+    """`trips-found/candidates.json` (graph-tools/trip_detect.py): {v, at, trips: [{id, from, to, country, city,
+    events, contours, held}]}. Not fresh (older than two days, or dated ahead): none. A malformed entry is left out,
+    never mended. `country` is an ISO 3166-1 alpha-2 code with a CLDR name; `events` are the calendar events among
+    its evidence; `contours` and `held` are what its facts' labels add up to (held: one is unsorted or never_out)."""
+    try:
+        with open(os.path.join(circles_dir, "trips-found", "candidates.json"), encoding="utf-8") as f:
+            raw = json.load(f)
+        at = raw["at"]
+        if not isinstance(at, int) or not now - FOUND_MAX_AGE_MS <= at <= now + 600_000:
+            return []
+        trips = raw["trips"]
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return []
+    names = R._territories().get("en", {})
+    out, seen = [], set()
+    for c in trips if isinstance(trips, list) else []:
+        try:
+            a, b = dt.date.fromisoformat(c["from"]), dt.date.fromisoformat(c["to"])
+            ok = (S.FOUND_TRIP.match(c["id"]) and c["id"] not in seen and a <= b <= a + dt.timedelta(FOUND_MAX_DAYS)
+                  and isinstance(c["country"], str) and re.fullmatch(r"[A-Z]{2}", c["country"])
+                  and c["country"] in names and (c.get("city") is None or isinstance(c["city"], str))
+                  and all(isinstance(e, str) for e in c["events"]) and all(isinstance(x, str) for x in c["contours"])
+                  and isinstance(c["held"], bool))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ok:
+            seen.add(c["id"])
+            out.append({"id": c["id"], "from": a, "to": b, "country": c["country"],
+                        "city": " ".join(str(c.get("city") or "").split()) or None, "events": list(c["events"]),
+                        "contours": sorted(set(c["contours"])), "held": c["held"]})
+    return out
+
+
+def _folded(text) -> str:
+    return unicodedata.normalize("NFKC", str(text or "")).casefold()
+
+
+def names_city(e: dict, city: str) -> bool:
+    """The event's title or place names the city: its name as whole words, case and width aside."""
+    pat = re.compile(r"(?<!\w)" + re.escape(_folded(city)) + r"(?!\w)")
+    return any(pat.search(_folded(e.get(k))) for k in ("summary", "location"))
+
+
+def city_named(city: str | None, lo: int, hi: int, cals: list, events: list, ch: dict, tz: ZoneInfo) -> bool:
+    """One of HIS OWN events in these days names the city (the owner's rule for found trips): one he organised (not
+    made from mail), on a calendar he called his, in the version he saw, counted (not declined or cancelled), and
+    overlapping [lo, hi). Anyone can send him an invitation that names a city: that never counts."""
+    if not city:
+        return False
+    cls_of = {c["id"]: ch["classes"].get(calendar_hash(c["id"])) for c in cals}
+    for e in events:
+        cls = cls_of.get(e.get("calendar_id"))
+        seen = ch["seen"].get(str(e.get("id")), {}).get(str(e.get("updated"))) == event_sha(e)
+        if cls != "mine" or not seen or e.get("organizer_self") is not True or e.get("event_type") == "fromGmail" \
+                or not counts(e, cls, seen):
+            continue
+        try:
+            a, b = _ms(e["start"], bool(e.get("all_day")), tz), _ms(e["end"], bool(e.get("all_day")), tz)
+        except (KeyError, ValueError):
+            continue
+        if a < hi and b > lo and names_city(e, city):
+            return True
+    return False
+
+
+def found_trips(rel: S.ReleaseState, found: list, confirmed: list, ivs: list[Interval], tz: ZoneInfo, cals: list,
+                events: list, ch: dict, labels: dict) -> list[dict]:
+    """The found trips this run may sign, in trips_for's shape with `detected` (its id) and no record. His own word
+    comes first: a found trip whose id one of his `trip.confirm` records names (edited or deleted), or whose days
+    meet a trip he confirmed (to anyone, or to no one), is left out. Its contours are its facts' (trip_detect's) and
+    its calendar evidence's labels; it is held back (`blocked`) where trips_for's would be, where trip_detect found a
+    fact of it unsorted or never_out, and where an event among its evidence has no sure label of a live contour."""
+    out = []
+    for c in found:
+        if c["id"] in rel.trips_owned or any(t["from"] <= c["to"] and t["to"] >= c["from"] for t in confirmed):
+            continue
+        a, b = c["from"], c["to"]
+        lo = int(dt.datetime(a.year, a.month, a.day, tzinfo=tz).timestamp() * 1000)
+        hi = int((dt.datetime(b.year, b.month, b.day, tzinfo=tz) + dt.timedelta(days=1)).timestamp() * 1000)
+        contours = set(c["contours"])
+        blocked = c["held"] or any(i.trip_block and i.a < hi and i.b > lo for i in ivs)
+        for eid in c["events"]:
+            if blocks_trip({"id": eid}, labels, rel):
+                blocked = True
+            else:
+                contours |= set(labels[eid]["contours"])
+        out.append({"record": None, "detected": c["id"], "trip": c["id"], "from": a, "to": b, "country": c["country"],
+                    "city": c["city"] if city_named(c["city"], lo, hi, cals, events, ch, tz) else None,
+                    "contours": sorted(contours), "receivers": None, "seq": None, "blocked": blocked})
+    return out
+
+
 def midnight_after(now: int, tz) -> int:
     """The next midnight in the home zone after `now`, in ms."""
     d = dt.datetime.fromtimestamp(now / 1000, tz).date() + dt.timedelta(days=1)
@@ -478,7 +579,7 @@ def trip_allowed(trip: dict, person: str, pol: dict, rel: S.ReleaseState, today:
     lead = 3 if lead is None else int(lead)
     return (not trip["blocked"] and R.rank("whereabouts", pol["where"]) > 0 and trip["contours"]
             and all(c in pol["contours"] and rel.contour_ok(c) for c in trip["contours"])
-            and rel.marks_hold(trip["contours"], trip["seq"])
+            and (trip.get("detected") is not None or rel.marks_hold(trip["contours"], trip["seq"]))
             and rel.receives(person, trip["receivers"], trip["seq"])
             and trip["from"] >= today + dt.timedelta(days=lead))
 
@@ -505,7 +606,8 @@ def last_whole_day(covers_to: int, tz: ZoneInfo) -> dt.date:
 
 
 def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: dict, now: int,
-            versions: dict | None = None, until: str | None = None, covers_to: int | None = None) -> dict:
+            versions: dict | None = None, until: str | None = None, covers_to: int | None = None,
+            found: list | None = None) -> dict:
     """Everything this run signs, as plain objects: {person: {days: [obj], trips: [obj], manifest}}, the blocking
     days per person, and the digest questions' inputs."""
     rel = S.release_state(st)
@@ -531,10 +633,13 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     unseen = {d for d in days if [b for b, _ in tab_now[d]] != [b for b, _ in table(ivs_seen, [d], tz, segs)[d]]}
     unclassified = any(ch["classes"].get(calendar_hash(c["id"])) is None for c in cals)
     trips = trips_for(rel, circles_dir, ivs_seen + ivs_now, tz)     # where he saw it, and where it is now
+    trips += found_trips(rel, found or [], trips, ivs_seen + ivs_now, tz, cals, events, ch, labels)
     full_block = blocking_days(tab, unseen)                          # a run may have started before today
     tab_model = smooth(table([Interval(i.a, i.b, False, True, i.all_day) for i in ivs_seen + ivs_now if i.model],
                              ext, tz, segs))
     auto_block = {d for d in days if any(b for b, _ in tab_model[d])}
+    auto_block |= {t["from"] + dt.timedelta(days=i) for t in trips if t.get("detected") is not None
+                   for i in range((t["to"] - t["from"]).days + 1)}       # a found trip: only in drafts he approves
     country = P.zone_country(getattr(tz, "key", None))
     kept_until = int(dt.datetime(today.year, today.month, today.day, tzinfo=tz).timestamp() * 1000) + KEPT_MS
     yesterday = today - dt.timedelta(days=1) if now < kept_until else None
@@ -588,9 +693,10 @@ def _hm(h: float) -> str:
 
 
 def _trip_obj(person, t, pol) -> dict:
+    found = {"detected": t["detected"], "contours": t["contours"]} if t.get("detected") is not None else {}
     return {"v": 1, "k": "trip", "id": f"t:{person}:{t['trip']}", "person": person, "precision": pol["where"],
             "trip": t["trip"], "from": t["from"].isoformat(), "to": t["to"].isoformat(), "country": t["country"],
-            "city": t["city"] if pol["where"] == "city" else None, "record": t["record"]}
+            "city": t["city"] if pol["where"] == "city" else None, "record": t["record"], **found}
 
 
 def flag_requests(circles_dir: str) -> list[tuple[str, str, str]]:
@@ -677,7 +783,7 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
         raise RD.NotReady("no rows until the owner has said which calendar is his and looked at his events; questions "
                           f"waiting in his digest: {asked}")
     out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"),
-                  meta.get("covers_to"))
+                  meta.get("covers_to"), load_found(circles_dir, now))
     out["unclassified"] = out["unclassified"] or meta["incomplete"]          # flags every range, and nothing is automatic
     seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
     not_after = min(now + NOT_AFTER_MS, midnight_after(now, out["tz"]))   # "today" never outlives the day

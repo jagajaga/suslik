@@ -2157,7 +2157,8 @@ DESK_MOUNT_SOURCES = {
     "desk-egress": {"./stack/cxegress/proxy.py": RO, "./selfadmin/domains.py": RO, "./connectors/engine": RO,
                     "./connectors/schema.json": RO, "C/keys/desk-gate-desk-egress": RO,
                     "C/keys/desk-llm-proxy-desk-egress": RO, "C/keys/desk-egress-federation": RO},
-    "day-signer": {"C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO, "C/check-in/auto": RO,
+    "day-signer": {"C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO, "C/trips-found": RO,
+                   "C/check-in/auto": RO,
                    "C/check-in/flags": RO, "C/check-in/hisdays": RO, "C/pub": RO, "C/pub/day-signer": RW, "C/keys/day-signer": RW,
                    "C/marks/day-signer": RW, "C/days": RW, "C/days-head": RW, "C/digest/horizon": RW,
                    "C/day-signer": RW},
@@ -2453,7 +2454,8 @@ def test_desk_egress_listens_on_its_two_stack_addresses_only():
 
 
 DAY_SIGNER_MOUNTS = {
-    "anchor": True, "log": True, "labels": True, "calendar": True, "check-in/auto": True, "check-in/flags": True,
+    "anchor": True, "log": True, "labels": True, "calendar": True, "trips-found": True, "check-in/auto": True,
+    "check-in/flags": True,
     "check-in/hisdays": True, "pub": True,
     "pub/day-signer": False, "keys/day-signer": False, "marks/day-signer": False, "days": False, "days-head": False,
     "digest/horizon": False, "day-signer": False}
@@ -2527,7 +2529,8 @@ def test_the_day_signer_mounts_exactly_its_list_and_of_check_in_only_its_request
     D = "${DATA_DIR}/circles"
     assert SERVICES["day-signer"]["volumes"] == [
         f"{D}/anchor:/circles/anchor:ro", f"{D}/log:/circles/log:ro", f"{D}/labels:/circles/labels:ro",
-        f"{D}/calendar:/circles/calendar:ro", f"{D}/check-in/auto:/circles/check-in/auto:ro",
+        f"{D}/calendar:/circles/calendar:ro", f"{D}/trips-found:/circles/trips-found:ro",
+        f"{D}/check-in/auto:/circles/check-in/auto:ro",
         f"{D}/check-in/flags:/circles/check-in/flags:ro", f"{D}/check-in/hisdays:/circles/check-in/hisdays:ro",
         f"{D}/pub:/circles/pub:ro",
         f"{D}/pub/day-signer:/circles/pub/day-signer", f"{D}/keys/day-signer:/circles/keys/day-signer",
@@ -3115,7 +3118,8 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     # and that list is §4's "no" column, written out here rather than read back from the code it checks (plus phase 1's
     # bearer/, a token the gateway makes again): digest/ covers digest/export/ and digest/horizon/
     assert set(excludes) == {"desk-open", "check-in", "check-out", "release", "release-head", "days", "days-head",
-                             "llm-proxy", "calendar", "registry", "jobs", "queue", "digest", "log/names", "keys", "marks",
+                             "llm-proxy", "calendar", "trips-found", "registry", "jobs", "queue", "digest", "log/names",
+                             "keys", "marks",
                              "bearer", "enrol", "enrol-in", "enrol-app"}
     # what the design keeps: the logs, the policy store, the anchor, the published keys, the two signers' own state
     kept = {d for d, b in dirs if b}

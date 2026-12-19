@@ -154,6 +154,7 @@ def render_vectors() -> dict:
 
 ASK = {"text": "Are you around next week?", "owner_only": False, "lang": "en", "tz": "America/New_York"}
 ASK_TOKYO = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz": "Asia/Tokyo"}
+FOUND, FOUND_DENIED = "tf_" + "1f" * 16, "tf_" + "2e" * 16       # trips the day signer found (trip_detect's ids)
 
 
 def sender_vectors() -> dict:
@@ -177,6 +178,8 @@ def sender_vectors() -> dict:
                                                                 "contours": ["ct_open"], "deleted": False})
         moved = w.commit("release", "trip.confirm", "trip:tr_2", {"trip": "tr_2", "sha": "ac" * 32,
                                                                  "contours": ["ct_moved"], "deleted": False})
+        w.commit("release", "trip.confirm", f"trip:{FOUND_DENIED}", {"trip": FOUND_DENIED, "sha": None, "contours": [],
+                                                                    "deleted": True})          # his "Not right?"
         w.commit("release", "contours.set", "contours", {"contours": [contours[0], {**contours[1], "version": 2}]})
         w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
         ask_sha = P.ask_sha256(ASK)
@@ -299,6 +302,27 @@ def sender_vectors() -> dict:
         trip2 = w.trip_row(PERSON, "tr_2", "2027-01-20", "2027-01-21", "Freedonia", None, moved.hash)
         cases.append(("a trip whose contour changed after it was confirmed", {**good, "rows": rows + [trip2]}, {},
                       NOW))
+
+        def found(tid, frm, to, **over):
+            """The day signer's row of a trip Suslik found: `detected`, its own contours, no record of his."""
+            return w.signed("day-signer", "row", {
+                "v": 1, "k": "trip", "id": f"t:{PERSON}:{tid}", "person": PERSON, "precision": "country", "trip": tid,
+                "from": frm, "to": to, "country": "DE", "city": None, "record": None, "detected": tid,
+                "contours": ["ct_open"], **w.fresh(), **over})
+
+        def with_found(row, base):
+            return {**base, "rows": rows + [row],
+                    "manifest": w.manifest(PERSON, TODAY, "2027-03-11", [f"t:{PERSON}:tr_1", row["obj"]["id"]])}
+
+        later = found(FOUND, "2027-01-20", "2027-01-21")
+        for name, row in (("a found trip, in a draft he approves", later),
+                          ("a found trip he said is not right", found(FOUND_DENIED, "2027-01-20", "2027-01-21")),
+                          ("a found trip inside the lead time", found(FOUND, "2027-01-13", "2027-01-13")),
+                          ("a found trip of a contour the policy lacks", found(FOUND, "2027-01-20", "2027-01-21",
+                                                                               contours=["ct_other"])),
+                          ("a found trip naming its city to someone who may hear only the country",
+                           found(FOUND, "2027-01-20", "2027-01-21", city="Fredburg"))):
+            cases.append((name, with_found(row, good), {}, NOW))
         no_head = "no signed head of the day signer seen yet"
         cases.append((no_head, good, {}, NOW))
         for name, dec in remember.items():
@@ -333,6 +357,9 @@ def sender_vectors() -> dict:
         auto.update(bind())
         cases.append(("phase 3: an automatic answer", auto, {}, NOW))
         cases.append(("phase 3: no answer the owner approved to this person", {**auto, "approved": None}, {}, NOW))
+        cases.append(("phase 3: a found trip in the asked dates", with_found(found(FOUND, "2027-01-14", "2027-01-15"),
+                                                                             auto), {}, NOW))
+        cases.append(("phase 3: a found trip on other days", with_found(later, auto), {}, NOW))
         cases.append(("phase 3: an approved answer to another person",
                       {**auto, "approved": w.approved({**to, "person": "pe_eve"})}, {}, NOW))
         cases.append(("phase 3: an approved polite no", {**auto, "approved": w.approved(to, "refusal")}, {}, NOW))

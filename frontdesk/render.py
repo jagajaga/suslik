@@ -341,7 +341,9 @@ def _trips(t: _T, part: dict, rows: dict, person: str, owner: str, say_none: boo
             raise RenderError("a trip row is coarser than the part")
         if not isinstance(r.get("country"), str) or not r["country"]:
             raise RenderError("a trip row has no country")
-        vals = {"owner": owner, "country": r["country"], "from": t.date(_date(r["from"]), year),
+        # a found trip names its country by code (graph-tools/trip_detect.py): CLDR's name in the body's language
+        country = place_name(t.lang, {"country": r["country"]}) if r.get("detected") is not None else r["country"]
+        vals = {"owner": owner, "country": country, "from": t.date(_date(r["from"]), year),
                 "to": t.date(_date(r["to"]), year)}
         if where == "city" and isinstance(r.get("city"), str) and r["city"]:
             out.append(t("trip.city", city=r["city"], **vals))

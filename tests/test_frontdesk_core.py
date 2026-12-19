@@ -831,6 +831,36 @@ def test_settings_fill_every_line_from_the_words(kit):
     assert out["asker_host"]["line"] == w["invite.refused.no_host"]
 
 
+def test_settings_list_a_found_trip_until_he_says_it_is_not_right(kit):
+    """Suslik finds his trips itself (graph-tools/trip_detect.py) and never asks; Settings lists each one the day
+    signer signed, and "Not right?" signs a deleted trip.confirm of its id: from then on it is neither listed nor
+    signed, and a deleted trip is no confirmed one either."""
+    import reader as RD
+    found = "tf_" + "1f" * 16
+    intents = {"availability": "free_busy_travel_day", "whereabouts": "country"}
+    kit.setup_person(intents=intents)
+    kit.owner.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False}]})
+    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
+        "circle": kit.circle, "contours": ["ct_open"], "intents": intents, "trip_lead_days": 3, "quotes_auto": False})
+    RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
+        {"id": found, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": "Fredburg", "events": [],
+         "contours": ["ct_open"], "held": False}]})
+    kit.days(kit.person, "2027-01-27", 1)
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert s == 200, out
+    assert out["trips"] == [{"id": found, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None,
+                             "sha": None, "state": "candidate", "line": out["words"]["line.trip.found"]}]
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "trip.confirm", f"trip:{found}", {"trip": found, "contours": [], "deleted": True})]))
+    assert s == 200, out
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert out["trips"] == []
+    kit.days(kit.person, "2027-01-27", 1)
+    assert not os.path.exists(os.path.join(kit.dir, "days", kit.person, "trips", f"{found}.json"))
+
+
 def test_settings_list_every_languages_templates_changed_or_not(kit):
     """The standard texts are there to edit before the owner has changed any: one entry per language pack, with his
     own texts where he has some. A change for a language with no pack shows nowhere and breaks nothing."""

@@ -120,6 +120,26 @@ class ReleaseStore:
                 out.append(s)
         return out
 
+    def found_trips(self) -> list:
+        """The trips the day signer found and signed for someone (`detected`), one entry per trip id, newest
+        first by its start: what Settings lists with "Not right?" (a found trip no one may receive has no row)."""
+        d = os.path.join(self.dir, "days")
+        out: dict = {}
+        for person in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if not _SAFE.match(person) or not os.path.isdir(os.path.join(d, person, "trips")):
+                continue
+            for n in sorted(os.listdir(os.path.join(d, person, "trips"))):
+                s = self._signed(os.path.join("days", person, "trips", n), "day-signer", "row") \
+                    if _SAFE.match(n) else None
+                o = s["obj"] if s is not None and self._fresh(s, self.day_head) else {}
+                if o.get("k") != "trip" or o.get("person") != person or not isinstance(o.get("detected"), str) \
+                        or o.get("trip") != o["detected"]:
+                    continue
+                t = out.setdefault(o["trip"], {"id": o["trip"], "from": o.get("from"), "to": o.get("to"),
+                                               "country": o.get("country"), "city": None})
+                t["city"] = t["city"] or o.get("city")       # named where someone may hear the city
+        return sorted(out.values(), key=lambda t: (str(t["from"]), t["id"]))
+
     def flag(self, person: str, rng: dict):
         s = self._signed(os.path.join("days", "flags", f"{person}_{rng['from']}_{rng['to']}.json"), "day-signer",
                          "flags")

@@ -14,6 +14,7 @@ import core_decide as D
 import core_fold as F
 import core_ops as OPS
 import core_readers as RDS
+import core_release as RL
 import core_sched as S
 import devices as DV
 import plural as PL
@@ -594,7 +595,8 @@ def owner_router(desk: Desk) -> Router:
             "calendars": [{"id": k, "class": c, "line": w[f"calendar.{c}" if c else "isThisYourCalendar"]}
                           for k, c in v.calendars.items()],
             "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
-                                                         "line": w["line.trip.confirmed"]} for k, t in v.trips.items()],
+                                                         "line": w["line.trip.confirmed"]} for k, t in v.trips.items()]
+            + [{**t, "sha": None, "state": "candidate", "line": w["line.trip.found"]} for t in _found(desk, v)],
             "budgets": v.budgets_for(""), "asker_host": {
                 "name": desk.host or None, "can_set": False,
                 "line": w["line.askerHost"].replace("{host}", desk.host) if desk.host else w["invite.refused.no_host"]},
@@ -785,6 +787,13 @@ class PeerCtx:
         d = os.path.join(self._desk.open_dir, "peers")
         os.makedirs(d, mode=0o700, exist_ok=True)
         return d
+
+
+def _found(desk, v) -> list:
+    """The trips Suslik found and the day signer signed for someone, less every one he has spoken about: each with
+    "Not right?" in the apps, which signs a deleted `trip.confirm` of its id (his word wins over detection)."""
+    store = RL.ReleaseStore(desk.dir, desk.state().components, desk.clock())
+    return [t for t in store.found_trips() if t["id"] not in v.trips_owned]
 
 
 def _auto_explainer(desk: Desk, w: dict) -> str:

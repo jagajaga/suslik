@@ -572,6 +572,27 @@ MUTANTS = [
     ("names him on every part", "render.py",
      "            if not items:                          # his name once per date", "            if True:                          # his name once per date",
      ["test_his_name_once_per_date_and_neighbouring_parts_of_one_state_joined"]),
+    # ---- found trips (graph-tools/trip_detect.py): no trip questions, the owner's decisions of 2026-12-19
+    ("a found trip he spoke about still goes", "sender.py", '_need(tid not in rel.trips_owned, "trip_overridden")',
+     "pass", ["test_his_own_word_overrides_a_found_trip"]),
+    ("his word on a trip id is forgotten", "sender.py", 'rs.trips_owned[str(b["trip"])] = seq', "pass",
+     ["test_his_own_word_overrides_a_found_trip"]),
+    ("a found trip goes automatically", "sender.py", '_need(t.get("detected") is None, "auto_found_trip")', "pass",
+     ["test_phase3_a_found_trip_never_goes_automatically"]),
+    ("a found trip inside the lead time goes", "sender.py",
+     '>= dt.date.fromisoformat(manifest["from"]) + dt.timedelta(days=lead)', ">= dt.date.min",
+     ["test_a_found_trip_goes_only_outside_the_lead_time_within_the_policy"]),
+    ("a found trip of any contour goes", "sender.py",
+     'isinstance(c, str) and c in policy["contours"] and rel.contour_ok(c)', "isinstance(c, str)",
+     ["test_a_found_trip_goes_only_outside_the_lead_time_within_the_policy"]),
+    ("a found trip names its city at the country", "sender.py",
+     '_need(obj.get("precision") == "city" or obj.get("city") is None, "row_precision")', "pass",
+     ["test_a_found_trip_goes_only_outside_the_lead_time_within_the_policy"]),
+    ("a found trip of any id", "sender.py", "FOUND_TRIP.match(tid) is not None and ", "",
+     ["test_a_found_trip_goes_only_outside_the_lead_time_within_the_policy"]),
+    ("a found trip names its country by code", "render.py",
+     'country = place_name(t.lang, {"country": r["country"]}) if r.get("detected") is not None else r["country"]',
+     'country = r["country"]', ["test_a_found_trip_goes_in_a_draft_he_approves_named_by_its_country"]),
 ]
 
 test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)

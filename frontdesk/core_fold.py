@@ -68,7 +68,8 @@ class View:
     settings: dict = field(default_factory=dict)
     statements: dict = field(default_factory=dict)
     quotes: dict = field(default_factory=dict)
-    trips: dict = field(default_factory=dict)
+    trips: dict = field(default_factory=dict)        # tr -> the newest trip.confirm body, deleted ones left out
+    trips_owned: set = field(default_factory=set)    # every trip id a trip.confirm names, deleted ones too
     substitutes: dict = field(default_factory=dict)  # ask -> parse
     slots: dict = field(default_factory=dict)
     home_sha: str | None = None
@@ -271,6 +272,10 @@ def _release(v: View, rec) -> None:
     elif op == "quote.mark":
         v.quotes[b.get("key")] = b
     elif op == "trip.confirm":
-        v.trips[b.get("trip")] = b
+        if b.get("deleted"):                 # deleted, or a found trip he said is not right: not his trip
+            v.trips.pop(b.get("trip"), None)
+        else:
+            v.trips[b.get("trip")] = b
+        v.trips_owned.add(b.get("trip"))     # his word on this id, either way: a found trip with it is dropped
     elif op == "parse.substitute":
         v.substitutes[b.get("ask")] = b.get("parse")
