@@ -73,6 +73,7 @@ OPS = {
     "root.pin": ("askers", lambda b: None),            # obj = our own root fingerprint, body {}
     "contours.set": ("release", _const("contours")),
     "policy.set": ("release", _f("policy:{}", "circle")),
+    "policy.set2": ("release", _f("policy:{}", "circle")),     # the same obj: the newest of either form wins
     "policy.widen": ("release", _widen),
     "circle.members": ("release", _f("members:{}", "circle")),
     "circle.delete": ("release", _f("circle:{}", "circle")),

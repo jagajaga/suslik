@@ -15,6 +15,7 @@ Layout (fd-release writes it; PROTOCOL.md §9's objects, one {obj, sig, by} per 
   release-head/head.json                      desk-export's head
   release/<person>/manifest.json              desk-export's manifest: quotes, quote_stats (what desk-core ranks)
   release/<person>/quotes/<sha256 of id>.json a quote row
+  release/<person>/parts/<sha256 of id>.json  a part row: one of his facts, for the drafter alone (policy.set2)
 """
 from __future__ import annotations
 
@@ -199,18 +200,23 @@ class ReleaseStore:
             return None
         return s
 
-    def quotes(self, person: str) -> list:
+    def quotes(self, person: str, sub: str = "quotes") -> list:
         m = self.manifest(person)
         if m is None:
             return []
         out = []
-        for qid in m["obj"].get("quotes") or []:
+        for qid in m["obj"].get(sub) or []:
             name = hashlib.sha256(str(qid).encode()).hexdigest()
-            s = self._signed(os.path.join("release", person, "quotes", f"{name}.json"), "desk-export", "row")
+            s = self._signed(os.path.join("release", person, sub, f"{name}.json"), "desk-export", "row")
             if s is not None and s["obj"].get("id") == qid and s["obj"].get("person") == person \
                     and self._fresh(s, self.export_head):
                 out.append(s)
         return out
+
+    def parts(self, person: str) -> list:
+        """desk-export's part rows for this person, as its fresh manifest lists them (the senders' check_part_row
+        decides what the drafter may read of them)."""
+        return self.quotes(person, "parts")
 
     def heads_ok(self) -> bool:
         return self.day_head is not None

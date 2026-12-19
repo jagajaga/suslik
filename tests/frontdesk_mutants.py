@@ -25,6 +25,9 @@ FD = ROOT / "frontdesk"
 def copy_tree(dest: Path) -> None:
     shutil.copytree(FD, dest / "frontdesk", ignore=shutil.ignore_patterns("__pycache__"))
     os.makedirs(dest / "tests", exist_ok=True)
+    # as desk-export's mount has it: the one rule for an item's effective contours (export.contours_rule)
+    os.makedirs(dest / "graph-tools", exist_ok=True)
+    shutil.copy(ROOT / "graph-tools" / "contours.py", dest / "graph-tools" / "contours.py")
     # its own empty config, so pytest's rootdir and collection start here: with `-c /dev/null` collection starts at
     # the temp directory's top and lists every entry there, which on a shared CI box costs a mutant tens of seconds
     (dest / "pytest.ini").write_text("[pytest]\n", encoding="ascii")

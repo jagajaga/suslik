@@ -18,14 +18,23 @@ For every person with a quote intent allowed, and every statement or quotable fa
 - With a phase-5 keyring socket configured, each fact is unwrapped through `POST /v1/unwrap` (PROTOCOL.md §12) and a
   refused item is skipped.
 
+**Part rows** (`k: "part"`), for a person whose circle was signed with `policy.set2` only: each fact of his memory
+the labeller sorted (labels/labels.db, the owner's definitions defs/defs.json, by graph-tools/contours.py's own rule:
+sorted, about him alone, no never_out part), whose every part is on in that circle at a level whose `facts` tier
+(frontdesk/circle_parts.json, ticks.facts_of) is at least the fact's tier, and that touches no category of the
+never-without-asking list. Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a draft
+from it goes only with the owner's approval of that answer. At most PART_ROWS a person, the newest first. A part in
+separate storage gives none.
+
 Layout written (frontdesk/core_release.py reads it): release/<person>/quotes/<sha256(id)>.json,
-release/<person>/manifest.json, release-head/head.json, digest/export/.
+release/<person>/parts/<sha256(id)>.json, release/<person>/manifest.json, release-head/head.json, digest/export/.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 import re
@@ -42,8 +51,10 @@ import proto as P
 import reader as RD
 import render as R
 import sender as S
+import ticks as TK
 
 NAME = "desk-export"
+PART_ROWS = 400                         # a person's part rows at most, the newest facts first
 NOT_AFTER_MS = 2 * 3600 * 1000
 EVERY_MS = 15 * 60 * 1000
 _SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
@@ -88,6 +99,37 @@ def defs_separate(circles_dir: str) -> set:
         return {c["id"] for c in d.get("contours", []) if c.get("separate_storage")}
     except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
         raise RD.NotReady("the definitions (defs/defs.json) cannot be read") from e
+
+
+def contours_rule():
+    """graph-tools/contours.py, the one rule for an item's effective contours (mounted read-only beside the app)."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "graph-tools", "contours.py")
+    spec = importlib.util.spec_from_file_location("graph_tools_contours", path)
+    if spec is None or spec.loader is None or not os.path.exists(path):
+        raise RD.NotReady("graph-tools/contours.py is not mounted")
+    if spec.name in sys.modules:
+        return sys.modules[spec.name]
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod                  # its dataclasses look their module up while they are made
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def part_labels(circles_dir: str, C) -> tuple:
+    """(the owner's definitions, {(kind, key): label row}, {key: when}) of the labeller's snapshot; no snapshot yet is
+    no label at all."""
+    defs = C.load_defs(os.path.join(circles_dir, "defs", "defs.json"))
+    con = C.open_snapshot(os.path.join(circles_dir, "labels", "labels.db"))
+    rows, at = {}, {}
+    if con is None:
+        return defs, rows, at
+    try:
+        for r in con.execute("SELECT * FROM label WHERE kind IN ('edge', 'episode')"):
+            rows[(r["kind"], r["key"])] = C.row_from(r)
+            at[r["key"]] = r["at"] or 0
+    finally:
+        con.close()
+    return defs, rows, at
 
 
 class _UnixHTTP(http.client.HTTPConnection):
@@ -184,6 +226,51 @@ def compute(st: CH.State, circles_dir: str, check: PE.PersonCheck, facts: dict, 
     return {"people": out, "lapsed": lapsed}
 
 
+def part_people(rel: S.ReleaseState) -> dict:
+    """Everyone in a circle signed with policy.set2 that has a part on: person -> policy."""
+    out = {}
+    for circle, ppl in rel.members.items():
+        for p in ppl:
+            pol = rel.policy_for(p)
+            if _SAFE.match(p) and pol.get("parts"):
+                out[p] = pol
+    return out
+
+
+def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.PersonCheck, separate: set) -> dict:
+    """{person: [part row objects]}. `labels`: part_labels; `facts`: uuid -> {text} from the graph."""
+    defs, rows, at = labels
+    owner_lang = (rel.owner or {}).get("lang") or "en"
+    episodes = {k: r for (kind, k), r in rows.items() if kind == "episode"}
+    ok = []                                       # (when, key, text, contours, tier): what any circle could take
+    for (kind, key), row in rows.items():
+        f = facts.get(key)
+        if kind != "edge" or f is None or row.tier is None or row.never is None:
+            continue
+        text = f["text"]
+        eff = C.effective(row, defs, episodes, C.sha256(text))
+        if eff.unsorted or eff.mentions_others or eff.never_out or not eff.contours or row.never:
+            continue                              # unsorted, about someone else, never shared, or on the never list
+        if any(c in separate for c in eff.contours) or not CN.is_canonical(text, (owner_lang,)) \
+                or check.names_someone(text):
+            continue
+        ok.append((-int(at.get(key) or 0), key, text, sorted(eff.contours), row.tier))
+    ok.sort()
+    out = {}
+    for person, pol in part_people(rel).items():
+        parts, mine = pol["parts"], []
+        for _, key, text, cs, tier in ok:
+            if all(c in parts and rel.contour_ok(c) and TK.facts_of(rel.contours[c].get("kind"), parts[c]) >= tier
+                   for c in cs):
+                mine.append({"v": 1, "k": "part", "id": f"p:{person}:edge:{key}", "person": person,
+                             "key": f"edge:{key}", "contours": cs, "tier": tier, "never": [], "text": text,
+                             "sha256": C.sha256(text)})
+            if len(mine) >= PART_ROWS:
+                break
+        out[person] = mine
+    return out
+
+
 def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | None = None) -> dict:
     now = now or RD.now_ms()
     state_dir = state_dir or os.path.join(circles_dir, "desk-export")
@@ -199,9 +286,13 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
         raise RD.NotReady("the graph is not configured")
     rel = S.release_state(st)
     uuids = sorted({m["key"][5:] for m in rel.quotes.values() if m["key"].startswith("edge:")})
+    C = contours_rule() if part_people(rel) else None
+    labels = part_labels(circles_dir, C) if C is not None else None
+    part_uuids = sorted(k for (kind, k), r in (labels[1] if labels else {}).items()
+                        if kind == "edge" and r.tier is not None)
     try:
         others, owner = PE.graph_person_names(driver)
-        facts = graph_facts(driver, uuids)
+        facts = graph_facts(driver, sorted(set(uuids) | set(part_uuids)))
     except Exception as e:               # noqa: BLE001 - the graph is down: release and lapse nothing this run
         raise RD.NotReady("the graph cannot be read") from e
     check = PE.PersonCheck(registry, others, owner)
@@ -216,21 +307,26 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
             raise RD.NotReady("the keyring is configured but its token cannot be read") from e
         keyring = keyring_unwrap(sock, token, [{"ref": f"edge:{u}", "envelope": facts.get(u, {}).get("envelope")}
                                                for u in uuids])
-    out = compute(st, circles_dir, check, facts, defs_separate(circles_dir), keyring)
+    separate = defs_separate(circles_dir)
+    out = compute(st, circles_dir, check, facts, separate, keyring)
+    parts = compute_parts(rel, C, labels, facts, check, separate | {c for c, d in rel.contours.items()
+                                                                    if d.get("separate_storage")}) if C else {}
     seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
     fresh = {"export_seq": seq, "heads": dict(st.heads), "not_after": now + NOT_AFTER_MS}
     rel_dir = os.path.join(circles_dir, "release")
     keep: set = set()
-    for person, rows in out["people"].items():
-        for o in rows:
-            path = os.path.join(rel_dir, person, "quotes", f"{hashlib.sha256(o['id'].encode()).hexdigest()}.json")
-            RD.write_json(path, compkey.sign_obj(priv, NAME, "row", {**o, **fresh}))
-            keep.add(path)
+    for person in sorted(set(out["people"]) | set(parts)):
+        rows = out["people"].get(person, [])
+        for sub, objs in (("quotes", rows), ("parts", parts.get(person, []))):
+            for o in objs:
+                path = os.path.join(rel_dir, person, sub, f"{hashlib.sha256(o['id'].encode()).hexdigest()}.json")
+                RD.write_json(path, compkey.sign_obj(priv, NAME, "row", {**o, **fresh}))
+                keep.add(path)
         words = [len(o["text"].split()) for o in rows]
         path = os.path.join(rel_dir, person, "manifest.json")
         RD.write_json(path, compkey.sign_obj(priv, NAME, "manifest", {
             "v": 1, "k": "manifest", "person": person, "from": None, "to": None, "trips": [],
-            "quotes": [o["id"] for o in rows],
+            "quotes": [o["id"] for o in rows], "parts": [o["id"] for o in parts.get(person, [])],
             "quote_stats": {"n": len(rows), "avgdl": (sum(words) * 1000 // len(words)) if words else 0},
             **fresh}))
         keep.add(path)
@@ -240,7 +336,8 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
         "not_after": now + NOT_AFTER_MS}))
     asked = DG.lapsed_questions(st, circles_dir, out["lapsed"], priv, state_dir, now)
     RD.sign_mark(circles_dir, NAME, priv, st, now)
-    return {"people": len(out["people"]), "rows": sum(len(r) for r in out["people"].values()),
+    return {"people": len(set(out["people"]) | set(parts)), "rows": sum(len(r) for r in out["people"].values()),
+            "parts": sum(len(r) for r in parts.values()),
             "lapsed": len(out["lapsed"]), "questions": asked, "export_seq": seq}
 
 
@@ -253,14 +350,6 @@ def dirty(circles_dir: str, heads_file: str, now: int) -> bool:
     return DT.due(circles_dir, NAME, heads_file, DT.HEAD_OF[NAME], EVERY_MS, now)
 
 
-def _driver():
-    if not os.environ.get("NEO4J_URI"):
-        return None
-    from neo4j import GraphDatabase
-    return GraphDatabase.driver(os.environ["NEO4J_URI"], auth=(os.environ.get("NEO4J_USER", "neo4j"),
-                                                                os.environ.get("NEO4J_PASSWORD", "")))
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="export", description="desk-export: sign the quote rows of the release store.")
     ap.add_argument("cmd", choices=("run", "dirty"))
@@ -270,7 +359,7 @@ def main(argv=None) -> int:
     if a.cmd == "dirty":
         heads = a.heads or os.path.join(a.circles, "desk", "heads.json")
         return 0 if dirty(a.circles, heads, RD.now_ms()) else 3
-    driver = _driver()
+    driver = RD.graph_driver()
     try:
         r = run(a.circles, driver)
     except RD.NotReady as e:

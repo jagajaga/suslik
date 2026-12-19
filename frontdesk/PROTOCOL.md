@@ -274,7 +274,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     whole-asker revoke keeps her link shut until a re-invite replaces it.
 - `release`:
   - `policy.set` (its optional `registry`: saved in the registry's form; only such a circle gets a confirmed trip of
-    no contour), `policy.widen`, `circle.members` (ids only);
+    no contour), `policy.set2` (the same circle's levels themselves: `{circle, kinds, parts, registry}`, read below),
+    `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;
   - `statement.mark`, `quote.mark`, `trip.confirm` (hashes, contours, receivers: `"by_part"` names every circle whose
     policy ticks all of the mark's contours, as it ticks them now);
@@ -312,6 +313,17 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   `free_busy_day`, `free_busy_travel_day`, `segments`; `whereabouts` on `none`, `country`, `city`; the quote intents
   on `none`, `quotable`. A missing intent is `none`. A contour not in the newest `contours.set`, deleted or
   `never_out` is never allowed.
+- `policy.set2` and `policy.set` share the obj `policy:<circle>`: the newest of either is the circle's policy. A
+  `policy.set2` signs the levels the owner ticked: `kinds` maps each kind of frontdesk/circle_parts.json to a level
+  number or `ask`/`never`, `parts` each part that is on (a contour id) to its level, `registry` the table's version (an
+  int, never a bool). Every reader derives its `intents` and `contours` with `ticks.derive` against the newest
+  `contours.set` at the end of the fold (so a later `contours.set` applies to it): each level capped to what the
+  table enforces, each part by its contour's `kind` (a part whose kind changed since keeps at most the new kind's
+  finest level), a part deleted or `never_out` dropped. A body of any other shape releases nothing; it never falls
+  back to an older record of the circle. `contours.set` entries carry an optional `kind` (`work`, `interests`,
+  `personal_life`, or `null`). Only a circle signed with `policy.set2` gets part rows (below): its part levels say how
+  detailed a fact (`facts`, the table's tier 1 to `fact_tiers`) may be; a circle signed with `policy.set` gets only
+  the facts the owner marked.
 - `circle.members` is the whole list. A person in two circles is in none. A `policy.widen` signed before the person's
   last move into a circle is void, as is one naming a contour whose version changed, or that was deleted, merged or
   split, after it was signed. `once` widenings count only for `from_ask`.
@@ -418,7 +430,7 @@ release objects:
 | Object | kind | Signer | Directory |
 |---|---|---|---|
 | day row, trip row, flag statement, his-days statement, days head | `row`, `row`, `flags`, `hisdays`, `head` | `day-signer` | `days/` (the head also, byte for byte, in `days-head/`, the only part desk-gate mounts) |
-| quote row, manifest, release head | `row`, `manifest`, `head` | `desk-export` | `release/`, `release-head/` |
+| quote row, part row, manifest, release head | `row`, `manifest`, `head` | `desk-export` | `release/`, `release-head/` |
 | parse | `parse` | `desk-llm-proxy` | (returned to desk-core) |
 | draft | `draft` | `desk-llm-proxy` | (returned to desk-core; kept in `desk-open/<ask>.json`) |
 | verdict | `verdict` | `draft-check` | `check-out/` |
@@ -478,7 +490,19 @@ release objects:
   - `mark` is the hash of the `statement.mark` or `quote.mark` record that confirmed it for this person.
   - `sha256` is the hash that mark binds: the salted content hash for a statement, or hex(H(UTF-8 text)) for a fact.
   - `salt` is the statement's content salt (`null` for a fact), so a sender recomputes the salted hash from `text`.
-- **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, trips, quotes, quote_stats}`.
+- **Part row**: `{v, k: "part", id: "p:<person>:edge:<uuid>", person, key: "edge:<uuid>", contours, tier, never: [],
+  text, sha256, export_seq, heads, not_after}`, in `release/<person>/parts/<sha256(id)>.json`.
+  - One of his facts as the labeller sorted it (graph-tools/contour_label.py): `contours` its parts, `tier` how
+    detailed it is (1 general to 3 specific), `never` the never-without-asking categories it touches (only an empty
+    list is ever signed). `sha256` is hex(H(UTF-8 text)).
+  - desk-export signs one for each person in a circle signed with `policy.set2` when every one of its parts is on
+    there at a level whose `facts` is at least `tier`; never one about someone else, naming someone, in separate
+    storage, unsorted, labelled before the labeller asked its tier, or not canonical; the newest 400 at most.
+  - It is for the drafter alone: desk-llm-proxy and desk-core read it only through `sender.check_part_row` (the same
+    rules against the person's policy now), and a sender refuses it in any answer (`wrong_row`). The drafter tells it
+    in its own words, never quoted.
+- **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, trips, quotes, parts?,
+  quote_stats}` (`parts`: desk-export's only).
   - `from` and `to` bound the days this person has rows for. The day signer's `from` is today in the owner's home
     zone, and its `not_after`, like every row and head of that run, is at most the next midnight there, so a fresh
     manifest is today's: a sender takes "today" as the manifest's `from`. No row, manifest or head names the zone,
@@ -489,7 +513,8 @@ release objects:
     sender takes a date from `from` to `to`, or `kept.date` before `kept.until` (`sender.in_manifest`); an automatic
     answer takes nothing before `from`.
   - Each signer signs a manifest of its own rows: the day signer's carries `from`, `to` and `trips` (with `quotes: []`,
-    `quote_stats: {}`), desk-export's carries `quotes` and `quote_stats` (with `from` and `to` null, `trips: []`).
+    `quote_stats: {}`, and no `parts`), desk-export's carries `quotes`, `parts` and `quote_stats` (with `from` and
+    `to` null, `trips: []`).
     Senders take only the day signer's; desk-core ranks quotes with desk-export's.
 - **Flag statement**: `{v, k: "flags", person, from, to, flag: bool, auto: bool, export_seq, heads, not_after}`.
   - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the day signer answers within seconds (it looks at that
@@ -559,7 +584,8 @@ release objects:
   person's policy does not share, as the proxy computed it. `context_sha256` is `draft_schema.context_sha256` over
   the rows and his-days statement it was written from (their objects without `export_seq`, `heads`, `not_after`,
   `at`) and the parts not shared; `dropped` counts what desk-core gave that failed the proxy's check (sender._rows,
-  the day manifest, the limits of 14 day rows, 4 trips and 20 quotes of at most 500 characters) and was never read.
+  or check_part_row, the day manifest, the limits of 14 day rows, 4 trips, 20 quotes and 20 part rows of at most 500
+  characters) and was never read.
   desk-core shows a draft only when it verifies under desk-llm-proxy's key for this ask's hash and asker, and its
   text and preview are canonical again (`draft_schema.verify`). It leaves only as the owner's own words (§10 `kind:
   "owner"`), which he signs over its exact text; an automatic answer is never a draft.

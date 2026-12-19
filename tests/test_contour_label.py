@@ -57,7 +57,8 @@ class FakeModel(L.Model):
         for name, conf in (("Errands", 0.9), ("Hobbies", 0.5), ("Clinic", 0.95)):
             if name.lower() in user.lower() and name in by_name:
                 out.append({"id": by_name[name], "confidence": conf})
-        return {"contours": out, "names_someone_else": "Mira" in user, "states_detail": False}, 0.0
+        return {"contours": out, "names_someone_else": "Mira" in user, "states_detail": False,
+                "detail_tier": 3 if "Saturday" in user else 1, "never": ["health"] if "clinic" in user else []}, 0.0
 
 
 def sources():
@@ -227,18 +228,24 @@ def test_floor_suggestions_come_from_descriptions_only(tmp_path):
 def test_a_long_conversation_is_labelled_in_parts_and_joined(tmp_path):
     write_defs(tmp_path)
     eps = [{"key": "long", "g": "tg_1", "at": "2026-11-01T00:00:00Z",
-            "text": "errands " * (L.CHUNK_CHARS // 8) + "clinic " * 10}]
+            "text": "Saturday errands " + "errands " * (L.CHUNK_CHARS // 8) + "clinic " * 10}]
     m = FakeModel()
     job(tmp_path, m, eps=eps, edges=[]).run()
     row = published(tmp_path)[("episode", "long")]
     assert {c for c, _ in row.contours} == {A, X} and len([r for r in m.requests if "<item>" in r["user"]]) == 2
+    assert (row.tier, row.never) == (3, ["health"])        # the most detailed part's tier, every part's categories
 
 
 def test_parse_label_is_strict():
     ids = {"c1": A, "c2": B}
-    cs, mo, sd = L.parse_label({"contours": [{"id": "c1", "confidence": 0.9}, {"id": "c9", "confidence": 1},
+    cs, mo, sd, tier, never = L.parse_label({"contours": [{"id": "c1", "confidence": 0.9}, {"id": "c9", "confidence": 1},
                                              {"id": "c2", "confidence": 0.1}, {"id": "c1", "confidence": 0.95}]}, ids)
     assert cs == [[A, 0.95]] and mo is True and sd is True        # missing flags read strictly
+    assert tier == 3 and never == sorted(L.NEVER_IDS)            # the most detailed tier, every category
+    for got, want in (({"detail_tier": 2, "never": ["money", "nonsense"]}, (2, ["money"])),
+                      ({"detail_tier": True, "never": "money"}, (3, sorted(L.NEVER_IDS))),
+                      ({"detail_tier": 7, "never": [1]}, (3, sorted(L.NEVER_IDS)))):
+        assert L.parse_label({"contours": [], **got}, ids)[3:] == want, got
     with pytest.raises(L.ModelError):
         L.parse_label({"contours": "c1"}, ids)
     with pytest.raises(L.ModelError):
@@ -260,3 +267,19 @@ def test_the_snapshot_is_read_only_and_holds_no_text(tmp_path):
     assert "pottery" not in dump and "Mira" not in dump
     with pytest.raises(Exception):
         con.execute("DELETE FROM label")
+
+
+def test_a_fact_carries_its_tier_and_never_categories_and_one_labelled_before_is_labelled_again(tmp_path):
+    """The labeller asks how much each item tells and which never-without-asking categories it touches (the
+    registry's `never`, those `by: labeller`: tests/test_circle_never_list.py); a chunked item keeps the most of both. A fact labelled
+    before the job asked has no tier and waits for a label again; desk-export signs nothing of it meanwhile."""
+    assert all(f"- {c}:" in L.LABEL_PROMPT.format(owner="Alex", contours="", never=L.NEVER_LINES) for c in L.NEVER_IDS)
+    write_defs(tmp_path)
+    job(tmp_path).run()
+    rows = published(tmp_path)
+    assert (rows[("edge", "f1")].tier, rows[("edge", "f1")].never) == (3, [])
+    assert (rows[("edge", "f2")].tier, rows[("edge", "f2")].never) == (1, ["health"])
+    old = C.Row("edge", "f1", rows[("edge", "f1")].sha256, [], {}, 0, "chats")
+    assert old.tier is None and C.needs_label(old, C.Defs(), old.sha256)
+    assert not C.needs_label(rows[("edge", "f1")], C.load_defs(str(tmp_path / "circles" / "defs" / "defs.json")),
+                             rows[("edge", "f1")].sha256)

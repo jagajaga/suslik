@@ -10,7 +10,11 @@ take the registry from frontdesk/vectors/ticks.json, which this module writes, n
 that could change it could make a level mean more than the owner saw.
 
     choice = {"levels": {kind: level | "ask" | "never"}, "parts": {"ct_…": level | "off" | "never"}}
-    policy_body(circle, choice, contours) -> the policy.set body
+    set2_body(circle, choice, contours) -> the policy.set2 body (the levels themselves, as signed)
+    derive(body, contours) -> what a policy.set2 record means to every reader: its intents and contours as policy.set
+        had them, and each part's level (never raises: a body it cannot read releases nothing)
+    facts_of(kind, level) -> the finest tier of his facts in a part of that kind the drafter may read at that level
+    policy_body(circle, choice, contours) -> the policy.set body (the old form, for apps that do not sign policy.set2)
     auto_bodies(circle, choice, automatic) -> the auto_switch.set bodies, one per automatic intent
     ticks_of(policy, auto) -> {levels, parts, automatic}: a circle's records read back
     form_of(policy, auto, contours) -> "ticks" when the records are exactly what their read-back signs, else "old"
@@ -50,11 +54,20 @@ def _check(t: dict) -> dict:
         enforced = [lv["grants"] for lv in k["levels"] if lv["enforced"]]
         for a, b in zip(enforced, enforced[1:]):                 # a finer level never grants less
             assert all(i in b and R.rank(i, b[i]) >= R.rank(i, p) for i, p in a.items()), k["id"]
+        # a part level's `facts`: the finest tier of his facts the drafter reads; only an enforced part level has one,
+        # and a finer level never reads less
+        tiers = [lv.get("facts") for lv in k["levels"]]
+        if k["per"] == "part":
+            assert all((f is not None) == lv["enforced"] for f, lv in zip(tiers, k["levels"])), k["id"]
+            on = [f for f in tiers if f is not None]
+            assert all(isinstance(f, int) and not isinstance(f, bool) and 0 <= f <= t["fact_tiers"] for f in on)
+            assert on == sorted(on), k["id"]
+        else:
+            assert tiers == [None] * len(tiers), k["id"]
     # a part whose kind is not known yet is capped by what every part kind enforces alike
     part_kinds = [k for k in kinds.values() if k["per"] == "part"]
-    assert part_kinds and all([lv.get("grants") for lv in k["levels"] if lv["enforced"]]
-                              == [lv.get("grants") for lv in part_kinds[0]["levels"] if lv["enforced"]]
-                              for k in part_kinds)
+    assert part_kinds and all(a.get("grants") == b.get("grants") for k in part_kinds
+                              for a, b in zip(k["levels"], part_kinds[0]["levels"]) if a["enforced"] and b["enforced"])
     # quote intents never go by themselves (sender._check_auto): a registry cannot make them
     assert set(t["automatic"]) <= set(POLICY_INTENTS) - set(R.QUOTE_INTENTS), t["automatic"]
     assert isinstance(t["trip_lead_days"], int) and t["trip_lead_days"] >= 0 and t["quotes_auto"] is False
@@ -80,19 +93,21 @@ def _check(t: dict) -> dict:
     assert len(set(ids)) == len(ids)
     assert [p["id"] for p in t["presets"] if p.get("default")] == ["balanced"]
     assert all(set(p["circles"]) <= set(ids) - {t["blocked"]["id"]} for p in t["presets"])
-    assert all(n["enforced"] in (True, False) for n in t["never"])
+    assert all(n["enforced"] in (True, False) and n.get("by") in ("labeller", "contour", "people") for n in t["never"])
     keys = [*(f"circle.{i}" for i in ids), *(f"type.{k}" for k in kinds),
             *(f"type.{k}.{lv['n']}" for k in kinds for lv in kinds[k]["levels"]),
             *(f"cell.{c}" for c in ("ask", "off", "never")), *(f"preset.{p['id']}" for p in t["presets"]),
             *(f"never.{n['id']}" for n in t["never"]), *(f"rule.{r}" for r in rules), "level.notYet", "never.title"]
     assert set(t["words"]["en"]) == set(t["words"]["ru"]) and set(keys) <= set(t["words"]["en"]), \
         set(keys) - set(t["words"]["en"])
-    # a level only his approval holds is worded as that, never as a detail the server does not check
+    # a level his approval holds is worded by the tier of facts the drafter may read for it (desk-export and the proxy
+    # check the tier): only what he marked at tier 0, never as a detail the server does not check
     for k in kinds.values():
         for lv in k["levels"]:
             assert lv.get("check") in (None, "server", "approval") and (lv.get("check") is None) != lv["enforced"]
             if lv.get("check") == "approval":
-                assert all(t["words"][lang][f"type.{k['id']}.{lv['n']}"] == t["words"][lang]["level.marked"]
+                said = "level.marked" if not lv.get("facts") else f"level.facts{lv['facts']}"
+                assert all(t["words"][lang][f"type.{k['id']}.{lv['n']}"] == t["words"][lang][said]
                            for lang in ("en", "ru")), (k["id"], lv["n"])
     return t
 
@@ -125,6 +140,15 @@ def _part_levels() -> list:
     return out
 
 
+def facts_of(kind, level) -> int:
+    """The finest tier of his facts in a part of this kind the drafter may read at this level: 0 for a part of no
+    known kind, a level that releases nothing, or one not enforced."""
+    if not isinstance(level, int) or isinstance(level, bool) or kind not in kinds("part"):
+        return 0
+    lv = [x for x in _kind(kind)["levels"] if x["n"] == level]
+    return lv[0].get("facts") or 0 if lv and lv[0]["enforced"] else 0
+
+
 def cap(levels: list, v) -> int | str:
     """The finest enforced level at or below v; a cell that releases nothing stays what it is (`never` falls back
     while it is not enforced)."""
@@ -142,14 +166,26 @@ def _coarser(a, b):
     return a if rank(a) <= rank(b) else b
 
 
-def effective(choice: dict) -> dict:
-    """The choice as it is signed: each cell capped to what the server enforces."""
+def part_kind(cid: str, contours: dict | None):
+    """A part's kind, from its contours.set entry; None when it has none the registry knows."""
+    k = ((contours or {}).get(cid) or {}).get("kind")
+    return k if isinstance(k, str) and k in kinds("part") else None
+
+
+def _levels_of(p: str, contours: dict | None) -> list:
+    k = part_kind(p, contours)
+    return _kind(k)["levels"] if k else _part_levels()
+
+
+def effective(choice: dict, contours: dict | None = None) -> dict:
+    """The choice as it is signed: each cell capped to what the server enforces, a part by its kind's levels (one of
+    no known kind by what every part kind enforces alike)."""
     lv = choice.get("levels") or {}
     out = {"levels": {k: cap(_kind(k)["levels"], lv.get(k, "ask")) for k in kinds("kind")}, "parts": {}}
     for p, v in (choice.get("parts") or {}).items():
         if not isinstance(p, str) or not p.startswith(PART_PREFIX):
             raise TickError(f"no part {p!r}")
-        c = cap(_part_levels(), v)
+        c = cap(_levels_of(p, contours), v)
         out["parts"][p] = "off" if c == "ask" else c
     if set(lv) - set(kinds("kind")):
         raise TickError(f"no kind {sorted(set(lv) - set(kinds('kind')))}")
@@ -160,7 +196,10 @@ def _grants(eff: dict) -> dict:
     """intent -> the finest precision any enforced cell grants it."""
     sources = [lv["grants"] for k, v in eff["levels"].items() if v not in NONE for lv in _kind(k)["levels"]
                if lv["n"] == v]
-    sources += [lv["grants"] for v in eff["parts"].values() if v not in NONE for lv in _part_levels() if lv["n"] == v]
+    # a part's grants are its kind's, which every part kind has alike: those of the finest level every one enforces
+    pl = [lv for lv in _part_levels() if lv["enforced"]]
+    sources += [max((lv for lv in pl if lv["n"] <= v), key=lambda lv: lv["n"])["grants"]
+                for v in eff["parts"].values() if v not in NONE]
     out: dict = {}
     for g in sources:
         for i, p in g.items():
@@ -186,6 +225,45 @@ def policy_body(circle: str, choice: dict, contours: dict) -> dict:
     t = table()
     return {"circle": circle, "contours": on, "intents": {i: g.get(i, "none") for i in POLICY_INTENTS},
             "trip_lead_days": t["trip_lead_days"], "quotes_auto": t["quotes_auto"], "registry": t["version"]}
+
+
+def set2_body(circle: str, choice: dict, contours: dict) -> dict:
+    """The policy.set2 body this choice signs: the levels themselves, capped to what the server enforces, and only
+    the parts that are on (a part left out is off). A part that is gone or never shared cannot be on."""
+    eff = effective(choice, contours)
+    on = {p: v for p, v in sorted(eff["parts"].items()) if v not in NONE}
+    for p in on:
+        if not _shareable(p, contours):
+            raise TickError(f"{p} cannot be shared")
+    return {"circle": circle, "kinds": eff["levels"], "parts": on, "registry": table()["version"]}
+
+
+EMPTY = dict(intents={}, contours=[], parts={}, kinds={}, registry=None)     # what a body it cannot read means
+
+
+def derive(body: dict, contours: dict) -> dict:
+    """What a policy.set2 record means: its intents and contours as a policy.set of the same choice, each part's
+    level (`parts`, only parts that are on and still shareable) and each kind's (`kinds`). Capped again to what the
+    server enforces, whatever was signed. A body it cannot read means nothing is released: it never falls back to an
+    older record for the same circle."""
+    t = table()
+    out = {**EMPTY, "trip_lead_days": t["trip_lead_days"], "quotes_auto": t["quotes_auto"], "form": 2}
+    try:
+        if not isinstance(body, dict) or set(body) != set(set2_body("", {}, {})) or not isinstance(body["kinds"], dict) \
+                or not isinstance(body["parts"], dict) or not isinstance(body["registry"], int) \
+                or isinstance(body["registry"], bool):
+            return out
+        # a part whose kind changed since he signed may have fewer levels now: its finest, never more
+        parts = {p: min(v, len(_levels_of(p, contours))) if isinstance(v, int) and not isinstance(v, bool) and v >= 1
+                 else v for p, v in body["parts"].items()}
+        eff = effective({"levels": body["kinds"], "parts": parts}, contours)
+    except TickError:
+        return out
+    parts = {p: v for p, v in eff["parts"].items() if v not in NONE and _shareable(p, contours)}
+    g = _grants({"levels": eff["levels"], "parts": parts})
+    # `registry`: saved in the registry's form, so a trip of no part goes with whereabouts alone (sender, day signer)
+    return {**out, "intents": {i: g.get(i, "none") for i in POLICY_INTENTS}, "contours": sorted(parts),
+            "parts": parts, "kinds": eff["levels"], "registry": body["registry"]}
 
 
 def auto_bodies(circle: str, choice: dict, automatic: bool) -> list[dict]:
@@ -222,6 +300,9 @@ def ticks_of(policy: dict | None, auto: dict) -> dict:
     each part the policy names at the part level that covers it; Automatic when any switch of the registry's is
     on."""
     pol = policy or {}
+    if pol.get("form") == 2:                  # policy.set2: the levels as signed
+        return {"levels": dict(pol.get("kinds") or {}), "parts": dict(pol.get("parts") or {}),
+                "automatic": any(bool(auto.get(i)) for i in table()["automatic"])}
     intents = pol.get("intents") or {}
     levels = {k: _covering(_kind(k)["levels"], intents) for k in kinds("kind")}
     held = _covering(_part_levels(), intents)
@@ -240,6 +321,11 @@ def form_of(policy: dict | None, auto: dict, contours: dict) -> str:
     if policy is None:
         return "old" if any(auto.values()) else "ticks"
     tk = ticks_of(policy, auto)
+    if policy.get("form") == 2:
+        choice = {"levels": tk["levels"], "parts": tk["parts"]}
+        switches = {b["intent"]: b["on"] for b in auto_bodies("", choice, tk["automatic"])}
+        return "ticks" if all(bool(auto.get(i)) == switches.get(i, False) for i in set(auto) | set(switches)) \
+            else "old"
     choice = {"levels": tk["levels"], "parts": tk["parts"]}
     try:
         want = policy_body("", choice, contours)
@@ -295,7 +381,8 @@ def template(circle_id: str, preset: str = "balanced", parts_by_kind: dict | Non
                 else:
                     v = cell_of(lambda s, k=k: _shift(k, s["parts"][k], by))
                 parts[part] = v
-        return effective({"levels": levels, "parts": parts})
+        return effective({"levels": levels, "parts": parts},
+                         {part: {"kind": k} for k, ps in parts_by_kind.items() for part in ps})
 
     if c.get("per_part") and t["part_kinds"]["enforced"]:
         return [(part, choice(part)) for part in parts_by_kind.get(c["per_part"], [])]
@@ -356,12 +443,32 @@ def vectors() -> dict:
                   "choices": [{"own": own, "choice": ch} for own, ch in template(c, p["id"], jobs)]}
                  for c in [x["id"] for x in table()["circles"]] + [table()["blocked"]["id"]]
                  for p in table()["presets"]]
+    kc = {cs[0]: {"kind": kind} for kind, cs in jobs.items()}        # a part of each kind, with its kind
+    kc.update(ct_a={}, ct_never=dict(kc["ct_job1"], never_out=True))
+    set2 = []
+    for ch in [{"levels": {k[0]: 1}, "parts": {"ct_job1": 1}},
+               {"levels": {x: len(_kind(x)["levels"]) for x in k},
+                "parts": {"ct_job1": 3, "ct_rowing": 2, "ct_family": "off", "ct_a": 1}},
+               {"levels": {}, "parts": {"ct_job1": 2, "ct_family": 3}}]:
+        body = set2_body("tc_x", ch, kc)
+        set2.append({"choice": ch, "contours": kc, "body": body, "derived": derive(body, kc), "why": "signed"})
+    signed = set2[1]["body"]
+    for body, cs, why in (
+            (signed, {**kc, "ct_job1": kc["ct_rowing"]}, "a part's kind changed since: its finest level, no more"),
+            (signed, {**kc, "ct_rowing": dict(kc["ct_rowing"], never_out=True)}, "a part never shared since"),
+            ({**signed, "registry": True}, kc, "a registry that is not a number: nothing goes"),
+            ({**signed, "intents": {}}, kc, "a key the body does not have: nothing goes"),
+            ({k_: v for k_, v in signed.items() if k_ != "registry"}, kc, "a key missing: nothing goes")):
+        set2.append({"choice": None, "contours": cs, "body": body, "derived": derive(body, cs), "why": why})
     return {"ticks.json": {
         "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are choices, "
                  "each capped to what the server enforces (`effective`), and the bodies they sign (policy.set, then "
                  "one auto_switch.set per automatic intent, in this order); `refusals` are choices that make no body; "
                  "`readback` is records read back into a choice, `form` \"old\" where the app shows the circle as "
                  "saved in the old form, to check and save again; `templates` are the ready-made circles per preset, "
-                 "for invented parts (with part kinds not known to the server yet, no per-part circle is made). A "
-                 "part's id starts with \"ct_\": it is one of the owner's contours.",
-        "table": table(), "makes": makes, "refusals": refusals, "readback": readback, "templates": templates}}
+                 "for invented parts by kind (a Work circle of its own per job where the preset makes one). A "
+                 "part's id starts with \"ct_\": it is one of the owner's contours. `set2` is policy.set2: a choice "
+                 "(null: a body built by hand), the body it signs and what every reader derives from it with "
+                 "the contours (each with its `kind`) as they are now.",
+        "table": table(), "makes": makes, "refusals": refusals, "readback": readback, "templates": templates,
+        "set2": set2}}

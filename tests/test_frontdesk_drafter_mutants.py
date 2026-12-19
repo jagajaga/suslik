@@ -55,7 +55,8 @@ FOUND = "test_a_found_trip_reaches_the_writer_outside_the_lead_time_only"
 MUTANTS = [
     # desk-llm-proxy: what the writer may hold
     ("a row is checked for the person it names, not the asker's", "llmproxy.py",
-     "(obj,) = SND._rows([s], person, policy,", '(obj,) = SND._rows([s], s["obj"]["person"], policy,', OTHER),
+     "obj = SND.check_draft_row(s, person, policy,", 'obj = SND.check_draft_row(s, s["obj"]["person"], policy,',
+     OTHER),
     ("rows are not checked against the newest heads", "llmproxy.py", "rel, days_head, export_head, now,",
      "rel, None, None, now,", HEAD),
     ("a head put back moves the check back", "llmproxy.py",
@@ -142,8 +143,8 @@ MUTANTS = [
     ("a day row gone is new facts", "core_desk.py", 'not i.startswith("d:") and ', "", GONE),
     # desk-core: a ready draft only while the facts it used may still be told as it says
     ("desk-core takes the rows unchecked by the policy as it is now", "core_desk.py",
-     '                (obj,) = SND._rows([x], person, policy, told, rel, heads,\n'
-     '                                   (store.export_head or {}).get("obj"), self.clock()).values()',
+     '                obj = SND.check_draft_row(x, person, policy, rel, heads, (store.export_head or {}).get("obj"),\n'
+     '                                          self.clock(), manifest=told)',
      '                obj = x["obj"]', UNTICKED),
     ("a failed draft replaces a ready one", "core_desk.py", 'if not (ready and not obj["kind"]):', "if True:", READY),
     ("a ready draft is kept whatever its facts say now", "core_desk.py",

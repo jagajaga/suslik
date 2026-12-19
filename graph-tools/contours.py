@@ -151,6 +151,11 @@ class Row:
     states_detail: bool = False
     episodes: list = field(default_factory=list)   # a fact's conversations
     labelled_at: int = 0
+    # how much a fact tells (1 general, 2 specific, 3 detailed) and the never-without-asking categories it touches
+    # (frontdesk/circle_parts.json `never`, `by: labeller`); None: labelled before the job asked, so it waits for a
+    # label again and desk-export signs nothing of it
+    tier: int | None = None
+    never: list | None = None
 
 
 @dataclass(frozen=True)
@@ -253,6 +258,8 @@ def needs_label(row: Row | None, defs: Defs, current_sha: str) -> bool:
     description or was deleted or split, or a contour was added since. The owner's own labels for this text stand."""
     if row is None or row.sha256 != current_sha:
         return True
+    if row.kind == "edge" and (row.tier is None or row.never is None):
+        return True                    # a fact labelled before the job asked how much it tells
     if (row.kind, row.key, row.sha256) in defs.overrides:
         return any(defs.resolve(c) is None for c in defs.overrides[(row.kind, row.key, row.sha256)])
     if row.known_seq < defs.newest_added():
@@ -294,12 +301,28 @@ CREATE INDEX IF NOT EXISTS label_source ON label (source);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
 
+# added later, so a snapshot or a work database from before has none (row_from reads them as None)
+TIER_COLUMNS = (("tier", "INTEGER"),      # 1 general, 2 specific, 3 detailed; NULL before the job asked
+                ("never", "TEXT"))        # JSON [category, ...] of the never-without-asking list; NULL before
+
+
+def add_tier_columns(db) -> None:
+    have = {r[1] for r in db.execute("PRAGMA table_info(label)")}
+    for name, kind in TIER_COLUMNS:
+        if name not in have:
+            db.execute(f"ALTER TABLE label ADD COLUMN {name} {kind}")
+
 
 def row_from(r) -> Row:
+    cols = r.keys()
+    tier = r["tier"] if "tier" in cols else None
+    never = json.loads(r["never"]) if "never" in cols and r["never"] is not None else None
     return Row(kind=r["kind"], key=r["key"], sha256=r["sha256"], contours=json.loads(r["contours"]),
                contour_v=json.loads(r["contour_v"]), known_seq=int(r["known_seq"]), source=r["source"],
                mentions_others=bool(r["mentions_others"]), states_detail=bool(r["states_detail"]),
-               episodes=json.loads(r["episodes"] or "[]"), labelled_at=int(r["labelled_at"] or 0))
+               episodes=json.loads(r["episodes"] or "[]"), labelled_at=int(r["labelled_at"] or 0),
+               tier=tier if isinstance(tier, int) and 1 <= tier <= 3 else None,
+               never=[str(c) for c in never] if isinstance(never, list) else None)
 
 
 def open_snapshot(path: str) -> sqlite3.Connection | None:

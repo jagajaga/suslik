@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 import proto as P
 import render as R
+import ticks as TK
 
 # Intent and precision ids are the parser's closed schema, defined once in frontdesk/render.py (§6.3)
 INTENTS = R.INTENTS
@@ -147,6 +148,11 @@ def fold(st) -> View:
             if p not in best or c["members_seq"] > best[p][1]:
                 best[p] = (cid, c["members_seq"])
     v.person_circle = {p: cid for p, (cid, _) in best.items()}
+    # a policy.set2's levels mean what the registry says, by the parts as the newest contours.set has them
+    for c in v.circles.values():
+        if "set2" in (c.get("policy") or {}):
+            body = c["policy"]["set2"]
+            c["policy"] = {**TK.derive(body, v.contours), "set2": body}
     # moving a person voids their widenings (§6.1): only widenings signed after their newest move count
     for p, ws in v.widenings.items():
         moved = v.people.get(p, {}).get("moved_seq", 0)
@@ -238,6 +244,9 @@ def _release(v: View, rec) -> None:
         c["policy"] = {"contours": list(b.get("contours") or []), "intents": dict(b.get("intents") or {}),
                        "trip_lead_days": b.get("trip_lead_days", 3), "quotes_auto": bool(b.get("quotes_auto")),
                        **({"registry": b["registry"]} if "registry" in b else {})}
+    elif op == "policy.set2":
+        c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
+        c["policy"] = {"set2": b}
     elif op == "circle.members":
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         before = set(c.get("members") or [])

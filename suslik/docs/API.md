@@ -1536,7 +1536,7 @@ GET /api/v1/trust-circles → {
   "title", "text", "empty", "words": Words,
   "circles": [Circle],
   "intents": [{"id": "availability", "precisions": ["none", "free_busy_day", "free_busy_travel_day", "segments"]}, …],
-  "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true}],
+  "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true, "kind": "work" | "interests" | "personal_life" | null}],
   "versions": {"<chain>:<obj>": n} }
 Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": false,
           "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
@@ -1544,13 +1544,14 @@ Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": fal
                     "automatic": false}, "form": "ticks" | "old"}
 Policy = {"contours": ["ct_…"], "intents": {"availability": "free_busy_day", "whereabouts": "country"},
           "trip_lead_days": 3, "quotes_auto": false}
-POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set (release) [+ circle.members (release)]
+POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set or policy.set2 (release)
+                                          [+ circle.members (release)]
                                           [+ auto_switch.set (release) for the same circle]
-PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set, circle.members, budgets.set,
+PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set, policy.set2, circle.members, budgets.set,
                                           auto_switch.set: one Save is one envelope
 DELETE /api/v1/trust-circles/:id          signed: circle.delete (release)
 PUT    /api/v1/trust-circles/:id/members  signed: circle.members (release)
-PUT    /api/v1/trust-circles/:id/policy   signed: policy.set (release)
+PUT    /api/v1/trust-circles/:id/policy   signed: policy.set or policy.set2 (release)
 GET    /api/v1/trust-circles/suggestions  (graph-tools) unnamed suggested groups, never applied by themselves
 ```
 
@@ -1562,7 +1563,9 @@ whereabouts alone, but only to a circle saved in the registry's form, `registry`
 before still needs a part), and none of them `never_out` or deleted. `policy.set` may carry `registry` (the
 registry's version, an integer, written by the apps' registry form); without it the circle reads back as
 `form: "old"`, each kind rounded up to the level that covers what goes, and each part it lists at least on whenever
-its trips go (whereabouts above none).
+its trips go (whereabouts above none). A circle saved with `policy.set2` also lets the drafter read his facts sorted
+into a part it has on, up to the detail its level's `facts` tier allows and never one of the never-without-asking
+categories (desk-export's part rows); one saved with `policy.set` gets only the facts he marked.
 
 **The circles registry.** The owner never picks intents or precisions. `frontdesk/circle_parts.json` (the apps take it
 from `frontdesk/vectors/ticks.json`, pinned in their own code, never from this answer) defines the kinds of his data
@@ -1570,8 +1573,8 @@ and their levels: Availability, Whereabouts and Contact details have one level p
 Personal life hold his own parts (his contours, each job and each hobby separately), each with its own level per
 circle, Off in every circle until he turns it on. Each level is marked `enforced`; the apps never offer one that is
 not, and show `level.notYet` beside it. A circle's choice (`ticks`: `levels` per kind, `parts` per contour, and
-Answers: I approve each or Automatic) is turned by that table into the `policy.set` body and one `auto_switch.set`
-per automatic intent, signed with the name and the people in one envelope to `PATCH` (or `POST` for a new circle).
+Answers: I approve each or Automatic) is turned by that table into the `policy.set2` body (the levels themselves,
+`ticks.set2_body`; apps that predate it sign the `policy.set` body) and one `auto_switch.set` per automatic intent, signed with the name and the people in one envelope to `PATCH` (or `POST` for a new circle).
 The registry also holds the ready-made circles (Inner circle, Friends and family, one Work circle per job part, People
 I know, Anyone else, and a Blocked list), the presets Private, Balanced (the default) and Open, and the data never
 shared without asking. `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records
@@ -1717,8 +1720,9 @@ otherwise the route named above.
 | askers | `asker.suspend` | `<asker>` | `{asker, on: bool}` | C |
 | askers | `asker.peer` | `<asker>` | `{person, root}` (phase 4) | `/peers/*` |
 | askers | `root.pin` | our root fingerprint | `{}` (phase 4) | `/peers/*` |
-| release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted}]}` | C (after every contour change, and at genesis) |
+| release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted, kind?}]}` (`kind`: `work`, `interests`, `personal_life` or null, the registry kind the part belongs to) | C (after every contour change, and at genesis) |
 | release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto, registry?: int}` (`registry`: saved in the registry's form) | trust-circle routes |
+| release | `policy.set2` | `policy:<circle>` | `{circle, kinds: {kind: level \| "ask" \| "never"}, parts: {ct: level}, registry: int}` (the levels themselves; every reader derives the intents and contours by frontdesk/circle_parts.json and the newest `contours.set`, `ticks.derive`; the newest of it and `policy.set` is the circle's policy) | trust-circle routes |
 | release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions ("add …?": `once: true` only), C (`void: true` only: removes one remembered before) |
 | release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | trust-circle routes, people, C |
 | release | `circle.delete` | `circle:<circle>` | `{circle}` | `DELETE /trust-circles/:id` |

@@ -23,6 +23,16 @@ class TooEarly(NotReady):
     again by itself (chains.looks_again_at)."""
 
 
+def graph_driver():
+    """The graph's Bolt driver from NEO4J_URI and its user (the shared one desk-export and draft-check hold), or None
+    when no graph is configured."""
+    if not os.environ.get("NEO4J_URI"):
+        return None
+    from neo4j import GraphDatabase
+    return GraphDatabase.driver(os.environ["NEO4J_URI"], auth=(os.environ.get("NEO4J_USER", "neo4j"),
+                                                                os.environ.get("NEO4J_PASSWORD", "")))
+
+
 def now_ms() -> int:
     return int(time.time() * 1000)
 

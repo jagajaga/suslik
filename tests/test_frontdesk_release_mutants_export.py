@@ -48,6 +48,26 @@ MUTANTS = [
     ("a chain nobody can see is an empty one", "chains.py",
      '            raise ChainError(f"log/{chain} cannot be read") from e', "            names = []",
      ["test_without_the_definitions_or_a_chain_nothing_is_signed"]),
+    # his part rows (policy.set2 circles only)
+    ("desk-export signs a fact past its circle's tier", "export.py",
+     'TK.facts_of(rel.contours[c].get("kind"), parts[c]) >= tier', "True",
+     ["test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list"]),
+    ("desk-export signs a fact on the never list", "export.py",
+     "or not eff.contours or row.never:", "or not eff.contours:",
+     ["test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list"]),
+    ("desk-export signs a fact about someone else", "export.py",
+     "        if eff.unsorted or eff.mentions_others or eff.never_out", "        if eff.unsorted or eff.never_out",
+     ["test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list"]),
+    ("desk-export signs a fact naming someone", "export.py",
+     "or not CN.is_canonical(text, (owner_lang,)) \\\n                or check.names_someone(text):",
+     "or not CN.is_canonical(text, (owner_lang,)):",
+     ["test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list"]),
+    ("desk-export signs a fact labelled before its tier was asked", "export.py",
+     " or row.tier is None or row.never is None:", ":",
+     ["test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list"]),
+    ("desk-export's manifest leaves its part rows out", "export.py",
+     '"parts": [o["id"] for o in parts.get(person, [])],', '"parts": [],',
+     ["test_a_run_signs_part_rows_the_drafters_check_accepts"]),
 ]
 
 test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)

@@ -2031,3 +2031,93 @@ def test_his_name_once_per_date_and_neighbouring_parts_of_one_state_joined():
         "Fri 15 Jan: Alex's morning and afternoon (08:00–18:00 your time) mostly free; evening (18:00–23:00 your "
         "time) busy.\nSat 16 Jan: Alex's morning (08:00–12:00 your time) busy; afternoon (12:00–17:00 your time) "
         "mostly free; evening (18:00–23:00 your time) mostly free.")
+
+
+# ------------------------------------------------------------------------------------------------ policy.set2, parts
+def _kinds(w, **kinds):
+    """contours.set with each part's kind (ct_open work unless said otherwise); ct_never stays never shared."""
+    cs = {"ct_open": "work", "ct_hobby": "interests", "ct_never": "work", **kinds}
+    w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": c == "ct_never", "quotable_ok": True, "separate_storage": False,
+         "deleted": False, **({"kind": k} if k else {})} for c, k in cs.items()]})
+
+
+def _set2(w, parts, kinds=None, **over):
+    import ticks as TK
+    body = {"circle": CIRCLE, "kinds": kinds or {"availability": 2, "whereabouts": 1, "contact": "ask"},
+            "parts": parts, "registry": TK.table()["version"], **over}
+    return w.commit("release", "policy.set2", f"policy:{CIRCLE}", body)
+
+
+def _part(w, key="u1", tier=1, contours=("ct_open",), text="Alex works as a nurse.", person=PERSON, **over):
+    return w.signed("desk-export", "row", {
+        "v": 1, "k": "part", "id": f"p:{person}:edge:{key}", "person": person, "key": f"edge:{key}",
+        "contours": list(contours), "tier": tier, "never": [], "text": text,
+        "sha256": P.hx(text.encode("utf-8")), **w.fresh(), **over})
+
+
+def test_policy_set2_signs_levels_the_registry_reads_by_each_parts_kind(scene):
+    """policy.set2 signs the levels themselves; the senders derive its intents and contours by the registry, each part
+    by its kind as the newest contours.set gives it, capped to what the server enforces. A part never shared is
+    left out; a body that is not one (another key, a bool registry) releases nothing, never an older record's."""
+    w = scene.w
+    _kinds(w)
+    _set2(w, {"ct_open": 3, "ct_hobby": 2, "ct_never": 1})
+    pol = S.release_state(w.state()).policy_for(PERSON)
+    assert pol["parts"] == {"ct_open": 3, "ct_hobby": 2} and pol["contours"] == {"ct_open", "ct_hobby"}
+    assert pol["intents"]["availability"] == "segments" and pol["where"] == "city"
+    assert pol["intents"]["status"] == "quotable" and pol["registry"] is not None
+    _kinds(w, ct_open="interests")                                 # its kind changed: capped by interests' two
+    assert S.release_state(w.state()).policy_for(PERSON)["parts"]["ct_open"] == 2
+    _kinds(w, ct_open=None)                                        # no kind: what every part kind has alike
+    assert S.release_state(w.state()).policy_for(PERSON)["parts"]["ct_open"] == 2
+    for bad in ({"registry": True}, {"extra": 1}):
+        _set2(w, {"ct_open": 1}, **bad)
+        pol = S.release_state(w.state()).policy_for(PERSON)
+        assert pol["intents"] == {} and pol["parts"] == {} and pol["where"] == "none", bad
+
+
+def test_a_part_row_is_read_only_at_the_tier_its_circles_level_allows_and_never_sent(scene):
+    """sender.check_part_row (the proxy and desk-core run it before the drafter reads a part row): desk-export's
+    signature, this person, fresh, about no never-list category, every part of it on in his circle's policy.set2 at a
+    level whose `facts` tier is at least the row's. A circle signed with policy.set reads none. The senders refuse a
+    part row in an answer: it is for the drafter alone."""
+    w = scene.w
+    _kinds(w)
+    st = S.release_state(w.state())
+    head = w.head("desk-export")["obj"]
+
+    def code(row, rel=None):
+        try:
+            S.check_draft_row(row, PERSON, (rel or st).policy_for(PERSON), rel or st, None, head, NOW)
+            return "ok"
+        except S.Refusal as e:
+            return e.code
+
+    assert code(_part(w)) == "policy_contour"                      # policy.set: no part rows at all
+    _set2(w, {"ct_open": 1, "ct_hobby": 2})
+    st = S.release_state(w.state())
+    head = w.head("desk-export")["obj"]
+    assert code(_part(w, tier=1)) == "ok"
+    assert code(_part(w, tier=2)) == "policy_part"                 # work level 1 reads general facts only
+    assert code(_part(w, tier=3, contours=["ct_hobby"])) == "ok"    # interests level 2 reads every tier
+    assert code(_part(w, tier=1, contours=["ct_open", "ct_hobby"])) == "ok"
+    assert code(_part(w, tier=2, contours=["ct_open", "ct_hobby"])) == "policy_part"   # each part's tier holds
+    assert code(_part(w, contours=["ct_open", "ct_never"])) == "policy_contour"
+    assert code(_part(w, contours=["ct_far"])) == "policy_contour"
+    assert code(_part(w, contours=[])) == "wrong_row"
+    assert code(_part(w, never=["health"])) == "never_list"
+    assert code(_part(w, tier=0)) == "wrong_row" and code(_part(w, tier=True)) == "wrong_row"
+    assert code(_part(w, person="pe_eve")) == "wrong_row"
+    assert code(_part(w, person="pe_eve", id=f"p:{PERSON}:edge:u1")) == "wrong_row"   # his id, another's row
+    assert code(_part(w, sha256="00" * 32)) == "quote_hash"
+    assert code(_part(w, id=f"p:{PERSON}:edge:u2")) == "wrong_row"
+    assert code(_part(w, text="Alex works\u202e as a nurse.")) == "not_canonical"
+    forged = _part(w)
+    forged["sig"] = forged["sig"][:-4] + "AAAA"
+    assert code(forged) != "ok"
+    assert code({**_part(w), "by": "day-signer"}) == "wrong_signer"
+    assert code(_part(w, export_seq=0)) == "older_than_head"
+    with pytest.raises(S.Refusal) as e:                            # never in an answer
+        S._rows([_part(w)], PERSON, st.policy_for(PERSON), {"trips": []}, st, None, head, NOW)
+    assert e.value.code == "wrong_row"

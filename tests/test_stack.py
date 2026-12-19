@@ -2165,7 +2165,7 @@ DESK_MOUNT_SOURCES = {
     "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/defs": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
                     "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
                     "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW,
-                    "./openclaw/skills/people-registry/people_names.py": RO},
+                    "./openclaw/skills/people-registry/people_names.py": RO, "./graph-tools/contours.py": RO},
     "draft-check": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO,
                     "C/registry": RO, "C/check-in": RO, "C/pub": RO, "C/pub/draft-check": RW,
                     "C/keys/draft-check": RW, "C/marks/draft-check": RW, "C/check-out": RW,
@@ -2211,6 +2211,7 @@ FRONTDESK_SHIPS = ("vectors/digest_groups.json",     # core_decide, at import
 # Code a module reaches outside frontdesk/ (two directories up from itself): how each service that runs it gets it.
 # None: no service of the image runs that module (genesis runs on the host, in suslik-connect's image).
 FRONTDESK_OUTSIDE = {"graph-tools": ("graph-tools/lexicon.py", "/graph-tools/lexicon.py"),
+                     "graph-tools/contours.py": ("graph-tools/contours.py", "/graph-tools/contours.py"),
                      "openclaw/skills/people-registry": ("openclaw/skills/people-registry/people_names.py",
                                                          "/people-registry/people_names.py"),
                      "scripts/qr_text.py": None,

@@ -86,15 +86,23 @@ def test_the_registry_is_the_vectors_registry_and_refuses_what_would_mislead():
 
 def test_the_apps_are_offered_only_enforced_levels():
     """Each level says whether the server enforces it; a ceiling above that is signed at the finest enforced level, and
-    a kind with none enforced releases nothing. Today: availability 1-2, whereabouts 1, a part's level 1."""
+    a kind with none enforced releases nothing. Today: availability 1-2, whereabouts 1, every part level (each by the
+    tier of facts desk-export signs for it, sender.check_part_row). A part of no known kind is capped by the levels
+    every part kind has."""
     enforced = {k["id"]: [lv["n"] for lv in k["levels"] if lv["enforced"]] for k in TK.table()["kinds"]}
-    assert enforced == {"availability": [1, 2], "whereabouts": [1], "work": [1], "interests": [1],
-                        "personal_life": [1], "contact": []}
+    assert enforced == {"availability": [1, 2], "whereabouts": [1], "work": [1, 2, 3], "interests": [1, 2],
+                        "personal_life": [1, 2, 3], "contact": []}
     eff = TK.effective({"levels": {k: TOP[k] for k in TK.kinds("kind")}, "parts": {"ct_a": 3, "ct_b": "never"}})
-    assert eff == {"levels": {"availability": 2, "whereabouts": 1, "contact": "ask"}, "parts": {"ct_a": 1,
+    assert eff == {"levels": {"availability": 2, "whereabouts": 1, "contact": "ask"}, "parts": {"ct_a": 2,
                                                                                                 "ct_b": "off"}}
+    kinds = {"ct_a": {"kind": "work"}, "ct_b": {"kind": "interests"}}
+    assert TK.effective({"levels": {}, "parts": {"ct_a": 3, "ct_b": 2}}, kinds)["parts"] == {"ct_a": 3, "ct_b": 2}
+    with pytest.raises(TK.TickError):                         # interests has two levels
+        TK.effective({"levels": {}, "parts": {"ct_b": 3}}, kinds)
+    assert [TK.facts_of("work", n) for n in (1, 2, 3)] == [1, 2, 3] and TK.facts_of("personal_life", 1) == 0
+    assert TK.facts_of(None, 3) == 0 and TK.facts_of("work", "ask") == 0          # no kind, nothing on: none
     assert TK.effective({"levels": {"whereabouts": "never"}, "parts": {}})["levels"]["whereabouts"] == "ask"
-    assert not TK.table()["part_kinds"]["enforced"]          # the server does not know a part's kind yet
+    assert TK.table()["part_kinds"]["enforced"]              # a part's kind rides on its contours.set entry
 
 
 def test_a_choice_makes_the_body_and_reads_back_to_itself():
@@ -158,29 +166,21 @@ def test_ready_made_circles_presets_and_one_work_circle_per_job():
     jobs = {"work": ["ct_job1", "ct_job2"], "interests": ["ct_row"], "personal_life": ["ct_fam"]}
     (_, inner), = TK.template("inner", "balanced", jobs)
     assert inner == {"levels": {"availability": 2, "whereabouts": 1, "contact": "ask"},
-                     "parts": {"ct_job1": 1, "ct_job2": 1, "ct_row": 1, "ct_fam": 1}}
-    (_, work), = TK.template("work", "balanced", jobs)
+                     "parts": {"ct_job1": 2, "ct_job2": 2, "ct_row": 2, "ct_fam": 3}}
+    made = TK.template("work", "balanced", jobs)          # part kinds are known: one work circle per job
+    assert [own for own, _ in made] == ["ct_job1", "ct_job2"]
+    work = made[0][1]
     assert work["levels"] == {"availability": 1, "whereabouts": "ask", "contact": "ask"}       # outside hours
-    assert work["parts"] == {"ct_job1": "off", "ct_job2": "off", "ct_row": 1, "ct_fam": 1}     # no job yet known
+    assert work["parts"]["ct_job1"] not in ("off", "ask") and work["parts"]["ct_job2"] == "off"
+    assert TK.template("work", "balanced", {"interests": ["ct_row"]}) == []                  # no job, no work circle
     (_, anyone), = TK.template("anyone", "private", jobs)
     assert anyone["parts"] == {"ct_job1": "off", "ct_job2": "off", "ct_row": "off", "ct_fam": "off"}
     (_, known), = TK.template("known", "private", jobs)
     assert known["levels"]["availability"] == "ask" and known["parts"]["ct_row"] == "off"
     (_, ff), = TK.template("family_friends", "open", jobs)
-    assert ff["levels"]["availability"] == 2 and ff["parts"]["ct_row"] == 1
+    assert ff["levels"]["availability"] == 2 and ff["parts"]["ct_row"] == 2           # interests 1, one up
     (_, blocked), = TK.template("blocked", "open", jobs)
     assert set(blocked["levels"].values()) == {"ask"} and set(blocked["parts"].values()) == {"off"}
-    t = copy.deepcopy(TK.table())
-    t["part_kinds"]["enforced"] = True
-    TK.table.cache_clear()
-    try:
-        orig = TK.table
-        TK.table = lambda: t
-        made = TK.template("work", "balanced", jobs)
-    finally:
-        TK.table = orig
-    assert [own for own, _ in made] == ["ct_job1", "ct_job2"]
-    assert made[0][1]["parts"] == {"ct_job1": 1, "ct_job2": "off", "ct_row": 1, "ct_fam": 1}
 
 
 def test_the_circles_answer_has_each_circle_s_choice_form_and_the_registry_words(kit):
@@ -191,8 +191,8 @@ def test_the_circles_answer_has_each_circle_s_choice_form_and_the_registry_words
     assert s == 200, out
     out, c = _circle(kit, CIRCLE)
     assert "presets" not in out and "parts" not in out
-    assert out["contours"] == [{"id": "ct_food", "never_out": False, "quotable_ok": True},
-                               {"id": "ct_health", "never_out": True, "quotable_ok": True}]
+    assert out["contours"] == [{"id": "ct_food", "never_out": False, "quotable_ok": True, "kind": None},
+                               {"id": "ct_health", "never_out": True, "quotable_ok": True, "kind": None}]
     assert c["ticks"] == {**TK.effective(choice), "automatic": False} and c["form"] == "ticks"
     assert TK.words("en").items() <= out["words"].items()
     assert all(k in out["words"] for k in ("yourData", "answers.approve", "answers.auto", "circle.oldForm"))
@@ -266,3 +266,40 @@ def test_a_save_refuses_a_switch_for_another_circle_or_not_available_and_writes_
     leaves, content = _save(CIRCLE, choice, False, {})               # I approve each still saves: every switch off
     s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed(leaves, content=content))
     assert s == 200, out
+
+
+def test_policy_set2_signs_the_levels_and_reads_back_to_the_same_choice(kit):
+    """A save in the levels' own form (policy.set2): each part at its own level, by its kind (on its contours.set
+    entry); what the senders derive from it reads back to the choice, and a body that is not one releases nothing.
+    The circles answer gives the parts' kinds, and the ticks of a circle saved so."""
+    contours = {"ct_job": {"kind": "work"}, "ct_row": {"kind": "interests"}, "ct_fam": {"kind": "personal_life"}}
+    choice = {"levels": {"availability": 2, "whereabouts": 1}, "parts": {"ct_job": 3, "ct_row": 2, "ct_fam": "off"}}
+    body = TK.set2_body(CIRCLE, choice, contours)
+    assert body == {"circle": CIRCLE, "kinds": {"availability": 2, "whereabouts": 1, "contact": "ask"},
+                    "parts": {"ct_job": 3, "ct_row": 2}, "registry": TK.table()["version"]}
+    pol = TK.derive(body, contours)
+    assert pol["contours"] == ["ct_job", "ct_row"] and pol["registry"] == TK.table()["version"]
+    assert TK.ticks_of(pol, {}) == {"levels": body["kinds"], "parts": body["parts"], "automatic": False}
+    assert TK.form_of(pol, {}, contours) == "ticks"
+    for bad in ({**body, "registry": True}, {**body, "extra": 1}, {**body, "parts": {"x": 1}}, None):
+        assert TK.derive(bad, contours)["intents"] == {} and TK.derive(bad, contours)["parts"] == {}, bad
+    with pytest.raises(TK.TickError):
+        TK.set2_body(CIRCLE, {"levels": {}, "parts": {"ct_never": 1}}, {"ct_never": {"never_out": True}})
+    # the apps' vectors (ticks.json `set2`): a kind changed since caps the part, a body that is not one gives nothing
+    vec = {v["why"]: v for v in json.loads((Path(TK.HERE) / "vectors" / "ticks.json").read_text("utf-8"))["set2"]}
+    assert vec["a part's kind changed since: its finest level, no more"]["derived"]["parts"]["ct_job1"] == 2
+    assert "ct_rowing" not in vec["a part never shared since"]["derived"]["parts"]
+    assert all(v["derived"]["contours"] == [] for w, v in vec.items() if w.endswith("nothing goes"))
+    # through the routes: the kinds ride on contours.set, the save signs policy.set2
+    kit.setup_person()
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False, "deleted": False,
+         **d} for c, d in contours.items()]})]))
+    assert s == 200, out
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed([
+        ("release", "policy.set2", f"policy:{CIRCLE}", body)]))
+    assert s == 200, out
+    out, c = _circle(kit, CIRCLE)
+    assert {x["id"]: x["kind"] for x in out["contours"]} == {"ct_job": "work", "ct_row": "interests",
+                                                             "ct_fam": "personal_life"}
+    assert c["ticks"]["parts"] == body["parts"] and c["ticks"]["levels"] == body["kinds"] and c["form"] == "ticks"

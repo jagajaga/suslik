@@ -413,8 +413,8 @@ def owner_router(desk: Desk) -> Router:
                         "urgent": bool(c.get("urgent")), "budgets": v.budgets.get(cid),
                         "auto": S.auto_rows(desk, cid), "ticks": TK.ticks_of(c.get("policy"), auto),
                         "form": TK.form_of(c.get("policy"), auto, v.contours)})
-        named = [{"id": k, "never_out": bool(c.get("never_out")), "quotable_ok": bool(c.get("quotable_ok"))}
-                 for k, c in v.contours.items() if not c.get("deleted")]
+        named = [{"id": k, "never_out": bool(c.get("never_out")), "quotable_ok": bool(c.get("quotable_ok")),
+                  "kind": TK.part_kind(k, v.contours)} for k, c in v.contours.items() if not c.get("deleted")]
         out = page(desk, "circles", {
             # `contours`: his parts (and `never_out`, which can't be on); `intents`: for apps that still show the old
             # form, until they read `ticks`
@@ -449,7 +449,7 @@ def owner_router(desk: Desk) -> Router:
     # a new circle: its name, ticks and people, and its answers switches, under one signature
     def new_circle(req):
         b = _body(req)
-        checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set", "circle.members",
+        checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set", "policy.set2", "circle.members",
                                                      "auto_switch.set"}))
         # its switches are the new circle's: the one circle this envelope names
         named = [i["leaf"]["body"].get("circle") for i in checked["changes"] if i["leaf"]["op"] == "circle.name"]
@@ -471,10 +471,10 @@ def owner_router(desk: Desk) -> Router:
         return h
     # Save on a circle: its name, ticks, people, limits and answers switches, under one signature
     add("PATCH", "/v1/trust-circles/:id", _for_circle(
-        {"circle.name", "policy.set", "circle.members", "budgets.set", "auto_switch.set"}))
+        {"circle.name", "policy.set", "policy.set2", "circle.members", "budgets.set", "auto_switch.set"}))
     add("DELETE", "/v1/trust-circles/:id", _for_circle({"circle.delete"}))
     add("PUT", "/v1/trust-circles/:id/members", _for_circle({"circle.members"}))
-    add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set"}))
+    add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set", "policy.set2"}))
 
     def auto_get(req):
         w = words(_lang(desk))
