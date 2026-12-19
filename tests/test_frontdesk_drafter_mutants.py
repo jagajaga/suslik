@@ -36,6 +36,13 @@ TIMES = "test_no_clock_time_reaches_the_writer_even_for_a_person_told_hours"
 THREE = "test_new_facts_draft_again_at_most_three_times"
 WAITS = "test_a_suggestion_waits_for_the_reading_and_reads_at_most_two_weeks"
 FORGED = "test_desk_core_shows_no_draft_that_is_not_the_proxys_for_this_ask"
+SLOW = "test_a_draft_sent_and_not_answered_in_time_counts_against_its_ask"
+BUSY = "test_the_same_draft_asked_for_while_it_is_written_is_busy"
+LOST = "test_a_draft_desk_core_did_not_receive_is_not_lost"
+GAP = "test_a_draft_due_at_his_midnight_waits_for_his_rows_and_spends_no_try"
+NIGHT = "test_his_midnight_is_not_new_facts_and_keeps_the_ready_draft"
+GONE = "test_a_day_row_gone_is_not_new_facts"
+READY = "test_a_ready_draft_stays_for_a_later_one_that_failed_or_knew_fewer_days"
 
 # (what breaks, file, text, replacement, the test that must fail)
 MUTANTS = [
@@ -70,6 +77,14 @@ MUTANTS = [
     ("an ask has drafts without end", "llmproxy.py", "            if n >= DRAFTS_PER_ASK:", "            if False:", ONCE),
     ("a try the model never answered is counted", "llmproxy.py", "            self.unclaim_draft(name, one)",
      "            pass", ONCE),
+    ("a draft sent and not answered in time is not counted", "llmproxy.py", "self.unclaim_draft(name, one, spent=True)",
+     "self.unclaim_draft(name, one)", SLOW),
+    ("a draft desk-core lost is not given again", "llmproxy.py", "                return kept[1]", "                pass",
+     LOST),
+    ("a draft is given again for ever", "llmproxy.py",
+     "if kept is not None and self.clock() - kept[0] < DRAFT_KEEP_MS:", "if kept is not None:", ONCE),
+    ("the same draft is written twice at once", "llmproxy.py", "            if one in self.drafting:",
+     "            if False:", BUSY),
     ("a signer's run that says nothing new is new facts", "draft_schema.py",
      'FRESHNESS = ("export_seq", "heads", "not_after", "at")', "FRESHNESS = ()", ONCE),
     # the output's checks
@@ -108,6 +123,22 @@ MUTANTS = [
      WAITS),
     ("a paused draft is asked for at every pass", "core_desk.py",
      "next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])", "next_at=self.clock())", PAUSED),
+    # desk-core: his midnight (the rows' gap, the window moving on) and a ready draft
+    ("a draft is written while his rows are signed again", "core_desk.py", 'if not ctx["current"]:', "if False:", GAP),
+    ("the rows' gap is taken for facts", "core_desk.py", "current = not (days_out and (manifest is None",
+     "current = True or not (days_out and (manifest is None", GAP),
+    ("new facts are looked for in the rows' gap", "core_desk.py", 'return ctx["current"] and facts_changed(',
+     "return facts_changed(", NIGHT),
+    ("his days moving on are new facts", "core_desk.py",
+     '        elif inside(new["spans"].get(i), old.get("window")):', "        else:", NIGHT),
+    ("a day row gone is new facts", "core_desk.py", 'not i.startswith("d:") and ', "", GONE),
+    ("a failed draft replaces a ready one", "core_desk.py",
+     '(not obj["kind"] or self._told(ctx, obj) < had.get("told", 0))', '(self._told(ctx, obj) < had.get("told", 0))',
+     READY),
+    ("a draft from fewer of his days replaces a ready one", "core_desk.py",
+     '(not obj["kind"] or self._told(ctx, obj) < had.get("told", 0))', '(not obj["kind"])', READY),
+    ("a ready draft stays though the policy changed", "core_desk.py", 'had.get("policy") == ctx["policy"] and', "",
+     READY),
     ("desk-core asks for drafts without end", "core_desk.py", 'sug.get("n", 0) < DRAFTS_PER_ASK and', "True and",
      THREE),
 ]

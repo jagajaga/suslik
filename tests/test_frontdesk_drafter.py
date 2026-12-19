@@ -19,16 +19,18 @@ import fdhttp as H
 import llm
 import llmproxy as LP
 import proto as P
-from core_desk import NoReading, READ_AGAIN_MS
+from core_desk import FACTS_WAIT_MS, NoReading, READ_AGAIN_MS
 from frontdesk_core_kit import HOST, NOW, Kit, _write_key
+
+MIDNIGHT = NOW + 16 * 3600_000                                   # his first midnight (his home is UTC; NOW is 08:00)
 
 ANSWER = {"kind": "answer", "text": "I'm free on Wednesday afternoon, my time.", "preview": "", "used": ["d1"],
           "missing": []}
 
 
 class Model:
-    """The provider's stand-in: records each request, answers the next scripted output (a dict, a string, or an
-    exception to raise), else ANSWER."""
+    """The provider's stand-in: records each request, answers the next scripted output (a dict, a string, an
+    exception to raise, or a function called then, giving one of those), else ANSWER."""
 
     def __init__(self):
         self.bodies, self.timeouts, self.answers = [], [], []
@@ -37,6 +39,8 @@ class Model:
         self.bodies.append(json.loads(json.dumps(body)))
         self.timeouts.append(timeout)
         a = self.answers.pop(0) if self.answers else ANSWER
+        if callable(a) and not isinstance(a, BaseException):
+            a = a()
         if isinstance(a, BaseException):
             raise a
         text = a if isinstance(a, str) else json.dumps(a, ensure_ascii=False)
@@ -247,7 +251,7 @@ def test_output_that_is_not_the_schema_is_that_drafts_one_answer(w, answer, why)
     req = {**asked(kit), **context(kit)}
     o = proxy.draft(req)["obj"]
     assert (o["kind"], o["why"], o["text"]) == (None, why, None)
-    assert refused(lambda: proxy.draft(req)) == "served"
+    assert proxy.draft(req)["obj"] == o and len(model.bodies) == 1          # spent: given again, never written again
 
 
 def test_not_shared_is_only_what_the_policy_really_does_not_share(w):
@@ -274,13 +278,19 @@ def test_one_draft_per_set_of_facts_and_three_per_ask(w):
     kit, proxy, model = w
     req = asked(kit)
     ctx = context(kit)
-    first = proxy.draft({**req, **ctx})["obj"]
-    assert refused(lambda: proxy.draft({**req, **ctx})) == "served"
+    signed = proxy.draft({**req, **ctx})
+    first = signed["obj"]
+    # asked again (desk-core never got it): the same signed draft, not written again
+    assert proxy.draft({**req, **ctx}) == signed and len(model.bodies) == 1
     # a signer's later run that says nothing new is the same facts: no new draft
     kit.clock.t += 60_000
     kit.release_run()
     ctx = context(kit)
-    assert refused(lambda: proxy.draft({**req, **ctx})) == "served"
+    assert proxy.draft({**req, **ctx}) == signed and len(model.bodies) == 1
+    kit.clock.t += LP.DRAFT_KEEP_MS                                # kept a while, in memory: then only "served"
+    kit.release_run()
+    ctx = context(kit)
+    assert refused(lambda: proxy.draft({**req, **ctx})) == "served" and len(model.bodies) == 1
     assert DS.context_sha256([r["obj"] for r in ctx["rows"]], None, ["travel", "own_parts"]) == \
         first["context_sha256"]                                  # desk-core's key is the proxy's
     # a try the model gave no answer to is not counted
@@ -293,6 +303,27 @@ def test_one_draft_per_set_of_facts_and_three_per_ask(w):
     assert refused(lambda: proxy.draft({**asked(kit, "Another question?"), **ctx})) == "ok"   # per signed ask
     for n in os.listdir(proxy.state_dir):                        # hashes and counts only
         assert b"Wednesday" not in open(os.path.join(proxy.state_dir, n), "rb").read()
+
+
+def test_a_draft_sent_and_not_answered_in_time_counts_against_its_ask(w):
+    """A slow model may have written it: each such try is one of the three, so a model that is always too slow costs
+    at most three calls per ask. One never sent (unreachable, the cap's hold) costs none."""
+    kit, proxy, model = w
+    req = {**asked(kit), **context(kit)}
+    model.answers = [OSError("unreachable"), TimeoutError("slow"), TimeoutError("slow"), TimeoutError("slow")]
+    for _ in range(4):
+        assert refused(lambda: proxy.draft(req)) == "provider"
+    assert refused(lambda: proxy.draft(req)) == "drafts" and len(model.bodies) == 4
+
+
+def test_the_same_draft_asked_for_while_it_is_written_is_busy(w):
+    kit, proxy, model = w
+    req = {**asked(kit), **context(kit)}
+    seen = []
+    model.answers = [lambda: seen.append(refused(lambda: proxy.draft(req))) or ANSWER]
+    out = proxy.draft(req)
+    assert seen == ["busy"] and out["obj"]["kind"] == "answer"
+    assert proxy.draft(req) == out and len(model.bodies) == 1
 
 
 def test_the_proxy_refuses_what_is_not_an_askers_question(w):
@@ -348,8 +379,8 @@ def test_desk_llm_forwards_a_draft_unchanged_in_a_fresh_worker(w, tmp_path):
         req = {**asked(kit), **context(kit)}
         s, out = H.call(url, "POST", req, bearer="c" * 40)
         assert s == 200 and out["by"] == "desk-llm-proxy" and out["obj"]["k"] == "draft"
-        s, out = H.call(url, "POST", req, bearer="c" * 40)
-        assert s == 409 and out["code"] == "served"
+        s, again = H.call(url, "POST", req, bearer="c" * 40)
+        assert s == 200 and again == out and len(model.bodies) == 1
         s, _ = H.call(url, "POST", {**req, "tools": []}, bearer="c" * 40)
         assert s == 400
         s, _ = H.call(url.replace("/v1/draft", "/v1/parse"), "POST", req, bearer="c" * 40)
@@ -435,6 +466,113 @@ def test_a_paused_allowance_is_said_and_tried_again_on_the_ladder(d):
     kit.clock.t += READ_AGAIN_MS[0]
     assert kit.desk.suggest_again() is True
     assert kit.card(a)[0]["suggestion"]["state"] == "ready" and len(calls) == 2
+
+
+def test_a_draft_desk_core_did_not_receive_is_not_lost(d):
+    """desk-core's wait ran out (or it restarted) after the proxy signed the draft: the next try gets that draft."""
+    kit, proxy, model, calls = d
+    real = kit.desk.drafter
+
+    def lost(*args):
+        real(*args)
+        raise TimeoutError("desk-core's wait ran out")
+    kit.desk.drafter = lost
+    a = asked_card(kit)
+    kit.desk.suggest_again()
+    assert kit.card(a)[0]["suggestion"]["why"] == "paused"
+    kit.desk.drafter = real
+    kit.clock.t += READ_AGAIN_MS[0]
+    assert kit.desk.suggest_again() is True
+    assert kit.card(a)[0]["suggestion"]["state"] == "ready" and len(model.bodies) == 1
+
+
+def run_at(kit, t):
+    """The clock at `t`, and the owner's calendar fetched and the signers run then."""
+    kit.clock.t = t
+    kit.days(kit.person, "2027-01-20", 3, at=t)
+
+
+def test_a_draft_due_at_his_midnight_waits_for_his_rows_and_spends_no_try(d):
+    """At his midnight every day row and the manifest end together, and the day signer signs them again minutes
+    later: a draft due in between is not written from nothing, it waits for them."""
+    kit, proxy, model, calls = d
+    a = asked_card(kit)
+    kit.clock.t = MIDNIGHT + 60_000
+    kit.desk.suggest_again()
+    assert calls == [] and kit.card(a)[0]["suggestion"]["state"] == "drafting"
+    run_at(kit, MIDNIGHT + 3 * 60_000)
+    kit.desk.suggest_again()
+    assert calls == []                                            # not before FACTS_WAIT_MS
+    kit.clock.t = MIDNIGHT + 60_000 + FACTS_WAIT_MS
+    assert kit.desk.suggest_again() is True and len(calls) == 1
+    s = kit.card(a)[0]["suggestion"]
+    assert s["state"] == "ready" and s["signed"]["obj"]["dropped"] == 0
+    assert {r["obj"]["date"] for r in calls[0][2] if r["obj"]["k"] == "day"} == {"2027-01-20", "2027-01-21",
+                                                                                  "2027-01-22"}
+
+
+def test_his_midnight_is_not_new_facts_and_keeps_the_ready_draft(d):
+    """The rows' gap at his midnight, and the window moving on a day after it, draft nothing again: the ready draft
+    stays, and none of the three is spent. A question that names no day reads his today and the next six."""
+    kit, proxy, model, calls = d
+    kit.parse = {"asks": [{"intent": "availability", "range": None, "slot": None, "topic": None}], "about": "owner",
+                 "lang": "en"}
+    a = asked_card(kit, text="Are you around for a call?")
+    assert kit.desk.suggest_again() is True
+    ready = kit.card(a)[0]["suggestion"]
+    assert ready["state"] == "ready"
+    run_at(kit, MIDNIGHT - 10 * 60_000)                               # his last run of the day: rows end at midnight
+    assert kit.desk.suggest_again() is False
+    for t in (MIDNIGHT + 60_000, MIDNIGHT + 2 * 60_000):          # the gap: no rows, no manifest
+        kit.clock.t = t
+        kit.desk.suggest_again()
+    run_at(kit, MIDNIGHT + 10 * 60_000)                               # signed again: from the 16th, one day further
+    kit.clock.t += 2 * 60_000
+    kit.desk.suggest_again()
+    assert len(calls) == 1 and kit.card(a)[0]["suggestion"] == ready
+    assert kit.desk.read_open(a)["suggestion"]["n"] == 1
+    days = sorted(x["obj"]["date"] for x in calls[0][2] if x["obj"]["k"] == "day")
+    assert days == [f"2027-01-{d}" for d in range(15, 22)]        # the window that moved on a day since
+
+
+def test_a_day_row_gone_is_not_new_facts(d):
+    kit, proxy, model, calls = d
+    a = asked_card(kit)
+    kit.desk.suggest_again()
+    os.unlink(os.path.join(kit.dir, "days", kit.person, "2027-01-21.json"))
+    kit.clock.t += 2 * 60_000
+    kit.desk.suggest_again()
+    assert len(calls) == 1 and kit.card(a)[0]["suggestion"]["state"] == "ready"
+
+
+def test_a_ready_draft_stays_for_a_later_one_that_failed_or_knew_fewer_days(d):
+    """While the person may be told the same, a later draft replaces a ready one only when it is a draft, written
+    from as many of his days. Once the policy changed, the later one replaces it whatever it is."""
+    kit, proxy, model, calls = d
+    a = asked_card(kit)
+    kit.desk.suggest_again()
+    ready = kit.card(a)[0]["suggestion"]
+    real = kit.desk.drafter
+    key = kit.owner.comp_keys["desk-llm-proxy"]
+
+    def failed(*args):
+        out = real(*args)
+        return compkey.sign_obj(key, "desk-llm-proxy", "draft", dict(
+            out["obj"], kind=None, why="model", text=None, preview=None, used=[], missing=[], at=kit.clock() + 1))
+    # the same facts, and the model failed: it stays
+    kit.desk.drafter = failed
+    kit.desk.suggest(a)
+    assert len(calls) == 2 and kit.card(a)[0]["suggestion"] == ready
+    # fewer days (a row missing while the manifest is fresh): it stays
+    kit.desk.drafter = real
+    os.unlink(os.path.join(kit.dir, "days", kit.person, "2027-01-21.json"))
+    kit.desk.suggest(a)
+    assert len(calls) == 3 and kit.card(a)[0]["suggestion"] == ready
+    kit.desk.drafter = failed
+    # the policy changed: the failed one replaces it
+    share(kit, {"availability": "free_busy_day"})
+    kit.desk.suggest(a)
+    assert len(calls) == 4 and kit.card(a)[0]["suggestion"]["state"] == "failed"
 
 
 def test_no_suggestion_for_the_owner_alone_or_a_held_ask(d):

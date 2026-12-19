@@ -35,11 +35,14 @@ def context_sha256(rows, hisdays, unticked) -> str:
     their freshness fields, and the parts not shared. The proxy's served record and desk-core's "draft again?" both
     key on it, so a signer's run that says nothing new costs no draft."""
     import proto as P
-
-    def said(o):
-        return {k: v for k, v in o.items() if k not in FRESHNESS}
-    return P.dhash({"rows": sorted(P.dhash(said(o)) for o in rows), "hisdays": P.dhash(said(hisdays)) if hisdays else None,
+    return P.dhash({"rows": sorted(said_sha256(o) for o in rows), "hisdays": said_sha256(hisdays) if hisdays else None,
                     "unticked": list(unticked)})
+
+
+def said_sha256(o: dict) -> str:
+    """What a signed object says, without when it was signed or how long it is good for."""
+    import proto as P
+    return P.dhash({k: v for k, v in o.items() if k not in FRESHNESS})
 
 
 def not_ticked(policy: dict) -> list:

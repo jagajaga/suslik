@@ -31,7 +31,9 @@ people may ask the same question, and one person twice. Drafts: one per signed a
 DRAFTS_PER_ASK per signed ask. The record on disk holds one hash per signed ask (served_name), and for drafts one per
 ask and facts and a count per ask, also under hashes; each is pruned once its signature is too old to be taken; an
 ask the provider gave no answer to was not served, and may be asked again. So is one the subscription's cap held back
-(its 429 back-off, its hard stop, a rejected status): it is not sent, never tried again in a loop. It schema-checks
+(its 429 back-off, its hard stop, a rejected status): it is not sent, never tried again in a loop. A draft sent and not
+answered in time counts against its ask's DRAFTS_PER_ASK (the model may have written it). The same ask and facts
+again within DRAFT_KEEP_MS get the draft already signed for them, kept in memory only, never on disk. It schema-checks
 the parse and signs it bound to the ask's hash and to who asked. It checks the draft (draft_schema.check: the text
 and its preview in canonical form, so no link, contact URI, control or hidden character; at most 1200 characters;
 only references to facts it gave; "not shared" only where the policy really does not share) and signs it as kind
@@ -84,6 +86,8 @@ REQUEST_KEYS = {"text_obj", "signature"}
 # a draft's request: the signed ask, and the rows desk-core read for it from the release store, each checked here
 DRAFT_KEYS = REQUEST_KEYS | {"rows", "manifest", "hisdays"}
 DRAFTS_PER_ASK = 3                         # a new draft only for new facts, and at most this many per signed ask
+DRAFT_KEEP_MS = 15 * 60_000                # a signed draft is given again for the same ask and facts, in memory only
+DRAFTS_KEPT = 256
 MAX_FACTS = {"day": 14, "trip": 4, "quote": 20}
 QUOTE_CHARS = 500
 MAX_ROWS_IN = 200
@@ -345,6 +349,7 @@ class Proxy:
             raise SystemExit("desk-llm-proxy: DRAFT_MODEL is not a Claude model's name")
         self.draft_model = draft_model
         self.heads = {}                     # the newest signed head seen of each release signer, while it runs
+        self.drafted, self.drafting = {}, set()     # served name -> (when, the signed draft); those being written
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.state_dir = state_dir
         os.makedirs(state_dir, exist_ok=True)
@@ -532,7 +537,16 @@ class Proxy:
         unticked = DS.not_ticked(policy)
         ctx = DS.context_sha256(kept, his, unticked)
         one = served_name("draft", name, ctx)
-        self.claim_draft(name, one)
+        again = self.claim_draft(name, one)
+        if again is not None:               # desk-core lost the answer (it restarted, or its wait ran out): the same
+            return again
+        try:
+            return self._write_draft(ask, h, name, one, ctx, owner_lang, who, asked_at, facts, refs, unticked, dropped)
+        finally:
+            with self.lock:
+                self.drafting.discard(one)
+
+    def _write_draft(self, ask, h, name, one, ctx, owner_lang, who, asked_at, facts, refs, unticked, dropped) -> dict:
         today = dt.datetime.fromtimestamp(asked_at // 1000, P.zone(ask["tz"])).date()     # the day it was asked
         reply_lang = ask["lang"] if ask["lang"] in LANGS else owner_lang
         system = "\n\n".join((self.prompts["draft"], preamble(today, ask, owner_lang) +
@@ -542,7 +556,10 @@ class Proxy:
             out = json.loads(_text(self.provider(request_body(system, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS,
                                                               self.draft_model), timeout=DRAFT_TIMEOUT_S)))
             res = {**DS.check(out, refs, owner_lang, reply_lang, unticked), "why": None}
-        except (*NO_ANSWER, Refused) as e:  # not reached, too slow or held: no draft was written, and none counted
+        except TimeoutError as e:           # sent, and too slow: it may have been written, so the try counts
+            self.unclaim_draft(name, one, spent=True)
+            raise Refused("provider") from e
+        except (*NO_ANSWER, Refused) as e:  # not reached or held: no draft was written, and none counted
             self.unclaim_draft(name, one)
             raise Refused("provider") from e
         except DS.Unsafe:                   # a link, a hidden character, too long, a fact it was not given
@@ -551,12 +568,25 @@ class Proxy:
             pass                            # it answered, and not with a draft: that draft is spent
         obj = {"v": 1, "k": "draft", "ask_sha256": h, "asker": who["asker"], "context_sha256": ctx, "dropped": dropped,
                **res, "lang": reply_lang, "model": self.draft_model, "at": self.clock()}
-        return compkey.sign_obj(self.priv, "desk-llm-proxy", "draft", obj)
-
-    def claim_draft(self, name: str, one: str) -> None:
-        """This ask with these facts once, and the ask at most DRAFTS_PER_ASK times: its count is kept under a name
-        of its own, a hash too, beside the parse's."""
+        signed = compkey.sign_obj(self.priv, "desk-llm-proxy", "draft", obj)
         with self.lock:
+            now = self.clock()
+            self.drafted = {k: v for k, v in self.drafted.items() if now - v[0] < DRAFT_KEEP_MS}
+            while len(self.drafted) >= DRAFTS_KEPT:
+                del self.drafted[min(self.drafted, key=lambda k: self.drafted[k][0])]
+            self.drafted[one] = (now, signed)
+        return signed
+
+    def claim_draft(self, name: str, one: str) -> dict | None:
+        """This ask with these facts once, and the ask at most DRAFTS_PER_ASK times: its count is kept under a name
+        of its own, a hash too, beside the parse's. The same ask and facts again: the draft signed for them in the
+        last DRAFT_KEEP_MS (kept in memory, never on disk), "busy" while it is being written, else "served"."""
+        with self.lock:
+            if one in self.drafting:
+                raise Refused("busy")
+            kept = self.drafted.get(one)
+            if kept is not None and self.clock() - kept[0] < DRAFT_KEEP_MS:
+                return kept[1]
             if os.path.exists(self._served(one)):
                 raise Refused("served")
             count = self._served(served_name("drafts", name))
@@ -565,10 +595,16 @@ class Proxy:
                 raise Refused("drafts")
             CH.write_atomic(count, json.dumps({"at": self.clock(), "n": n + 1}).encode())
             CH.write_atomic(self._served(one), json.dumps({"at": self.clock()}).encode())
+            self.drafting.add(one)
+        return None
 
-    def unclaim_draft(self, name: str, one: str) -> None:
+    def unclaim_draft(self, name: str, one: str, spent: bool = False) -> None:
+        """These facts may be drafted again; the try is given back to the ask unless it was `spent` (sent, and no
+        answer in time: the model may have written it, and a slow model must not cost a call a try for ever)."""
         with self.lock:
             os.unlink(self._served(one))
+            if spent:
+                return
             count = self._served(served_name("drafts", name))
             CH.write_atomic(count, json.dumps({"at": self.clock(), "n": max(0, _count(count) - 1)}).encode())
 
@@ -724,7 +760,8 @@ def router(proxy: Proxy) -> H.Router:
         try:
             return 200, proxy.draft(req["body"])
         except Refused as e:
-            raise H.HttpError({"served": 409, "drafts": 409, "provider": 503}.get(e.code, 403), e.code) from e
+            raise H.HttpError({"served": 409, "drafts": 409, "provider": 503, "busy": 503}.get(e.code, 403),
+                              e.code) from e
     r.add("POST", "/v1/parse", parse)
     r.add("POST", "/v1/draft", draft)
     return r
