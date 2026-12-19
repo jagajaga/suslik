@@ -303,3 +303,55 @@ def test_policy_set2_signs_the_levels_and_reads_back_to_the_same_choice(kit):
     assert {x["id"]: x["kind"] for x in out["contours"]} == {"ct_job": "work", "ct_row": "interests",
                                                              "ct_fam": "personal_life"}
     assert c["ticks"]["parts"] == body["parts"] and c["ticks"]["levels"] == body["kinds"] and c["form"] == "ticks"
+
+
+def test_a_policy_set2_of_maps_or_lists_is_refused_and_one_appended_anyway_releases_nothing(kit, monkeypatch):
+    """A level is a number or a cell (`ask`, `off`, `never`): a map, a list or anything else makes a body no reader
+    reads. desk-core refuses it before it is appended (422 `bad_policy`); one appended anyway folds to a policy that
+    releases nothing, and the views still answer (derive never raises)."""
+    contours = {"ct_job": {"kind": "work"}}
+    body = TK.set2_body(CIRCLE, {"levels": {"availability": 2}, "parts": {"ct_job": 1}}, contours)
+    assert TK.readable(body, contours)
+    bads = [{**body, "parts": {"ct_job": {"n": 1}}}, {**body, "parts": {"ct_job": [1]}},
+            {**body, "kinds": {"availability": {"n": 2}}}, {**body, "kinds": {"availability": [2]}},
+            {**body, "parts": {"ct_job": 0}}, {**body, "parts": {"ct_job": 1.5}}, {**body, "kinds": {"whereabouts": 99}}]
+    for bad in bads:
+        assert not TK.readable(bad, contours), bad
+        assert TK.derive(bad, contours)["intents"] == {} and TK.derive(bad, contours)["contours"] == [], bad
+    kit.setup_person()
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_job", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
+         "deleted": False, "kind": "work"}]})]))
+    assert s == 200, out
+    for bad in bads[:3]:
+        s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
+            ("release", "policy.set2", f"policy:{CIRCLE}", bad)]))
+        assert (s, out["code"]) == (422, "bad_policy"), out
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed([
+        ("release", "policy.set2", f"policy:{CIRCLE}", body)]))
+    assert s == 200, out
+    monkeypatch.setattr(TK, "readable", lambda b, c: True)        # an older desk-core let one by
+    s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
+        ("release", "policy.set2", f"policy:{CIRCLE}", bads[0])]))
+    assert s == 200, out
+    out, c = _circle(kit, CIRCLE)
+    assert c["policy"]["contours"] == [] and c["policy"]["intents"] == {} and c["ticks"]["parts"] == {}
+
+
+def test_a_part_never_shared_or_deleted_since_is_off_and_a_level_not_enforced_reads_no_facts(monkeypatch):
+    """derive drops a part the newest contours.set marks never shared or deleted, whatever its policy.set2 signed; and
+    a level the server does not enforce lets the drafter read none of his facts, whatever `facts` the table gives it
+    (facts_of)."""
+    contours = {"ct_job": {"kind": "work"}, "ct_row": {"kind": "interests"}}
+    body = TK.set2_body(CIRCLE, {"levels": {}, "parts": {"ct_job": 1, "ct_row": 1}}, contours)
+    assert TK.derive(body, contours)["parts"] == {"ct_job": 1, "ct_row": 1}
+    for flag in ("never_out", "deleted"):
+        pol = TK.derive(body, {**contours, "ct_job": {"kind": "work", flag: True}})
+        assert pol["parts"] == {"ct_row": 1} and pol["contours"] == ["ct_row"], flag
+    t = copy.deepcopy(TK.table())
+    work = next(k for k in t["kinds"] if k["id"] == "work")
+    top = work["levels"][-1]
+    assert top["enforced"] and top["facts"] and TK.facts_of("work", top["n"]) == top["facts"]
+    top["enforced"] = False
+    monkeypatch.setattr(TK, "table", lambda: t)
+    assert TK.facts_of("work", top["n"]) == 0 and TK.facts_of("work", 1) == work["levels"][0]["facts"]

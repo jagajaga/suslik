@@ -319,8 +319,10 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   int, never a bool). Every reader derives its `intents` and `contours` with `ticks.derive` against the newest
   `contours.set` at the end of the fold (so a later `contours.set` applies to it): each level capped to what the
   table enforces, each part by its contour's `kind` (a part whose kind changed since keeps at most the new kind's
-  finest level), a part deleted or `never_out` dropped. A body of any other shape releases nothing; it never falls
-  back to an older record of the circle. `contours.set` entries carry an optional `kind` (`work`, `interests`,
+  finest level), a part deleted or `never_out` dropped. A body of any other shape (a level that is not a number or
+  `ask`/`off`/`never`, a map or a list included; an unknown kind, level or part) releases nothing and fails no
+  reader; it never falls back to an older record of the circle. desk-core refuses such a body before it is
+  appended (422 `bad_policy`, `ticks.readable`). `contours.set` entries carry an optional `kind` (`work`, `interests`,
   `personal_life`, or `null`). Only a circle signed with `policy.set2` gets part rows (below): its part levels say how
   detailed a fact (`facts`, the table's tier 1 to `fact_tiers`) may be; a circle signed with `policy.set` gets only
   the facts the owner marked.

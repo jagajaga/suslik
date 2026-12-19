@@ -1552,6 +1552,8 @@ PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set
 DELETE /api/v1/trust-circles/:id          signed: circle.delete (release)
 PUT    /api/v1/trust-circles/:id/members  signed: circle.members (release)
 PUT    /api/v1/trust-circles/:id/policy   signed: policy.set or policy.set2 (release)
+                                          (a policy.set2 body no reader reads as signed, `ticks.readable`, on any
+                                          of these routes: 422 bad_policy, nothing appended)
 GET    /api/v1/trust-circles/suggestions  (graph-tools) unnamed suggested groups, never applied by themselves
 ```
 

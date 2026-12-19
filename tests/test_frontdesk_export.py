@@ -328,6 +328,37 @@ def test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_
                    "contours": ["ct_open"], "tier": 1, "never": [], "text": WORK, "sha256": C.sha256(WORK)}
 
 
+def test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separate_storage(shop):
+    """desk-export signs no part row of a part in separate storage, one the owner's definitions mark never shared,
+    or one the newest contours.set marks never shared or deleted: the policy the senders read leaves it out, and
+    desk-export checks the part again whatever policy names it."""
+    C = EX.contours_rule()
+    items = [("u-open", WORK, ["ct_open"], 1, [], False),
+             ("u-vault", "Alex keeps the ward keys.", ["ct_vault"], 1, [], False)]
+    labels = _labels(C, items)
+    facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
+    check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
+    _set2(shop, {"ct_open": 1, "ct_vault": 1})
+
+    def texts(rel=None, labels=labels, separate=frozenset()):
+        rel = rel or S.release_state(shop.w.state())
+        return sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set(separate)).get(PERSON, []))
+
+    assert texts() == sorted([WORK, "Alex keeps the ward keys."])
+    assert texts(separate={"ct_vault"}) == [WORK]                  # separate storage: the keyring's, never a part row
+    defs, rows, at = labels
+    never = C.defs_from({"seq": 1, "floors": {"chats": []}, "contours": [
+        {"id": c, "name": c, "version": 1, "never_out": c == "ct_open"} for c in ("ct_open", "ct_vault", "ct_hobby")]})
+    assert texts(labels=(never, rows, at)) == ["Alex keeps the ward keys."]       # his definitions: never shared
+    for flag in ("never_out", "deleted"):
+        rel = S.release_state(shop.w.state())
+        signed = rel.policy_for(PERSON)
+        rel.contours["ct_open"] = {**rel.contours["ct_open"], flag: True}
+        assert "ct_open" not in rel.policy_for(PERSON)["parts"], flag
+        rel.policy_for = lambda person, ask=None: signed           # a policy that names it all the same
+        assert texts(rel) == ["Alex keeps the ward keys."], flag
+
+
 def test_a_run_signs_part_rows_the_drafters_check_accepts(shop, tmp_path):
     """export.run reads labels/labels.db and defs/defs.json, signs each part row into release/<person>/parts/ and
     lists it in the manifest; sender.check_part_row (the proxy's and desk-core's check) takes every one."""

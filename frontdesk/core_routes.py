@@ -440,6 +440,10 @@ def owner_router(desk: Desk) -> Router:
                 raise HttpError(422, "not_template", "only template intents answer automatically")
 
     def _apply_with_auto(b, checked) -> dict:
+        # a policy.set2 every reader reads as signed, or none: one it cannot read would release nothing
+        set2 = [i["leaf"]["body"] for i in checked["changes"] if i["leaf"]["op"] == "policy.set2"]
+        if set2 and not all(TK.readable(b2, desk.view().contours) for b2 in set2):
+            raise HttpError(422, "bad_policy", "a policy.set2 body is {circle, kinds, parts, registry} of levels")
         out = desk.apply(b, checked)
         last = {i["leaf"]["obj"]: i for i in checked["changes"] if i["leaf"]["op"] == "auto_switch.set"}
         # a switch off goes on the direct path too; a switch off, then on again, is on
