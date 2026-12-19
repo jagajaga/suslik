@@ -364,7 +364,7 @@ def sender_vectors() -> dict:
                            flag=w.flags(NEW_PERSON, TODAY, "2027-03-11"),
                            hisdays=w.plain_hisdays(NEW_PERSON, "ak_bo", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse,
                                                    TODAY)), {}, NOW))
-        status = w.parse(ask_sha, [{"intent": "status", "range": None, "slot": None, "topic": None}])
+        status = w.parse(ask_sha, [{**asks[0], "intent": "status", "range": None}])       # a quote tells no day
         for sid, name in (("st_bp", "a quote marked by_part, every part of it ticked by this circle"),
                           ("st_bq", "a quote marked by_part, one part of it not ticked by this circle")):
             q = w.quote_row(PERSON, sid, "statement", *by_part[sid], salt=salt)
