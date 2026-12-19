@@ -106,7 +106,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/canonical.py", "_AUGMENT"): "UTS #39 §5.1's augmented script sets (Han, Hiragana, Katakana, Hangul, Bopomofo), as the standard defines them",
     ("frontdesk/make_release_vectors.py", "CANONICAL_PASSES"): "test vectors: invented texts, language tags and why each passes",
     ("frontdesk/release_vectors.py", "day_objs.pattern"): "test vectors: an invented week's day states (protocol ids)",
-    ("frontdesk/ticks.py", "_check"): "a wire format's field names: a ready-made circle's in frontdesk/circle_parts.json",
+    ("frontdesk/ticks.py", "vectors.refusals"): "test vectors: invented choices' field names and why each is refused",
     ("frontdesk/release_vectors.py", "day_objs.segs"): "test vectors: an invented day's segment states (protocol ids)",
     ("frontdesk/release_vectors.py", "ASK"): "test vectors: the canonical ask's field names, invented values",
     ("frontdesk/release_vectors.py", "hisdays_vectors.entry"): "test vectors: a his-days part's field names, invented dates",

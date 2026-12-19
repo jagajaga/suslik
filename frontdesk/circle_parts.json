@@ -1,13 +1,461 @@
 {
- "about": "The one table that turns a circle's ticks into its signed records (frontdesk/ticks.py; the apps copy it from frontdesk/vectors/ticks.json and must not get it from the server). `kinds`: the built-in parts every owner has, each with the precision it grants per intent; a named part is one of his own contours (`ct_…`), never listed here, and any of them ticked grants `named`. `automatic`: the intents Answers: Automatic switches on, where the ticks grant them. `circles`: circles an app may offer ready-made, each {word: a core_words.json key for its name, parts: kind ids, named: true to tick every named part he may share, automatic: bool}. Replace this file, run python3 frontdesk/make_release_vectors.py, and every reader follows.",
- "version": 1,
+ "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (only that part's facts he marked go, and only with his approval of each answer). A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind yet; until it does the apps list the parts without kinds and make no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter.",
+ "version": 2,
  "kinds": [
-  {"id": "calendar", "intents": {"availability": "segments", "plans": "segments", "meeting_request": "segments"}},
-  {"id": "travel", "intents": {"whereabouts": "city"}}
+  {
+   "id": "availability",
+   "levels": [
+    {
+     "n": 1,
+     "enforced": true,
+     "check": "server",
+     "grants": {
+      "availability": "free_busy_day",
+      "plans": "free_busy_day",
+      "meeting_request": "free_busy_day"
+     }
+    },
+    {
+     "n": 2,
+     "enforced": true,
+     "check": "server",
+     "grants": {
+      "availability": "segments",
+      "plans": "segments",
+      "meeting_request": "segments"
+     }
+    },
+    {
+     "n": 3,
+     "enforced": false
+    },
+    {
+     "n": 4,
+     "enforced": false
+    }
+   ],
+   "per": "kind"
+  },
+  {
+   "id": "whereabouts",
+   "levels": [
+    {
+     "n": 1,
+     "enforced": true,
+     "check": "server",
+     "grants": {
+      "whereabouts": "city"
+     }
+    },
+    {
+     "n": 2,
+     "enforced": false
+    },
+    {
+     "n": 3,
+     "enforced": false
+    }
+   ],
+   "per": "kind"
+  },
+  {
+   "id": "work",
+   "levels": [
+    {
+     "n": 1,
+     "enforced": true,
+     "check": "approval",
+     "grants": {
+      "recommendation": "quotable",
+      "preference": "quotable",
+      "status": "quotable"
+     }
+    },
+    {
+     "n": 2,
+     "enforced": false
+    },
+    {
+     "n": 3,
+     "enforced": false
+    }
+   ],
+   "per": "part"
+  },
+  {
+   "id": "interests",
+   "levels": [
+    {
+     "n": 1,
+     "enforced": true,
+     "check": "approval",
+     "grants": {
+      "recommendation": "quotable",
+      "preference": "quotable",
+      "status": "quotable"
+     }
+    },
+    {
+     "n": 2,
+     "enforced": false
+    }
+   ],
+   "per": "part"
+  },
+  {
+   "id": "personal_life",
+   "levels": [
+    {
+     "n": 1,
+     "enforced": true,
+     "check": "approval",
+     "grants": {
+      "recommendation": "quotable",
+      "preference": "quotable",
+      "status": "quotable"
+     }
+    },
+    {
+     "n": 2,
+     "enforced": false
+    },
+    {
+     "n": 3,
+     "enforced": false
+    }
+   ],
+   "per": "part"
+  },
+  {
+   "id": "contact",
+   "levels": [
+    {
+     "n": 1,
+     "enforced": false
+    },
+    {
+     "n": 2,
+     "enforced": false
+    },
+    {
+     "n": 3,
+     "enforced": false
+    }
+   ],
+   "per": "kind"
+  }
  ],
- "named": {"intents": {"recommendation": "quotable", "preference": "quotable", "status": "quotable"}},
- "automatic": ["availability", "whereabouts", "plans", "meeting_request"],
+ "cells": {
+  "ask": {
+   "enforced": true
+  },
+  "off": {
+   "enforced": true
+  },
+  "never": {
+   "enforced": false,
+   "until": "ask"
+  }
+ },
+ "part_kinds": {
+  "enforced": false
+ },
+ "rules": [
+  {
+   "id": "other_parts_busy",
+   "enforced": true
+  },
+  {
+   "id": "outside_work_hours",
+   "enforced": false
+  }
+ ],
+ "automatic": [
+  "availability",
+  "whereabouts",
+  "plans",
+  "meeting_request"
+ ],
  "trip_lead_days": 3,
  "quotes_auto": false,
- "circles": []
+ "circles": [
+  {
+   "id": "inner",
+   "levels": {
+    "availability": 4,
+    "whereabouts": 3,
+    "contact": 3
+   },
+   "parts": {
+    "work": 2,
+    "interests": 2,
+    "personal_life": 3
+   }
+  },
+  {
+   "id": "family_friends",
+   "levels": {
+    "availability": 2,
+    "whereabouts": 2,
+    "contact": 2
+   },
+   "parts": {
+    "work": 2,
+    "interests": 2,
+    "personal_life": 2
+   }
+  },
+  {
+   "id": "work",
+   "per_part": "work",
+   "levels": {
+    "availability": 3,
+    "whereabouts": 1,
+    "contact": 1
+   },
+   "own": 2,
+   "parts": {
+    "work": "off",
+    "interests": 1,
+    "personal_life": 1
+   },
+   "when": {
+    "outside_work_hours": {
+     "levels": {
+      "availability": 1,
+      "whereabouts": "ask",
+      "contact": 1
+     },
+     "own": 1,
+     "parts": {
+      "work": "off",
+      "interests": 1,
+      "personal_life": 1
+     }
+    }
+   }
+  },
+  {
+   "id": "known",
+   "levels": {
+    "availability": 1,
+    "whereabouts": 1,
+    "contact": 1
+   },
+   "parts": {
+    "work": 1,
+    "interests": 1,
+    "personal_life": 1
+   }
+  },
+  {
+   "id": "anyone",
+   "levels": {
+    "availability": "ask",
+    "whereabouts": "ask",
+    "contact": "ask"
+   },
+   "parts": {
+    "work": 1,
+    "interests": "off",
+    "personal_life": "never"
+   }
+  }
+ ],
+ "blocked": {
+  "id": "blocked",
+  "levels": {
+   "availability": "ask",
+   "whereabouts": "ask",
+   "contact": "ask"
+  },
+  "parts": {
+   "work": "off",
+   "interests": "off",
+   "personal_life": "off"
+  },
+  "refusal": {
+   "enforced": false
+  }
+ },
+ "presets": [
+  {
+   "id": "private",
+   "shift": -1,
+   "circles": [
+    "family_friends",
+    "work",
+    "known",
+    "anyone"
+   ]
+  },
+  {
+   "id": "balanced",
+   "shift": 0,
+   "circles": [],
+   "default": true
+  },
+  {
+   "id": "open",
+   "shift": 1,
+   "circles": [
+    "family_friends",
+    "work"
+   ]
+  }
+ ],
+ "never": [
+  {
+   "id": "credentials",
+   "enforced": false
+  },
+  {
+   "id": "money",
+   "enforced": false
+  },
+  {
+   "id": "health",
+   "enforced": false
+  },
+  {
+   "id": "beliefs",
+   "enforced": false
+  },
+  {
+   "id": "marked_private",
+   "enforced": false
+  },
+  {
+   "id": "others",
+   "enforced": false
+  }
+ ],
+ "words": {
+  "en": {
+   "circle.inner": "Inner circle",
+   "circle.inner.line": "Partner, household and closest family",
+   "circle.family_friends": "Friends and family",
+   "circle.family_friends.line": "Close friends and the wider family",
+   "circle.work": "Work",
+   "circle.work.line": "Colleagues, clients and collaborators of one job",
+   "circle.known": "People I know",
+   "circle.known.line": "Everyone else you know",
+   "circle.anyone": "Anyone else",
+   "circle.anyone.line": "People you don't know, or haven't confirmed yet",
+   "circle.blocked": "Blocked",
+   "circle.blocked.line": "Nothing about you is shared with them. Their questions still come to you.",
+   "type.availability": "Availability",
+   "type.availability.1": "Free or busy",
+   "type.availability.2": "Rough plans: morning, afternoon, evening, travel days",
+   "type.availability.3": "Titles and places",
+   "type.availability.4": "Full details",
+   "type.whereabouts": "Whereabouts and travel",
+   "type.whereabouts.1": "City or country",
+   "type.whereabouts.2": "Area",
+   "type.whereabouts.3": "Exact place",
+   "type.work": "Work",
+   "type.work.1": "Role and employer",
+   "type.work.2": "Current focus",
+   "type.work.3": "Project specifics",
+   "type.interests": "Interests and tastes",
+   "type.interests.1": "General",
+   "type.interests.2": "Specifics",
+   "type.personal_life": "Personal life",
+   "type.personal_life.1": "Only that you're away or unavailable",
+   "type.personal_life.2": "General news",
+   "type.personal_life.3": "Names and plans",
+   "type.contact": "Contact details",
+   "type.contact.1": "Work channels",
+   "type.contact.2": "Personal phone and email",
+   "type.contact.3": "Home address",
+   "cell.ask": "Ask me",
+   "cell.ask.line": "Nothing is shared. The question comes to you.",
+   "cell.never": "Never",
+   "level.notYet": "Not available yet",
+   "level.byApproval": "Suslik writes these answers from what you marked in this part, and you approve each one",
+   "preset.private": "Private",
+   "preset.private.line": "Everyone but your inner circle gets one level less",
+   "preset.balanced": "Balanced",
+   "preset.balanced.line": "Recommended",
+   "preset.open": "Open",
+   "preset.open.line": "Friends and family, and work, get one level more",
+   "preset.custom": "Custom",
+   "never.title": "Never shared without asking",
+   "never.credentials": "Passwords, codes, ID and account numbers",
+   "never.money": "Money: income, balances, debts, purchases",
+   "never.health": "Health details: diagnoses, mental health, medication",
+   "never.beliefs": "Beliefs, politics, sex life, legal matters",
+   "never.marked_private": "Anything you marked private",
+   "never.others": "Other people's private matters",
+   "parts.title": "Your parts",
+   "part.new": "New parts start off for every circle",
+   "cell.off": "Off",
+   "circle.work.one": "Work: {part}",
+   "rule.other_parts_busy": "In a circle for one job, events and trips of your other parts show only as busy",
+   "rule.outside_work_hours": "Outside working hours, work circles get less"
+  },
+  "ru": {
+   "circle.inner": "Самые близкие",
+   "circle.inner.line": "Партнёр, домашние и самые близкие родные",
+   "circle.family_friends": "Друзья и семья",
+   "circle.family_friends.line": "Близкие друзья и остальная семья",
+   "circle.work": "Работа",
+   "circle.work.line": "Коллеги, клиенты и партнёры по одной работе",
+   "circle.known": "Знакомые",
+   "circle.known.line": "Все остальные, кого вы знаете",
+   "circle.anyone": "Все остальные",
+   "circle.anyone.line": "Незнакомые или ещё не подтверждённые",
+   "circle.blocked": "Заблокированные",
+   "circle.blocked.line": "Им ничего о вас не сообщается. Их вопросы всё равно приходят вам.",
+   "type.availability": "Занятость",
+   "type.availability.1": "Свободны или заняты",
+   "type.availability.2": "Примерные планы: утро, день, вечер, дни в дороге",
+   "type.availability.3": "Названия и места",
+   "type.availability.4": "Все подробности",
+   "type.whereabouts": "Где вы и поездки",
+   "type.whereabouts.1": "Город или страна",
+   "type.whereabouts.2": "Район",
+   "type.whereabouts.3": "Точное место",
+   "type.work": "Работа",
+   "type.work.1": "Должность и работодатель",
+   "type.work.2": "Чем сейчас заняты",
+   "type.work.3": "Подробности проектов",
+   "type.interests": "Интересы и вкусы",
+   "type.interests.1": "В общих чертах",
+   "type.interests.2": "Подробно",
+   "type.personal_life": "Личная жизнь",
+   "type.personal_life.1": "Только что вы в отъезде или недоступны",
+   "type.personal_life.2": "Общие новости",
+   "type.personal_life.3": "Имена и планы",
+   "type.contact": "Контакты",
+   "type.contact.1": "Рабочие каналы",
+   "type.contact.2": "Личный телефон и почта",
+   "type.contact.3": "Домашний адрес",
+   "cell.ask": "Спросить меня",
+   "cell.ask.line": "Ничего не сообщается. Вопрос приходит вам.",
+   "cell.never": "Никогда",
+   "level.notYet": "Пока недоступно",
+   "level.byApproval": "Suslik пишет эти ответы из того, что вы отметили в этой части, и вы одобряете каждый",
+   "preset.private": "Закрыто",
+   "preset.private.line": "Все, кроме самых близких, получают на уровень меньше",
+   "preset.balanced": "Сбалансировано",
+   "preset.balanced.line": "Рекомендуется",
+   "preset.open": "Открыто",
+   "preset.open.line": "Друзья и семья, а также работа получают на уровень больше",
+   "preset.custom": "Своё",
+   "never.title": "Никогда без вашего согласия",
+   "never.credentials": "Пароли, коды, номера документов и счетов",
+   "never.money": "Деньги: доходы, остатки, долги, покупки",
+   "never.health": "Здоровье: диагнозы, психическое здоровье, лекарства",
+   "never.beliefs": "Убеждения, политика, интимная жизнь, юридические дела",
+   "never.marked_private": "Всё, что вы отметили как личное",
+   "never.others": "Чужие личные дела",
+   "parts.title": "Ваши части",
+   "part.new": "Новые части выключены во всех кругах",
+   "cell.off": "Выключено",
+   "circle.work.one": "Работа: {part}",
+   "rule.other_parts_busy": "В круге одной работы события и поездки других ваших частей видны только как «занят»",
+   "rule.outside_work_hours": "В нерабочее время рабочие круги получают меньше"
+  }
+ }
 }

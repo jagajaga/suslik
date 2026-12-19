@@ -1469,16 +1469,18 @@ def test_rows_finer_than_the_policy_now_are_refused(scene):
     assert check(scene, {**item, "rows": item["rows"] + [extra]}).code == "policy_contour"
 
 
-def test_whereabouts_alone_lets_a_trip_of_any_part_he_may_share_go(scene):
-    """The Travel tick is whereabouts above none: a confirmed trip goes with it whichever of his parts it came from,
-    ticked in the circle or not, or none; a part never shared, or deleted, still holds it."""
+def test_a_trip_goes_with_whereabouts_only_where_every_part_of_it_is_on(scene):
+    """A confirmed trip of no part goes with whereabouts alone; a trip of his parts only where the circle has every one
+    of them on (another job's trip is not told); a part never shared, or deleted, holds it even where it is on."""
     scene.w.commit("release", "contours.set", "contours", {"contours": [
         {"id": c, "version": 1, "never_out": c == "ct_never", "quotable_ok": True, "separate_storage": False,
          "deleted": c == "ct_gone"} for c in ("ct_open", "ct_never", "ct_far", "ct_gone")]})
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy,
+                                                                  "contours": ["ct_open", "ct_gone"]})
     asks = [{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-20"}, "slot": None,
              "topic": None}]
-    for contours, code in ((["ct_far"], None), ([], None), (["ct_open", "ct_far"], None),
-                           (["ct_gone"], "policy_contour"), (["ct_far", "ct_never"], "policy_contour")):
+    for contours, code in (([], None), (["ct_open"], None), (["ct_far"], "policy_contour"),
+                           (["ct_open", "ct_far"], "policy_contour"), (["ct_gone"], "policy_contour")):
         trip = scene.w.commit("release", "trip.confirm", "trip:tr_1", {
             "trip": "tr_1", "sha": scene.w.content('{"from": "2027-01-14", "to": "2027-01-16"}'),
             "contours": contours, "deleted": False})

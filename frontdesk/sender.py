@@ -967,8 +967,9 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
             _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])
                   and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
             _need(obj.get("city") is None or obj.get("precision") == "city", "row_precision")
-            # the whereabouts tick alone releases a confirmed trip; a part of it that is never shared, or gone, holds it
-            _need(all(rel.contour_ok(c) for c in t["contours"]), "policy_contour")
+            # whereabouts releases a confirmed trip of no part; a trip of his parts goes only where every one of them
+            # is on (another job's trip shows only as busy), and never with one never shared or gone
+            _need(all(c in policy["contours"] and rel.contour_ok(c) for c in t["contours"]), "policy_contour")
             _need(rel.marks_hold(t["contours"], t["seq"]), "contour_changed")
             _need(rel.receives(person, t["receivers"], t["seq"], t["contours"]), "not_a_receiver")
         elif k == "quote":

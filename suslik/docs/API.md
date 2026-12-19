@@ -1031,10 +1031,10 @@ reads come from the cache).
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
   `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
-  `circle`, `noCircle`, `members`, `policy`, `urgent`, the circle form's rows (`yourData`, each kind's
-  `part.<kind>` and its `part.<kind>.line`, `part.named.line` under a named part, `part.neverShared` beside one that
-  can't be ticked, `answers` with `answers.approve` and `answers.auto` and its `answers.auto.line`, and
-  `circle.oldForm`, the banner over a circle saved in the old form),
+  `circle`, `noCircle`, `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
+  `answers.approve` and `answers.auto` and its `answers.auto.line`, and `circle.oldForm`, the banner over a circle
+  saved in the old form; the circles answer adds the registry's own words for circles, kinds, levels, presets and the
+  never list, from frontdesk/circle_parts.json),
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `askerHost`,
@@ -1535,14 +1535,13 @@ person's budget or ledger. Needs the server (refused offline).
 GET /api/v1/trust-circles → {
   "title", "text", "empty", "words": Words,
   "circles": [Circle],
-  "parts": [{"id": "calendar", "kind": "calendar"}, {"id": "travel", "kind": "travel"},
-            {"id": "ct_…", "kind": "named", "never_out": false, "quotable_ok": true}],
   "intents": [{"id": "availability", "precisions": ["none", "free_busy_day", "free_busy_travel_day", "segments"]}, …],
   "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true}],
   "versions": {"<chain>:<obj>": n} }
 Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": false,
           "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
-          "ticks": {"parts": ["calendar", "ct_…"], "automatic": false}, "form": "ticks" | "old"}
+          "ticks": {"levels": {"availability": 2, "whereabouts": 1, "contact": "ask"}, "parts": {"ct_…": 1},
+                    "automatic": false}, "form": "ticks" | "old"}
 Policy = {"contours": ["ct_…"], "intents": {"availability": "free_busy_day", "whereabouts": "country"},
           "trip_lead_days": 3, "quotes_auto": false}
 POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set (release) [+ circle.members (release)]
@@ -1556,19 +1555,25 @@ GET    /api/v1/trust-circles/suggestions  (graph-tools) unnamed suggested groups
 ```
 
 An intent missing from `intents` is not allowed; `"none"` is the same as leaving it out. `contours`
-lists the contours that quotes may come from: a quote is released only where **all** of its contours are allowed, and
-never from a `never_out` contour, whatever is listed. A confirmed trip needs only whereabouts above `none` (the
-Travel tick), and none of its contours `never_out` or deleted.
+lists the contours (his parts) that quotes may come from: a quote is released only where **all** of its contours are
+allowed, and never from a `never_out` contour, whatever is listed. A confirmed trip needs whereabouts above `none` and
+every contour it carries allowed (a trip of a part this circle has off shows only as busy; a trip of no part goes with
+whereabouts alone), and none of them `never_out` or deleted.
 
-**Ticks.** The owner never picks intents or precisions: he ticks parts of his data (`parts`: the built-in kinds, and
-his own contours as `named` parts; one with `never_out` can't be ticked) and picks Answers: I approve each, or
-Automatic. The app turns the ticks into the `policy.set` body and one `auto_switch.set` per automatic intent by the
-table in `frontdesk/circle_parts.json`, which it takes from `frontdesk/vectors/ticks.json` (pinned in its own code,
-never from this answer), and signs them with the name and the people in one envelope to `PATCH` (or `POST` for a new
-circle). `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records are not
-exactly what their ticks sign (a circle saved before the ticks, or a part since marked never shared): the app shows
-`circle.oldForm` with the ticks pre-filled, and nothing changes until he saves. The app reads the ticks back from the
-verified chain itself; `ticks` and `form` only spare it the work. **One circle per person.** The senders count a person who is on two circles'
+**The circles registry.** The owner never picks intents or precisions. `frontdesk/circle_parts.json` (the apps take it
+from `frontdesk/vectors/ticks.json`, pinned in their own code, never from this answer) defines the kinds of his data
+and their levels: Availability, Whereabouts and Contact details have one level per circle; Work, Interests and
+Personal life hold his own parts (his contours, each job and each hobby separately), each with its own level per
+circle, Off in every circle until he turns it on. Each level is marked `enforced`; the apps never offer one that is
+not, and show `level.notYet` beside it. A circle's choice (`ticks`: `levels` per kind, `parts` per contour, and
+Answers: I approve each or Automatic) is turned by that table into the `policy.set` body and one `auto_switch.set`
+per automatic intent, signed with the name and the people in one envelope to `PATCH` (or `POST` for a new circle).
+The registry also holds the ready-made circles (Inner circle, Friends and family, one Work circle per job part, People
+I know, Anyone else, and a Blocked list), the presets Private, Balanced (the default) and Open, and the data never
+shared without asking. `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records
+are not exactly what their read-back signs (a circle saved before the registry, or a part since marked never shared):
+the app shows `circle.oldForm` with the choice pre-filled, and nothing changes until he saves. The app reads the
+choice back from the verified chain itself; `ticks` and `form` only spare it the work. **One circle per person.** The senders count a person who is on two circles'
 lists in none, so nothing leaves for them until one list drops them (PROTOCOL.md §4). desk-core shows them in the circle
 whose list was signed last, so an app never signs the new list without the old one. Moving a person to another circle voids their widenings (the app
 lists them first) and redrafts their open asks. A move is one signature: the `circle.members` of the circle left and of

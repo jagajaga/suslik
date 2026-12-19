@@ -415,12 +415,14 @@ def owner_router(desk: Desk) -> Router:
                         "form": TK.form_of(c.get("policy"), auto, v.contours)})
         named = [{"id": k, "never_out": bool(c.get("never_out")), "quotable_ok": bool(c.get("quotable_ok"))}
                  for k, c in v.contours.items() if not c.get("deleted")]
-        return 200, page(desk, "circles", {
-            "circles": out, "parts": [{"id": k, "kind": k} for k in TK.kinds()] + [
-                {**c, "kind": "named"} for c in named],
-            # `intents` and `contours`: for apps that still show the old form, until they read `parts` and `ticks`
-            "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()], "contours": named,
+        out = page(desk, "circles", {
+            # `contours`: his parts (and `never_out`, which can't be on); `intents`: for apps that still show the old
+            # form, until they read `ticks`
+            "circles": out, "contours": named,
+            "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()],
             "versions": {f"{c}:{o}": n for (c, o), n in st.versions.items()}})
+        out["words"] = {**out["words"], **TK.words(_lang(desk))}       # the registry's own: circles, kinds, levels
+        return 200, out
     add("GET", "/v1/trust-circles", circles)
 
     def _auto_leaves(checked, circles) -> None:

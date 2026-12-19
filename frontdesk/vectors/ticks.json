@@ -1,5 +1,5 @@
 {
- "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are ticks and the bodies they sign (policy.set, then one auto_switch.set per automatic intent, in this order); `refusals` are ticks that make no body; `readback` is records read back into ticks, and `form` \"old\" where the app shows the circle as saved in the old form, to check and save again. A part whose id starts with \"ct_\" is one of the owner's contours.",
+ "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are choices, each capped to what the server enforces (`effective`), and the bodies they sign (policy.set, then one auto_switch.set per automatic intent, in this order); `refusals` are choices that make no body; `readback` is records read back into a choice, `form` \"old\" where the app shows the circle as saved in the old form, to check and save again; `templates` are the ready-made circles per preset, for invented parts (with part kinds not known to the server yet, no per-part circle is made). A part's id starts with \"ct_\": it is one of the owner's contours.",
  "makes": [
   {
    "auto": [
@@ -25,6 +25,10 @@
     }
    ],
    "automatic": false,
+   "choice": {
+    "levels": {},
+    "parts": {}
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -35,7 +39,14 @@
      "never_out": true
     }
    },
-   "parts": [],
+   "effective": {
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [],
@@ -76,6 +87,10 @@
     }
    ],
    "automatic": true,
+   "choice": {
+    "levels": {},
+    "parts": {}
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -86,7 +101,14 @@
      "never_out": true
     }
    },
-   "parts": [],
+   "effective": {
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [],
@@ -127,6 +149,12 @@
     }
    ],
    "automatic": false,
+   "choice": {
+    "levels": {
+     "availability": 1
+    },
+    "parts": {}
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -137,16 +165,21 @@
      "never_out": true
     }
    },
-   "parts": [
-    "calendar"
-   ],
+   "effective": {
+    "levels": {
+     "availability": 1,
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [],
     "intents": {
-     "availability": "segments",
-     "meeting_request": "segments",
-     "plans": "segments",
+     "availability": "free_busy_day",
+     "meeting_request": "free_busy_day",
+     "plans": "free_busy_day",
      "preference": "none",
      "recommendation": "none",
      "status": "none",
@@ -180,6 +213,12 @@
     }
    ],
    "automatic": true,
+   "choice": {
+    "levels": {
+     "availability": 1
+    },
+    "parts": {}
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -190,16 +229,21 @@
      "never_out": true
     }
    },
-   "parts": [
-    "calendar"
-   ],
+   "effective": {
+    "levels": {
+     "availability": 1,
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [],
     "intents": {
-     "availability": "segments",
-     "meeting_request": "segments",
-     "plans": "segments",
+     "availability": "free_busy_day",
+     "meeting_request": "free_busy_day",
+     "plans": "free_busy_day",
      "preference": "none",
      "recommendation": "none",
      "status": "none",
@@ -233,6 +277,16 @@
     }
    ],
    "automatic": false,
+   "choice": {
+    "levels": {
+     "availability": 2,
+     "contact": 2,
+     "whereabouts": 2
+    },
+    "parts": {
+     "ct_a": 1
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -243,130 +297,29 @@
      "never_out": true
     }
    },
-   "parts": [
-    "calendar",
-    "travel"
-   ],
-   "policy": {
-    "circle": "tc_x",
-    "contours": [],
-    "intents": {
-     "availability": "segments",
-     "meeting_request": "segments",
-     "plans": "segments",
-     "preference": "none",
-     "recommendation": "none",
-     "status": "none",
-     "whereabouts": "city"
+   "effective": {
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
     },
-    "quotes_auto": false,
-    "trip_lead_days": 3
-   }
-  },
-  {
-   "auto": [
-    {
-     "circle": "tc_x",
-     "intent": "availability",
-     "on": true
-    },
-    {
-     "circle": "tc_x",
-     "intent": "whereabouts",
-     "on": true
-    },
-    {
-     "circle": "tc_x",
-     "intent": "plans",
-     "on": true
-    },
-    {
-     "circle": "tc_x",
-     "intent": "meeting_request",
-     "on": true
-    }
-   ],
-   "automatic": true,
-   "contours": {
-    "ct_a": {},
-    "ct_b": {},
-    "ct_gone": {
-     "deleted": true
-    },
-    "ct_never": {
-     "never_out": true
+    "parts": {
+     "ct_a": 1
     }
    },
-   "parts": [
-    "calendar",
-    "travel"
-   ],
-   "policy": {
-    "circle": "tc_x",
-    "contours": [],
-    "intents": {
-     "availability": "segments",
-     "meeting_request": "segments",
-     "plans": "segments",
-     "preference": "none",
-     "recommendation": "none",
-     "status": "none",
-     "whereabouts": "city"
-    },
-    "quotes_auto": false,
-    "trip_lead_days": 3
-   }
-  },
-  {
-   "auto": [
-    {
-     "circle": "tc_x",
-     "intent": "availability",
-     "on": false
-    },
-    {
-     "circle": "tc_x",
-     "intent": "whereabouts",
-     "on": false
-    },
-    {
-     "circle": "tc_x",
-     "intent": "plans",
-     "on": false
-    },
-    {
-     "circle": "tc_x",
-     "intent": "meeting_request",
-     "on": false
-    }
-   ],
-   "automatic": false,
-   "contours": {
-    "ct_a": {},
-    "ct_b": {},
-    "ct_gone": {
-     "deleted": true
-    },
-    "ct_never": {
-     "never_out": true
-    }
-   },
-   "parts": [
-    "ct_a"
-   ],
    "policy": {
     "circle": "tc_x",
     "contours": [
      "ct_a"
     ],
     "intents": {
-     "availability": "none",
-     "meeting_request": "none",
-     "plans": "none",
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
      "preference": "quotable",
      "recommendation": "quotable",
      "status": "quotable",
-     "whereabouts": "none"
+     "whereabouts": "city"
     },
     "quotes_auto": false,
     "trip_lead_days": 3
@@ -377,25 +330,35 @@
     {
      "circle": "tc_x",
      "intent": "availability",
-     "on": false
+     "on": true
     },
     {
      "circle": "tc_x",
      "intent": "whereabouts",
-     "on": false
+     "on": true
     },
     {
      "circle": "tc_x",
      "intent": "plans",
-     "on": false
+     "on": true
     },
     {
      "circle": "tc_x",
      "intent": "meeting_request",
-     "on": false
+     "on": true
     }
    ],
    "automatic": true,
+   "choice": {
+    "levels": {
+     "availability": 2,
+     "contact": 2,
+     "whereabouts": 2
+    },
+    "parts": {
+     "ct_a": 1
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -406,22 +369,29 @@
      "never_out": true
     }
    },
-   "parts": [
-    "ct_a"
-   ],
+   "effective": {
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_a": 1
+    }
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [
      "ct_a"
     ],
     "intents": {
-     "availability": "none",
-     "meeting_request": "none",
-     "plans": "none",
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
      "preference": "quotable",
      "recommendation": "quotable",
      "status": "quotable",
-     "whereabouts": "none"
+     "whereabouts": "city"
     },
     "quotes_auto": false,
     "trip_lead_days": 3
@@ -451,6 +421,17 @@
     }
    ],
    "automatic": false,
+   "choice": {
+    "levels": {
+     "availability": 4,
+     "contact": 3,
+     "whereabouts": 3
+    },
+    "parts": {
+     "ct_a": 2,
+     "ct_b": "off"
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -461,17 +442,21 @@
      "never_out": true
     }
    },
-   "parts": [
-    "calendar",
-    "travel",
-    "ct_a",
-    "ct_b"
-   ],
+   "effective": {
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_a": 1,
+     "ct_b": "off"
+    }
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [
-     "ct_a",
-     "ct_b"
+     "ct_a"
     ],
     "intents": {
      "availability": "segments",
@@ -510,6 +495,17 @@
     }
    ],
    "automatic": true,
+   "choice": {
+    "levels": {
+     "availability": 4,
+     "contact": 3,
+     "whereabouts": 3
+    },
+    "parts": {
+     "ct_a": 2,
+     "ct_b": "off"
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -520,17 +516,21 @@
      "never_out": true
     }
    },
-   "parts": [
-    "calendar",
-    "travel",
-    "ct_a",
-    "ct_b"
-   ],
+   "effective": {
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_a": 1,
+     "ct_b": "off"
+    }
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [
-     "ct_a",
-     "ct_b"
+     "ct_a"
     ],
     "intents": {
      "availability": "segments",
@@ -569,6 +569,17 @@
     }
    ],
    "automatic": false,
+   "choice": {
+    "levels": {
+     "availability": "never",
+     "contact": "never",
+     "whereabouts": "never"
+    },
+    "parts": {
+     "ct_a": "never",
+     "ct_b": 1
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -579,14 +590,20 @@
      "never_out": true
     }
    },
-   "parts": [
-    "ct_b",
-    "ct_a"
-   ],
+   "effective": {
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {
+     "ct_a": "off",
+     "ct_b": 1
+    }
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [
-     "ct_a",
      "ct_b"
     ],
     "intents": {
@@ -626,6 +643,17 @@
     }
    ],
    "automatic": true,
+   "choice": {
+    "levels": {
+     "availability": "never",
+     "contact": "never",
+     "whereabouts": "never"
+    },
+    "parts": {
+     "ct_a": "never",
+     "ct_b": 1
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -636,14 +664,20 @@
      "never_out": true
     }
    },
-   "parts": [
-    "ct_b",
-    "ct_a"
-   ],
+   "effective": {
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {
+     "ct_a": "off",
+     "ct_b": 1
+    }
+   },
    "policy": {
     "circle": "tc_x",
     "contours": [
-     "ct_a",
      "ct_b"
     ],
     "intents": {
@@ -677,7 +711,12 @@
    "policy": null,
    "ticks": {
     "automatic": false,
-    "parts": []
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
    },
    "why": "nothing signed yet"
   },
@@ -713,13 +752,16 @@
    },
    "ticks": {
     "automatic": false,
-    "parts": [
-     "calendar",
-     "travel",
-     "ct_a"
-    ]
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_a": 1
+    }
    },
-   "why": "the table's own body, every switch off"
+   "why": "the registry's own body, every switch off"
   },
   {
    "auto": {
@@ -758,11 +800,14 @@
    },
    "ticks": {
     "automatic": true,
-    "parts": [
-     "calendar",
-     "travel",
-     "ct_a"
-    ]
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_a": 1
+    }
    },
    "why": "Automatic"
   },
@@ -798,11 +843,14 @@
    },
    "ticks": {
     "automatic": false,
-    "parts": [
-     "calendar",
-     "travel",
-     "ct_a"
-    ]
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_a": 1
+    }
    },
    "why": "an old lead"
   },
@@ -838,11 +886,14 @@
    },
    "ticks": {
     "automatic": false,
-    "parts": [
-     "calendar",
-     "travel",
-     "ct_a"
-    ]
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_a": 1
+    }
    },
    "why": "old quotes setting"
   },
@@ -878,13 +929,16 @@
    },
    "ticks": {
     "automatic": false,
-    "parts": [
-     "calendar",
-     "travel",
-     "ct_a"
-    ]
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {
+     "ct_a": 1
+    }
    },
-   "why": "a precision the table does not make"
+   "why": "a precision no level makes"
   },
   {
    "auto": {},
@@ -918,11 +972,14 @@
    },
    "ticks": {
     "automatic": false,
-    "parts": [
-     "calendar",
-     "travel",
-     "ct_never"
-    ]
+    "levels": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_never": 1
+    }
    },
    "why": "a part never shared since"
   },
@@ -958,9 +1015,14 @@
    },
    "ticks": {
     "automatic": true,
-    "parts": []
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
    },
-   "why": "a switch on that no tick grants"
+   "why": "a switch on that no cell grants"
   },
   {
    "auto": {
@@ -980,13 +1042,24 @@
    "policy": null,
    "ticks": {
     "automatic": true,
-    "parts": []
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
    },
    "why": "a switch with no policy"
   }
  ],
  "refusals": [
   {
+   "choice": {
+    "levels": {},
+    "parts": {
+     "ct_never": 1
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -997,12 +1070,15 @@
      "never_out": true
     }
    },
-   "parts": [
-    "ct_never"
-   ],
    "why": "a part marked never shared"
   },
   {
+   "choice": {
+    "levels": {},
+    "parts": {
+     "ct_gone": 1
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -1013,12 +1089,15 @@
      "never_out": true
     }
    },
-   "parts": [
-    "ct_gone"
-   ],
    "why": "a deleted part"
   },
   {
+   "choice": {
+    "levels": {},
+    "parts": {
+     "ct_none": 1
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -1029,12 +1108,15 @@
      "never_out": true
     }
    },
-   "parts": [
-    "ct_none"
-   ],
    "why": "a part not in the contours"
   },
   {
+   "choice": {
+    "levels": {},
+    "parts": {
+     "elsewhere": 1
+    }
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -1045,12 +1127,34 @@
      "never_out": true
     }
    },
-   "parts": [
-    "nothing"
-   ],
+   "why": "a part that is not a contour"
+  },
+  {
+   "choice": {
+    "levels": {
+     "nowhere": 1
+    },
+    "parts": {}
+   },
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
    "why": "no such kind"
   },
   {
+   "choice": {
+    "levels": {
+     "availability": 99
+    },
+    "parts": {}
+   },
    "contours": {
     "ct_a": {},
     "ct_b": {},
@@ -1061,47 +1165,1082 @@
      "never_out": true
     }
    },
-   "parts": [
-    "calendar",
-    "calendar"
-   ],
-   "why": "a part ticked twice"
+   "why": "no such level"
   }
  ],
  "table": {
-  "about": "The one table that turns a circle's ticks into its signed records (frontdesk/ticks.py; the apps copy it from frontdesk/vectors/ticks.json and must not get it from the server). `kinds`: the built-in parts every owner has, each with the precision it grants per intent; a named part is one of his own contours (`ct_\u2026`), never listed here, and any of them ticked grants `named`. `automatic`: the intents Answers: Automatic switches on, where the ticks grant them. `circles`: circles an app may offer ready-made, each {word: a core_words.json key for its name, parts: kind ids, named: true to tick every named part he may share, automatic: bool}. Replace this file, run python3 frontdesk/make_release_vectors.py, and every reader follows.",
+  "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (only that part's facts he marked go, and only with his approval of each answer). A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind yet; until it does the apps list the parts without kinds and make no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter.",
   "automatic": [
    "availability",
    "whereabouts",
    "plans",
    "meeting_request"
   ],
-  "circles": [],
-  "kinds": [
+  "blocked": {
+   "id": "blocked",
+   "levels": {
+    "availability": "ask",
+    "contact": "ask",
+    "whereabouts": "ask"
+   },
+   "parts": {
+    "interests": "off",
+    "personal_life": "off",
+    "work": "off"
+   },
+   "refusal": {
+    "enforced": false
+   }
+  },
+  "cells": {
+   "ask": {
+    "enforced": true
+   },
+   "never": {
+    "enforced": false,
+    "until": "ask"
+   },
+   "off": {
+    "enforced": true
+   }
+  },
+  "circles": [
    {
-    "id": "calendar",
-    "intents": {
-     "availability": "segments",
-     "meeting_request": "segments",
-     "plans": "segments"
+    "id": "inner",
+    "levels": {
+     "availability": 4,
+     "contact": 3,
+     "whereabouts": 3
+    },
+    "parts": {
+     "interests": 2,
+     "personal_life": 3,
+     "work": 2
     }
    },
    {
-    "id": "travel",
-    "intents": {
-     "whereabouts": "city"
+    "id": "family_friends",
+    "levels": {
+     "availability": 2,
+     "contact": 2,
+     "whereabouts": 2
+    },
+    "parts": {
+     "interests": 2,
+     "personal_life": 2,
+     "work": 2
+    }
+   },
+   {
+    "id": "work",
+    "levels": {
+     "availability": 3,
+     "contact": 1,
+     "whereabouts": 1
+    },
+    "own": 2,
+    "parts": {
+     "interests": 1,
+     "personal_life": 1,
+     "work": "off"
+    },
+    "per_part": "work",
+    "when": {
+     "outside_work_hours": {
+      "levels": {
+       "availability": 1,
+       "contact": 1,
+       "whereabouts": "ask"
+      },
+      "own": 1,
+      "parts": {
+       "interests": 1,
+       "personal_life": 1,
+       "work": "off"
+      }
+     }
+    }
+   },
+   {
+    "id": "known",
+    "levels": {
+     "availability": 1,
+     "contact": 1,
+     "whereabouts": 1
+    },
+    "parts": {
+     "interests": 1,
+     "personal_life": 1,
+     "work": 1
+    }
+   },
+   {
+    "id": "anyone",
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {
+     "interests": "off",
+     "personal_life": "never",
+     "work": 1
     }
    }
   ],
-  "named": {
-   "intents": {
-    "preference": "quotable",
-    "recommendation": "quotable",
-    "status": "quotable"
+  "kinds": [
+   {
+    "id": "availability",
+    "levels": [
+     {
+      "check": "server",
+      "enforced": true,
+      "grants": {
+       "availability": "free_busy_day",
+       "meeting_request": "free_busy_day",
+       "plans": "free_busy_day"
+      },
+      "n": 1
+     },
+     {
+      "check": "server",
+      "enforced": true,
+      "grants": {
+       "availability": "segments",
+       "meeting_request": "segments",
+       "plans": "segments"
+      },
+      "n": 2
+     },
+     {
+      "enforced": false,
+      "n": 3
+     },
+     {
+      "enforced": false,
+      "n": 4
+     }
+    ],
+    "per": "kind"
+   },
+   {
+    "id": "whereabouts",
+    "levels": [
+     {
+      "check": "server",
+      "enforced": true,
+      "grants": {
+       "whereabouts": "city"
+      },
+      "n": 1
+     },
+     {
+      "enforced": false,
+      "n": 2
+     },
+     {
+      "enforced": false,
+      "n": 3
+     }
+    ],
+    "per": "kind"
+   },
+   {
+    "id": "work",
+    "levels": [
+     {
+      "check": "approval",
+      "enforced": true,
+      "grants": {
+       "preference": "quotable",
+       "recommendation": "quotable",
+       "status": "quotable"
+      },
+      "n": 1
+     },
+     {
+      "enforced": false,
+      "n": 2
+     },
+     {
+      "enforced": false,
+      "n": 3
+     }
+    ],
+    "per": "part"
+   },
+   {
+    "id": "interests",
+    "levels": [
+     {
+      "check": "approval",
+      "enforced": true,
+      "grants": {
+       "preference": "quotable",
+       "recommendation": "quotable",
+       "status": "quotable"
+      },
+      "n": 1
+     },
+     {
+      "enforced": false,
+      "n": 2
+     }
+    ],
+    "per": "part"
+   },
+   {
+    "id": "personal_life",
+    "levels": [
+     {
+      "check": "approval",
+      "enforced": true,
+      "grants": {
+       "preference": "quotable",
+       "recommendation": "quotable",
+       "status": "quotable"
+      },
+      "n": 1
+     },
+     {
+      "enforced": false,
+      "n": 2
+     },
+     {
+      "enforced": false,
+      "n": 3
+     }
+    ],
+    "per": "part"
+   },
+   {
+    "id": "contact",
+    "levels": [
+     {
+      "enforced": false,
+      "n": 1
+     },
+     {
+      "enforced": false,
+      "n": 2
+     },
+     {
+      "enforced": false,
+      "n": 3
+     }
+    ],
+    "per": "kind"
    }
+  ],
+  "never": [
+   {
+    "enforced": false,
+    "id": "credentials"
+   },
+   {
+    "enforced": false,
+    "id": "money"
+   },
+   {
+    "enforced": false,
+    "id": "health"
+   },
+   {
+    "enforced": false,
+    "id": "beliefs"
+   },
+   {
+    "enforced": false,
+    "id": "marked_private"
+   },
+   {
+    "enforced": false,
+    "id": "others"
+   }
+  ],
+  "part_kinds": {
+   "enforced": false
   },
+  "presets": [
+   {
+    "circles": [
+     "family_friends",
+     "work",
+     "known",
+     "anyone"
+    ],
+    "id": "private",
+    "shift": -1
+   },
+   {
+    "circles": [],
+    "default": true,
+    "id": "balanced",
+    "shift": 0
+   },
+   {
+    "circles": [
+     "family_friends",
+     "work"
+    ],
+    "id": "open",
+    "shift": 1
+   }
+  ],
   "quotes_auto": false,
+  "rules": [
+   {
+    "enforced": true,
+    "id": "other_parts_busy"
+   },
+   {
+    "enforced": false,
+    "id": "outside_work_hours"
+   }
+  ],
   "trip_lead_days": 3,
-  "version": 1
- }
+  "version": 2,
+  "words": {
+   "en": {
+    "cell.ask": "Ask me",
+    "cell.ask.line": "Nothing is shared. The question comes to you.",
+    "cell.never": "Never",
+    "cell.off": "Off",
+    "circle.anyone": "Anyone else",
+    "circle.anyone.line": "People you don't know, or haven't confirmed yet",
+    "circle.blocked": "Blocked",
+    "circle.blocked.line": "Nothing about you is shared with them. Their questions still come to you.",
+    "circle.family_friends": "Friends and family",
+    "circle.family_friends.line": "Close friends and the wider family",
+    "circle.inner": "Inner circle",
+    "circle.inner.line": "Partner, household and closest family",
+    "circle.known": "People I know",
+    "circle.known.line": "Everyone else you know",
+    "circle.work": "Work",
+    "circle.work.line": "Colleagues, clients and collaborators of one job",
+    "circle.work.one": "Work: {part}",
+    "level.byApproval": "Suslik writes these answers from what you marked in this part, and you approve each one",
+    "level.notYet": "Not available yet",
+    "never.beliefs": "Beliefs, politics, sex life, legal matters",
+    "never.credentials": "Passwords, codes, ID and account numbers",
+    "never.health": "Health details: diagnoses, mental health, medication",
+    "never.marked_private": "Anything you marked private",
+    "never.money": "Money: income, balances, debts, purchases",
+    "never.others": "Other people's private matters",
+    "never.title": "Never shared without asking",
+    "part.new": "New parts start off for every circle",
+    "parts.title": "Your parts",
+    "preset.balanced": "Balanced",
+    "preset.balanced.line": "Recommended",
+    "preset.custom": "Custom",
+    "preset.open": "Open",
+    "preset.open.line": "Friends and family, and work, get one level more",
+    "preset.private": "Private",
+    "preset.private.line": "Everyone but your inner circle gets one level less",
+    "rule.other_parts_busy": "In a circle for one job, events and trips of your other parts show only as busy",
+    "rule.outside_work_hours": "Outside working hours, work circles get less",
+    "type.availability": "Availability",
+    "type.availability.1": "Free or busy",
+    "type.availability.2": "Rough plans: morning, afternoon, evening, travel days",
+    "type.availability.3": "Titles and places",
+    "type.availability.4": "Full details",
+    "type.contact": "Contact details",
+    "type.contact.1": "Work channels",
+    "type.contact.2": "Personal phone and email",
+    "type.contact.3": "Home address",
+    "type.interests": "Interests and tastes",
+    "type.interests.1": "General",
+    "type.interests.2": "Specifics",
+    "type.personal_life": "Personal life",
+    "type.personal_life.1": "Only that you're away or unavailable",
+    "type.personal_life.2": "General news",
+    "type.personal_life.3": "Names and plans",
+    "type.whereabouts": "Whereabouts and travel",
+    "type.whereabouts.1": "City or country",
+    "type.whereabouts.2": "Area",
+    "type.whereabouts.3": "Exact place",
+    "type.work": "Work",
+    "type.work.1": "Role and employer",
+    "type.work.2": "Current focus",
+    "type.work.3": "Project specifics"
+   },
+   "ru": {
+    "cell.ask": "\u0421\u043f\u0440\u043e\u0441\u0438\u0442\u044c \u043c\u0435\u043d\u044f",
+    "cell.ask.line": "\u041d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u0441\u043e\u043e\u0431\u0449\u0430\u0435\u0442\u0441\u044f. \u0412\u043e\u043f\u0440\u043e\u0441 \u043f\u0440\u0438\u0445\u043e\u0434\u0438\u0442 \u0432\u0430\u043c.",
+    "cell.never": "\u041d\u0438\u043a\u043e\u0433\u0434\u0430",
+    "cell.off": "\u0412\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e",
+    "circle.anyone": "\u0412\u0441\u0435 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435",
+    "circle.anyone.line": "\u041d\u0435\u0437\u043d\u0430\u043a\u043e\u043c\u044b\u0435 \u0438\u043b\u0438 \u0435\u0449\u0451 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043d\u043d\u044b\u0435",
+    "circle.blocked": "\u0417\u0430\u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435",
+    "circle.blocked.line": "\u0418\u043c \u043d\u0438\u0447\u0435\u0433\u043e \u043e \u0432\u0430\u0441 \u043d\u0435 \u0441\u043e\u043e\u0431\u0449\u0430\u0435\u0442\u0441\u044f. \u0418\u0445 \u0432\u043e\u043f\u0440\u043e\u0441\u044b \u0432\u0441\u0451 \u0440\u0430\u0432\u043d\u043e \u043f\u0440\u0438\u0445\u043e\u0434\u044f\u0442 \u0432\u0430\u043c.",
+    "circle.family_friends": "\u0414\u0440\u0443\u0437\u044c\u044f \u0438 \u0441\u0435\u043c\u044c\u044f",
+    "circle.family_friends.line": "\u0411\u043b\u0438\u0437\u043a\u0438\u0435 \u0434\u0440\u0443\u0437\u044c\u044f \u0438 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u0430\u044f \u0441\u0435\u043c\u044c\u044f",
+    "circle.inner": "\u0421\u0430\u043c\u044b\u0435 \u0431\u043b\u0438\u0437\u043a\u0438\u0435",
+    "circle.inner.line": "\u041f\u0430\u0440\u0442\u043d\u0451\u0440, \u0434\u043e\u043c\u0430\u0448\u043d\u0438\u0435 \u0438 \u0441\u0430\u043c\u044b\u0435 \u0431\u043b\u0438\u0437\u043a\u0438\u0435 \u0440\u043e\u0434\u043d\u044b\u0435",
+    "circle.known": "\u0417\u043d\u0430\u043a\u043e\u043c\u044b\u0435",
+    "circle.known.line": "\u0412\u0441\u0435 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435, \u043a\u043e\u0433\u043e \u0432\u044b \u0437\u043d\u0430\u0435\u0442\u0435",
+    "circle.work": "\u0420\u0430\u0431\u043e\u0442\u0430",
+    "circle.work.line": "\u041a\u043e\u043b\u043b\u0435\u0433\u0438, \u043a\u043b\u0438\u0435\u043d\u0442\u044b \u0438 \u043f\u0430\u0440\u0442\u043d\u0451\u0440\u044b \u043f\u043e \u043e\u0434\u043d\u043e\u0439 \u0440\u0430\u0431\u043e\u0442\u0435",
+    "circle.work.one": "\u0420\u0430\u0431\u043e\u0442\u0430: {part}",
+    "level.byApproval": "Suslik \u043f\u0438\u0448\u0435\u0442 \u044d\u0442\u0438 \u043e\u0442\u0432\u0435\u0442\u044b \u0438\u0437 \u0442\u043e\u0433\u043e, \u0447\u0442\u043e \u0432\u044b \u043e\u0442\u043c\u0435\u0442\u0438\u043b\u0438 \u0432 \u044d\u0442\u043e\u0439 \u0447\u0430\u0441\u0442\u0438, \u0438 \u0432\u044b \u043e\u0434\u043e\u0431\u0440\u044f\u0435\u0442\u0435 \u043a\u0430\u0436\u0434\u044b\u0439",
+    "level.notYet": "\u041f\u043e\u043a\u0430 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e",
+    "never.beliefs": "\u0423\u0431\u0435\u0436\u0434\u0435\u043d\u0438\u044f, \u043f\u043e\u043b\u0438\u0442\u0438\u043a\u0430, \u0438\u043d\u0442\u0438\u043c\u043d\u0430\u044f \u0436\u0438\u0437\u043d\u044c, \u044e\u0440\u0438\u0434\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u0434\u0435\u043b\u0430",
+    "never.credentials": "\u041f\u0430\u0440\u043e\u043b\u0438, \u043a\u043e\u0434\u044b, \u043d\u043e\u043c\u0435\u0440\u0430 \u0434\u043e\u043a\u0443\u043c\u0435\u043d\u0442\u043e\u0432 \u0438 \u0441\u0447\u0435\u0442\u043e\u0432",
+    "never.health": "\u0417\u0434\u043e\u0440\u043e\u0432\u044c\u0435: \u0434\u0438\u0430\u0433\u043d\u043e\u0437\u044b, \u043f\u0441\u0438\u0445\u0438\u0447\u0435\u0441\u043a\u043e\u0435 \u0437\u0434\u043e\u0440\u043e\u0432\u044c\u0435, \u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432\u0430",
+    "never.marked_private": "\u0412\u0441\u0451, \u0447\u0442\u043e \u0432\u044b \u043e\u0442\u043c\u0435\u0442\u0438\u043b\u0438 \u043a\u0430\u043a \u043b\u0438\u0447\u043d\u043e\u0435",
+    "never.money": "\u0414\u0435\u043d\u044c\u0433\u0438: \u0434\u043e\u0445\u043e\u0434\u044b, \u043e\u0441\u0442\u0430\u0442\u043a\u0438, \u0434\u043e\u043b\u0433\u0438, \u043f\u043e\u043a\u0443\u043f\u043a\u0438",
+    "never.others": "\u0427\u0443\u0436\u0438\u0435 \u043b\u0438\u0447\u043d\u044b\u0435 \u0434\u0435\u043b\u0430",
+    "never.title": "\u041d\u0438\u043a\u043e\u0433\u0434\u0430 \u0431\u0435\u0437 \u0432\u0430\u0448\u0435\u0433\u043e \u0441\u043e\u0433\u043b\u0430\u0441\u0438\u044f",
+    "part.new": "\u041d\u043e\u0432\u044b\u0435 \u0447\u0430\u0441\u0442\u0438 \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u044b \u0432\u043e \u0432\u0441\u0435\u0445 \u043a\u0440\u0443\u0433\u0430\u0445",
+    "parts.title": "\u0412\u0430\u0448\u0438 \u0447\u0430\u0441\u0442\u0438",
+    "preset.balanced": "\u0421\u0431\u0430\u043b\u0430\u043d\u0441\u0438\u0440\u043e\u0432\u0430\u043d\u043e",
+    "preset.balanced.line": "\u0420\u0435\u043a\u043e\u043c\u0435\u043d\u0434\u0443\u0435\u0442\u0441\u044f",
+    "preset.custom": "\u0421\u0432\u043e\u0451",
+    "preset.open": "\u041e\u0442\u043a\u0440\u044b\u0442\u043e",
+    "preset.open.line": "\u0414\u0440\u0443\u0437\u044c\u044f \u0438 \u0441\u0435\u043c\u044c\u044f, \u0430 \u0442\u0430\u043a\u0436\u0435 \u0440\u0430\u0431\u043e\u0442\u0430 \u043f\u043e\u043b\u0443\u0447\u0430\u044e\u0442 \u043d\u0430 \u0443\u0440\u043e\u0432\u0435\u043d\u044c \u0431\u043e\u043b\u044c\u0448\u0435",
+    "preset.private": "\u0417\u0430\u043a\u0440\u044b\u0442\u043e",
+    "preset.private.line": "\u0412\u0441\u0435, \u043a\u0440\u043e\u043c\u0435 \u0441\u0430\u043c\u044b\u0445 \u0431\u043b\u0438\u0437\u043a\u0438\u0445, \u043f\u043e\u043b\u0443\u0447\u0430\u044e\u0442 \u043d\u0430 \u0443\u0440\u043e\u0432\u0435\u043d\u044c \u043c\u0435\u043d\u044c\u0448\u0435",
+    "rule.other_parts_busy": "\u0412 \u043a\u0440\u0443\u0433\u0435 \u043e\u0434\u043d\u043e\u0439 \u0440\u0430\u0431\u043e\u0442\u044b \u0441\u043e\u0431\u044b\u0442\u0438\u044f \u0438 \u043f\u043e\u0435\u0437\u0434\u043a\u0438 \u0434\u0440\u0443\u0433\u0438\u0445 \u0432\u0430\u0448\u0438\u0445 \u0447\u0430\u0441\u0442\u0435\u0439 \u0432\u0438\u0434\u043d\u044b \u0442\u043e\u043b\u044c\u043a\u043e \u043a\u0430\u043a \u00ab\u0437\u0430\u043d\u044f\u0442\u00bb",
+    "rule.outside_work_hours": "\u0412 \u043d\u0435\u0440\u0430\u0431\u043e\u0447\u0435\u0435 \u0432\u0440\u0435\u043c\u044f \u0440\u0430\u0431\u043e\u0447\u0438\u0435 \u043a\u0440\u0443\u0433\u0438 \u043f\u043e\u043b\u0443\u0447\u0430\u044e\u0442 \u043c\u0435\u043d\u044c\u0448\u0435",
+    "type.availability": "\u0417\u0430\u043d\u044f\u0442\u043e\u0441\u0442\u044c",
+    "type.availability.1": "\u0421\u0432\u043e\u0431\u043e\u0434\u043d\u044b \u0438\u043b\u0438 \u0437\u0430\u043d\u044f\u0442\u044b",
+    "type.availability.2": "\u041f\u0440\u0438\u043c\u0435\u0440\u043d\u044b\u0435 \u043f\u043b\u0430\u043d\u044b: \u0443\u0442\u0440\u043e, \u0434\u0435\u043d\u044c, \u0432\u0435\u0447\u0435\u0440, \u0434\u043d\u0438 \u0432 \u0434\u043e\u0440\u043e\u0433\u0435",
+    "type.availability.3": "\u041d\u0430\u0437\u0432\u0430\u043d\u0438\u044f \u0438 \u043c\u0435\u0441\u0442\u0430",
+    "type.availability.4": "\u0412\u0441\u0435 \u043f\u043e\u0434\u0440\u043e\u0431\u043d\u043e\u0441\u0442\u0438",
+    "type.contact": "\u041a\u043e\u043d\u0442\u0430\u043a\u0442\u044b",
+    "type.contact.1": "\u0420\u0430\u0431\u043e\u0447\u0438\u0435 \u043a\u0430\u043d\u0430\u043b\u044b",
+    "type.contact.2": "\u041b\u0438\u0447\u043d\u044b\u0439 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u0438 \u043f\u043e\u0447\u0442\u0430",
+    "type.contact.3": "\u0414\u043e\u043c\u0430\u0448\u043d\u0438\u0439 \u0430\u0434\u0440\u0435\u0441",
+    "type.interests": "\u0418\u043d\u0442\u0435\u0440\u0435\u0441\u044b \u0438 \u0432\u043a\u0443\u0441\u044b",
+    "type.interests.1": "\u0412 \u043e\u0431\u0449\u0438\u0445 \u0447\u0435\u0440\u0442\u0430\u0445",
+    "type.interests.2": "\u041f\u043e\u0434\u0440\u043e\u0431\u043d\u043e",
+    "type.personal_life": "\u041b\u0438\u0447\u043d\u0430\u044f \u0436\u0438\u0437\u043d\u044c",
+    "type.personal_life.1": "\u0422\u043e\u043b\u044c\u043a\u043e \u0447\u0442\u043e \u0432\u044b \u0432 \u043e\u0442\u044a\u0435\u0437\u0434\u0435 \u0438\u043b\u0438 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b",
+    "type.personal_life.2": "\u041e\u0431\u0449\u0438\u0435 \u043d\u043e\u0432\u043e\u0441\u0442\u0438",
+    "type.personal_life.3": "\u0418\u043c\u0435\u043d\u0430 \u0438 \u043f\u043b\u0430\u043d\u044b",
+    "type.whereabouts": "\u0413\u0434\u0435 \u0432\u044b \u0438 \u043f\u043e\u0435\u0437\u0434\u043a\u0438",
+    "type.whereabouts.1": "\u0413\u043e\u0440\u043e\u0434 \u0438\u043b\u0438 \u0441\u0442\u0440\u0430\u043d\u0430",
+    "type.whereabouts.2": "\u0420\u0430\u0439\u043e\u043d",
+    "type.whereabouts.3": "\u0422\u043e\u0447\u043d\u043e\u0435 \u043c\u0435\u0441\u0442\u043e",
+    "type.work": "\u0420\u0430\u0431\u043e\u0442\u0430",
+    "type.work.1": "\u0414\u043e\u043b\u0436\u043d\u043e\u0441\u0442\u044c \u0438 \u0440\u0430\u0431\u043e\u0442\u043e\u0434\u0430\u0442\u0435\u043b\u044c",
+    "type.work.2": "\u0427\u0435\u043c \u0441\u0435\u0439\u0447\u0430\u0441 \u0437\u0430\u043d\u044f\u0442\u044b",
+    "type.work.3": "\u041f\u043e\u0434\u0440\u043e\u0431\u043d\u043e\u0441\u0442\u0438 \u043f\u0440\u043e\u0435\u043a\u0442\u043e\u0432"
+   }
+  }
+ },
+ "templates": [
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 2,
+       "contact": "ask",
+       "whereabouts": 1
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "inner",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "private"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 2,
+       "contact": "ask",
+       "whereabouts": 1
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "inner",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "balanced"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 2,
+       "contact": "ask",
+       "whereabouts": 1
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "inner",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "open"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 1,
+       "contact": "ask",
+       "whereabouts": 1
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "family_friends",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "private"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 2,
+       "contact": "ask",
+       "whereabouts": 1
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "family_friends",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "balanced"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 2,
+       "contact": "ask",
+       "whereabouts": 1
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "family_friends",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "open"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": "ask",
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": "off",
+       "ct_job1": "off",
+       "ct_job2": "off",
+       "ct_rowing": "off"
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "work",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "private"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 1,
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": "off",
+       "ct_job2": "off",
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "work",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "balanced"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 2,
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": "off",
+       "ct_job2": "off",
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "work",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "open"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": "ask",
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": "off",
+       "ct_job1": "off",
+       "ct_job2": "off",
+       "ct_rowing": "off"
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "known",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "private"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 1,
+       "contact": "ask",
+       "whereabouts": 1
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "known",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "balanced"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": 1,
+       "contact": "ask",
+       "whereabouts": 1
+      },
+      "parts": {
+       "ct_family": 1,
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": 1
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "known",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "open"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": "ask",
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": "off",
+       "ct_job1": "off",
+       "ct_job2": "off",
+       "ct_rowing": "off"
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "anyone",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "private"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": "ask",
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": "off",
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": "off"
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "anyone",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "balanced"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": "ask",
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": "off",
+       "ct_job1": 1,
+       "ct_job2": 1,
+       "ct_rowing": "off"
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "anyone",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "open"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": "ask",
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": "off",
+       "ct_job1": "off",
+       "ct_job2": "off",
+       "ct_rowing": "off"
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "blocked",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "private"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": "ask",
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": "off",
+       "ct_job1": "off",
+       "ct_job2": "off",
+       "ct_rowing": "off"
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "blocked",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "balanced"
+  },
+  {
+   "choices": [
+    {
+     "choice": {
+      "levels": {
+       "availability": "ask",
+       "contact": "ask",
+       "whereabouts": "ask"
+      },
+      "parts": {
+       "ct_family": "off",
+       "ct_job1": "off",
+       "ct_job2": "off",
+       "ct_rowing": "off"
+      }
+     },
+     "own": null
+    }
+   ],
+   "circle": "blocked",
+   "parts_by_kind": {
+    "interests": [
+     "ct_rowing"
+    ],
+    "personal_life": [
+     "ct_family"
+    ],
+    "work": [
+     "ct_job1",
+     "ct_job2"
+    ]
+   },
+   "preset": "open"
+  }
+ ]
 }
