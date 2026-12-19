@@ -166,7 +166,7 @@ required or default, and the key files it reads); the env rows below are that ta
 | bearers | `C/keys/suslik-gateway-desk-core/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/desk-core.token`), `C/keys/desk-gate-desk-core/bearer`, `C/keys/desk-core-desk-llm/bearer`, `C/keys/federation-local/bearer` (to federation; missing or empty: the peers routes answer 503 and the rest goes on) |
 | healthcheck | `python core.py --check`: exit 0 when every listener it has answers HTTP (401 without the bearer is enough), 1 when one does not; it starts nothing |
 | limits | 256 MB, 1 CPU, 64 processes |
-| cost | idle: one Python process (~40 MB); per ask a few ms plus one desk-llm call; no money of its own |
+| cost | idle: one Python process (~40 MB); per ask a few ms plus one desk-llm call to read it and one to draft its answer (from its reader thread, never holding up a card); no money of its own |
 
 The gateway: `SUSLIK_DESK_URL=http://<desk-core's address on desk>:8791` (set by `scripts/stack` while the front desk is on, else
 empty), `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.token`, the gateway on `desk` too. desk-core publishes `C/desk/heads.json` after every append and every 30 s, the `desk-dirty` trigger above.
@@ -180,7 +180,8 @@ empty), `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.token`, the gateway on `desk` t
 | env | `DESK_LLM_KEYS=/keys`, `LLM_LISTEN=<its address on desk-llm>:8793` (unset or a wildcard address stops it), `PROXY_URL=http://<desk-llm-proxy's address>:8794` |
 | healthcheck | `python llm.py --check` |
 | limits | 128 MB, 0.5 CPU, 32 processes (one fresh `python -I` worker per request) |
-| cost | idle: one Python process; per parse one worker for the length of the provider call |
+| routes | `POST /v1/parse {text_obj, signature}` and `POST /v1/draft {text_obj, signature, rows, manifest, hisdays}`, each forwarded unchanged to the same path of the proxy; any other field is refused (400) |
+| cost | idle: one Python process; per parse or draft one worker for the length of the provider call |
 
 ## desk-llm-proxy (`python llmproxy.py`)
 
@@ -189,13 +190,13 @@ empty), `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.token`, the gateway on `desk` t
 | networks | `desk-llm` (desk-llm calls it) and `desk-egress` (its only way out: CONNECT to `api.anthropic.com:443`) |
 | model | the owner's Claude subscription when the installation runs on it (`AI_PROVIDER` or, from before it, `GRAPH_LLM_PROVIDER` is `claude-subscription`): OpenClaw's token as a Bearer, read read-only and again whenever OpenClaw changes it, the oauth beta and the Claude Code identity before the pinned prompt (both pinned in llmproxy.py), every call under the cap every caller of the subscription shares (no call while it holds a 429's back-off, the hard stop or a rejected status; the graph's own share is not the desk's). A hold, a 429 or no token is the provider's refusal (503): the ask is not served and may be asked again. Else `DESK_LLM_API_KEY`, which wins when set; neither, and it does not start |
 | secrets | `DESK_LLM_API_KEY` (optional), its own scope, to add with the stack: `stack-init.py` `SCOPES["desk-llm"] = ["DESK_LLM_API_KEY"]`, `SCOPE_SERVICES["desk-llm"] = ["desk-llm-proxy"]` (tests/test_extension_scopes.py's goldens move with it). Set on the server only; refused on every staged path already (selfadmin/secret_formats.py `HOST_ONLY`) |
-| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8794` (unset or a wildcard address stops it), `PROXY_STATE=/circles/llm-proxy`, `DESK_EGRESS=desk-egress:<port>`, `AI_PROVIDER`, `GRAPH_LLM_PROVIDER`, `OPENCLAW_DB=/oc-state/openclaw.sqlite`, `SUBSCRIPTION_CAP_STATE=/subcap/state.json`, `SUBSCRIPTION_HARD_STOP` |
-| read-only | `C/anchor`, `C/log` (it verifies the askers chain and the owner's `preview` envelopes itself), `C/keys/desk-llm-desk-llm-proxy`, `C/keys/desk-llm-proxy-desk-egress`; OpenClaw's state at `/oc-state` (`OPENCLAW_CONFIG_DIR/state`; on an experimental instance, which has no assistant, the main instance's `EXPERIMENTAL_OF_ASSISTANT_DIR/state`); code the image does not carry, at its checkout path: `suslik/meetings/server/app/claude_subscription.py`, `graphiti-feeder/subscription_cap.py` |
+| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8794` (unset or a wildcard address stops it), `PROXY_STATE=/circles/llm-proxy`, `DESK_EGRESS=desk-egress:<port>`, `AI_PROVIDER`, `GRAPH_LLM_PROVIDER`, `OPENCLAW_DB=/oc-state/openclaw.sqlite`, `SUBSCRIPTION_CAP_STATE=/subcap/state.json`, `SUBSCRIPTION_HARD_STOP`, `DRAFT_MODEL` (the owner's `DESK_DRAFT_MODEL`, default `claude-sonnet-5-5`: the Claude model that writes the drafts; a name that is not a Claude model's stops it) |
+| read-only | `C/anchor`, `C/log` (it verifies the askers chain and the owner's `preview` envelopes itself), `C/days-head` and `C/release-head` (the two release signers' signed heads only: sequence numbers, log heads and validity times, nothing about people; every row a draft is written from must be fresh against them), `C/keys/desk-llm-desk-llm-proxy`, `C/keys/desk-llm-proxy-desk-egress`; OpenClaw's state at `/oc-state` (`OPENCLAW_CONFIG_DIR/state`; on an experimental instance, which has no assistant, the main instance's `EXPERIMENTAL_OF_ASSISTANT_DIR/state`); code the image does not carry, at its checkout path: `suslik/meetings/server/app/claude_subscription.py`, `graphiti-feeder/subscription_cap.py` |
 | read-write | `C/keys/desk-llm-proxy`, `C/pub/desk-llm-proxy`, and its record of the asks it served at `PROXY_STATE` (`C/llm-proxy`, the stack mounts it at `/circles/llm-proxy`: hashes only, pruned once an ask's signature is past the ask TTL); the subscription cap's state, `./data/graph-subcap` at `/subcap` (stack-init makes it for `PUID`; one it cannot write is said in the log, and its holds are still read) |
 | healthcheck | `python llmproxy.py --check` |
 | desk-egress | client `desk-llm-proxy`, bearer file `C/keys/desk-llm-proxy-desk-egress/bearer`, `--allow desk-llm-proxy api.anthropic.com`; it sends `Proxy-Authorization: Basic base64("desk-llm-proxy:" + bearer)` |
 | limits | 128 MB, 0.5 CPU |
-| cost | Claude Haiku 5.5 per ask: one parse (about 1.5k input and 300 output tokens) plus two translations when the asker's language is not the owner's; well under a cent per ask at the published price; budgets cap asks per person (5 a day and 10 in the first week, then 10 a day and 40 a month) |
+| cost | Claude Haiku 5.5 per ask: one parse (about 1.5k input and 300 output tokens) plus two translations when the asker's language is not the owner's; well under a cent per ask at the published price. Plus one draft per ask on `DRAFT_MODEL` (at most 700 output tokens, a context of at most 14 day rows, 4 trips and 20 quotes of 500 characters, about 6k tokens), again only when the facts change, at most 3 per ask; on the subscription no money per call, from the allowance all of Suslik shares. Budgets cap asks per person (5 a day and 10 in the first week, then 10 a day and 40 a month) |
 
 ## Directories and keys to create (`scripts/stack-init.py`)
 

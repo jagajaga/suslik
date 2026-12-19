@@ -418,6 +418,7 @@ release objects:
 | day row, trip row, flag statement, his-days statement, days head | `row`, `row`, `flags`, `hisdays`, `head` | `day-signer` | `days/` (the head also, byte for byte, in `days-head/`, the only part desk-gate mounts) |
 | quote row, manifest, release head | `row`, `manifest`, `head` | `desk-export` | `release/`, `release-head/` |
 | parse | `parse` | `desk-llm-proxy` | (returned to desk-core) |
+| draft | `draft` | `desk-llm-proxy` | (returned to desk-core; kept in `desk-open/<ask>.json`) |
 | verdict | `verdict` | `draft-check` | `check-out/` |
 | card, audit head | `card`, `audit` | `desk-core` | `core/` |
 | bind (phase 3) | `bind` | `desk-core` | `check-in/auto/<ask>.json` |
@@ -522,6 +523,23 @@ release objects:
   - `vectors/hisdays.json` has the cases: a zone's country, a statement for a question, a part with its Adjust,
     `passed`, and the manifest's `kept`.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
+- **Draft**: `{v, k: "draft", ask_sha256, asker, context_sha256, dropped, kind, why, text, preview, lang, used,
+  missing, model, at}`: a reply the drafter wrote for the owner to read, never an answer. `asker` is the proxy's own
+  reading of the proof it verified (an asker or a peer asker; it writes nothing for an owner preview); the person is
+  the one the askers chain binds that asker to. `kind` is `answer`, `holding` (it will come back to them) or
+  `decline` (a polite no), with `why: null`; or `null` with `text`, `preview` null and `why` `model` (the model's
+  output was not the schema) or `unsafe_text` (the text or its preview was not in §11's canonical form for the owner's
+  and the reply's languages, was longer than 1200 characters, or named a fact it was not given). `text` is in `lang`
+  (the ask's language when there is a pack for it, else the owner's); `preview` is the same reply in the owner's
+  language when `lang` is not his, else null. `used` lists the ids of the rows it tells (an `answer` telling none is
+  a `holding`); `missing` lists the data parts (`calendar`, `travel`, `own_parts`) the question needed and this
+  person's policy does not share, as the proxy computed it. `context_sha256` is `draft_schema.context_sha256` over
+  the rows and his-days statement it was written from (their objects without `export_seq`, `heads`, `not_after`,
+  `at`) and the parts not shared; `dropped` counts what desk-core gave that failed the proxy's check (sender._rows,
+  the day manifest, the limits of 14 day rows, 4 trips and 20 quotes of at most 500 characters) and was never read.
+  desk-core shows a draft only when it verifies under desk-llm-proxy's key for this ask's hash and asker, and its
+  text and preview are canonical again (`draft_schema.verify`). It leaves only as the owner's own words (§10 `kind:
+  "owner"`), which he signs over its exact text; an automatic answer is never a draft.
 - **Parse**: `{v, k: "parse", ask_sha256, asker, cred_sha256, ask_lang, ask_tz, asked_at, parse, translations:
   [{lang, text}] (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's
   own reading of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
@@ -612,8 +630,21 @@ release objects:
   widen: Widen | null,
   risk: [ { code, dates: [YYYY-MM-DD], blocking: bool } ],
   ready: bool, ready_reason, state: "open" | "sent" | "closed" | "changed",
-  received_at, expires_at, heads, export_seq }
+  received_at, expires_at,
+  suggestion: { state: "drafting" | "ready" | "failed", why, signed: {obj, sig, by} | null } | null,
+  heads, export_seq }
 ```
+
+- `suggestion` is the drafter's written reply for this question (§9 "Draft"). `null` where none is written: no
+  drafter, an owner's preview, an ask held or over its budget. `drafting`: not written yet (desk-core writes it after
+  the card, once the question is read). `ready`: `signed` is the proxy-signed draft. `failed` with `why`: `paused`
+  (the model or the subscription's allowance is not reachable now; desk-core asks again after 1, 5, 15 and 60 minutes,
+  then hourly, and the card is signed again when it comes), `no_ai` (the asker asked that no AI reads it), `model` or
+  `unsafe_text` (`signed` then carries the proxy's draft with no text). desk-core drafts again only when the facts
+  change (`context_sha256`), at most 3 times per ask, and keeps a ready draft when a later try fails. Its clear text
+  lives with the question in `desk-open/`, never in `circles.db`. **Send** is the owner's own words, `kind: "owner"`,
+  with `body.text` the draft's `text` (as he edited it, for **Edit**), its draft-check verdict first; **Decline** is
+  `kind: "refusal"`. Both are the decisions below, unchanged. An app that does not know the field ignores it.
 
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `beyond_calendar` (a day past the last the day signer has rows for), `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
@@ -1235,8 +1266,16 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   with a token file beside it: `POST /v1/unwrap {items: [{ref, envelope}]}` returns `{items: [{ref, data} | {ref,
   error}]}`. A ref is `edge:<uuid>` or `episode:<uuid>`. desk-export exports no item the keyring refuses, and never
   holds a contour key.
-- **desk-core → desk-llm** on `desk-llm`: `POST /v1/parse` with the same body. desk-llm forwards it to the proxy in a
-  fresh worker per request.
+- **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/draft {text_obj, signature, rows, manifest, hisdays}`: the
+  same signed ask (an asker's or a peer's; an owner preview is refused, `asker`), the rows desk-core read for it from
+  the release store (`[{obj, sig, by}]`, at most 200), the person's day manifest and the his-days statement (each
+  `{obj, sig, by}` or null). It returns `{obj, sig, by}` (the draft, §9). It answers 409 `served` for a second draft of
+  the same ask from the same facts and 409 `drafts` after 3 drafts of one ask, 503 `provider` when the model gave no
+  answer (that try is not counted), 403 with the code of any other refusal. Its record names a draft by
+  `served_name("draft", <the ask's served name>, context_sha256)` and keeps the count under `served_name("drafts",
+  <the ask's served name>)`.
+- **desk-core → desk-llm** on `desk-llm`: `POST /v1/parse` and `POST /v1/draft` with the same bodies. desk-llm forwards
+  each to the proxy in a fresh worker per request.
 
 ## 13. Owner texts, bodies and invite links (added with desk-core)
 

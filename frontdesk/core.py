@@ -61,6 +61,23 @@ def llm_client(url: str, bearer: str):
     return call
 
 
+DRAFT_WAIT_S = 75                  # the proxy's one draft call (llmproxy.DRAFT_TIMEOUT_S) ends before this
+
+
+def drafter_client(url: str, bearer: str):
+    """desk-llm's /v1/draft: the signed ask and the rows read for it. A refusal of this very ask (its drafts used up,
+    these facts drafted already, its proof) is final; the provider's 503 (the subscription paused, too slow) is not."""
+    def call(ask: dict, signature: dict, rows: list, manifest, hisdays):
+        status, out = H.call(url.rstrip("/") + "/v1/draft", "POST",
+                             {"text_obj": ask, "signature": signature, "rows": rows, "manifest": manifest,
+                              "hisdays": hisdays}, bearer=bearer, timeout=DRAFT_WAIT_S)
+        if status != 200:
+            raise NoReading(f"desk-llm answered {status}", final=status in (400, 403, 409, 413) and
+                            out.get("code") not in ("asker", "chains"))
+        return out
+    return call
+
+
 def worker(desk: Desk, stop: threading.Event) -> None:
     last_tick = 0.0
     while not stop.is_set():
@@ -78,11 +95,11 @@ def worker(desk: Desk, stop: threading.Event) -> None:
 
 
 def reader(desk: Desk, stop: threading.Event) -> None:
-    """Questions whose reading failed on the way, one at a time, beside the worker: waiting for the model holds up
-    neither the clock nor anybody's lock."""
+    """Questions whose reading failed on the way, one at a time, beside the worker, and then each question's written
+    draft (Desk.suggest_again): waiting for the model holds up neither the clock, nor a card, nor anybody's lock."""
     while not stop.is_set():
         try:
-            if desk.has_genesis() and desk.read_again():
+            if desk.has_genesis() and (desk.read_again() or desk.suggest_again()):
                 continue
         except Exception as e:                                       # never the message: it may hold data
             H._log(f"desk-core reader: {type(e).__name__}")
@@ -107,7 +124,10 @@ def main() -> None:
     s = lambda n: H.setting(SETTINGS, n)               # noqa: E731
     llm = llm_client(s("DESK_LLM_URL"), H.read_bearer(H.setting_file(SETTINGS, "llm_bearer"))) \
         if s("DESK_LLM_URL") else None
-    desk = Desk(s("CIRCLES_DIR"), host=s("ASKER_HOST"), llm=llm, ttl_ms=int(s("ASK_TTL_DAYS")) * DAY_MS,
+    drafter = drafter_client(s("DESK_LLM_URL"), H.read_bearer(H.setting_file(SETTINGS, "llm_bearer"))) \
+        if s("DESK_LLM_URL") else None
+    desk = Desk(s("CIRCLES_DIR"), host=s("ASKER_HOST"), llm=llm, drafter=drafter,
+                ttl_ms=int(s("ASK_TTL_DAYS")) * DAY_MS,
                 audit_days=int(s("AUDIT_DAYS")), auto_answers=s("AUTO_ANSWERS") == "on")
     owner = R.owner_router(desk)
     if s("FRONTDESK_PEERS"):

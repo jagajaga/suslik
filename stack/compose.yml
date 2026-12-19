@@ -1306,7 +1306,8 @@ services:
   # The only holder of the front desk's model key: the owner's Claude subscription when the installation runs on it
   # (AI_PROVIDER, or GRAPH_LLM_PROVIDER from before it, is claude-subscription), else DESK_LLM_API_KEY, its own scope
   # (desk-llm.env), which wins when set. Pinned prompts, one signed text, out only through desk-egress to the provider's
-  # host. For the subscription: the module that reads OpenClaw's token and the cap every caller of the subscription
+  # host. Drafts are written by DESK_DRAFT_MODEL (default claude-sonnet-5-5); the questions are read by its pinned
+  # model. For the subscription: the module that reads OpenClaw's token and the cap every caller of the subscription
   # shares, read-only at their checkout paths; OpenClaw's state read-only (an experimental instance, which has no
   # assistant of its own, reads the main instance's); the cap's state, this checkout's (stack-init makes it).
   desk-llm-proxy:
@@ -1339,11 +1340,15 @@ services:
       OPENCLAW_DB: /oc-state/openclaw.sqlite
       SUBSCRIPTION_CAP_STATE: /subcap/state.json
       SUBSCRIPTION_HARD_STOP: ${SUBSCRIPTION_HARD_STOP:-0.95}
+      DRAFT_MODEL: ${DESK_DRAFT_MODEL:-claude-sonnet-5-5}
     volumes:
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
       - ${DATA_DIR}/circles/log/askers:/circles/log/askers:ro
       - ${DATA_DIR}/circles/log/release:/circles/log/release:ro
+      # the two release signers' heads only (sequence numbers, log heads, validity): a draft's rows are checked fresh
+      - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
+      - ${DATA_DIR}/circles/release-head:/circles/release-head:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/desk-llm-proxy:/circles/pub/desk-llm-proxy
       - ${DATA_DIR}/circles/keys/desk-llm-proxy:/circles/keys/desk-llm-proxy
