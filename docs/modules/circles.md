@@ -42,6 +42,27 @@ the open asks' clear text, the marks and the component keys (`connectors/platfor
 signer's own state (`day-signer/`: the automatic answers' ledger) and desk-export's (`desk-export/`: its sequence
 counters, which must never go back).
 
+## Turn it on in the app
+
+`./install module add circles` also sets `CIRCLES_ENROL=app`. Then, in the app, Settings ▸ Circles ▸ **Turn on
+circles** is one tap: you save the recovery code, and the app takes this server's keys as it finds them (trust on first
+use) and writes the set-up once. Nobody can set it up a second time over it, and no app tap undoes it.
+
+What this does not protect against: a server that someone had already broken into before you turned circles on. The
+code and the number in the terminal guarded against that; your sign-in to the app does not. So compare the
+**set-up number**: the app shows it in Settings ▸ Circles, and
+
+```bash
+./install module status circles
+```
+
+prints it on the server. Different numbers: someone else set circles up first. Your app also refuses a set-up that is
+not its own and says so.
+
+To set it up by comparing a code and a number in the terminal instead, run `./install module login circles` (it works
+with either setting). `./install set CIRCLES_ENROL=terminal` takes the one-tap path away. The setup page cannot set
+`CIRCLES_ENROL`. Servers made by the setup page's cloud path and the Mac app always take the one-tap path.
+
 ## Keep the recovery code, and add a second device
 
 The app shows a recovery code once, when you set circles up. It is the way back in when you lose a device.

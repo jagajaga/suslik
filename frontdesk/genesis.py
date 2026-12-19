@@ -8,11 +8,15 @@ Two paths write anchor/, and nothing else ever does:
   prints the QR text and the typed code, publishes enrol/session.json (no secret in it: the components and their HMAC
   under the secret), waits for the app's bundle (suslik-connect writes it to enrol-in/), checks the HMAC and the
   components, shows the fingerprint, and writes anchor/ only after the owner confirms in the terminal.
-- **The app** (trust on first use; only where config/instance.env says SETUP_ORIGIN=cloud or mac): suslik-connect's
-  `circles` login (`app_get`, `app_post` below) hands out a fresh secret, checks the bundle, and writes anchor/ once:
-  it refuses when anchor/ exists, and has no reset and no delete.
+- **The app** (trust on first use; where config/instance.env says SETUP_ORIGIN=cloud or mac, or where the installer on
+  the host wrote CIRCLES_ENROL=app, which the setup page cannot: `app_path`): suslik-connect's `circles` login (or, on
+  an experimental instance, circles-setup) (`app_get`, `app_post` below) hands out a fresh secret, checks the bundle,
+  and writes anchor/ once: it refuses when anchor/ exists, and has no reset and no delete. Every answer about a server
+  that is set up carries the fingerprint of the genesis in anchor/, a refusal of a second bundle too, so an app whose
+  own genesis is not that one says so (an intruder who set it up first fails loudly).
 
 `--reset-approvers` (host only) moves the old anchor and logs aside and runs the terminal path again (`start_over`).
+While a login waits in the terminal, its session answers, also where the app path is open.
 """
 from __future__ import annotations
 
@@ -41,6 +45,7 @@ SESSION_TTL_S = 15 * 60
 # whose clock is a little fast is taken: the readers look once their clock has reached the genesis' time.
 POST_AGE_MS, WRITE_AGE_MS, POST_AHEAD_MS = 10 * 60_000, 30 * 60_000, 2 * 60_000
 APP_ORIGINS = ("cloud", "mac")
+ENROL_APP = "app"                              # CIRCLES_ENROL: a self-hosted server set up from the app (one tap)
 RESETTING = "reset-started"                    # anchor/: the stamp of a start-over that is not finished
 MARK_FILES = (*(f"{c}.json" for c in P.CHAINS), "mark.cbor", "restored.json")      # marks/<reader>/ (chains.check_marks)
 
@@ -224,9 +229,42 @@ def write_anchor(d: str, genesis: bytes, blob: bytes, agree: list) -> str:
 
 
 def _done(d: str) -> dict:
+    """The genesis in anchor/: its fingerprint, and the set-up number (`short_fingerprint`) that the app shows in
+    Settings and `./install module status circles` on the host."""
     with open(os.path.join(d, "anchor", "genesis.cbor"), "rb") as f:
         fp = P.fingerprint(f.read())
     return {"state": "done", "fingerprint": fp, "short_fingerprint": P.short_fingerprint(fp)}
+
+
+def app_path(origin: str, enrol: str = "") -> bool:
+    """May the app write the genesis itself (trust on first use)? A server with no terminal the owner uses (SETUP_ORIGIN
+    cloud or mac), or one whose installer wrote CIRCLES_ENROL=app on the host. Nothing the setup page answers sets
+    either (scripts/setup_boot.py merge_answers, setup_origin)."""
+    return origin in APP_ORIGINS or enrol == ENROL_APP
+
+
+def _anchored_refusal(d: str) -> GenesisError:
+    """409 `anchored`, with the fingerprint of the genesis that is there: an app compares it with its own."""
+    return GenesisError(409, "anchored", "circles is already set up on this server",
+                        **{k: v for k, v in _done(d).items() if k != "state"})
+
+
+def _terminal_session(d: str) -> dict | None:
+    try:
+        with open(os.path.join(d, "enrol", "session.json"), encoding="utf-8") as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return s if isinstance(s, dict) else None
+
+
+def _terminal_open(s: dict | None, now: float) -> bool:
+    """A login in the terminal that still waits for the app, or for the owner's yes (no longer than a bundle may wait
+    for it: one the login left behind when it was killed blocks nothing for good)."""
+    if not isinstance(s, dict) or not isinstance(s.get("expires_at"), (int, float)):
+        return False
+    state, end = s.get("state", "waiting"), s["expires_at"]
+    return (state == "waiting" and end > now) or (state in ("received", "confirmed") and end + WRITE_AGE_MS / 1000 > now)
 
 
 # ------------------------------------------------------------------------------------------------ suslik-connect
@@ -245,21 +283,24 @@ def _page(st: dict) -> dict:
     return {**st, "form": CH.GENESIS_FORM, "title": w.get("title.state", ""), "text": w.get(f"text.genesis.{key}", ""), "words": w}
 
 
-def app_get(d: str, origin: str, now: float | None = None) -> dict:
+def app_get(d: str, origin: str, now: float | None = None, enrol: str = "") -> dict:
     """GET /v1/logins/circles: the state, and what the app needs for the next step."""
-    return _page(_state(d, origin, now))
+    return _page(_state(d, origin, now, enrol))
 
 
-def _state(d: str, origin: str, now: float | None = None) -> dict:
+def _state(d: str, origin: str, now: float | None = None, enrol: str = "") -> dict:
     now = now or time.time()
-    base = {"state": "none", "path": "app" if origin in APP_ORIGINS else "terminal", "session": None,
+    session = _terminal_session(d)
+    # a login the owner started in the terminal (a reset, say) is answered before the app path
+    app = app_path(origin, enrol) and not _terminal_open(session, now)
+    base = {"state": "none", "path": "app" if app else "terminal", "session": None,
             "components": None, "components_mac": None, "tofu_secret": None, "fingerprint": None,
             "short_fingerprint": None, "expires_at": None}
     if unfinished_reset(d) is not None:
         return base                                        # the next login on the host finishes it
     if anchored(d):
         return {**base, **_done(d)}
-    if origin in APP_ORIGINS:
+    if app:
         comps = published(d, make=False)
         if any(not v for v in comps.values()):
             return base                                    # the front desk has not started yet
@@ -274,10 +315,8 @@ def _state(d: str, origin: str, now: float | None = None) -> dict:
             CH.write_atomic(p, json.dumps(t).encode(), mode=0o600)
         return {**base, "state": "waiting", "components": comps, "tofu_secret": t["secret"],
                 "expires_at": t["expires_at"]}
-    try:
-        with open(os.path.join(d, "enrol", "session.json"), encoding="utf-8") as f:
-            s = json.load(f)
-    except (OSError, ValueError):
+    s = session
+    if s is None:
         return base
     state = s.get("state", "waiting")
     if state == "waiting" and s.get("expires_at", 0) <= now:
@@ -288,30 +327,34 @@ def _state(d: str, origin: str, now: float | None = None) -> dict:
             "components_mac": s.get("mac"), "expires_at": s.get("expires_at")}
 
 
-def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
+def app_post(d: str, origin: str, body: dict, now: float | None = None, enrol: str = "") -> dict:
     """POST /v1/logins/circles {session?, bundle, blob, agree_pubs}: the terminal path relays it to the waiting login; the app
     path (trust on first use) checks it and writes anchor/ once."""
     now = now or time.time()
     if anchored(d):
-        raise GenesisError(409, "anchored", "circles is already set up on this server")
+        raise _anchored_refusal(d)
     if not isinstance(body, dict):
         raise GenesisError(400, "bad_bundle", "a JSON object")
     bundle, blob = body.get("bundle"), body.get("blob")
     now_ms = int(now * 1000)
-    if origin in APP_ORIGINS:
-        st = _state(d, origin, now)
+    st = _state(d, origin, now, enrol)
+    if st["path"] == "app":
         if st["state"] != "waiting":
             raise GenesisError(409, "not_ready", "the front desk has not published its keys yet")
         g, b = check_bundle(bundle, blob, P.unb64u(st["tofu_secret"]), st["components"])
         _in_time(bundle, now_ms, POST_AGE_MS)
-        fp = write_anchor(d, g, b, agree_rows(d, bundle, body.get("agree_pubs")))
+        try:
+            fp = write_anchor(d, g, b, agree_rows(d, bundle, body.get("agree_pubs")))
+        except GenesisError as e:
+            if e.code == "anchored":                       # another bundle was faster: its number, not this one's
+                raise _anchored_refusal(d) from None
+            raise
         try:
             os.unlink(os.path.join(d, "enrol-app", "tofu.json"))
         except FileNotFoundError:
             pass
         return _page({**st, "state": "done", "tofu_secret": None, "fingerprint": fp,
                       "short_fingerprint": P.short_fingerprint(fp)})
-    st = _state(d, origin, now)
     if st["state"] != "waiting" or body.get("session") != st["session"]:
         raise GenesisError(409, "not_app_path" if st["state"] == "none" else "no_session",
                            "run ./install module login circles on the server first")
@@ -412,8 +455,33 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             pass
 
 
+def status(d: str, origin: str, enrol: str = "", say=print) -> int:
+    """`./install module status circles`: whether circles is set up and its set-up number (the one the app shows in
+    Settings), else how this server takes its genesis. 0 when set up."""
+    if unfinished_reset(d) is not None:
+        say("Circles: starting again was stopped before it was finished. Run ./install module login circles.")
+        return 1
+    if anchored(d):
+        st = _done(d)
+        say(f"Circles is set up.\n  Set-up number: {st['short_fingerprint']}\n  Fingerprint:   {st['fingerprint']}\n"
+            "  The app shows the same set-up number in Settings ▸ Circles.")
+        if not os.path.exists(os.path.join(d, "anchor", "recovery-blob.cbor")):
+            say("  The set-up was stopped at its very last step, so the recovery code would not work. Start again: "
+                "./install module login circles --reset-approvers")
+            return 1
+        return 0
+    if app_path(origin, enrol):
+        say("Circles is not set up yet. Turn it on in the app (Settings ▸ Circles): this server takes the app's "
+            "genesis on first use. Or run ./install module login circles to compare a number here.")
+    else:
+        say("Circles is not set up yet. Run ./install module login circles, then scan its code in the app.")
+    return 3
+
+
 def main(argv: list[str]) -> int:
     d = os.environ.get("CIRCLES_DIR", "/circles")
+    if argv == ["status"]:
+        return status(d, os.environ.get("SETUP_ORIGIN", "linux"), os.environ.get("CIRCLES_ENROL", ""))
     if argv[:1] == ["login"]:
         flags = set(argv[1:])
         if "--new-recovery-code" in flags:
@@ -421,7 +489,7 @@ def main(argv: list[str]) -> int:
                   "Recovery code), or start again with --reset-approvers.")
             return 2
         return login(d, reset="--reset-approvers" in flags)
-    print("usage: genesis.py login [--reset-approvers]")
+    print("usage: genesis.py login [--reset-approvers] | genesis.py status")
     return 2
 
 

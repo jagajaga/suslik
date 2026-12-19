@@ -267,6 +267,9 @@ def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: st
 
 # Which releases this server takes (docs/UPDATES.md "Channels"): stable (full releases) or upstream (every build of main).
 UPDATE_CHANNELS = ("stable", "upstream")
+# How circles takes its genesis (config/instance.example.env; frontdesk/genesis.py app_path): app = in the app, one tap
+# (trust on first use); terminal or empty = through ./install module login circles only. Written on the host only.
+CIRCLES_ENROL_VALUES = ("", "app", "terminal")
 
 
 def validate_settings(s: dict[str, str]) -> list[str]:
@@ -285,6 +288,8 @@ def validate_settings(s: dict[str, str]) -> list[str]:
         errors.append("AUTH_MODE must be local or domain")
     if s.get("UPDATE_CHANNEL", "stable") not in UPDATE_CHANNELS:
         errors.append("UPDATE_CHANNEL must be stable or upstream")
+    if s.get("CIRCLES_ENROL", "") not in CIRCLES_ENROL_VALUES:
+        errors.append("CIRCLES_ENROL must be app, terminal or empty")
     if bind not in ("127.0.0.1", "::1", "localhost") and mode != "domain":
         errors.append("EDGE_BIND other than 127.0.0.1 needs AUTH_MODE=domain: local mode is one "
                       "password over plain HTTP and must not face a network")
@@ -782,7 +787,9 @@ MODULES: dict[str, dict] = {
         "secrets": [], "requires": ["suslik"],
         "next": "Set ASKER_PUBLIC_NAME to the asker page's own host name and point it at this machine. Questions are "
                 "read on your Claude subscription when Suslik runs on it; otherwise ./install secret DESK_LLM_API_KEY. "
-                "Read docs/modules/circles.md before inviting anyone",
+                "Turn circles on in the app (Settings ▸ Circles) when CIRCLES_ENROL is app; ./install module status "
+                "circles then shows the set-up number the app shows. Read docs/modules/circles.md before inviting "
+                "anyone",
     },
     "federation": {
         "what": "Suslik to Suslik: connected Susliks ask yours and get the answers you approve, end to end "
@@ -1588,6 +1595,8 @@ def cmd_module(args: list[str]) -> int:
         return 0
     if action == "login" and args[1:2] == ["circles"]:
         return circles_login(settings, args[2:])
+    if action == "status" and args[1:2] == ["circles"]:
+        return circles_status(settings)
     if len(args) < 2 or args[1] not in MODULES:
         raise Stop(f"usage: ./install module {action} NAME   (names: {', '.join(MODULES)})")
     name = args[1]
@@ -1608,6 +1617,8 @@ def cmd_module(args: list[str]) -> int:
         if values:
             set_secrets(values)
         set_settings({"MODULES": ",".join(new)})
+        if "circles" in added and not settings_now().get("CIRCLES_ENROL"):
+            set_settings({"CIRCLES_ENROL": "app"})      # one tap in the app; ./install set CIRCLES_ENROL=terminal undoes it
         say(f"MODULES is now: {', '.join(new)}" + (f"  (added {', '.join(added)})" if len(added) > 1 else ""))
         for mod in [name] if name in enabled else added:
             module_questions(mod, asker)
@@ -1650,7 +1661,7 @@ def cmd_module(args: list[str]) -> int:
         return 0
     if action == "login":
         return module_login(name, settings)
-    raise Stop("usage: ./install module list|add|remove|login NAME")
+    raise Stop("usage: ./install module list|add|remove|login NAME, or ./install module status circles")
 
 
 def backup_target(remote: str, data_dir: str) -> str:
@@ -1828,6 +1839,25 @@ def circles_login(settings: dict[str, str], flags: list[str]) -> int:
                  "python3", "frontdesk/genesis.py", "login", *flags, check=False).returncode
 
 
+def circles_status(settings: dict[str, str]) -> int:
+    """`./install module status circles`: whether circles is set up, and its set-up number, the one the app shows in
+    Settings ▸ Circles (frontdesk/genesis.py status). Read where the login runs (Python with cryptography), from this
+    installation's own data; nothing is written and nothing is pulled. 0 when set up."""
+    data = settings.get("DATA_DIR", "")
+    if not data:
+        raise Stop("DATA_DIR is not set in config/instance.env")
+    if not stack_init().circles_on(lambda k, d="": settings.get(k) or d, set(csv(settings.get("MODULES", "")))):
+        say("Circles is not switched on here: ./install module add circles")
+        return 2
+    how = ["-e", f"SETUP_ORIGIN={settings.get('SETUP_ORIGIN') or 'linux'}",
+           "-e", f"CIRCLES_ENROL={settings.get('CIRCLES_ENROL', '')}"]
+    if settings.get("EXPERIMENTAL_OF_DATA_DIR"):
+        return stack("run", "--rm", "--no-deps", "--pull", "never", *how, LOGIN_SERVICE, "genesis.py", "status",
+                     check=False).returncode
+    return stack("run", "--rm", "--no-deps", *how, "-e", f"CIRCLES_DIR={os.path.join(data, 'circles')}",
+                 "suslik-connect", "python3", "frontdesk/genesis.py", "status", check=False).returncode
+
+
 def stack_init():
     """scripts/stack-init.py, for the rules it and this script share."""
     spec = importlib.util.spec_from_file_location("stack_init", os.path.join(ROOT, "scripts", "stack-init.py"))
@@ -1878,10 +1908,17 @@ def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> in
     finally:
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, signal.SIG_IGN)                   # a second Ctrl-C must not leave the service running
-        quiet_remove(login, setup)
+        # where the app sets circles up (CIRCLES_ENROL=app), the service stays while it is not set up: it is that path
+        quiet_remove(login, *([] if app_enrol_open(settings) else [setup]))
         for s, h in {**before, signal.SIGINT: signal.default_int_handler}.items():
             signal.signal(s, h)
         os.close(one)
+
+
+def app_enrol_open(settings: dict[str, str]) -> bool:
+    """Does the app path wait for the app here: CIRCLES_ENROL=app, and no genesis in anchor/ (frontdesk/genesis.py)?"""
+    return settings.get("CIRCLES_ENROL") == "app" and not os.path.exists(
+        os.path.join(settings.get("DATA_DIR", ""), "circles", "anchor", "genesis.cbor"))
 
 
 def quiet_remove(*containers: str) -> None:

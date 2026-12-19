@@ -1720,26 +1720,29 @@ class Connector:
 
     # Circles: the genesis (frontdesk/genesis.py; suslik/docs/API.md "The state, and the genesis"). The terminal path
     # relays the app's bundle to the login waiting on the host; the app path (SETUP_ORIGIN cloud or mac: no terminal
-    # the owner uses) writes anchor/ itself, once. Neither resets nor deletes it.
+    # the owner uses; or CIRCLES_ENROL=app, which only the installer on the host writes) writes anchor/ itself, once.
+    # Neither resets nor deletes it.
     def _genesis(self):
         if getattr(self, "_genesis_mod", None) is None:
             self._genesis_mod = _load("suslik_genesis", "frontdesk/genesis.py")
         return self._genesis_mod
 
-    def _circles_where(self) -> tuple[str, str]:
+    def _circles_where(self) -> tuple[str, str, str]:
+        """(the circles directory, SETUP_ORIGIN, CIRCLES_ENROL): read at each request, so `./install set` needs no
+        restart of this service."""
         s = self.host.settings()
         data = s.get("DATA_DIR", "")
         if not data:
             raise Refused(503, "no_data_dir", "This server's data folder is not set up yet")
-        return os.path.join(data, "circles"), s.get("SETUP_ORIGIN", "linux")
+        return os.path.join(data, "circles"), s.get("SETUP_ORIGIN", "linux"), s.get("CIRCLES_ENROL", "")
 
     def circles_genesis(self, method: str, body) -> dict:
         g = self._genesis()
-        d, origin = self._circles_where()
+        d, origin, enrol = self._circles_where()
         try:
             if method == "GET":
-                return g.app_get(d, origin)
-            return g.app_post(d, origin, body)
+                return g.app_get(d, origin, enrol=enrol)
+            return g.app_post(d, origin, body, enrol=enrol)
         except g.GenesisError as e:
             raise Refused(e.status, e.code, str(e), **e.extra) from None
 

@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The way the app's genesis bundle reaches the login waiting in the terminal, on an installation without suslik-connect
-(an experimental instance: stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml). `./install module login circles` starts
-it for one set-up and stops it at the end (scripts/installer.py).
+"""The way the app's genesis bundle reaches this server on an installation without suslik-connect (an experimental
+instance: stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml).
 
 It serves suslik-connect's two requests and nothing else, GET and POST /v1/logins/circles, by the same code
-(genesis.app_get, genesis.app_post), to the gateway's own bearer. It checks no bundle and writes no anchor: the
-terminal's login does both. It sees the open session (enrol/, read-only) and the place for the app's bundle (enrol-in/);
-with no session open every bundle is refused. Never the app path (trust on first use): that needs suslik-connect.
+(genesis.app_get, genesis.app_post), to the gateway's own bearer.
+
+- **The terminal path.** `./install module login circles` starts it for one set-up and stops it at the end
+  (scripts/installer.py). It sees the open session (enrol/, read-only) and the place for the app's bundle (enrol-in/);
+  it checks no bundle and writes no anchor: the terminal's login does both. With no session open every bundle is
+  refused, and it ends by itself (LIFE_S).
+- **The app path** (CIRCLES_ENROL=app, which only the installer on the host writes: genesis.app_path). The front
+  desk's start (scripts/experimental.py front-desk) starts it while circles is not set up; it hands out the first-use
+  secret (enrol-app/), checks the app's bundle and writes anchor/ once, as suslik-connect does elsewhere, and ends as
+  soon as anchor/ holds a genesis, whoever wrote it. A login open in the terminal is still answered first.
 """
 from __future__ import annotations
 
@@ -20,6 +26,7 @@ SETTINGS = {
     "env": {
         "CIRCLES_DIR": {"required": False, "default": "/circles", "about": "the circles directory"},
         "SETUP_LISTEN": {"required": True, "default": None, "about": "the gateway's listener, on `desk` (host:port)"},
+        "CIRCLES_ENROL": {"required": False, "default": "", "about": "`app`: the app sets circles up on first use"},
     },
     "files": {
         "gateway_bearer": {"under": "CIRCLES_DIR", "path": "keys/suslik-gateway-circles-setup/bearer", "when": "SETUP_LISTEN",
@@ -31,26 +38,36 @@ TERMINAL = "terminal"          # genesis.py's origin of a server with a shell: n
 # It ends by itself, should the login that started it be gone: the code's 15 minutes, then the owner's time to compare
 # the two numbers (genesis.WRITE_AGE_MS).
 LIFE_S = G.SESSION_TTL_S + G.WRITE_AGE_MS // 1000 + 60
+LOOK_S = 2.0                   # the app path: how often it looks whether anchor/ holds a genesis
 
 
-def router(circles: str) -> H.Router:
+def router(circles: str, enrol: str = "") -> H.Router:
     def answer(call, *args):
         try:
-            return 200, call(circles, TERMINAL, *args)
+            return 200, call(circles, TERMINAL, *args, enrol=enrol)
         except G.GenesisError as e:
             raise H.HttpError(e.status, e.code, str(e), **e.extra) from None
     r = H.Router()
-    r.add("GET", PATH, lambda q: answer(G.app_get))
-    r.add("POST", PATH, lambda q: answer(G.app_post, q["body"]))
+    r.add("GET", PATH, lambda q: answer(G.app_get, None))
+    r.add("POST", PATH, lambda q: answer(G.app_post, q["body"], None))
     return r
 
 
-def main(life_s: float = LIFE_S) -> None:
+def main(life_s: float = LIFE_S, look_s: float = LOOK_S) -> None:
+    circles, enrol = H.setting(SETTINGS, "CIRCLES_DIR"), H.setting(SETTINGS, "CIRCLES_ENROL")
+    # set up already, it is here for a login in the terminal (--reset-approvers), and lives as long as that login
+    app = G.app_path(TERMINAL, enrol) and not G.anchored(circles)
     host, port = H.own_listen(SETTINGS, "SETUP_LISTEN")
-    srv = H.serve(router(H.setting(SETTINGS, "CIRCLES_DIR")), host, port,
+    srv = H.serve(router(circles, enrol), host, port,
                   H.read_bearer(H.setting_file(SETTINGS, "gateway_bearer")), "circles-setup")
-    H._log("circles-setup: listening")
-    threading.Event().wait(life_s)
+    H._log("circles-setup: listening" + (" (the app path)" if app else ""))
+    wait = threading.Event().wait
+    if app:                    # until anchor/ holds a genesis, then the app's next look, which hears `done`
+        while not G.anchored(circles):
+            wait(look_s)
+        wait(look_s)
+    else:                      # the login's life
+        wait(life_s)
     srv.shutdown()
 
 

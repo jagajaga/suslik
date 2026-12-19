@@ -1211,6 +1211,46 @@ def test_circles_is_never_removed_from_under_federation(tmp_path, monkeypatch):
     assert ran == []
 
 
+@pytest.mark.parametrize("before, after", [("", "app"), ("CIRCLES_ENROL=terminal\n", "terminal"), ("CIRCLES_ENROL=app\n", "app")])
+def test_adding_circles_turns_on_the_one_tap_set_up_unless_the_owner_chose_the_terminal(tmp_path, monkeypatch, before, after):
+    """CIRCLES_ENROL is written here, on the host, and only when it is empty (frontdesk/genesis.py app_path)."""
+    _on_a_server(tmp_path, monkeypatch, "suslik")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + before)
+    assert ins.cmd_module(["add", "circles"]) == 0
+    got = ins.settings_now()
+    assert (got["MODULES"], got["CIRCLES_ENROL"]) == ("suslik,circles", after)
+    about = lambda v: [p for p in ins.validate_settings({**got, "CIRCLES_ENROL": v}) if "CIRCLES_ENROL" in p]  # noqa: E731
+    assert about("yes") and about("APP") and not about(after) and not about("")
+
+
+def test_adding_another_module_leaves_circles_enrol_alone(tmp_path, monkeypatch):
+    _on_a_server(tmp_path, monkeypatch, "suslik")
+    assert ins.cmd_module(["add", "backup", "--no-start"]) == 0
+    assert "CIRCLES_ENROL" not in (tmp_path / "instance.env").read_text()
+
+
+@pytest.mark.parametrize("experimental", [False, True])
+def test_module_status_circles_reads_the_set_up_number_where_the_login_runs(tmp_path, monkeypatch, experimental):
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + "CIRCLES_ENROL=app\n" + ("EXPERIMENTAL_OF_DATA_DIR=/srv/main\n" if experimental else ""))
+    assert ins.cmd_module(["status", "circles"]) == 0
+    ((name, args, _, _),) = ran
+    data = ins.settings_now()["DATA_DIR"]
+    assert name == "stack" and args[:2] == ["run", "--rm"] and "up" not in args
+    assert args[args.index("-e") + 1:][:3] == ["SETUP_ORIGIN=linux", "-e", "CIRCLES_ENROL=app"]
+    if experimental:
+        assert args[-3:] == ["circles-login", "genesis.py", "status"] and args[args.index("--pull") + 1] == "never"
+    else:
+        assert args[-4:] == ["suslik-connect", "python3", "frontdesk/genesis.py", "status"]
+        assert args.count("-e") == 3 and f"CIRCLES_DIR={os.path.join(data, 'circles')}" in args
+    # off: nothing run
+    ran.clear()
+    env.write_text(env.read_text().replace("MODULES=suslik,circles", "MODULES=suslik").replace("EXPERIMENTAL_OF_DATA_DIR=/srv/main\n", ""))
+    assert ins.cmd_module(["status", "circles"]) == 2 and ran == []
+
+
 def _experimental_secret(tmp_path, monkeypatch, profiles, *flags, front_desk_rc=0):
     """`./install secret DESK_LLM_API_KEY` on an experimental instance (docs/CHANNELS.md): no assistant there, so no
     model key of its own in secrets.env, and graph.env set by hand."""

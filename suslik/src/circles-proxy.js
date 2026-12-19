@@ -171,8 +171,9 @@ export function registerCircles (api, desk) {
   api.post('/api/v1/circles/genesis', { bodyLimit: 128 * 1024 }, genesis('POST'));
 }
 
-/** The genesis through circles-setup. It runs only while the terminal's login does, and sees no anchor: whether circles
- *  is set up is desk-core's to say, and with nobody there the answer is "run the login on the server". */
+/** The genesis through circles-setup. It runs only while a set-up is open: the terminal's login, or, with
+ *  CIRCLES_ENROL=app, the app path until circles is set up, where it writes anchor/ itself. Whether circles is set up,
+ *  and with which genesis, is desk-core's to say; with nobody there the answer is "run the login on the server". */
 async function setupGenesis (desk, method, req, reply) {
   let open = null;
   let refused = null;
@@ -189,11 +190,17 @@ async function setupGenesis (desk, method, req, reply) {
   try { st = await desk.call('GET', '/v1/circles/state'); } catch { st = null; }
   if (st?.status !== 200) return reply.code(503).send(DESK_DOWN);
   const done = st.body.genesis === 'done';
-  // the login has just written anchor/ and desk-core has not looked yet
-  if (!done && open?.state === 'done') return reply.send({ ...open, state: 'confirmed' });
+  if (open?.state === 'done') {
+    // anchor/ has just been written (by the login, or by the app path's POST): until desk-core has looked, `confirmed`;
+    // then the number of the genesis desk-core reads, which the app compares with its own
+    return reply.send(done ? { ...open, fingerprint: st.body.fingerprint ?? null, short_fingerprint: st.body.short_fingerprint ?? null }
+      : { ...open, state: 'confirmed' });
+  }
   const words = st.body.words || {};
   if (method === 'POST') {
-    return reply.code(409).send(done ? { error: words['text.genesis.done'] || 'Circles is set up', code: 'anchored' }
+    // set up: with its number, as suslik-connect's refusal has it, for the app to compare with its own
+    return reply.code(409).send(done ? { error: words['text.genesis.done'] || 'Circles is set up', code: 'anchored',
+      fingerprint: st.body.fingerprint ?? null, short_fingerprint: st.body.short_fingerprint ?? null }
       : { error: words['text.genesis.none'] || 'Run the login on the server', code: 'no_session' });
   }
   const state = done ? 'done' : 'none';

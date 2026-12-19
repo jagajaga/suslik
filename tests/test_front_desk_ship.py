@@ -392,6 +392,24 @@ def test_the_images_count_before_the_pull_and_not_after_it(monkeypatch):
     assert exp.room_problem(CAPS, 60 * GB, {"docker": 5 * GB, "data": 80 * GB}, FLOORS, 0) is None
 
 
+@pytest.mark.parametrize("enrol, anchored, up_rc, healthy, rc, started", [
+    ("app", False, 0, True, 0, True), ("app", True, 0, True, 0, False), ("", False, 0, True, 0, False),
+    ("terminal", False, 0, True, 0, False), ("app", False, 1, True, 1, True), ("app", False, 0, False, 1, True)])
+def test_the_app_path_s_service_starts_only_with_the_setting_and_until_circles_is_set_up(
+        tmp_path, monkeypatch, enrol, anchored, up_rc, healthy, rc, started):
+    """CIRCLES_ENROL=app on an experimental instance: circles-setup is the app path (frontdesk/circles_setup.py)."""
+    (tmp_path / "circles" / "anchor").mkdir(parents=True)
+    if anchored:
+        (tmp_path / "circles" / "anchor" / "genesis.cbor").write_bytes(b"a genesis")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CIRCLES_ENROL", enrol)
+    ups = []
+    monkeypatch.setattr(exp, "stack", lambda *a, **k: ups.append(a) or subprocess.CompletedProcess(a, up_rc))
+    monkeypatch.setattr(exp, "wait_healthy", lambda service, s: healthy)
+    assert exp.circles_app_path() == rc
+    assert ups == ([("up", "-d", "--no-build", "--no-deps", "circles-setup")] if started else [])
+
+
 @pytest.mark.parametrize("profiles", ["", PROFILE, f"a,{PROFILE}", f"experimental-x {PROFILE}", f"{PROFILE}-2", "circles"])
 def test_on_means_what_scripts_stack_takes_it_for(tmp_path, monkeypatch, profiles):
     env, args = handed_over(tmp_path, _settings(tmp_path, COMPOSE_PROFILES=profiles))

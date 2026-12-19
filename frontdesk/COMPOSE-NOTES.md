@@ -213,12 +213,17 @@ takes the app's genesis bundle from the gateway and leaves it for the login in t
 `./install module login circles` does, beside `circles-login` (`genesis.py login`, the whole of `C`, no network), and
 removes both at the end, also on Ctrl-C. It ends by itself after 46 minutes.
 
+With `CIRCLES_ENROL=app` (written on the host only) it is also the app path, as suslik-connect is elsewhere: `scripts/
+experimental.py front-desk` starts it while `C/anchor` holds no genesis, it hands out the first-use secret, checks the
+app's bundle and writes `C/anchor` once, and it ends as soon as a genesis is there. A login it was started for keeps
+it (the login's session answers first); the login leaves it running when circles is still not set up after it.
+
 | | |
 |---|---|
 | networks | `desk` (the gateway calls it) |
-| env | `CIRCLES_DIR=/circles`, `SETUP_LISTEN=<its address on desk>:8795` |
-| read-only | `C/enrol` (the open session), `C/keys/suslik-gateway-circles-setup` |
-| read-write | `C/enrol-in` (the app's bundle, for the login to check) |
+| env | `CIRCLES_DIR=/circles`, `SETUP_LISTEN=<its address on desk>:8795`, `CIRCLES_ENROL` |
+| read-only | `C/enrol` (the open session), `C/keys/suslik-gateway-circles-setup`, `C/pub` |
+| read-write | `C/enrol-in` (the app's bundle, for the login to check); the app path's `C/enrol-app`, `C/anchor`, `C/devices`, `C/marks` and `C/digest` (a genesis written after a reset clears the old marks and questions) |
 | bearers | `C/keys/suslik-gateway-circles-setup/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/circles-setup.token`) |
 | healthcheck | `python circles_setup.py --check` |
 | limits | 96 MB, 0.25 CPU, 64 processes |
@@ -228,5 +233,8 @@ removes both at the end, also on Ctrl-C. It ends by itself after 46 minutes.
 Runs `python3 frontdesk/genesis.py login` in suslik-connect's image (`stack run --rm --no-deps suslik-connect`, with
 `CIRCLES_DIR=$DATA_DIR/circles`); on an experimental instance in the front desk's own (circles-setup, above).
 suslik-connect's `GET/POST /v1/logins/circles` reads `SETUP_ORIGIN` from
-`config/instance.env` (written by `scripts/setup_boot.py`): on `cloud` and `mac` it writes `anchor/` itself, once.
+`config/instance.env` (written by `scripts/setup_boot.py`) and `CIRCLES_ENROL` (written by `./install module add
+circles`; the setup page cannot): on `cloud` and `mac`, or with `CIRCLES_ENROL=app`, it writes `anchor/` itself, once.
+`./install module status circles` (`genesis.py status`, where the login runs) says whether it is set up, with the
+set-up number the app shows in Settings.
 Either way the genesis devices' key-agreement keys go to `devices/` first (PROTOCOL.md §14).

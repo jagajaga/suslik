@@ -845,6 +845,23 @@ def front_desk(dry_run: bool, room_only: bool = False) -> int:
         log(f"front desk: not healthy: {', '.join(failed)} (docker logs {container(failed[0])})")
         return 1
     log(f"front desk: {len(FRONT_DESK)} services healthy")
+    return circles_app_path()
+
+
+SETUP_SERVICE = "circles-setup"          # scripts/installer.py's, and the app path's (frontdesk/circles_setup.py)
+
+
+def circles_app_path() -> int:
+    """CIRCLES_ENROL=app (written on the host only) and no genesis yet: circles-setup, which lets the app set circles up
+    on first use and ends once it is set up. Nothing otherwise."""
+    if get("CIRCLES_ENROL") != "app" or os.path.exists(os.path.join(get("DATA_DIR"), "circles", "anchor", "genesis.cbor")):
+        return 0
+    if stack("up", "-d", "--no-build", "--no-deps", SETUP_SERVICE, check=False).returncode or \
+            not wait_healthy(SETUP_SERVICE, FRONT_DESK_HEALTHY_S):
+        log(f"front desk: {SETUP_SERVICE} did not start, so the app cannot set circles up yet "
+            f"(docker logs {container(SETUP_SERVICE)})")
+        return 1
+    log(f"front desk: circles is not set up yet; {SETUP_SERVICE} takes the app's set-up")
     return 0
 
 
