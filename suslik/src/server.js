@@ -40,7 +40,7 @@ import { registerLive } from './live.js';
 import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
 import { ConnectError, registerConnect, registerGoogleCallback, registerGoogleSetupLink } from './connect.js';
-import { registerConnectors, registerConnectorCallback, registerBotConnectors } from './connectors.js';
+import { registerConnectors, registerConnectorCallback, registerMcpCallback, registerBotConnectors } from './connectors.js';
 import { Extensions, registerExtensions } from './extensions.js';
 import { registerCompression } from './compress.js';
 import { Idempotency, registerIdempotency } from './idempotency.js';
@@ -186,7 +186,7 @@ export function buildInternalServer ({ auth, bridge, pairing = null, setupLinks 
 // A /pair link carries the pairing code in its query: the request log keeps the path and drops the query (contract §5),
 // both in the request line and in any message that quotes the URL (a 404 names the route it did not find). So does
 // Google's answer to "Link account" (its code), and the setup page's one-time Google link (its token).
-const PAIR_QUERY = /(\/pair[^\s?]*|\/api\/v1\/connect\/[a-z]+\/(?:callback|from-setup))\?\S*/g;
+const PAIR_QUERY = /(\/oauth\/mcp\/callback|\/pair[^\s?]*|\/api\/v1\/connect\/[a-z]+\/(?:callback|from-setup))\?\S*/g;
 const redactPairQuery = (s) => (typeof s === 'string' ? s.replace(PAIR_QUERY, '$1') : s);
 function loggerOptions (log) {
   if (!log) return false;
@@ -367,6 +367,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   registerGoogleSetupLink(app, connect, setupLinks);
   // A connector's OAuth sign-in comes back here, the same way (connectors.js).
   registerConnectorCallback(app, connectors);
+  registerMcpCallback(app, config.openclaw?.url);
 
   // The QR code's landing page: static, never reads or spends the code (a link preview must not).
   app.get('/pair', async (req, reply) => {

@@ -2001,3 +2001,36 @@ def test_a_repository_that_cannot_be_made_is_recorded_as_a_failed_backup(tmp_pat
     st = json.load(open(os.path.join(conn.more.base, "backup-status.json")))
     assert st["last_backup_result"] == "failed" and "could not create the repository" in st["last_backup_error"]
     assert not any("--once" in a for a in host.ran)
+
+
+def test_google_mcp(host, conn):
+    body = {"service": "gmail", "account": "One@example.org", "scopes": ["gmail.readonly"]}
+    with pytest.raises(C.Refused):
+        conn.google_mcp(body)
+    host._secrets.update(GOOGLE_MCP_CLIENT_ID="fake", GOOGLE_MCP_CLIENT_SECRET="never-echo")
+    for bad in [{"service": "foo.example/"}, {"account": "x"}, {"scopes": ["a b"]}, {"url": "https://evil.example"}]:
+        with pytest.raises(C.Refused):
+            conn.google_mcp({**body, **bad})
+    assert not host.ran
+    first = conn.google_mcp(body)
+    cfg = json.loads(host.inputs[-1])["mcp"]["servers"][first["server"]]
+    assert cfg["url"] == "https://gmailmcp.googleapis.com/mcp/v1"
+    assert cfg["oauth"]["identity"] == "per-requester"
+    assert cfg["oauth"]["clientSecret"] == "never-echo"
+    assert cfg["oauth"]["scope"] == "openid email https://www.googleapis.com/auth/gmail.readonly"
+    assert cfg["oauth"]["expectedGoogleEmail"] == "one@example.org"
+    assert first["server"].startswith("google-v1-")
+    assert first == conn.google_mcp(body)
+    assert first == conn.google_mcp({**body, "service": cfg["url"]})
+    alternate = "https://example.googleapis.com/mcp"
+    second = conn.google_mcp({**body, "service": alternate})
+    assert json.loads(host.inputs[-1])["mcp"]["servers"][second["server"]]["url"] == alternate
+    for url in (alternate + "?redirect=x", alternate + "/../anything", "https://example.googleapis.com.attacker.test/mcp",
+                "https://user:pass@example.googleapis.com/mcp", "http://example.googleapis.com/mcp"):
+        with pytest.raises(C.Refused):
+            conn.google_mcp({**body, "service": url})
+    assert first != conn.google_mcp({**body, "account": "two@example.org"})
+    host.answers["exec"] = (1, "never-echo")
+    with pytest.raises(C.Refused) as exc:
+        conn.google_mcp(body)
+    assert "never-echo" not in str((host.ran, first, conn.logs, str(exc.value)))

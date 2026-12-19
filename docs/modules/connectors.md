@@ -506,3 +506,22 @@ state, no logs, no fetched data). Only on a **second confirmation** would Suslik
 against the catalog, from the definition as shown. Nothing is sent automatically, a connector you do not share
 never leaves your server, and a draft is only a proposal: it is reviewed like any other contribution before it can
 join the catalog.
+
+## Google MCP sign-in from chat
+
+This opt-in path requires OpenClaw support for static OAuth client credentials, authorization parameters
+and per-requester MCP. It also requires `oauth.expectedGoogleEmail` support to check the verified email at
+Google’s UserInfo endpoint before storing new or refreshed tokens. It requests `openid email` for this check.
+Use the primary email address of the intended account. A login hint alone cannot enforce the choice.
+Older gateways with strict schemas reject registration until they support the check. Set `GOOGLE_MCP_CLIENT_ID` and `GOOGLE_MCP_CLIENT_SECRET` in the installation's
+private secrets file for a dedicated Google web client. Enable the requested Google MCP APIs and scopes.
+The connector accepts service names whose endpoints follow `https://<service>mcp.googleapis.com/mcp/v1`.
+It also accepts full HTTPS URLs on a single googleapis.com subdomain with a path of /mcp, /v1/mcp or
+/mcp/v1 (including other numeric versions). It passes credentials through standard input to OpenClaw. Keep its configuration private.
+
+Set OpenClaw's `gateway.publicOrigin` to the public HTTPS origin. Register
+`https://<public host>/oauth/mcp/callback` on that client. Route just this exact GET path to the
+Suslik app gateway at the same path, even if the app normally lives under a prefix. Disable query logging
+there and at any upstream proxy. OpenClaw correlates the state and completes the exchange.
+A stale link should return HTTP 400. Each Google account and service has a distinct server name.
+Existing shared entries stay untouched. Confirm the new connection before retiring any older one.

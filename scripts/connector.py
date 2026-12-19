@@ -872,6 +872,41 @@ class Connector:
     def _project(self) -> str:
         return self.host.settings().get("COMPOSE_PROJECT_NAME") or "mybot"
 
+    def google_mcp(self, body: dict) -> dict:
+        """Register a per-requester Google MCP. The owner still grants access on Google's consent screen."""
+        service, account, scopes = (body.get(k) for k in ("service", "account", "scopes"))
+        # Names are shorthand for Workspace. Other Google APIs publish their own MCP path.
+        # Match the entire URL before using it. Never accept arbitrary origins, ports, queries or user info.
+        short = isinstance(service, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,30}", service)
+        url = f"https://{service}mcp.googleapis.com/mcp/v1" if short else service
+        endpoint = isinstance(url, str) and re.fullmatch(
+            r"https://([a-z][a-z0-9-]{0,61}[a-z0-9])\.googleapis\.com/(?:v[0-9]+(?:beta[0-9]*)?/)?mcp(?:/v[0-9]+)?", url)
+        if (set(body) != {"service", "account", "scopes"}
+                or not endpoint
+                or not isinstance(account, str) or not re.fullmatch(r"[a-zA-Z0-9._+-]{1,64}@[a-zA-Z0-9.-]{1,150}", account)
+                or not isinstance(scopes, list) or not 1 <= len(scopes) <= 16
+                or any(not isinstance(s, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", s) for s in scopes)):
+            raise Refused(400, "bad_request", "Expected a Google service, an account email and Google scope names")
+        have = self.host.secrets()
+        client = have.get("GOOGLE_MCP_CLIENT_ID")
+        secret = have.get("GOOGLE_MCP_CLIENT_SECRET")
+        if not client or not secret:
+            raise Refused(409, "not_configured", "The Google MCP client is not set up")
+        account = account.lower()
+        name = f"google-v1-{endpoint[1][:20]}-" + hashlib.sha256(f"{url} {account}".encode()).hexdigest()[:16]
+        entry = {"url": url, "transport": "streamable-http",
+                 "auth": "oauth", "oauth": {"identity": "per-requester", "clientId": client, "clientSecret": secret,
+                 "expectedGoogleEmail": account,
+                 "scope": "openid email " + " ".join("https://www.googleapis.com/auth/" + s for s in sorted(set(scopes))),
+                 "authorizationParams": {"access_type": "offline", "prompt": "consent", "login_hint": account}}}
+        gateway = f"{self.project()}-openclaw-gateway-1"
+        rc, _ = self.host.run(["docker", "exec", "-i", gateway, "openclaw", "config", "patch", "--stdin",
+                               "--replace-path", f"mcp.servers.{name}"],
+                              input=json.dumps({"mcp": {"servers": {name: entry}}}), timeout=60)
+        if rc:
+            raise Refused(502, "connector_error", "The assistant did not accept the Google MCP settings")
+        return {"server": name}
+
     def _google_file(self) -> str:
         """What this side learnt about the Google setup (never a value): the client's kind and redirect check, each
         account's granted parts and Testing expiry, the last live check."""
@@ -2710,6 +2745,8 @@ def make_handler(conn: Connector, token: callable):
 
         def _connectors(self, method: str, rest: list[str]) -> dict:
             """/v1/connectors/...: the registry's routes; bodies are checked here, the registry checks the rest."""
+            if method == "POST" and rest == ["google-mcp"]:
+                return conn.google_mcp(self._body())
             if len(rest) == 2 and method == "POST" and rest[1] == "restart":
                 return conn.restart_module(rest[0])
             reg = conn.more.registry
