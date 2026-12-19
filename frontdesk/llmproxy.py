@@ -656,12 +656,14 @@ class Proxy:
             except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
                 manifest = None
         dropped = int(manifest_in is not None and manifest is None)
+        # the manifest's `from` is the owner's today: a found trip's lead check counts from it (sender._rows)
+        told = {"trips": [], "from": manifest["from"]} if manifest is not None else {"trips": []}
         kept, ids = [], set()
         for s in rows:
             try:
                 SND._need(isinstance(s, dict) and {"day-signer": days_head, "desk-export": export_head}.get(
                     s.get("by")) is not None, "no_head")
-                (obj,) = SND._rows([s], person, policy, {"trips": []}, rel, days_head, export_head, now,
+                (obj,) = SND._rows([s], person, policy, told, rel, days_head, export_head, now,
                                    READ_CHAINS).values()
                 if obj["k"] == "day":
                     SND._need(manifest is not None and SND.in_manifest(manifest, obj["date"], now), "outside_manifest")
