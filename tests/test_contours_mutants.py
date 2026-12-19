@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Every guarantee of contours can fail: each mutant breaks one rule in a copy of graph-tools/contours.py or
-contour_label.py, and the tests that hold that rule must then fail (docs/CIRCLES.md §16.1)."""
+"""Every guarantee of contours can fail: each mutant breaks one rule in a copy of graph-tools/contours.py,
+contour_label.py or trip_detect.py, and the tests that hold that rule must then fail (docs/CIRCLES.md §16.1)."""
 import os
 import shutil
 import subprocess
@@ -11,6 +11,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 GT = ROOT / "graph-tools"
+
+TD = "test_trip_detect.py"
 
 # (what breaks, file, text, replacement, the test file that must fail)
 MUTANTS = [
@@ -50,6 +52,38 @@ MUTANTS = [
      'return [[k, round(v, 3)] for k, v in sorted(best.items())], bool(mo), bool(sd)', "test_contour_label.py"),
     ("the graph never flags someone else", "contour_label.py", "    if not owner:\n        return True\n", "    if not owner:\n        return False\n",
      "test_contour_label.py"),
+    # ---- graph-tools/trip_detect.py: found trips (the owner's decisions of 2026-12-19; review of #247)
+    ("someone else's event is read", "trip_detect.py", 'or e.get("organizer_self") is not True', "or False", TD),
+    ("an event from mail is read", "trip_detect.py", 'or e.get("event_type") == "fromGmail":', "or False:", TD),
+    ("a declined event is read", "trip_detect.py", 'or e.get("self_response") == "declined" or', "or", TD),
+    ("a hidden fact is shown", "trip_detect.py", 'facts = [f for f in every if shown(effs.get(f["key"]))]',
+     "facts = list(every)", TD),
+    ("a never_out fact is shown", "trip_detect.py", "not eff.mentions_others and not eff.never_out", "not eff.mentions_others",
+     TD),
+    ("someone else's fact is shown", "trip_detect.py", "not eff.unsorted and not eff.mentions_others and",
+     "not eff.unsorted and", TD),
+    ("an unsorted fact is shown", "trip_detect.py", "eff is not None and not eff.unsorted and", "eff is not None and", TD),
+    ("a hidden fact on its days holds nothing", "trip_detect.py", " or any(a <= d <= b for d in hidden)", "", TD),
+    ("a hidden fact on its first day holds nothing", "trip_detect.py", "any(a <= d <= b for d in hidden)",
+     "any(a < d <= b for d in hidden)", TD),
+    ("a hidden fact on its last day holds nothing", "trip_detect.py", "any(a <= d <= b for d in hidden)",
+     "any(a <= d < b for d in hidden)", TD),
+    ("every day asks again", "trip_detect.py", "json.dumps([PROMPT, items])", "json.dumps([today.isoformat(), items])", TD),
+    ("a trip over since is listed", "trip_detect.py", "            if b < today:\n                continue",
+     "            if False:\n                continue", TD),
+    ("an item can write a tag", "trip_detect.py", '.replace("<", "\\\\u003c")', "", TD),
+    ("an item is text, not JSON", "trip_detect.py", 'json.dumps(i, ensure_ascii=False)', "str(i)", TD),
+    ("any city goes", "trip_detect.py", '"city": city if city_ok(city) else None,', '"city": city or None,', TD),
+    ("a city of many words goes", "trip_detect.py", "and len(city.split()) <= CITY_WORDS \\", "and True \\", TD),
+    ("a long city goes", "trip_detect.py", "isinstance(city, str) and len(city) <= CITY_CHARS and",
+     "isinstance(city, str) and", TD),
+    ("a city with digits or commas goes", "trip_detect.py", "        and CITY.fullmatch(city) is not None",
+     "        and bool(city)", TD),
+    ("a trip past the window", "trip_detect.py", "today <= b and a <= last and a <= b", "today <= b and a <= b", TD),
+    ("a trip that cites what it was not given", "trip_detect.py", "len(ev) + len(fa) == cited", "True", TD),
+    ("a trip of any length", "trip_detect.py", "(b - a).days <= FOUND_MAX_DAYS", "True", TD),
+    ("a trip's facts lend it no contours", "trip_detect.py", 'set().union(*(effs[k].contours for k in t["facts"]',
+     'set().union(*(() for k in t["facts"]', TD),
 ]
 
 
@@ -61,10 +95,10 @@ def run_copy(tmp_path, tests):
                           capture_output=True, text=True, timeout=300)
 
 
-@pytest.mark.parametrize("tests", ["test_contours.py", "test_contour_label.py"])
+@pytest.mark.parametrize("tests", ["test_contours.py", "test_contour_label.py", "test_trip_detect.py"])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     """The harness itself: the same copy without a mutant passes, so a failing mutant run means the mutant."""
-    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py"):
+    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py"):
         shutil.copy(GT / f, tmp_path / f)
     r = run_copy(tmp_path, tests)
     assert r.returncode == 0, r.stdout[-2000:]
@@ -72,7 +106,7 @@ def test_the_unbroken_copy_passes(tmp_path, tests):
 
 @pytest.mark.parametrize("what, file, text, repl, tests", MUTANTS, ids=[m[0] for m in MUTANTS])
 def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
-    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py"):
+    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py"):
         shutil.copy(GT / f, tmp_path / f)
     src = (tmp_path / file).read_text(encoding="utf-8")
     assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"

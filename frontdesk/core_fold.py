@@ -5,6 +5,7 @@ A pure fold over chains.State: nothing here reads a file or trusts desk-core's o
 fold (frontdesk/sender.py `release_state`) and never take this one's word; both read the same records."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 import proto as P
@@ -70,6 +71,7 @@ class View:
     quotes: dict = field(default_factory=dict)
     trips: dict = field(default_factory=dict)        # tr -> the newest trip.confirm body, deleted ones left out
     trips_owned: set = field(default_factory=set)    # every trip id a trip.confirm names, deleted ones too
+    trip_spans: list = field(default_factory=list)   # [from, to] of every trip.confirm body that names its dates
     substitutes: dict = field(default_factory=dict)  # ask -> parse
     slots: dict = field(default_factory=dict)
     home_sha: str | None = None
@@ -277,5 +279,8 @@ def _release(v: View, rec) -> None:
         else:
             v.trips[b.get("trip")] = b
         v.trips_owned.add(b.get("trip"))     # his word on this id, either way: a found trip with it is dropped
+        if all(isinstance(b.get(k), str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", b[k]) for k in ("from", "to")) \
+                and b["from"] <= b["to"]:
+            v.trip_spans.append((b["from"], b["to"]))     # and on these days, whatever the found trip's id
     elif op == "parse.substitute":
         v.substitutes[b.get("ask")] = b.get("parse")

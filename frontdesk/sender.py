@@ -71,6 +71,10 @@ class ReleaseState:
     trips_owned: dict = field(default_factory=dict)     # trip id -> seq of the owner's newest trip.confirm naming
                                                         # it, deleted ones too: his word on that trip overrides a
                                                         # found one with the same id ("Not right?")
+    trip_spans: list = field(default_factory=list)      # [from, to] of every trip.confirm body that names its
+                                                        # dates ("Not right?" does): no found trip on those days
+    trip_shas: list = field(default_factory=list)       # the content of every trip.confirm ever signed, moved
+                                                        # and deleted ones too (the day signer reads their dates)
     current: dict = field(default_factory=dict)         # obj -> record hash of its newest record
     auto: dict = field(default_factory=dict)            # (circle, intent) -> {on, seq, hash}
     stops: dict = field(default_factory=dict)           # stop record hash -> seq (not lifted)
@@ -243,6 +247,10 @@ def release_state(st: CH.State) -> ReleaseState:
             elif op == "trip.confirm":
                 rs.trips = {h: m for h, m in rs.trips.items() if m["obj"] != obj}
                 rs.trips_owned[str(b["trip"])] = seq
+                if _iso(b.get("from")) and _iso(b.get("to")) and b["from"] <= b["to"]:
+                    rs.trip_spans.append((b["from"], b["to"]))   # his word on these days, whatever the id
+                if isinstance(b.get("sha"), str) and b["sha"] not in rs.trip_shas:
+                    rs.trip_shas.append(b["sha"])
                 if not b.get("deleted"):
                     rs.trips[rec.hash] = {"trip": b["trip"], "sha": b.get("sha"), "obj": obj, "seq": seq,
                                           "contours": _ids(b.get("contours")),
@@ -967,13 +975,15 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
 def _check_found_trip(obj: dict, policy: dict, manifest: dict, rel: ReleaseState) -> None:
     """A trip the day signer found (`detected`: graph-tools/trip_detect.py's id), not one the owner confirmed: no
     record of his binds it, so its row carries its own contours. It goes only while he has said nothing about that
-    id (a `trip.confirm` naming it, edited or deleted, overrides it: `trip_overridden`), at his whereabouts
+    id or those days (a `trip.confirm` naming it, edited or deleted, or one whose body names days it meets: "Not
+    right?" signs its dates, as the id changes with the evidence; `trip_overridden`), at his whereabouts
     precision, within the policy's contours, and never inside the circle's lead time (`trip_lead`): during a trip
     "where are you?" stays "busy". Never in an automatic answer: auto_body refuses one in a part's dates."""
-    tid = obj.get("trip")
+    tid, a, b = obj.get("trip"), obj.get("from"), obj.get("to")
     _need(isinstance(tid, str) and FOUND_TRIP.match(tid) is not None and obj["detected"] == tid
-          and obj.get("record") is None, "wrong_row")
+          and obj.get("record") is None and _iso(a) and _iso(b) and a <= b, "wrong_row")
     _need(tid not in rel.trips_owned, "trip_overridden")
+    _need(not any(lo <= b and hi >= a for lo, hi in rel.trip_spans), "trip_overridden")
     _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])
           and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
     _need(obj.get("precision") == "city" or obj.get("city") is None, "row_precision")
@@ -982,8 +992,8 @@ def _check_found_trip(obj: dict, policy: dict, manifest: dict, rel: ReleaseState
                                               for c in cs), "policy_contour")
     lead = policy.get("trip_lead_days")
     lead = 3 if lead is None else int(lead)
-    _need(_iso(obj.get("from")) and _iso(obj.get("to")) and _iso(manifest.get("from"))
-          and dt.date.fromisoformat(obj["from"]) >= dt.date.fromisoformat(manifest["from"]) + dt.timedelta(days=lead),
+    _need(_iso(manifest.get("from"))
+          and dt.date.fromisoformat(a) >= dt.date.fromisoformat(manifest["from"]) + dt.timedelta(days=lead),
           "trip_lead")
 
 

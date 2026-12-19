@@ -596,7 +596,9 @@ def owner_router(desk: Desk) -> Router:
                           for k, c in v.calendars.items()],
             "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
                                                          "line": w["line.trip.confirmed"]} for k, t in v.trips.items()]
-            + [{**t, "sha": None, "state": "candidate", "line": w["line.trip.found"]} for t in _found(desk, v)],
+            + [{**{k: x for k, x in t.items() if k != "held"}, "sha": None,
+                "state": "held" if t["held"] else "candidate",
+                "line": w["line.trip.held" if t["held"] else "line.trip.found"]} for t in _found(desk, v)],
             "budgets": v.budgets_for(""), "asker_host": {
                 "name": desk.host or None, "can_set": False,
                 "line": w["line.askerHost"].replace("{host}", desk.host) if desk.host else w["invite.refused.no_host"]},
@@ -790,10 +792,12 @@ class PeerCtx:
 
 
 def _found(desk, v) -> list:
-    """The trips Suslik found and the day signer signed for someone, less every one he has spoken about: each with
-    "Not right?" in the apps, which signs a deleted `trip.confirm` of its id (his word wins over detection)."""
+    """The trips Suslik found, signed for someone or held, less every one he has spoken about (its id, or its days:
+    the day signer drops those on its next run): each with "Not right?" in the apps, which signs a deleted
+    `trip.confirm` of its id with its dates (his word wins over detection)."""
     store = RL.ReleaseStore(desk.dir, desk.state().components, desk.clock())
-    return [t for t in store.found_trips() if t["id"] not in v.trips_owned]
+    return [t for t in store.found_trips() if t["id"] not in v.trips_owned
+            and not any(a <= t["to"] and b >= t["from"] for a, b in v.trip_spans)]
 
 
 def _auto_explainer(desk: Desk, w: dict) -> str:

@@ -11,6 +11,7 @@ Layout (fd-release writes it; PROTOCOL.md §9's objects, one {obj, sig, by} per 
   days/<person>/manifest.json                 the day signer's manifest: from, to, trips (what senders take)
   days/flags/<person>_<from>_<to>.json        a flag statement
   days/hisdays/<person>_<ask>.json            a his-days statement: which of his days the question is about
+  days/found.json                             the trips Suslik found, signed for someone or held (Settings)
   release-head/head.json                      desk-export's head
   release/<person>/manifest.json              desk-export's manifest: quotes, quote_stats (what desk-core ranks)
   release/<person>/quotes/<sha256 of id>.json a quote row
@@ -121,24 +122,19 @@ class ReleaseStore:
         return out
 
     def found_trips(self) -> list:
-        """The trips the day signer found and signed for someone (`detected`), one entry per trip id, newest
-        first by its start: what Settings lists with "Not right?" (a found trip no one may receive has no row)."""
-        d = os.path.join(self.dir, "days")
-        out: dict = {}
-        for person in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-            if not _SAFE.match(person) or not os.path.isdir(os.path.join(d, person, "trips")):
-                continue
-            for n in sorted(os.listdir(os.path.join(d, person, "trips"))):
-                s = self._signed(os.path.join("days", person, "trips", n), "day-signer", "row") \
-                    if _SAFE.match(n) else None
-                o = s["obj"] if s is not None and self._fresh(s, self.day_head) else {}
-                if o.get("k") != "trip" or o.get("person") != person or not isinstance(o.get("detected"), str) \
-                        or o.get("trip") != o["detected"]:
-                    continue
-                t = out.setdefault(o["trip"], {"id": o["trip"], "from": o.get("from"), "to": o.get("to"),
-                                               "country": o.get("country"), "city": None})
-                t["city"] = t["city"] or o.get("city")       # named where someone may hear the city
-        return sorted(out.values(), key=lambda t: (str(t["from"]), t["id"]))
+        """The trips the day signer found and did not drop (`days/found.json`, signed, of its newest run): each
+        {id, from, to, country, city, held}, `held` when no one may receive it and its days show busy to everyone.
+        What Settings lists with "Not right?". Missing, stale or malformed: none."""
+        s = self._signed(os.path.join("days", "found.json"), "day-signer", "found")
+        o = s["obj"] if s is not None and self._fresh(s, self.day_head) else {}
+        out = []
+        for t in o.get("trips") or [] if o.get("k") == "found" else []:
+            if isinstance(t, dict) and isinstance(t.get("id"), str) and _SAFE.match(t["id"]) \
+                    and all(isinstance(t.get(k), str) for k in ("from", "to", "country")) \
+                    and (t.get("city") is None or isinstance(t["city"], str)) and isinstance(t.get("held"), bool):
+                out.append({"id": t["id"], "from": t["from"], "to": t["to"], "country": t["country"],
+                            "city": t.get("city"), "held": t["held"]})
+        return sorted(out, key=lambda t: (t["from"], t["id"]))
 
     def flag(self, person: str, rng: dict):
         s = self._signed(os.path.join("days", "flags", f"{person}_{rng['from']}_{rng['to']}.json"), "day-signer",

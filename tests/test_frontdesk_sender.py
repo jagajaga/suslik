@@ -530,7 +530,34 @@ def test_his_own_word_overrides_a_found_trip(scene):
     assert check(scene, item, state=scene.state(old_heads)).code == "trip_overridden"
 
 
+def test_not_right_holds_for_those_days_whatever_the_found_trips_id(scene):
+    """A found trip's id is the hash of its evidence: the next run may cite one item more and give the same trip a
+    new id. "Not right?" signs the found trip's dates, and a found trip on any of those days goes no more; one on
+    other days still goes, and a trip.confirm without dates binds its id alone."""
+    third, fourth = "tf_" + "3d" * 16, "tf_" + "4c" * 16
+    item = with_found(scene, found_row(scene, tid=third), WHERE)
+    assert check(scene, item).ok
+    old_heads = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
+    scene.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": None, "contours": [],
+                                                                "deleted": True})
+    assert check(scene, item, state=scene.state(old_heads)).ok                  # no dates: its own id only
+    scene.w.commit("release", "trip.confirm", f"trip:{fourth}", {
+        "trip": fourth, "sha": None, "contours": [], "deleted": True, "from": "2027-01-21", "to": "2027-01-24",
+        "country": "DE"})
+    assert check(scene, item, state=scene.state(old_heads)).code == "trip_overridden"
+    edge = found_row(scene, tid=third, frm="2027-01-24", to="2027-01-25")       # starts on his last denied day
+    assert check(scene, with_found(scene, edge, WHERE)).code == "trip_overridden"
+    later = found_row(scene, tid=third, frm="2027-01-25", to="2027-01-26")
+    later_item = with_found(scene, later, [{"intent": "whereabouts", "range": {"from": "2027-01-25",
+                                                                              "to": "2027-01-26"},
+                                            "slot": None, "topic": None}])
+    assert check(scene, later_item).ok                                         # the next day: not what he denied
+    before = found_row(scene, tid=third, frm="2027-01-19", to="2027-01-20")
+    assert check(scene, with_found(scene, before, WHERE)).ok
+
+
 @pytest.mark.parametrize("over, code", [
+    ({"frm": "2027-01-22", "to": "2027-01-21"}, "wrong_row"),
     ({"frm": "2027-01-13"}, "trip_lead"),                         # inside the circle's 3 days: "busy", never where
     ({"frm": "2027-01-14", "to": "2027-01-14"}, "ok"),
     ({"contours": ("ct_never",)}, "policy_contour"),
@@ -548,6 +575,19 @@ def test_a_found_trip_goes_only_outside_the_lead_time_within_the_policy(scene, o
     asks = [{"intent": "whereabouts", "range": {"from": "2027-01-14", "to": "2027-01-22"}, "slot": None,
              "topic": None}]
     assert check(scene, with_found(scene, row, asks)).code == code
+
+
+def test_a_found_trip_goes_to_no_circle_that_may_not_hear_where_he_is(scene):
+    """The day signer signs no trip for a circle without whereabouts; a sender refuses one too, whatever precision
+    the row claims."""
+    scene.policy["intents"]["whereabouts"] = "none"
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy})
+    days = [r for r in scene.rows() if r["obj"]["k"] == "day"]
+    row = found_row(scene, precision="none")
+    item = scene.item(rows=days, extra_rows=[row], manifest=scene.w.manifest(PERSON, TODAY, "2027-03-11",
+                                                                             [row["obj"]["id"]]))
+    assert check(scene, item).code == "row_precision"
+    assert check(scene, scene.item(rows=days, manifest=scene.w.manifest(PERSON, TODAY, "2027-03-11", []))).ok
 
 
 def test_phase3_a_found_trip_never_goes_automatically(scene):

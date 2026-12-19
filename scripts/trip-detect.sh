@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # trip-detect (graph-tools/trip_detect.py): find the owner's trips in his calendar and his memory, so circles never asks
-# "Is this a trip?". Only where circles is on (SUSLIK_CIRCLES_DIR in config/instance.env). Daily; one model call at most
-# a day, none when nothing changed. One at a time. Log: data/trip-detect.log.
+# "Is this a trip?". Only where circles is on (SUSLIK_CIRCLES_DIR in config/instance.env) and the owner turned it on
+# (SUSLIK_TRIP_DETECT=1: off until the apps have "Not right?", his way to correct a found trip). Daily; one model call
+# at most a day, none when nothing changed. One at a time. Log: data/trip-detect.log.
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 1
 . config/instance_settings.sh || exit 1
 [ -n "${SUSLIK_CIRCLES_DIR:-}" ] || exit 0
+[ "${SUSLIK_TRIP_DETECT:-}" = 1 ] || exit 0
 mkdir -p data
 LOG=data/trip-detect.log
 exec 9>data/.trip-detect.lock

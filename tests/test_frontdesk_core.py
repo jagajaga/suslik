@@ -861,6 +861,54 @@ def test_settings_list_a_found_trip_until_he_says_it_is_not_right(kit):
     assert not os.path.exists(os.path.join(kit.dir, "days", kit.person, "trips", f"{found}.json"))
 
 
+def test_settings_list_a_held_found_trip_and_his_not_right_on_its_days(kit):
+    """A found trip no one may receive still makes its days busy: Settings lists it, held, with "Not right?". That
+    signs its dates as well as its id, and from then on no found trip on those days is listed, whatever its id (the
+    next run may cite one item more and give it a new one)."""
+    import reader as RD
+    held, again = "tf_" + "2e" * 16, "tf_" + "3d" * 16
+    kit.setup_person(intents={"availability": "free_busy_travel_day", "whereabouts": "country"})
+    RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
+        {"id": held, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None, "events": [],
+         "contours": ["ct_open"], "held": True}]})
+    kit.days(kit.person, "2027-01-27", 1)
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert s == 200, out
+    w = out["words"]
+    assert out["trips"] == [{"id": held, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None,
+                             "sha": None, "state": "held", "line": w["line.trip.held"]}]
+    assert w["line.trip.held"] != w["line.trip.found"]
+    path = os.path.join(kit.dir, "days", "found.json")
+    with open(path, "rb") as f:
+        listed = f.read()
+    os.remove(os.path.join(kit.dir, "trips-found", "candidates.json"))
+    kit.days(kit.person, "2027-01-27", 1)
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert out["trips"] == []
+    with open(path, "wb") as f:                                 # the older list, still signed: stale
+        f.write(listed)
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert out["trips"] == []
+    signed = json.loads(listed)
+    signed["obj"]["export_seq"] += 100                          # newer than the head, but no longer the signer's
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(signed, f)
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert out["trips"] == []
+    RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
+        {"id": held, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None, "events": [],
+         "contours": ["ct_open"], "held": True}]})
+    kit.days(kit.person, "2027-01-27", 1)
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert [t["id"] for t in out["trips"]] == [held]
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "trip.confirm", f"trip:{again}", {"trip": again, "contours": [], "deleted": True,
+                                                      "from": "2027-01-26", "to": "2027-01-28", "country": "DE"})]))
+    assert s == 200, out
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert out["trips"] == []                                   # before the day signer's next run too
+
+
 def test_settings_list_every_languages_templates_changed_or_not(kit):
     """The standard texts are there to edit before the owner has changed any: one entry per language pack, with his
     own texts where he has some. A change for a language with no pack shows nowhere and breaks nothing."""
