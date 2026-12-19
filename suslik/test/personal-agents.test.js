@@ -129,3 +129,20 @@ test('owner chat drafts via the plugin API, then a real app card starts only its
   assert.equal((await app.inject(answer)).statusCode, 409);
   assert.equal((await app.inject({ url, headers })).json().agent.state, 'running');
 });
+
+test('only changed media counts as a new revision and invalid galleries roll back', async () => {
+  const env = setup();
+  const report = await running(env);
+  const item = { key: 'group', fields: {}, media: [{ type: 'video', url: 'https://media.example.com/one.mp4' }] };
+  const submit = () => env.runner.report({ ...report, items: [item] });
+  submit();
+  submit();
+  item.media[0].caption = 'Watch';
+  submit();
+  item.media[0].preview = 'https://127.0.0.1/poster';
+  assert.throws(submit);
+  const { items, runs } = env.agents.get(report.agentId).bundle;
+  assert.equal(items[0].media[0].caption, 'Watch');
+  assert.equal(items[0].media[0].preview, undefined);
+  assert.deepEqual(runs[0].counts, { found: 3, new: 1, changed: 1 });
+});

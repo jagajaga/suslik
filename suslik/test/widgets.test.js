@@ -243,7 +243,7 @@ test('the plugin offers the tool and posts it to the listener', () => {
   assert.match(src, /name: 'suslik_widget'/);
   assert.match(src, /post\('\/internal\/widgets'/);
   const manifest = JSON.parse(fs.readFileSync(new URL('../openclaw-plugin/suslik-cards/openclaw.plugin.json', import.meta.url), 'utf8'));
-  assert.deepEqual(manifest.contracts.tools, ['suslik_card', 'suslik_card_close', 'suslik_widget', 'suslik_new_chat', 'suslik_agent_draft', 'suslik_agent_report']);
+  assert.deepEqual(manifest.contracts.tools, ['suslik_card', 'suslik_card_close', 'suslik_widget', 'suslik_new_chat', 'suslik_agent_draft', 'suslik_agent_results', 'suslik_agent_report']);
 });
 
 test('HTTP: the API needs a session, the link does not and comes with the sandbox headers', async () => {

@@ -18,6 +18,7 @@
 // - A card that approves sending something for him (an email, a message, a post) must show the exact text that goes
 //   out (sendsCard): he approves what he sees, and send tools compare the text they send with the card's.
 import crypto from 'node:crypto';
+import { mediaError } from './interactive-media.js';
 import { BridgeError } from './bridge.js';
 import { escapeHtml } from './telegram-format.js';
 
@@ -114,6 +115,11 @@ export function normalizeCard (input) {
   const text = input.text == null ? undefined : String(input.text).trim();
   if (text) card.text = text;
   card.danger = !!input.danger;
+  if (input.media !== undefined) {
+    const error = mediaError(input.media);
+    if (error) throw bad(error);
+    if (input.media.length) card.media = structuredClone(input.media);
+  }
 
   if (kind === 'buttons' || kind === 'choice') {
     const raw = Array.isArray(input.options) ? input.options : [];

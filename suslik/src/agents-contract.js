@@ -6,6 +6,7 @@
 // (checkBundle): every key a layout or item names is one of the agent's fields, every status is in its pipeline,
 // every action is one its permissions allow.
 import fs from 'node:fs';
+import { mediaError } from './interactive-media.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -178,6 +179,10 @@ export function checkItem (agent, item) {
   const fields = new Map((agent.fields || []).map((f) => [f.key, f]));
   const statuses = new Set((agent.pipeline || []).map((p) => p.id));
   const where = `item ${item.id}`;
+  if (item.media !== undefined) {
+    const error = mediaError(item.media);
+    if (error) errors.push(`${where}: ${error}`);
+  }
   if (item.agentId !== agent.id) errors.push(`${where}: agentId ${item.agentId} is not ${agent.id}`);
   for (const [k, v] of Object.entries(item.fields || {})) {
     const def = fields.get(k);

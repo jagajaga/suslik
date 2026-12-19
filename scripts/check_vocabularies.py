@@ -366,6 +366,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/meetings/server/tools/voice_eval.py", "main"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "OPTION"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.kind"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.media"): "JSON schema for interactive card media",
+    ("suslik/src/interactive-media.js", "mediaURL"): "reserved local network suffixes excluded from external media URLs",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.items"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.fields"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "WIDGET_PARAMETERS"): "JSON schema of a model's structured output or a tool's parameters",

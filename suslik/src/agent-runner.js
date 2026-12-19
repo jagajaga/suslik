@@ -27,7 +27,7 @@ function jobSpec (s, now) {
 function upsert (s, input, ts) {
   const { agent, items, runs: [run] } = s.bundle;
   const old = items.find(i => i.key === input.key);
-  const data = { fields: input.fields, layout: input.layout ?? null, match: input.match === true, actions: input.actions ?? [] };
+  const data = { fields: input.fields, media: input.media ?? [], layout: input.layout ?? null, match: input.match === true, actions: input.actions ?? [] };
   if (old && Object.keys(data).every(k => isDeepStrictEqual(data[k], old[k]))) return null;
   const item = old || { id: 'it_' + randomUUID(), agentId: agent.id, key: input.key,
     firstSeen: ts, history: [], status: input.status ?? agent.pipeline?.[0]?.id ?? 'new', points: {} };

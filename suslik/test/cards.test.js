@@ -468,3 +468,28 @@ test('plugin: suslik_card_close closes a card of the calling session and says so
     await bot.close();
   }
 });
+
+test('mixed galleries survive attachment and answering without changing what the owner approves', async () => {
+  const env = setup({ mirror: false });
+  const media = [
+    { type: 'image', url: 'https://media.example.com/a.jpg', caption: 'First' },
+    { type: 'video', url: 'https://media.example.com/b.mp4', preview: 'https://media.example.com/b.jpg' },
+  ];
+  const { chat, id } = await runWithCard(env, { ...DRAFT, media }, { text: 'Review' });
+  assert.deepEqual(env.cards.result(id).card.media, media);
+  assert.equal(env.cards.result(id).card.state, 'open');
+  const r = await env.cards.answer(chat.id, id, { action: 'option', option: 'send:d_b145556994' }, 1);
+  assert.deepEqual(r.card.media, media);
+  assert.equal(r.card.text, DRAFT.text);
+  assert.ok(approvesSend(r.card, r.card.answer));
+});
+
+test('reject malformed galleries before attachment', () => {
+  const image = { type: 'image', url: 'https://media.example.com/a.jpg' };
+  for (const media of [null, {}, Array(21).fill(image), [null], [{ ...image, type: 'html' }],
+    [{ ...image, preview: 'file:///private' }], [{ ...image, caption: 'a'.repeat(301) }],
+    ...['javascript:alert(0)', 'http://example.org', 'https://127.1', 'https://[::1]', 'https://u:p@example.org', 'https://host.local'].map(url => [{ ...image, url }])]) {
+    assert.throws(() => normalizeCard({ ...DRAFT, media }));
+  }
+  assert.equal(normalizeCard({ ...DRAFT, media: Array(20).fill(image) }).media.length, 20);
+});
