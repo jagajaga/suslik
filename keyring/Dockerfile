@@ -2,7 +2,7 @@
 # The keyring (docs/CIRCLES.md §11): per-contour keys, grants and envelopes. No network (network_mode: none); its
 # callers reach it on their own Unix sockets. Built from the repository root (keyring/Dockerfile.dockerignore keeps the
 # context to keyring/ and the two front-desk modules it verifies the owner's chains with).
-FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
 WORKDIR /app
 COPY keyring/requirements.txt /tmp/requirements.txt
