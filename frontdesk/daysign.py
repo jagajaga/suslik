@@ -37,10 +37,11 @@ The rules, each fail-closed:
   finer. A found trip is signed with `detected: <id>`; his own word wins over it: a `trip.confirm` naming its id
   ("Not right?", edited or deleted), or the days a body names ("Not right?" signs them: the id changes with the
   evidence), or any trip he ever confirmed over the same days, moved or deleted since, drops it. It names its city
-  only where a comma-separated part of the place of one of his own events among its evidence, in its dates, is that
-  city; from his notes alone, only the country. Its days never clear an automatic answer (flag statements say
-  `auto: false` over them): it goes only in a draft he approves. Every found trip read and not dropped is listed in
-  `days/found.json`, signed or held, for Settings' "Not right?".
+  only where the town part of the place (city_part: refused, never guessed) of one of his own events among its
+  evidence, in its dates, is that city; from his notes alone, only the country. The dates a found trip had when he
+  spoke about its id bind too, also once its id has changed (`day-signer/found-dates.json`). Its days never clear an
+  automatic answer (flag statements say `auto: false` over them): it goes only in a draft he approves. Every found
+  trip read and not dropped is listed in `days/found.json`, signed or held, for Settings' "Not right?".
 - **Blocking flags** fire on a run of three or more fully busy days caused by hidden or unseen events, on an
   unseen change, and while any calendar is unclassified.
 - **Automatic answers** (phase 3) are co-signed only after the day signer renders the answer itself from its own
@@ -538,22 +539,42 @@ def _folded(text) -> str:
 
 @functools.cache
 def _country_names() -> frozenset:
-    """Every territory's code and its name in every language there is a pack for, folded (CLDR, render.py)."""
-    return frozenset(_folded(x) for names in R._territories().values() for c, n in names.items() for x in (c, n))
+    """Every territory's code and its name in every language there is a pack for, and the other ways an address may
+    end in one (its name in its own official languages, its alpha-3 code), folded: CLDR through Babel
+    (territories.json, make_territories.py). One missing costs only the city: the place then names no town."""
+    return frozenset(_folded(x) for names in R._territories().values() for c, n in names.items() for x in (c, n)) \
+        | frozenset(_folded(x) for names in R._address_names().values() for x in names)
+
+
+def _postcode(word: str) -> bool:
+    """A postcode-like word: 4 characters or more, 3 of them digits ("10117", "62701-1234"); a house number ("77")
+    is none."""
+    return len(word) >= 4 and sum(ch.isdigit() for ch in word) >= 3
 
 
 def city_part(place) -> str | None:
-    """The part of a place that says its town, folded: of its comma-separated parts, the last one with a postcode in
-    it (a word with a digit), the postcode left out; with none, the last part that is not a country's name or code.
-    A venue or a street before it is never the town: "Hotel Adlon, Unter den Linden 77, 10117 Berlin, Germany" and
-    "Hotel Adlon, Berlin, Germany" say Berlin."""
+    """The part of a place that says its town, folded, or None where the place does not plainly say one: refused,
+    never guessed. Of its comma-separated parts, the town is the last one that is not a country's name or code, and
+    never the first part (a lone part, or the first, is as likely a venue or a street: "Hotel Adlon", "Unter den
+    Linden 77"). That part counts where it holds a postcode-like word (the postcode and any number left out:
+    "Unter den Linden 77, 10117 Berlin, Germany"; a US state code and its ZIP say the part before them is the town:
+    "5 Main St, Springfield, IL 62701, USA"), or where it has no digit and a country follows it ("Hotel Adlon,
+    Berlin, Germany"). Anything else is no town: "Hotel Adlon, Unter den Linden 77" and "Hotel Adlon, Unter den
+    Linden" name none."""
     parts = [" ".join(p.split()) for p in _folded(place).split(",")]
     parts = [p for p in parts if p]
-    coded = [p for p in parts if any(ch.isdigit() for ch in p)]
-    if coded:
-        return " ".join(w for w in coded[-1].split() if not any(ch.isdigit() for ch in w)) or None
-    rest = [p for p in parts if p not in _country_names()]
-    return rest[-1] if rest else None
+    last = max((i for i, p in enumerate(parts) if p not in _country_names()), default=0)
+    if last == 0:
+        return None
+    words = parts[last].split()
+    if any(_postcode(w) for w in words):
+        if len(words) == 2 and words[0].isalpha() and len(words[0]) == 2 and _postcode(words[1]):
+            town = parts[last - 1]                         # "IL 62701": the town is the part before
+            return town if last - 1 > 0 and not any(ch.isdigit() for ch in town) else None
+        return " ".join(w for w in words if not any(ch.isdigit() for ch in w)) or None
+    if any(ch.isdigit() for ch in parts[last]) or last == len(parts) - 1:
+        return None                                        # a street, or nothing after it says it is a town
+    return parts[last]
 
 
 def names_city(e: dict, city: str) -> bool:
@@ -625,6 +646,33 @@ def _remember_spans(state_dir: str, spans: list) -> None:
     rows = sorted({(a.isoformat(), b.isoformat()) for a, b in spans})
     if rows != sorted(set(_load_spans(state_dir))):
         CH.write_atomic(os.path.join(state_dir, "trip-spans.json"), json.dumps({"v": 1, "spans": rows}).encode(),
+                        mode=0o600)
+
+
+FOUND_KEPT = 2000      # found ids whose dates the day signer keeps (found-dates.json), the latest-ending first
+
+
+def _load_found_dates(state_dir: str) -> dict:
+    try:
+        with open(os.path.join(state_dir, "found-dates.json"), encoding="utf-8") as f:
+            return {k: (a, b) for k, (a, b) in json.load(f)["trips"].items()}
+    except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _remember_found_dates(state_dir: str, kept: dict, found: list, today: dt.date) -> None:
+    """Keep the dates of every found trip read (id -> [from, to]), so his edit of one binds its old days even where
+    trip_detect cited the same evidence anew (a new id) before the day signer's next run: Settings listed the id he
+    spoke about, so a run read it. Forgotten once no found trip could reach its days (FOUND_MAX_DAYS past its end).
+    Private to the day signer, backed up with day-signer/."""
+    rows = dict(kept)
+    rows.update({c["id"]: (c["from"].isoformat(), c["to"].isoformat()) for c in found})
+    floor = (today - dt.timedelta(days=FOUND_MAX_DAYS)).isoformat()
+    rows = dict(sorted(((k, v) for k, v in rows.items() if v[1] >= floor), key=lambda kv: kv[1][1],
+                       reverse=True)[:FOUND_KEPT])
+    if rows != kept:
+        CH.write_atomic(os.path.join(state_dir, "found-dates.json"),
+                        json.dumps({"v": 1, "trips": {k: list(v) for k, v in sorted(rows.items())}}).encode(),
                         mode=0o600)
 
 
@@ -701,7 +749,7 @@ def last_whole_day(covers_to: int, tz: ZoneInfo) -> dt.date:
 
 def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: dict, now: int,
             versions: dict | None = None, until: str | None = None, covers_to: int | None = None,
-            found: list | None = None, spans: list | None = None) -> dict:
+            found: list | None = None, spans: list | None = None, kept: dict | None = None) -> dict:
     """Everything this run signs, as plain objects: {person: {days: [obj], trips: [obj], manifest}}, the blocking
     days per person, and the digest questions' inputs."""
     rel = S.release_state(st)
@@ -727,8 +775,10 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     unseen = {d for d in days if [b for b, _ in tab_now[d]] != [b for b, _ in table(ivs_seen, [d], tz, segs)[d]]}
     unclassified = any(ch["classes"].get(calendar_hash(c["id"])) is None for c in cals)
     trips = trips_for(rel, circles_dir, ivs_seen + ivs_now, tz)     # where he saw it, and where it is now
-    # a found trip he spoke about (an edit to his own dates, or "Not right?"): its own dates too, kept from now on
+    # a found trip he spoke about (an edit to his own dates, or "Not right?"): its own dates too, kept from now on,
+    # where trip_detect still cites it or an earlier run read it (`kept`, found-dates.json)
     spoken = [(c["from"].isoformat(), c["to"].isoformat()) for c in found or [] if c["id"] in rel.trips_owned]
+    spoken += [tuple(v) for k, v in (kept or {}).items() if k in rel.trips_owned]
     owned = owned_spans(rel, circles_dir, list(spans or []) + spoken)
     trips += found_trips(rel, found or [], owned, ivs_seen + ivs_now, tz, cals, events, ch, labels)
     full_block = blocking_days(tab, unseen)                          # a run may have started before today
@@ -884,9 +934,11 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
         RD.sign_mark(circles_dir, NAME, priv, st, now)
         raise RD.NotReady("no rows until the owner has said which calendar is his and looked at his events; questions "
                           f"waiting in his digest: {asked}")
+    found, kept = load_found(circles_dir, now), _load_found_dates(state_dir)
     out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"),
-                  meta.get("covers_to"), load_found(circles_dir, now), _load_spans(state_dir))
+                  meta.get("covers_to"), found, _load_spans(state_dir), kept)
     _remember_spans(state_dir, out["spans"])
+    _remember_found_dates(state_dir, kept, found, out["today"])
     out["unclassified"] = out["unclassified"] or meta["incomplete"]          # flags every range, and nothing is automatic
     seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
     not_after = min(now + NOT_AFTER_MS, midnight_after(now, out["tz"]))   # "today" never outlives the day

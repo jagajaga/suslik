@@ -11,6 +11,10 @@ A new Babel (a new CLDR) changes names: moving the pin and writing the file agai
 
 REPORTED_UNDER names a territory as the country it belongs to: Svalbard and Jan Mayen are named as Norway, which
 they belong to. --check applies it too.
+
+`address` holds the other ways an address may end in a territory, for the day signer's reading of an event's place
+(daysign.city_part): its name in each of its own official languages ("Deutschland", "Schweiz", "Suisse") and its
+ISO 3166-1 alpha-3 code ("USA"), CLDR's alias for it. Never shown to anyone.
 """
 from __future__ import annotations
 
@@ -40,7 +44,31 @@ def territories() -> dict:
         names[lang] = {c: n for c, n in sorted(got.items()) if len(c) == 2 and c.isascii() and c.isalpha() and c.isupper()}
         for c, under in REPORTED_UNDER.items():
             names[lang][c] = names[lang][under]
-    return {"source": f"CLDR {babel.core.get_cldr_version()} through Babel {babel.__version__}", "names": names}
+    return {"source": f"CLDR {babel.core.get_cldr_version()} through Babel {babel.__version__}", "names": names,
+            "address": address()}
+
+
+def _code(c) -> bool:
+    return len(c) == 2 and c.isascii() and c.isalpha() and c.isupper()
+
+
+def address() -> dict:
+    """Each territory's name in its own official languages and its alpha-3 code (CLDR's "overlong" alias)."""
+    out: dict = {}
+    for c, langs in babel.core.get_global("territory_languages").items():
+        for lang, info in sorted(langs.items()):
+            if not _code(c) or "official" not in (info.get("official_status") or ""):
+                continue
+            try:
+                name = babel.Locale.parse(lang).territories.get(c)
+            except (babel.UnknownLocaleError, ValueError):
+                continue
+            if name:
+                out.setdefault(c, set()).add(name)
+    for alias, to in babel.core.get_global("territory_aliases").items():
+        if len(alias) == 3 and alias.isascii() and alias.isalpha() and len(to) == 1 and _code(to[0]):
+            out.setdefault(to[0], set()).add(alias)
+    return {c: sorted(v) for c, v in sorted(out.items())}
 
 
 def text(d: dict) -> str:

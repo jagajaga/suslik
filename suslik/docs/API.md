@@ -1654,9 +1654,10 @@ GET   /api/v1/circles-settings → {
             // right?" signs trip.confirm {trip: <its id>, contours: [], deleted: true, from, to, country} (its
             // dates: its id is the hash of its evidence and changes with it, his word on those days does not), and
             // an edit one with his own content and dates: either way no found trip on those days is signed or
-            // listed again, nor on the days the found trip had (the day signer keeps them). This matches the days
-            // only, never the country: "Not right?" on DE 25-27 Jan also keeps a found FR 26-28 Jan out (it fails
-            // closed; `country` is recorded, not compared). Every trip.confirm may carry `from` and `to`.
+            // listed again, nor on the days the found trip had (the day signer keeps them, also once its id has
+            // changed). This matches the days only, never the country: "Not right?" on DE 25-27 Jan also keeps a
+            // found FR 26-28 Jan out (it fails closed; `country` is recorded, not compared). Every trip.confirm may
+            // carry `from` and `to`.
   "budgets": Budgets, "asker_host": {"name": null | "<host>", "can_set": false, "line"},
   "auto_explainer": {"title", "text"} }
 POST  /api/v1/circles/changes   signed: any of the ops in the table below marked "changes route"

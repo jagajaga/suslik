@@ -139,6 +139,13 @@ def _territories() -> dict:
         return json.load(f)["names"]
 
 
+def _address_names() -> dict:
+    """The other ways an address may end in a territory: its name in its own official languages and its alpha-3 code
+    (territories.json "address", make_territories.py). Read, never shown."""
+    with open(os.path.join(HERE, "territories.json"), encoding="utf-8") as f:
+        return json.load(f)["address"]
+
+
 def place_name(lang: str, place) -> str:
     """The name a day row's `place` ({"country": ISO 3166-1 alpha-2}) goes by in `lang`. A place without a name there
     raises: no draft, and never an empty bracket."""
