@@ -49,6 +49,7 @@ import { previewChars, previewChats, previewInbox } from './previews.js';
 import { trustedProxies } from './trusted-proxies.js';
 import { registerMacMcp } from './mac-tools.js';
 import { registerAgentsContract } from './agents-contract.js';
+import { PersonalAgents, registerPersonalAgents } from './personal-agents.js';
 
 /** The bot's MCP endpoint for the owner's Mac tools (mac-tools.js). */
 export const MAC_MCP_PATH = '/internal/mcp/mac';
@@ -875,6 +876,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     registerOwnerZone(api, zones);
     // Personal agents (src/agents-contract.js): the agents/v1 contract the apps vendor.
     registerAgentsContract(api);
+    if (store.db) registerPersonalAgents(api, bridge.personalAgents ?? new PersonalAgents({ db: store.db, bridge, cards: bridge.cards, zone: () => zones.json().zone }));
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };
@@ -1169,6 +1171,13 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
   // The assistant proposes connectors (never approves one: no such route here); the owner gets an Inbox item.
   registerBotConnectors(app, connectors, (body) => botNotify({ inbox, bridge, deliver, log }, 1, body));
   // suslik-cards plugin: the bot's suslik_card tool, and taps on a card's Telegram copy.
+  app.post('/internal/agents/draft', async req => {
+    const chat = cards.chatForSession(req.body?.sessionKey);
+    if (chat.user_id !== 1 || chat.origin !== 'app') throw new BridgeError(403, 'Owner app chat required');
+    const { agent } = await bridge.personalAgents.draft(req.body.agent, chat.id);
+    return { ok: true, id: agent.id };
+  });
+  app.post('/internal/agents/report', async req => bridge.agentRunner.report(req.body));
   app.post('/internal/cards', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');
     const b = req.body || {};

@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { PersonalAgents, templates } from '../src/personal-agents.js';
+import { AgentRunner } from '../src/agent-runner.js';
+import { nextRun, nextMidnight } from '../src/agent-schedule.js';
+
+const sec = str => Date.parse(str) / 1000;
+const start = sec('2026-03-08T12:00Z');
+function setup () {
+  const calls = [];
+  const cards = { create (input) { calls.push(input); return { id: 'card' + calls.length }; } };
+  const db = new DatabaseSync(':memory:');
+  const bridge = { createChat: async () => ({ id: 8 }) };
+  const agents = new PersonalAgents({ db, bridge, cards, zone: () => 'UTC', now: () => start });
+  const oc = { async request (method, spec) {
+    calls.push({ method, spec });
+    if (method === 'cron.add') return { id: 'job1' };
+    return { entries: [{ action: 'finished', status: 'ok', usage: { costUsd: 1 } }] };
+  } };
+  const runner = new AgentRunner(agents, oc, async (id, body) => calls.push(body));
+  return { agents, calls, runner, oc };
+}
+
+test('every template creates an inert draft and only the bound start answer activates it', async () => {
+  const { agents, runner, calls } = setup();
+  for (const t of templates) await agents.draft({ template: t.id }, 5);
+  await runner.tick();
+  assert.equal(calls.length, templates.length);
+  assert.equal(agents.answer('other', { option: 'start' }), false);
+  assert.ok(agents.list().every(a => a.state === 'draft'));
+  agents.answer('card1', { option: 'start' });
+  assert.equal(agents.list().filter(a => a.state === 'running').length, 1);
+});
+
+test('overnight windows belong to the starting day, midnight accounts for DST', () => {
+  const schedule = { everyMinutes: 17, days: ['fri'], activeHours: { from: '22:15', to: '02:30' } };
+  const next = t => nextRun(schedule, 'UTC', sec(t));
+  assert.equal(next('2026-03-06T21:53Z'), sec('2026-03-06T22:15Z'));
+  assert.equal(next('2026-03-06T23:59Z'), sec('2026-03-07T00:16Z'));
+  assert.equal(next('2026-03-07T02:13Z'), sec('2026-03-13T22:15Z'));
+  assert.equal(nextMidnight(sec('2026-03-08T05:00Z'), 'America/New_York'), sec('2026-03-09T04:00Z'));
+});
+
+async function running (env) {
+  const { agents, runner } = env;
+  const { agent: { id } } = await agents.draft({ template: 'rental', budget: { perDay: 1, total: 2 } });
+  agents.command(id, 'start');
+  agents.command(id, 'run');
+  await Promise.all([runner.tick(), runner.tick()]);
+  const runId = agents.get(id).bundle.runs[0].id;
+  return { agentId: id, runId, sessionKey: 'agent:main:cron:job1:run:r1' };
+}
+
+test('isolated job, validated reports, dedup, feedback and approval, budget rollover', async () => {
+  const env = setup();
+  const { agents, runner, calls } = env;
+  const report = await running(env);
+  const id = report.agentId;
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].spec.payload.toolsAllow, ['web_search', 'web_fetch', 'suslik_agent_report']);
+  assert.throws(() => runner.report({ ...report, sessionKey: 'agent:main' }), /active run/);
+  const item = { key: 'first', fields: { title: { type: 'text', value: 'A' } } };
+  assert.throws(() => runner.report({ ...report, items: [{ ...item, fields: { unknown: {} } }] }));
+  runner.report({ ...report, items: [item], step: { kind: 'find', text: 'Found one' } });
+  runner.report({ ...report, items: [item], summary: 'OK' });
+  assert.throws(() => runner.report(report));
+  await runner.tick();
+  const { agent, runs, items } = agents.get(id).bundle;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].history.length, 1);
+  assert.equal(runs[0].steps[0].id, 1);
+  assert.equal(agent.pauseReason, 'budget');
+  assert.equal(agents.command(id, 'resume').agent.state, 'paused');
+  const choose = kind => agents.command(id, 'action', { item: items[0].id, action: agent.actions.find(x => x.kind === kind).id });
+  const rule = choose('teach').rules[0];
+  assert.ok(rule.active);
+  assert.equal(agents.command(id, 'undo', { rule: rule.id }).rules[0].active, false);
+  choose('act');
+  assert.ok(calls.at(-1).card);
+  agents.now = () => start + 86400;
+  await runner.tick();
+  assert.equal(agents.get(id).bundle.agent.budget.spentToday, 0);
+  assert.equal(agents.get(id).bundle.agent.state, 'running');
+});
+
+test('unknown cost pauses instead of making an unmetered retry', async () => {
+  const env = setup();
+  const { agentId, runId } = await running(env);
+  await env.runner.finish(agentId, runId, null);
+  assert.equal(env.agents.get(agentId).bundle.agent.pauseReason, 'error');
+});

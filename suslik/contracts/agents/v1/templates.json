@@ -1,0 +1,862 @@
+{
+ "templates": [
+  {
+   "id": "rental",
+   "title": "Place to rent",
+   "emoji": "🏠",
+   "goal": "Find a place to rent: where, how many rooms, up to what price, from when.",
+   "schedule": {
+    "everyMinutes": 60,
+    "activeHours": {
+     "from": "08:00",
+     "to": "22:00"
+    },
+    "timeZone": null
+   },
+   "budget": {
+    "perDay": 1.5,
+    "total": 30
+   },
+   "notify": {
+    "mode": "new-only",
+    "push": "matches"
+   },
+   "permissions": [
+    "look",
+    "teach",
+    "act"
+   ],
+   "fields": [
+    {
+     "key": "title",
+     "label": "Title",
+     "type": "text"
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "type": "money"
+    },
+    {
+     "key": "rooms",
+     "label": "Rooms",
+     "type": "number"
+    },
+    {
+     "key": "area",
+     "label": "Area",
+     "type": "number",
+     "unit": "m²"
+    },
+    {
+     "key": "district",
+     "label": "Area name",
+     "type": "text"
+    },
+    {
+     "key": "available",
+     "label": "Available",
+     "type": "date"
+    },
+    {
+     "key": "photos",
+     "label": "Photos",
+     "type": "image"
+    },
+    {
+     "key": "url",
+     "label": "Listing",
+     "type": "link"
+    },
+    {
+     "key": "where",
+     "label": "Where",
+     "type": "geo"
+    }
+   ],
+   "pipeline": [
+    {
+     "id": "new",
+     "label": "New"
+    },
+    {
+     "id": "shortlisted",
+     "label": "Shortlisted"
+    },
+    {
+     "id": "contacted",
+     "label": "Contacted"
+    },
+    {
+     "id": "rejected",
+     "label": "Not for me",
+     "final": true
+    }
+   ],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Open",
+     "icon": "open",
+     "kind": "look",
+     "payload": {
+      "open": "url"
+     }
+    },
+    {
+     "id": "like",
+     "label": "More like this",
+     "icon": "thumbs_up",
+     "kind": "teach",
+     "payload": {
+      "feedback": "up",
+      "setStatus": "shortlisted"
+     }
+    },
+    {
+     "id": "dislike",
+     "label": "Not this",
+     "icon": "thumbs_down",
+     "kind": "teach",
+     "payload": {
+      "feedback": "down",
+      "setStatus": "rejected",
+      "ask": true
+     }
+    },
+    {
+     "id": "contact",
+     "label": "Contact",
+     "icon": "send",
+     "kind": "act",
+     "payload": {
+      "intent": "Write to the lister asking for a viewing"
+     }
+    }
+   ],
+   "layouts": [
+    {
+     "id": "cards",
+     "type": "cards",
+     "title": "Finds",
+     "titleField": "title",
+     "subtitleField": "district",
+     "imageField": "photos",
+     "primaryField": "price",
+     "metaFields": [
+      "rooms",
+      "area",
+      "available"
+     ]
+    },
+    {
+     "id": "map",
+     "type": "map",
+     "title": "Map",
+     "titleField": "title",
+     "geoField": "where"
+    }
+   ]
+  },
+  {
+   "id": "fares",
+   "title": "Fare watch",
+   "emoji": "✈️",
+   "goal": "Watch fares from where to where, on which dates, and tell me when one is under my price.",
+   "schedule": {
+    "everyMinutes": 240,
+    "timeZone": null
+   },
+   "budget": {
+    "perDay": 0.5,
+    "total": 10
+   },
+   "notify": {
+    "mode": "new-only",
+    "push": "matches"
+   },
+   "permissions": [
+    "look",
+    "teach"
+   ],
+   "fields": [
+    {
+     "key": "route",
+     "label": "Route",
+     "type": "text"
+    },
+    {
+     "key": "out",
+     "label": "Out",
+     "type": "date"
+    },
+    {
+     "key": "back",
+     "label": "Back",
+     "type": "date"
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "type": "money"
+    },
+    {
+     "key": "carrier",
+     "label": "Carrier",
+     "type": "text"
+    },
+    {
+     "key": "stops",
+     "label": "Stops",
+     "type": "number"
+    },
+    {
+     "key": "url",
+     "label": "Book",
+     "type": "link"
+    }
+   ],
+   "pipeline": [
+    {
+     "id": "watching",
+     "label": "Watching"
+    },
+    {
+     "id": "gone",
+     "label": "Gone",
+     "final": true
+    }
+   ],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Open",
+     "icon": "open",
+     "kind": "look",
+     "payload": {
+      "open": "url"
+     }
+    },
+    {
+     "id": "compare",
+     "label": "Compare",
+     "icon": "compare",
+     "kind": "look",
+     "payload": {
+      "compare": true
+     }
+    },
+    {
+     "id": "dislike",
+     "label": "Not this",
+     "icon": "thumbs_down",
+     "kind": "teach",
+     "payload": {
+      "feedback": "down",
+      "ask": true
+     }
+    }
+   ],
+   "layouts": [
+    {
+     "id": "trend",
+     "type": "tracker",
+     "title": "Price",
+     "titleField": "route",
+     "series": [
+      {
+       "field": "price",
+       "label": "Price"
+      }
+     ]
+    },
+    {
+     "id": "options",
+     "type": "table",
+     "title": "Options",
+     "columns": [
+      "out",
+      "back",
+      "carrier",
+      "stops",
+      "price"
+     ],
+     "sort": {
+      "field": "price",
+      "dir": "asc"
+     }
+    }
+   ]
+  },
+  {
+   "id": "price-drop",
+   "title": "Price drop",
+   "emoji": "🏷️",
+   "goal": "Watch the price of a product on the shops I name and tell me when it drops below my price.",
+   "schedule": {
+    "everyMinutes": 360,
+    "timeZone": null
+   },
+   "budget": {
+    "perDay": 0.3,
+    "total": 5
+   },
+   "notify": {
+    "mode": "new-only",
+    "push": "matches"
+   },
+   "permissions": [
+    "look",
+    "teach"
+   ],
+   "fields": [
+    {
+     "key": "name",
+     "label": "Product",
+     "type": "text"
+    },
+    {
+     "key": "shop",
+     "label": "Shop",
+     "type": "text"
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "type": "money"
+    },
+    {
+     "key": "stock",
+     "label": "Stock",
+     "type": "status"
+    },
+    {
+     "key": "url",
+     "label": "Shop page",
+     "type": "link"
+    }
+   ],
+   "pipeline": [
+    {
+     "id": "watching",
+     "label": "Watching"
+    },
+    {
+     "id": "bought",
+     "label": "Bought",
+     "final": true
+    }
+   ],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Open",
+     "icon": "open",
+     "kind": "look",
+     "payload": {
+      "open": "url"
+     }
+    },
+    {
+     "id": "bought",
+     "label": "Bought it",
+     "icon": "check",
+     "kind": "teach",
+     "payload": {
+      "setStatus": "bought"
+     }
+    }
+   ],
+   "layouts": [
+    {
+     "id": "trend",
+     "type": "tracker",
+     "title": "Price",
+     "titleField": "name",
+     "series": [
+      {
+       "field": "price"
+      }
+     ]
+    },
+    {
+     "id": "shops",
+     "type": "table",
+     "title": "Shops",
+     "columns": [
+      "shop",
+      "price",
+      "stock"
+     ],
+     "sort": {
+      "field": "price",
+      "dir": "asc"
+     }
+    }
+   ]
+  },
+  {
+   "id": "tickets",
+   "title": "Tickets",
+   "emoji": "🎟️",
+   "goal": "Tell me when tickets for an event I name go on sale or come back, and at what price.",
+   "schedule": {
+    "everyMinutes": 60,
+    "activeHours": {
+     "from": "08:00",
+     "to": "23:00"
+    },
+    "timeZone": null
+   },
+   "budget": {
+    "perDay": 0.5,
+    "total": 10
+   },
+   "notify": {
+    "mode": "new-only",
+    "push": "matches"
+   },
+   "permissions": [
+    "look",
+    "teach"
+   ],
+   "fields": [
+    {
+     "key": "event",
+     "label": "Event",
+     "type": "text"
+    },
+    {
+     "key": "date",
+     "label": "Date",
+     "type": "date"
+    },
+    {
+     "key": "venue",
+     "label": "Venue",
+     "type": "text"
+    },
+    {
+     "key": "price",
+     "label": "From",
+     "type": "money"
+    },
+    {
+     "key": "availability",
+     "label": "Availability",
+     "type": "status"
+    },
+    {
+     "key": "url",
+     "label": "Tickets",
+     "type": "link"
+    }
+   ],
+   "pipeline": [
+    {
+     "id": "new",
+     "label": "New"
+    },
+    {
+     "id": "watching",
+     "label": "Watching"
+    },
+    {
+     "id": "done",
+     "label": "Done",
+     "final": true
+    }
+   ],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Open",
+     "icon": "open",
+     "kind": "look",
+     "payload": {
+      "open": "url"
+     }
+    },
+    {
+     "id": "like",
+     "label": "More like this",
+     "icon": "thumbs_up",
+     "kind": "teach",
+     "payload": {
+      "feedback": "up"
+     }
+    },
+    {
+     "id": "dislike",
+     "label": "Not this",
+     "icon": "thumbs_down",
+     "kind": "teach",
+     "payload": {
+      "feedback": "down",
+      "ask": true
+     }
+    }
+   ],
+   "layouts": [
+    {
+     "id": "cards",
+     "type": "cards",
+     "title": "Events",
+     "titleField": "event",
+     "subtitleField": "venue",
+     "primaryField": "price",
+     "metaFields": [
+      "date",
+      "availability"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "slots",
+   "title": "Free slots",
+   "emoji": "📅",
+   "goal": "Check a booking page I name for free appointment slots in the days and hours that suit me.",
+   "schedule": {
+    "everyMinutes": 30,
+    "activeHours": {
+     "from": "07:00",
+     "to": "22:00"
+    },
+    "timeZone": null
+   },
+   "budget": {
+    "perDay": 0.5,
+    "total": 10
+   },
+   "notify": {
+    "mode": "new-only",
+    "push": "matches"
+   },
+   "permissions": [
+    "look",
+    "teach",
+    "act"
+   ],
+   "fields": [
+    {
+     "key": "what",
+     "label": "What",
+     "type": "text"
+    },
+    {
+     "key": "when",
+     "label": "When",
+     "type": "date"
+    },
+    {
+     "key": "where",
+     "label": "Where",
+     "type": "text"
+    },
+    {
+     "key": "url",
+     "label": "Book",
+     "type": "link"
+    }
+   ],
+   "pipeline": [
+    {
+     "id": "open",
+     "label": "Open"
+    },
+    {
+     "id": "booked",
+     "label": "Booked",
+     "final": true
+    },
+    {
+     "id": "gone",
+     "label": "Gone",
+     "final": true
+    }
+   ],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Open",
+     "icon": "open",
+     "kind": "look",
+     "payload": {
+      "open": "url"
+     }
+    },
+    {
+     "id": "book",
+     "label": "Book it",
+     "icon": "calendar",
+     "kind": "act",
+     "payload": {
+      "intent": "Book this slot"
+     }
+    }
+   ],
+   "layouts": [
+    {
+     "id": "slots",
+     "type": "table",
+     "title": "Slots",
+     "columns": [
+      "when",
+      "what",
+      "where"
+     ],
+     "sort": {
+      "field": "when",
+      "dir": "asc"
+     }
+    }
+   ]
+  },
+  {
+   "id": "jobs",
+   "title": "Job openings",
+   "emoji": "💼",
+   "goal": "Find job openings matching a role, level, place and pay I describe.",
+   "schedule": {
+    "everyMinutes": 720,
+    "timeZone": null
+   },
+   "budget": {
+    "perDay": 0.5,
+    "total": 15
+   },
+   "notify": {
+    "mode": "summary-daily",
+    "push": "matches"
+   },
+   "permissions": [
+    "look",
+    "teach",
+    "act"
+   ],
+   "fields": [
+    {
+     "key": "role",
+     "label": "Role",
+     "type": "text"
+    },
+    {
+     "key": "company",
+     "label": "Company",
+     "type": "text"
+    },
+    {
+     "key": "place",
+     "label": "Place",
+     "type": "text"
+    },
+    {
+     "key": "pay",
+     "label": "Pay",
+     "type": "money"
+    },
+    {
+     "key": "posted",
+     "label": "Posted",
+     "type": "date"
+    },
+    {
+     "key": "url",
+     "label": "Posting",
+     "type": "link"
+    }
+   ],
+   "pipeline": [
+    {
+     "id": "new",
+     "label": "New"
+    },
+    {
+     "id": "saved",
+     "label": "Saved"
+    },
+    {
+     "id": "applied",
+     "label": "Applied"
+    },
+    {
+     "id": "no",
+     "label": "Not for me",
+     "final": true
+    }
+   ],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Open",
+     "icon": "open",
+     "kind": "look",
+     "payload": {
+      "open": "url"
+     }
+    },
+    {
+     "id": "like",
+     "label": "More like this",
+     "icon": "thumbs_up",
+     "kind": "teach",
+     "payload": {
+      "feedback": "up",
+      "setStatus": "saved"
+     }
+    },
+    {
+     "id": "dislike",
+     "label": "Not this",
+     "icon": "thumbs_down",
+     "kind": "teach",
+     "payload": {
+      "feedback": "down",
+      "setStatus": "no",
+      "ask": true
+     }
+    },
+    {
+     "id": "apply",
+     "label": "Draft a note",
+     "icon": "send",
+     "kind": "act",
+     "payload": {
+      "intent": "Draft a short application note for this posting"
+     }
+    }
+   ],
+   "layouts": [
+    {
+     "id": "cards",
+     "type": "cards",
+     "title": "Openings",
+     "titleField": "role",
+     "subtitleField": "company",
+     "primaryField": "pay",
+     "metaFields": [
+      "place",
+      "posted"
+     ]
+    },
+    {
+     "id": "table",
+     "type": "table",
+     "title": "All",
+     "columns": [
+      "role",
+      "company",
+      "place",
+      "pay",
+      "posted"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "research",
+   "title": "Research",
+   "emoji": "🔎",
+   "goal": "Keep following a topic I name and write me a short report of what is new each week, with sources.",
+   "schedule": {
+    "everyMinutes": 10080,
+    "activeHours": {
+     "from": "09:00",
+     "to": "10:00"
+    },
+    "days": [
+     "mon"
+    ],
+    "timeZone": null
+   },
+   "budget": {
+    "perDay": 1,
+    "total": 10
+   },
+   "notify": {
+    "mode": "every-run",
+    "push": "none"
+   },
+   "permissions": [
+    "look",
+    "teach"
+   ],
+   "fields": [
+    {
+     "key": "title",
+     "label": "Title",
+     "type": "text"
+    },
+    {
+     "key": "summary",
+     "label": "Summary",
+     "type": "text"
+    },
+    {
+     "key": "source",
+     "label": "Source",
+     "type": "link"
+    },
+    {
+     "key": "published",
+     "label": "Published",
+     "type": "date"
+    }
+   ],
+   "pipeline": [
+    {
+     "id": "new",
+     "label": "New"
+    },
+    {
+     "id": "read",
+     "label": "Read",
+     "final": true
+    }
+   ],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Source",
+     "icon": "link",
+     "kind": "look",
+     "payload": {
+      "open": "source"
+     }
+    },
+    {
+     "id": "like",
+     "label": "More like this",
+     "icon": "thumbs_up",
+     "kind": "teach",
+     "payload": {
+      "feedback": "up"
+     }
+    },
+    {
+     "id": "dislike",
+     "label": "Not this",
+     "icon": "thumbs_down",
+     "kind": "teach",
+     "payload": {
+      "feedback": "down",
+      "ask": true
+     }
+    }
+   ],
+   "layouts": [
+    {
+     "id": "report",
+     "type": "report",
+     "title": "Report",
+     "titleField": "title",
+     "bodyField": "summary",
+     "metaFields": [
+      "published"
+     ]
+    }
+   ]
+  }
+ ]
+}

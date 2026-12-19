@@ -166,6 +166,24 @@ export default definePluginEntry({
   name: 'Suslik cards',
   description: 'Interactive cards in Suslik chats',
   register (api) {
+    for (const [name, description, properties, required] of [
+      ['draft', 'Draft a scheduled personal agent in this owner chat. Pass agent with template (rental, fares, price-drop, tickets, slots, jobs, research), specific goal, schedule {everyMinutes}, budget {perDay,total} USD and optional ends {date,condition}. Or supply custom agents/v1 Agent settings. Show the plan and wait for the owner to tap Start. Never schedule it yourself.',
+        { agent: { type: 'object', additionalProperties: true } }, ['agent']],
+      ['report', 'Report progress and results for the current scheduled personal agent. Supply step {kind: info|find|skip|error, text}, items [{key, fields, match}] with typed fields, or final summary and optional conditionMet. Report costs are measured by the server.',
+        { agentId: { type: 'string' }, runId: { type: 'string' }, step: { type: 'object' },
+          items: { type: 'array', items: { type: 'object' } }, summary: { type: 'string', maxLength: 300 }, conditionMet: { type: 'boolean' } },
+        ['agentId', 'runId']],
+    ]) {
+      const tool = 'suslik_agent_' + name;
+      api.registerTool(ctx => ({
+        name: tool, description, parameters: { type: 'object', properties, required, additionalProperties: false },
+        async execute (toolCallId, params) {
+          const r = await post('/internal/agents/' + name, { ...params, sessionKey: ctx?.sessionKey || '' });
+          return { content: [{ type: 'text', text: JSON.stringify(r) }], details: r };
+        },
+      }), { name: tool });
+    }
+
     api.registerTool((ctx) => ({
       name: 'suslik_card',
       description: DESCRIPTION,
