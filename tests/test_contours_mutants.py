@@ -51,6 +51,12 @@ MUTANTS = [
     ("the graph never flags someone else", "contour_label.py", "    if not owner:\n        return True\n", "    if not owner:\n        return False\n",
      "test_contour_label.py"),
     # ---- graph-tools/trip_detect.py: found trips (the owner's decisions of 2026-12-19; review of #247)
+    ("a found trip names no source", "trip_detect.py",
+     '    return [name for name, items in (("calendar", t["events"]), ("notes", t["facts"])) if items]',
+     "    return []", "test_trip_detect.py"),
+    ("a found trip names both sources whatever it rests on", "trip_detect.py",
+     '    return [name for name, items in (("calendar", t["events"]), ("notes", t["facts"])) if items]',
+     '    return ["calendar", "notes"]', "test_trip_detect.py"),
     ("someone else's event is read", "trip_detect.py", '"own": e.get("organizer_self") is True and e.get(',
      '"own": e.get(', "test_trip_detect.py"),
     ("an event from mail is read", "trip_detect.py", 'is True and e.get("event_type") != "fromGmail",', "is True,",

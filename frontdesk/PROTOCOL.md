@@ -463,7 +463,11 @@ release objects:
     row with hours for anyone else, `row_precision`, and desk-core drafts from none), otherwise `null`; `local` is `{segment: ["HH:MM", "HH:MM"]}` in
     the owner's home zone, for the preview, with the same rule.
 - **Trip row**: `{v, k: "trip", id: "t:<person>:<trip id>", person, precision, trip, from, to, country, city,
-  record, export_seq, heads, not_after}`.
+  record, sources, export_seq, heads, not_after}`.
+  - `sources` is what a found trip's evidence came from: `["calendar"]`, `["notes"]` or `["calendar", "notes"]` (an
+    event of his calendar, a fact of his memory; graph-tools/trip_detect.py says it, and the day signer takes a
+    candidate only where "calendar" is there exactly when it cites an event). `[]` for a trip he confirmed: his own
+    word. The apps name where Suslik found a trip from this field alone; no sender reads it.
   - `city` is non-null only at whereabouts `city`.
   - `record` is the hash of the owner's `trip.confirm` record, or `null` for a trip Suslik found itself.
   - A found trip (graph-tools/trip_detect.py writes `trips-found/candidates.json`; the owner is never asked "Is this a
@@ -479,7 +483,7 @@ release objects:
     country, and only where it holds a postcode (a US state code and ZIP point to the part before them) or has no
     digit and a country follows it. Every found trip
     the day signer read and did not drop is listed, signed for someone or `held`, in `days/found.json` (`{v, k:
-    "found", trips: [{id, from, to, country, city, held}], export_seq, heads, not_after}`, kind `found`), which
+    "found", trips: [{id, from, to, country, city, held, sources}], export_seq, heads, not_after}`, kind `found`), which
     Settings shows with "Not right?". Days are matched, never the country. The dates a found trip had when he spoke
     about its id (an edit to his own dates included) are kept too, also where trip_detect cited the same evidence
     anew before the day signer's next run (`day-signer/found-dates.json` keeps the dates of every found id it read).
@@ -626,43 +630,30 @@ release objects:
   over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
   quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
   is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
-  - **The first two questions** are asked as soon as the home zone is set (`home.set`) and the calendar was fetched,
-    with no ask waiting: one `calendar` question per calendar, and a first `seen` over what is in them, also when
-    that is nothing. He answers them in either order. Until one calendar is classified and one `calendar.seen` is
-    signed, the day signer signs no row, manifest, flag statement or head.
-  - **What "Seen all" signs is what it shows.** A `seen` question's plaintext also has `entries`, one per signed item,
-    in the same order: `{item, kind, label, date, time, title}`.
-    - `item` is the signed `[event id, updated, event_sha]`, whole.
-    - `kind` is `new` (no version of it seen yet), `changed`, or `removed`, which is exactly an item `[event id, "", ""]`.
-    - `label` is the pack's word for the kind. `date` ("Tue 12 Jan") and `time` ("08:00", or the pack's "all day") are in
-      the owner's home zone; a removed event's are the ones he last saw.
-    - `title` is one line of at most 200 characters, with line breaks, controls, hidden and direction-changing
-      characters removed ("(no title)" if nothing is left), and null exactly for `removed`: the day signer keeps no
-      titles.
-    - All of these come from the pack, never the owner's wording.
-    - `detail` repeats the entries as lines, for an app older than `entries`. No other kind of question has `entries`.
-  - A `calendar` question's plaintext also has `name`, the calendar's name, cleaned as a title is (the pack's "(no
-    title)" if nothing is left; an app refuses an empty one). Only `calendar` has it.
-  - The day signer asks about at most 200 items at a time, by date, and nothing past them is in `items`; the rest is
-    asked once these are signed. `text` (the question's) counts them all. An event with no readable date is neither
-    shown nor signed, and counts on no day.
-  - **The app** draws one row per entry, never `detail`, and signs only when all of this holds, and otherwise refuses (a
-    missing `entries` included):
-    - the change is `calendar.seen`, chain `changes`, obj `seen`, its body exactly `{items}`;
-    - `items` and `entries` have the same length, at most 200, and each `entries[i].item` equals `items[i]`;
-    - each `kind` is one of the three, `removed` exactly where `updated` and `event_sha` are both empty;
-    - `label`, `date` and `time` are non-empty, and so is `title` unless the kind is `removed`, when it is null;
-    - none of them has a line break, a control, or a hidden or direction-changing character.
-
-    Both lists may be empty: the first "Seen all" of an empty calendar.
-  `event_sha` = `dhash({start, end, all_day, status, transparency, self_response, organizer_self, event_type,
-  calendar_id})` of the horizon record (`frontdesk/daysign.py`).
+  - **Nobody asks one today.** By the owner's decisions the day signer decides whose each calendar is and reads it as
+    it is now (no "Is this your calendar?", no "Seen all": the rules below), Suslik finds his trips itself (no "Is
+    this a trip?"), and desk-export leaves a quote mark whose fact changed out without asking. Each run of the day
+    signer and of desk-export publishes an empty list, so a question an older run left goes; the format above stays
+    for the kinds' words. A `calendar.classify` or `calendar.seen` an older app signs is still taken: a class is his
+    word on that calendar, and `calendar.seen` is read by no one.
+- **Whose calendar it is** (`daysign.calendar_class`, from each calendar of the fetch: `access_role`, `primary`,
+  `generated`, `data_owner`, as scripts/calendar-export.py writes them from Google's calendar list):
+  - a class he signed (`calendar.classify`) first;
+  - "not mine": a calendar Google generated (holidays, birthdays), or one he can only read (`reader`,
+    `freeBusyReader`);
+  - "mine": his primary calendar, or one whose data owner is he (his account's primary calendar id is his address);
+  - "shared": one he can write (`owner`, `writer`, `writerWithoutPrivateAccess`) whose data owner is someone else;
+  - unclassified: any other (no access role, or no data owner for a calendar he can write). Its events count as plain
+    busy, and every range is flagged: fail-closed where the fetch does not say.
+  Events of "not mine" calendars never count; of shared ones only those he organised or is invited to (accepted,
+  tentative, or not answered yet); of his own every one (declined, cancelled and shown-as-free timed events never). An
+  event counts from the first run that reads it, and a change he has not looked at holds no day.
 - **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least
   half of it, or any event he did not organise overlaps it; a day is busy when two of its three segments are, and
   `travel` only where the trip is released to this person at `free_busy_travel_day` or finer. Rows run from today
   (home zone) to the calendar fetch's `until`, at most 366 days (today + 365). A flag statement's `flag` is true when the range
-  touches a run of three or more fully busy days caused by hidden or unseen events, an unseen change, a trip withheld
-  from this person, or while any calendar is unclassified.
+  touches a run of three or more fully busy days caused by hidden events, a trip withheld from this person, or while
+  any calendar is unclassified.
 
 ## 10. The card and the decision
 

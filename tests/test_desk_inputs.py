@@ -70,11 +70,10 @@ class Desk:
             return e.code
 
     def set_up(self, calendars=(WORK, FAMILY)):
-        """The owner classed these calendars and has seen what is in the copy; the day signer has its marks."""
+        """The owner classed these calendars (the copy says no access role, so the day signer cannot tell whose they
+        are); the day signer has its marks."""
         for c in calendars:
             self.cal.classify(c, "mine")
-        events = [json.loads(x) for x in self.read("events.jsonl").splitlines()]
-        self.cal.seen_all(events)
         with pytest.raises(RD.NotReady):
             DS.run(self.circles, NOW - 2 * HOUR, state_dir=self.cal.state_dir)
         st = self.cal.w.state()

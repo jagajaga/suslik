@@ -52,7 +52,7 @@ def render_rows() -> dict:
         r["place"] = {"country": "DE"}
     rows[f"t:{PERSON}:tr_1"] = {"v": 1, "k": "trip", "id": f"t:{PERSON}:tr_1", "person": PERSON, "precision": "city",
                                 "trip": "tr_1", "from": "2027-01-14", "to": "2027-01-15", "country": "Freedonia",
-                                "city": "Fredville", "record": "ab" * 32}
+                                "city": "Fredville", "record": "ab" * 32, "sources": []}
     rows[f"q:{PERSON}:st_1"] = {"v": 1, "k": "quote", "id": f"q:{PERSON}:st_1", "person": PERSON,
                                 "kind": "statement", "text": "I mostly cycle to work.", "sha256": "cd" * 32,
                                 "salt": "c2FsdA", "mark": "ef" * 32}
@@ -339,7 +339,7 @@ def sender_vectors() -> dict:
             return w.signed("day-signer", "row", {
                 "v": 1, "k": "trip", "id": f"t:{PERSON}:{tid}", "person": PERSON, "precision": "country", "trip": tid,
                 "from": frm, "to": to, "country": "DE", "city": None, "record": None, "detected": tid,
-                "contours": ["ct_open"], **w.fresh(), **over})
+                "contours": ["ct_open"], "sources": ["calendar", "notes"], **w.fresh(), **over})
 
         def with_found(row, base):
             return {**base, "rows": rows + [row],

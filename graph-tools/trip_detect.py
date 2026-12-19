@@ -23,8 +23,10 @@ started by the scheduler (connectors/platform/graph/connector.json `trip-detect`
 4. gives each trip its id, the hash of its evidence (`tf_` + 32 hex of sha256 over its sorted item ids), and the
    contours its facts carry, `held` when a fact or event on its days was kept from the model (unsorted, never_out
    or about someone else: what it says may be what the trip rests on), or there is no label snapshot to tell;
-5. writes `trips-found/candidates.json` = {v, at, trips: [{id, from, to, country, city, events, contours, held}]},
-   renamed into place, also when nothing changed (its `at` is how the day signer knows it is fresh).
+5. writes `trips-found/candidates.json` = {v, at, trips: [{id, from, to, country, city, events, contours, held,
+   sources}]}, renamed into place, also when nothing changed (its `at` is how the day signer knows it is fresh).
+   `sources` is what its evidence came from: "calendar" (an event of his) and/or "notes" (a fact of his memory), so
+   the apps can say where Suslik found it.
 
 The job only proposes. The day signer (frontdesk/daysign.py `load_found`, `found_trips`) decides what is released:
 the country, and the city only where one of his own calendar events in those dates names it; never in an automatic
@@ -176,6 +178,12 @@ def evidence_id(events: list[str], facts: list[str]) -> str:
     return "tf_" + hashlib.sha256(json.dumps(refs, separators=(",", ":")).encode()).hexdigest()[:32]
 
 
+def sources(t: dict) -> list[str]:
+    """Where a trip's evidence came from, in this order: "calendar" when it rests on an event of his, "notes" when on
+    a fact of his memory (checked() drops a trip that cites neither)."""
+    return [name for name, items in (("calendar", t["events"]), ("notes", t["facts"])) if items]
+
+
 def checked(answer, events: list[dict], facts: list[dict], today: date) -> list[dict]:
     """The model's trips that pass every check, with their evidence as item ids. A trip that fails one is dropped."""
     out, ids = [], set()
@@ -282,7 +290,8 @@ class Job:
             cs = sorted(set().union(*(effs[k].contours for k in t["facts"] if k in effs)))
             held = any(not shown(effs.get(k)) for k in t["facts"]) or any(x <= b and y >= a for x, y in hidden)
             trips.append({"id": t["id"], "from": t["from"], "to": t["to"], "country": t["country"],
-                          "city": t["city"], "events": t["events"], "contours": cs, "held": held})
+                          "city": t["city"], "events": t["events"], "contours": cs, "held": held,
+                          "sources": sources(t)})
         L.write_json(self.circles / "trips-found" / "candidates.json",
                      {"v": 1, "at": int(now.timestamp() * 1000), "trips": trips})
         return {"trips": len(trips), "asked": asked}

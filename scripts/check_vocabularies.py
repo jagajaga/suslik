@@ -118,8 +118,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/release_vectors.py", "sender_vectors.item.dec"): "a wire format's field names: the decision on the outbound item",
     ("frontdesk/release_world.py", "World.commit_in_batch.to"): "a wire format's field names: an invented decision's recipient",
     ("frontdesk/release_world.py", "COMPONENTS"): "protocol ids: the components whose keys the invented owner enrols",
-    ("frontdesk/daysign.py", "changes_state.out"): "the day signer's own field names for what it reads from the changes chain",
-    ("frontdesk/daysign.py", "event_sha"): "a wire format's field names: what an event's seen hash covers (PROTOCOL.md §9)",
     ("frontdesk/daysign.py", "Interval.__slots__"): "a class's attribute names",
     ("frontdesk/desk_digest.py", "KINDS"): "protocol ids: the kinds of digest question (PROTOCOL.md §9)",
     ("frontdesk/core_decide.py", "UNDOABLE"): "the states of a decision that an undo is taken in",

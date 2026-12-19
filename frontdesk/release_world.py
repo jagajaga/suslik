@@ -169,7 +169,8 @@ class World:
     def trip_row(self, person, trip, frm, to, country, city, record, precision="country", **kw):
         return self.signed("day-signer", "row", {
             "v": 1, "k": "trip", "id": f"t:{person}:{trip}", "person": person, "precision": precision, "trip": trip,
-            "from": frm, "to": to, "country": country, "city": city, "record": record, **self.fresh(**kw)})
+            "from": frm, "to": to, "country": country, "city": city, "record": record, "sources": [],
+            **self.fresh(**kw)})
 
     def quote_row(self, person, sid, kind, text, sha256, mark, salt=None, **kw):
         return self.signed("desk-export", "row", {

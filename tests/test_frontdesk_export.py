@@ -156,8 +156,8 @@ def test_a_run_signs_rows_the_sender_accepts(shop):
         S._check_quote(row, PERSON, pol, rel)                              # the sender's own check passes
     assert not EX.dirty(shop.dir, os.path.join(shop.dir, "nope.json"), NOW + 60_000)
     r = EX.run(shop.dir, FakeDriver({UUID: "Alex played the cello once."}), NOW + 60_000, shop.state)
-    assert r["rows"] == 1 and r["lapsed"] == 1 and r["questions"] == 1   # the lapsed fact goes to the digest
-    assert len([f for f in os.listdir(os.path.join(shop.dir, "digest", "export")) if f != "head.cbor"]) == 1
+    assert r["rows"] == 1 and r["lapsed"] == 1 and "questions" not in r   # the lapsed fact is quoted no more,
+    assert os.listdir(os.path.join(shop.dir, "digest", "export")) == ["head.cbor"]   # and nothing asks him
     assert EX.dirty(shop.dir, os.path.join(shop.dir, "nope.json"), NOW + 16 * 60_000)
     os.unlink(os.path.join(shop.dir, "registry", "names.json"))
     with pytest.raises(RD.NotReady):                                       # no snapshot: stop, never guess

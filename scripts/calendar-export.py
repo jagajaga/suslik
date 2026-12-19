@@ -22,8 +22,10 @@ Never touches the Telegram folder, the feeder, or the graph. Stdlib only. Idempo
 regenerated deterministically from the full event set on every run.
 
 Horizon mode (circles, docs/CIRCLES.md §7.4 point 5; the scheduler's `calendar-horizon` fetch), into OUT only:
-  * OUT/calendars.json   {calendars: [{account, id, name, access_role, primary, generated}], until, fetched_at}:
-                         the unfiltered calendar list (the owner classifies each one himself)
+  * OUT/calendars.json   {calendars: [{account, id, name, access_role, primary, generated, data_owner}], until,
+                         fetched_at} (data_owner: Google's `dataOwner`, the address of a secondary calendar's
+                         owner; the day signer tells his calendars from shared ones by it):
+                         the unfiltered calendar list (the day signer decides whose each one is)
   * OUT/events.jsonl     every copy of every event from 24 h ago to --horizon days ahead, not deduplicated, with
                          calendar_id, organizer_self, event_type, transparency, self_response, updated, the
                          assistant's tag, the organizer and the number of other attendees
@@ -205,7 +207,7 @@ def horizon(tokens: dict[str, str], sec: dict[str, str], days: int, out: str, dr
             cals_out.append({"account": label, "id": cal.get("id"),
                              "name": cal.get("summaryOverride") or cal.get("summary") or cal.get("id", "?"),
                              "access_role": cal.get("accessRole", ""), "primary": bool(cal.get("primary")),
-                             "generated": generated_calendar(cal)})
+                             "generated": generated_calendar(cal), "data_owner": cal.get("dataOwner") or ""})
             events += [horizon_record(label, cal["id"], e) for e in upcoming_events(tok, cal["id"], days, now)]
             time.sleep(0.2)
     print(f"horizon: {len(cals_out)} calendars, {len(events)} event copies, {days} days")

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The day signer's first two questions, from an empty circles directory to an answer about a day that leaves: which
-calendar is his, and what is in it ("Seen all"). Nothing but his answers to the questions as they are asked is signed
-for them, and until both are answered no row exists. The calendar is the file scripts/calendar-export.py writes from
-Google's answers (faked here). Invented calendar, events and names only."""
+"""From an empty circles directory to an answer about a day that leaves, with no question to him on the way: the day
+signer decides whose calendar it is from Google's own answers (his primary calendar is his) and reads it as it is now
+(no "Is this your calendar?", no "Seen all"). The only thing it waits for is his home zone. The calendar is the file
+scripts/calendar-export.py writes from Google's answers (faked here). Invented calendar, events and names only."""
 import datetime as dt
 import importlib.util
 import json
@@ -64,14 +64,6 @@ def questions(kit) -> dict:
     return {q["kind"]: q for q in qs}
 
 
-def tap(kit, q: dict, answer: str) -> None:
-    """Signs exactly the change the question carries."""
-    c = next(a["change"] for a in q["answers"] if a["id"] == answer)
-    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([(c["chain"], c["op"], c["obj"], c["body"])]))
-    assert s == 200, out
-    kit.clock.t += MIN
-
-
 def set_home(kit) -> None:
     sha = kit._content(json.dumps({"tz": "UTC", "days": {}}))
     s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("changes", "home.set", "home", {"sha": sha})]))
@@ -84,19 +76,10 @@ def rows(kit) -> list:
     return sorted(os.path.relpath(os.path.join(r, n), d) for r, _, ns in os.walk(d) for n in ns)
 
 
-@pytest.mark.parametrize("order", [("calendar", "seen"), ("seen", "calendar")])
-def test_from_an_empty_directory_to_an_answer_about_a_day(kit, order):
-    tapped = {"calendar": "mine", "seen": "seen_all"}
+def test_from_an_empty_directory_to_an_answer_about_a_day(kit):
     assert "home time zone" in run(kit) and questions(kit) == {}              # first his zone: a reason, no question
     set_home(kit)
-    assert "digest: 2" in run(kit)                                     # both at once, with no ask there
-    assert set(questions(kit)) == {"calendar", "seen"} and rows(kit) == []
-    assert "Invented review" in questions(kit)["seen"]["detail"]
-    tap(kit, questions(kit)[order[0]], tapped[order[0]])
-    assert "digest: 1" in run(kit)
-    assert set(questions(kit)) == {order[1]} and rows(kit) == []
-    tap(kit, questions(kit)[order[1]], tapped[order[1]])
-    assert run(kit) is None and questions(kit) == {} and "head.json" in rows(kit)
+    assert run(kit) is None and questions(kit) == {} and "head.json" in rows(kit)   # rows at once, nothing asked
 
     kit.setup_person()
     kit.parse["asks"][0]["range"] = {"from": BUSY, "to": BUSY}
@@ -117,7 +100,7 @@ def test_from_an_empty_directory_to_an_answer_about_a_day(kit, order):
     assert res.ok, res.code
 
 
-def test_the_first_questions_move_the_day_signers_mark(kit):
+def test_the_first_run_moves_the_day_signers_mark(kit):
     """It has read his signed changes, so his app must not say that it lags behind."""
     set_home(kit)
     run(kit)
@@ -125,19 +108,16 @@ def test_the_first_questions_move_the_day_signers_mark(kit):
     assert mark["obj"]["heads"] == dict(kit.owner.state().heads)
 
 
-def test_an_ask_before_the_first_answers_is_drafted_when_the_rows_come(kit):
-    """No day is guessed while the questions wait, and he need not touch the ask once he has answered them."""
+def test_an_ask_before_the_first_rows_is_drafted_when_the_rows_come(kit):
+    """No day is guessed while his home zone is missing, and he need not touch the ask once he has set it."""
     kit.setup_person()
-    set_home(kit)
     ask_id, s, out = kit.ask()
     kit.desk.process_pending()
-    assert "digest: 2" in run(kit) and rows(kit) == []
+    assert "home time zone" in run(kit) and rows(kit) == []
     S.tick(kit.desk)
     card, _ = kit.card(ask_id)
     assert (card["parts"][0]["status"], card["parts"][0]["rows"], card["body"]) == ("no_draft", [], None)
-    qs = questions(kit)
-    tap(kit, qs["calendar"], "mine")
-    tap(kit, qs["seen"], "seen_all")
+    set_home(kit)
     assert run(kit) is None
     S.tick(kit.desk)
     card, _ = kit.card(ask_id)
@@ -147,12 +127,9 @@ def test_an_ask_before_the_first_answers_is_drafted_when_the_rows_come(kit):
 # ------------------------------------------------------------------------------------------------ time passes
 
 def ready_card(kit) -> str:
-    """A ready card about BUSY with a flag statement, his calendar sorted and one standard answer behind him."""
+    """A ready card about BUSY with a flag statement and one standard answer behind him."""
     set_home(kit)
     run(kit)
-    qs = questions(kit)
-    tap(kit, qs["calendar"], "mine")
-    tap(kit, qs["seen"], "seen_all")
     kit.setup_person()
     kit.parse["asks"][0]["range"] = {"from": BUSY, "to": BUSY}
     run(kit)
@@ -255,14 +232,22 @@ def test_a_signature_over_the_card_before_is_answered_and_the_ask_stays_his(kit)
     assert out["results"][0]["state"] == "queued", out
 
 
-def test_a_card_renewed_under_a_warning_shows_it(kit, monkeypatch):
-    """Something he has not seen moved on that day: the card drafted again carries the warning and is not ready."""
+def test_a_change_he_has_not_looked_at_holds_nothing_and_a_calendar_of_no_known_owner_warns(kit, monkeypatch):
+    """An event moved on that day: the card is drafted again from it as it is now, with no warning. Then a calendar
+    appears that he can write but whose owner Google does not say: whose its events are is truly unknown, so the
+    card drafted again carries the warning and is not ready."""
     late_digest(kit)
     ask_id = ready_card(kit)
     card, _ = kit.card(ask_id)
     assert not card["flag"]["obj"]["flag"] and not any(x["blocking"] for x in card["risk"])
     moved = {**EVENT, "updated": "2", "end": {"dateTime": f"{BUSY}T23:00:00Z"}}
     monkeypatch.setattr(export, "upcoming_events", lambda tok, cid, days, now=None: [moved])
+    pass_time(kit, kit.clock.t + 120 * MIN)
+    card, _ = kit.card(ask_id)
+    assert not card["flag"]["obj"]["flag"] and not any(x["blocking"] for x in card["risk"])
+    monkeypatch.setattr(export, "list_calendars", lambda tok: [
+        {"id": "cal-1@example.test", "summary": "Mine", "accessRole": "owner", "primary": True},
+        {"id": "cal-2@example.test", "summary": "Invented", "accessRole": "writer"}])
     pass_time(kit, kit.clock.t + 120 * MIN)
     card, _ = kit.card(ask_id)
     assert card["flag"]["obj"]["flag"] and not card["ready"] and card["ready_reason"] == "blocking"

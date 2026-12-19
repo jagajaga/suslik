@@ -38,7 +38,9 @@ def test_horizon_writes_only_its_own_directory_and_keeps_every_copy(tmp_path, mo
     monkeypatch.setattr(cal, "account_timezone", lambda tok: "Europe/Berlin")
     monkeypatch.setattr(cal, "list_calendars", lambda tok: [
         {"id": "cal-1@example.test", "summary": "Mine", "accessRole": "owner", "primary": True},
-        {"id": "x@group.v.calendar.google.com", "summary": "Holidays", "accessRole": "reader"}])
+        {"id": "x@group.v.calendar.google.com", "summary": "Holidays", "accessRole": "reader"},
+        {"id": "f@group.calendar.google.com", "summary": "Family", "accessRole": "writer",
+         "dataOwner": "kim@example.test"}])
     monkeypatch.setattr(cal, "upcoming_events", lambda tok, cid, days, now=None: [EVENT])
     monkeypatch.setattr(cal.time, "sleep", lambda s: None)
     for name in ("OUT_UPCOMING", "OUT_SETTINGS", "OUT_JSONL"):
@@ -48,9 +50,12 @@ def test_horizon_writes_only_its_own_directory_and_keeps_every_copy(tmp_path, mo
     cal.horizon({"personal": "rt"}, {}, 366, str(out), False, now)
     assert not (tmp_path / "must-not-exist").exists()
     meta = json.load(open(out / "calendars.json"))
-    assert [c["generated"] for c in meta["calendars"]] == [False, True]   # the unfiltered list
+    assert [c["generated"] for c in meta["calendars"]] == [False, True, False]   # the unfiltered list
+    # what the day signer decides whose each is from: his primary one, a generated one, and one someone else owns
+    assert [c["data_owner"] for c in meta["calendars"]] == ["", "", "kim@example.test"]
+    assert list(DS.classes(meta["calendars"], {"classes": {}}).values()) == ["mine", "not_mine", "shared"]
     assert meta["until"] == "2028-01-12" and meta["covers_to"] == int((now + dt.timedelta(days=366)).timestamp() * 1000)
     assert meta["fetched_at"] == int(now.timestamp() * 1000)
     cals, events, m = DS.load_calendar(str(out), int(now.timestamp() * 1000))
-    assert len(events) == 2 and {e["calendar_id"] for e in events} == {c["id"] for c in cals}
+    assert len(events) == 3 and {e["calendar_id"] for e in events} == {c["id"] for c in cals}
     assert json.load(open(out / "settings.json"))["time_zones"] == {"personal": "Europe/Berlin"}

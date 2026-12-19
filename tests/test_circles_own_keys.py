@@ -283,21 +283,20 @@ def questions(top):
     return {p.name: P.dcbor_decode(p.read_bytes()) for p in top.iterdir() if p.name != "head.cbor"}
 
 
-def ask_day_signer(d, _priv):
-    """Its real run, before he has answered anything: it leaves him its first two questions."""
-    with pytest.raises(RD.NotReady, match="questions waiting"):
-        DS.run(d)
+def asking(part, sub, kinds):
+    """A run of `part` that asks him what an older run asked (neither asks anything today, but the digest stays):
+    its questions under digest/<sub>/, then its mark."""
+    def ask(d, priv):
+        st, now = CH.verify(d), RD.now_ms()
+        qs = [DG.question(k, f"Invented question {i}", "Invented detail", []) for i, k in enumerate(kinds)]
+        DG.publish(d, part, sub, priv, st, qs, os.path.join(d, part), now)
+        RD.sign_mark(d, part, priv, st, now)
+    return ask
 
 
-def ask_desk_export(d, priv):
-    """What its run does with a quote whose fact has changed."""
-    mark = {"key": "fact", "obj": "quote:one", "contours": ["ct_one"], "receivers": []}
-    DG.lapsed_questions(CH.verify(d), d, [mark], priv, os.path.join(d, "desk-export"), RD.now_ms())
-
-
-ASKS = pytest.mark.parametrize("part,ask,sub,count", [("day-signer", ask_day_signer, "horizon", 2),
-                                                      ("desk-export", ask_desk_export, "export", 1)],
-                               ids=["day-signer", "desk-export"])
+ASKS = pytest.mark.parametrize("part,ask,sub,count", [
+    ("day-signer", asking("day-signer", "horizon", ("calendar", "seen")), "horizon", 2),
+    ("desk-export", asking("desk-export", "export", ("lapsed",)), "export", 1)], ids=["day-signer", "desk-export"])
 
 
 @ASKS

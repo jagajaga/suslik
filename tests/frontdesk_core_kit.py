@@ -292,7 +292,8 @@ class Kit:
                 "summary": "Invented event", "location": "", "time_zone": "UTC"} for d in busy]
         d = os.path.join(self.dir, "calendar")
         RD.write_json(os.path.join(d, "calendars.json"), {
-            "calendars": [{"account": "personal", "id": self.CAL, "name": "Mine", "access_role": "owner"}],
+            "calendars": [{"account": "personal", "id": self.CAL, "name": "Mine", "access_role": "owner",
+                           "primary": True}],                    # his own: no one asks whose it is
             "fetched_at": at, "until": until})
         CH.write_atomic(os.path.join(d, "events.jsonl"), "".join(json.dumps(e) + "\n" for e in evs).encode())
         st = self.owner.state()
@@ -300,11 +301,6 @@ class Kit:
         if not ch.get("home"):
             self.owner.commit("changes", "home.set", "home", {"sha": self._content(json.dumps({"tz": self.home_zone,
                                                                                                  "days": {}}))})
-        h = DS.calendar_hash(self.CAL)
-        if (ch.get("classes") or {}).get(h) is None:
-            self.owner.commit("changes", "calendar.classify", f"calendar:{h}", {"calendar": h, "class": "mine"})
-        self.owner.commit("changes", "calendar.seen", "seen",
-                          {"items": [[e["id"], e["updated"], DS.event_sha(e)] for e in evs]})
         # contour-label's snapshot: the owner himself put each event in an open contour, so no pattern holds back
         # an automatic answer (daysign.model_labelled)
         if "ct_open" not in SND.release_state(self.owner.state()).contours:

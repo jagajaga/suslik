@@ -1589,8 +1589,8 @@ class Desk:
             return no("stale")
         days = store.days(person, res["range"])
         if days is None:
-            return no("no_calendar" if not any(v.calendars.values()) else
-                      "beyond_calendar" if res["range"]["to"] > manifest["obj"]["to"] else "stale")
+            # whose each calendar is, the day signer decides: rows it signed mean his calendar is read
+            return no("beyond_calendar" if res["range"]["to"] > manifest["obj"]["to"] else "stale")
         if any(R.rank("availability", d["obj"].get("precision", "segments")) >
                R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
                                           key=lambda p: R.rank("availability", p))) for d in days):
