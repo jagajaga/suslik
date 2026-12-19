@@ -19,14 +19,26 @@ file `series` in that folder lists them, one name per line, in the order they ar
 Every build takes the source of exactly the OpenClaw version the image is built from, applies every patch in the
 series in order (a new one together with the old ones, so conflicts show), then runs each applied patch's tests and
 the tests of every extension the patches touched, with no network. One patch that does not apply, or one failing
-test, fails the build: an OpenClaw update is then not installed and the reason names the patch.
+test of a patch, fails the build: an OpenClaw update is then not installed and the reason names the patch.
+
+A touched extension's own suite is upstream's: run in one go inside a build container, some of its timing tests fail
+on a busy host whatever the patches do. So a failure there is sorted before it counts (`run-tests`): the failing files
+run again alone; a test that passes alone is reported as "flaky"; one that still fails runs once more on upstream's
+own files (the patches taken out again); a test that fails there too is reported as "fails upstream". Every other
+failure fails the build ("broken by the patches"), and so does any failure in a file a patch added or any run whose
+results cannot be read. Nothing is skipped: every reported test is named in the build output and in the image
+(/app/.suslik-patch-tests.txt).
 
     image_patches.py validate DIR [NAME...]     the rules above, for every patch in DIR/series (or the NAMEs)
     image_patches.py apply DIR SRC              apply the series to the source tree SRC (a git checkout); print
                                                 one "IMAGE-PATCH <name>: <state>" line per patch, keep the states in
                                                 SRC/.image-patches.json; exit 1 at the first patch that fails
-    image_patches.py tests DIR SRC              the vitest targets: the applied patches' tests and every touched
-                                                extension's folder, one per line
+    image_patches.py tests DIR SRC              write SRC/.suslik-patch-tests.json: the applied patches' tests, every
+                                                touched extension's folder and upstream's copy of each changed file;
+                                                print the targets, one per line
+    image_patches.py run-tests PLAN             in the build (cwd: the patched source): run the plan's tests with
+                                                vitest and sort the suites' failures as above; exit 1 when a patch's
+                                                own test fails or a suite's failure is not upstream's
     image_patches.py states                     build output on stdin -> the patches' states as JSON
     image_patches.py dockerfile FILE            upstream's Dockerfile with no network for any RUN that can see
                                                 patched source (stdout)
@@ -37,11 +49,13 @@ selfadmin/selfupdate.py (openclaw.update and its status). Stdlib only.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 UPSTREAM_HAS_IT = 3
@@ -54,6 +68,10 @@ README_FIELDS = (("why", re.compile(r"(?im)^\W*why\W*:\s*\S")),
                  ("date", re.compile(r"(?im)^\W*date\W*:\s*\d{4}-\d{2}-\d{2}\b")))
 APPLY_TIMEOUT = 300
 STATE_FILE = ".image-patches.json"
+PLAN_FILE = ".suslik-patch-tests.json"
+REPORT_FILE = os.environ.get("SUSLIK_PATCH_TESTS_REPORT", "/tmp/suslik-patch-tests-passed")
+VITEST = "node_modules/.bin/vitest"
+WHOLE_FILE = "(the file itself: it did not load or a hook failed)"
 # What a patch may change in the source: files inside a source folder of upstream's tree (src/, <area>/<name>/src/),
 # never a manifest, the lockfile, a build script or the Dockerfile, which decide what the networked build steps do.
 SOURCE_DIR = "src"
@@ -204,17 +222,130 @@ def touched_extensions(src: str) -> list[str]:
 
 
 def test_targets(folder: str, src: str, states: list[dict]) -> list[str]:
-    targets = []
+    plan = test_plan(folder, src, states)
+    return plan["own"] + plan["suites"]
+
+
+def test_plan(folder: str, src: str, states: list[dict]) -> dict:
+    """What run-tests runs: the applied patches' own tests (any failure fails the build), the touched extensions'
+    folders (failures sorted first), and upstream's copy of every file the patches changed, to sort with."""
+    own = []
     for st in states:
         if st["state"] == "applied":
             for t in tests_of(folder, st["name"]):
                 if not os.path.isfile(os.path.join(src, t)):
                     raise SeriesError(f"{st['name']}: its test {t} is not in the source tree after apply")
-                targets.append(t)
-    for ext in touched_extensions(src):
-        if ext not in targets:
-            targets.append(ext)
-    return targets
+                if t not in own:
+                    own.append(t)
+    suites = [ext for ext in touched_extensions(src) if ext not in own]
+    upstream, added = {}, []
+    for path in sorted(changed(src) - {PLAN_FILE}):
+        r = subprocess.run(["git", "-C", src, "show", f"HEAD:{path}"], capture_output=True, check=False)
+        if r.returncode == 0:
+            upstream[path] = base64.b64encode(r.stdout).decode("ascii")
+        else:
+            added.append(path)
+    return {"own": own, "suites": suites, "upstream": upstream, "added": added}
+
+
+def _vitest(vitest: str, targets: list[str], alone: bool = False) -> tuple[int, dict[str, set[str]] | None]:
+    """Run vitest on TARGETS; its exit code and the failing tests by file (None when its report cannot be read)."""
+    fd, report = tempfile.mkstemp(prefix="suslik-vitest-", suffix=".json")
+    os.close(fd)
+    os.unlink(report)
+    cmd = [vitest, "run", "--retry=1", "--reporter=default", "--reporter=json", f"--outputFile.json={report}"]
+    if alone:
+        cmd += ["--no-file-parallelism", "--maxWorkers=1"]
+    rc = subprocess.run(cmd + list(targets), check=False).returncode
+    try:
+        with open(report, encoding="utf-8") as f:
+            data = json.load(f)
+        os.unlink(report)
+    except (OSError, ValueError):
+        return rc, None
+    failing: dict[str, set[str]] = {}
+    for res in data.get("testResults") or []:
+        if res.get("status") == "passed":
+            continue
+        name = os.path.relpath(res.get("name") or "?")
+        tests = {a.get("fullName") or a.get("title") or "?" for a in res.get("assertionResults") or []
+                 if a.get("status") == "failed"}
+        failing[name] = tests or {WHOLE_FILE}
+    if rc != 0 and not failing:
+        return rc, None                                  # it failed and says nothing about what: unreadable
+    return rc, failing
+
+
+def _restore_upstream(plan: dict) -> None:
+    """Upstream's own files in place of the patched ones; the files the patches added are taken out."""
+    for path, data in plan.get("upstream", {}).items():
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(data))
+    for path in plan.get("added", []):
+        if os.path.isfile(path):
+            os.unlink(path)
+
+
+def run_tests(plan: dict, vitest: str = VITEST, out=print) -> tuple[int, list[str]]:
+    """Run the plan (cwd: the patched source). (exit code, the report lines: every test that failed and what it was
+    taken for). Exit 1 when a patch's own test fails or a suite's failure is not upstream's."""
+    notes: list[str] = []
+
+    def note(line: str) -> None:
+        notes.append(line)
+        out(line, flush=True)
+
+    if plan["own"]:
+        rc, _ = _vitest(vitest, plan["own"])
+        if rc != 0:
+            note("PATCH-TESTS failed: the patches' own tests (above): " + " ".join(plan["own"]))
+            return 1, notes
+    if not plan["suites"]:
+        return 0, notes
+    rc, failing = _vitest(vitest, plan["suites"])
+    if rc == 0:
+        return 0, notes
+    if failing is None:
+        note("PATCH-TESTS failed: the touched extensions' tests failed and vitest's report cannot be read (above)")
+        return 1, notes
+    rc, again = _vitest(vitest, sorted(failing), alone=True)
+    if again is None:
+        note("PATCH-TESTS failed: the failing tests' run alone failed and its report cannot be read (above)")
+        return 1, notes
+    still: dict[str, set[str]] = {}
+    for path, tests in sorted(failing.items()):
+        now = again.get(path, set())
+        for t in sorted(tests):
+            if t in now or WHOLE_FILE in now:
+                still.setdefault(path, set()).add(t)
+            else:
+                note(f"PATCH-TESTS flaky: {path} > {t}: failed in the suite's run, passed alone")
+    for path, tests in again.items():                    # failing alone only: still failing
+        if path not in failing:
+            still.setdefault(path, set()).update(tests)
+    if not still:
+        return 0, notes
+    added = set(plan.get("added", []))
+    broken = False
+    for path in sorted(p for p in still if p in added):
+        for t in sorted(still.pop(path)):
+            note(f"PATCH-TESTS broken by the patches: {path} > {t}: a file the patches added")
+            broken = True
+    if still:
+        _restore_upstream(plan)
+        rc, upstream = _vitest(vitest, sorted(still), alone=True)
+        if upstream is None:
+            note("PATCH-TESTS failed: the run on upstream's files failed and its report cannot be read (above)")
+            return 1, notes
+        for path, tests in sorted(still.items()):
+            there = upstream.get(path, set())
+            for t in sorted(tests):
+                if t in there or WHOLE_FILE in there:
+                    note(f"PATCH-TESTS fails upstream: {path} > {t}: fails alone on upstream's own files too")
+                else:
+                    note(f"PATCH-TESTS broken by the patches: {path} > {t}: fails alone, passes on upstream's files")
+                    broken = True
+    return (1 if broken else 0), notes
 
 
 def offline_dockerfile(text: str) -> str:
@@ -282,8 +413,19 @@ def main(argv: list[str]) -> int:
         if cmd == "tests" and len(rest) == 2:
             with open(os.path.join(rest[1], STATE_FILE), encoding="utf-8") as f:
                 states = json.load(f)
-            print("\n".join(test_targets(rest[0], rest[1], states)))
+            plan = test_plan(rest[0], rest[1], states)
+            with open(os.path.join(rest[1], PLAN_FILE), "w", encoding="utf-8") as f:
+                json.dump(plan, f)
+            print("\n".join(plan["own"] + plan["suites"]))
             return 0
+        if cmd == "run-tests" and len(rest) == 1:
+            with open(rest[0], encoding="utf-8") as f:
+                plan = json.load(f)
+            rc, notes = run_tests(plan)
+            if rc == 0:
+                with open(REPORT_FILE, "w", encoding="utf-8") as f:
+                    f.write("".join(n + "\n" for n in notes) or "PATCH-TESTS passed: every test\n")
+            return rc
         if cmd == "dockerfile" and len(rest) == 1:
             with open(rest[0], encoding="utf-8") as f:
                 sys.stdout.write(offline_dockerfile(f.read()))

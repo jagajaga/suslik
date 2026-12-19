@@ -6,8 +6,11 @@ The invariants:
   * the series is applied in order; the first patch that does not apply stops it and names itself and why;
   * a patch whose apply.py says upstream has it (exit 3) is skipped and reported as such;
   * a patch may change only source files, never a manifest, the lockfile or a build script;
-  * every RUN of upstream's Dockerfile that can see patched source has no network.
+  * every RUN of upstream's Dockerfile that can see patched source has no network;
+  * a patch's own failing test fails the build; a touched extension's failing test fails it unless it passes alone
+    (flaky) or fails on upstream's own files too, and every such test is named, never skipped quietly.
 """
+import base64
 import json
 import os
 import subprocess
@@ -174,3 +177,147 @@ def test_the_cli(tmp_path, src):
     assert json.loads((src / ".image-patches.json").read_text()) == [{"name": "first", "state": "applied"}]
     r = subprocess.run([sys.executable, script, "tests", str(folder), str(src)], capture_output=True, text=True)
     assert r.stdout.split() == ["extensions/telegram/src/a.test.ts", "extensions/telegram"]
+    plan = json.loads((src / ip.PLAN_FILE).read_text())
+    assert plan["own"] == ["extensions/telegram/src/a.test.ts"] and plan["suites"] == ["extensions/telegram"]
+    assert base64.b64decode(plan["upstream"]["extensions/telegram/src/a.ts"]) == b"export const a = 1;\n"
+    assert plan["added"] == ["extensions/telegram/src/a.test.ts"]
+
+
+# A stand-in for vitest: WORLD says which tests of which files fail in the suite's run, alone, and alone on
+# upstream's files (a.ts without the patch's mark). It writes vitest's JSON report like vitest does.
+FAKE_VITEST = r"""import json, os, sys
+world = json.load(open(os.environ["FAKE_VITEST_WORLD"]))
+args = sys.argv[1:]
+open(os.environ["FAKE_VITEST_LOG"], "a").write(json.dumps(args) + "\n")
+report = next(a.split("=", 1)[1] for a in args if a.startswith("--outputFile.json="))
+targets = [a for a in args if not a.startswith("-") and a != "run"]
+patched = "PATCHED" in open("extensions/telegram/src/a.ts").read()
+mode = "upstream" if not patched else ("alone" if "--maxWorkers=1" in args else
+                                       "own" if all(t.endswith(".test.ts") for t in targets) else "suite")
+results, rc = [], 0
+for path, how in world.items():
+    if not any(path == t or path.startswith(t.rstrip("/") + "/") for t in targets) or not os.path.exists(path):
+        continue
+    failed = how.get(mode, [])
+    rc = rc or bool(failed)
+    tests = [{"fullName": t, "status": "failed" if t in failed else "passed"} for t in how["tests"]]
+    if failed == ["*load*"]:
+        tests = []
+    results.append({"name": os.path.abspath(path), "status": "failed" if failed else "passed", "assertionResults": tests})
+if os.environ.get("FAKE_VITEST_EMPTY_REPORT"):
+    results = []
+if not os.environ.get("FAKE_VITEST_NO_REPORT"):
+    json.dump({"testResults": results}, open(report, "w"))
+sys.exit(1 if rc else 0)
+"""
+
+
+@pytest.fixture
+def plan(tmp_path, src, monkeypatch):
+    """The source after one patch (it marks a.ts and adds a.test.ts), its plan, and a fake vitest run from there."""
+    folder = tmp_path / "p"
+    make_patch(folder, "first")
+    states = ip.apply(str(folder), str(src))
+    for name in ("webhook.test.ts", "bot.test.ts"):
+        (src / "extensions/telegram/src" / name).write_text("test\n")
+    g = ["git", "-C", str(src), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(g + ["add", "extensions/telegram/src/webhook.test.ts", "extensions/telegram/src/bot.test.ts"], check=True)
+    subprocess.run(g + ["commit", "-qm", "upstream tests"], check=True)
+    vitest = tmp_path / "vitest"
+    vitest.write_text(f"#!{sys.executable}\n" + FAKE_VITEST)
+    vitest.chmod(0o755)
+    monkeypatch.chdir(src)
+    monkeypatch.setenv("FAKE_VITEST_WORLD", str(tmp_path / "world.json"))
+    monkeypatch.setenv("FAKE_VITEST_LOG", str(tmp_path / "log.jsonl"))
+
+    def run(world):
+        base = {"extensions/telegram/src/a.test.ts": {"tests": ["new one"]},
+                "extensions/telegram/src/webhook.test.ts": {"tests": ["grace", "drain"]},
+                "extensions/telegram/src/bot.test.ts": {"tests": ["replies"]}}
+        for path, how in world.items():
+            base[path].update(how)
+        (tmp_path / "world.json").write_text(json.dumps(base))
+        lines = []
+        rc, notes = ip.run_tests(ip.test_plan(str(folder), str(src), states), vitest=str(vitest),
+                                 out=lambda line, flush=False: lines.append(line))
+        assert lines == notes
+        runs = [json.loads(ln) for ln in (tmp_path / "log.jsonl").read_text().splitlines()]
+        (tmp_path / "log.jsonl").unlink()
+        return rc, notes, runs
+    return run
+
+
+def test_every_test_passing_passes_with_nothing_to_report(plan):
+    rc, notes, runs = plan({})
+    assert (rc, notes) == (0, [])
+    assert [r[-1] for r in runs] == ["extensions/telegram/src/a.test.ts", "extensions/telegram"]
+
+
+def test_a_failing_own_test_fails_the_build_before_the_suites_run(plan):
+    rc, notes, runs = plan({"extensions/telegram/src/a.test.ts": {"own": ["new one"]}})
+    assert rc == 1 and notes[0].startswith("PATCH-TESTS failed: the patches' own tests")
+    assert len(runs) == 1
+
+
+def test_a_suite_test_that_passes_alone_is_named_flaky_and_does_not_block(plan):
+    rc, notes, runs = plan({"extensions/telegram/src/webhook.test.ts": {"suite": ["grace"]}})
+    assert rc == 0
+    assert notes == ["PATCH-TESTS flaky: extensions/telegram/src/webhook.test.ts > grace: failed in the suite's run, "
+                     "passed alone"]
+    assert "--maxWorkers=1" in runs[2] and runs[2][-1] == "extensions/telegram/src/webhook.test.ts"
+
+
+def test_a_suite_test_that_fails_on_upstream_too_is_named_and_does_not_block(plan, src):
+    rc, notes, runs = plan({"extensions/telegram/src/webhook.test.ts":
+                            {"suite": ["grace"], "alone": ["grace"], "upstream": ["grace"]}})
+    assert rc == 0
+    assert notes == ["PATCH-TESTS fails upstream: extensions/telegram/src/webhook.test.ts > grace: fails alone on "
+                     "upstream's own files too"]
+    assert len(runs) == 4
+    assert (src / "extensions/telegram/src/a.ts").read_text() == "export const a = 1;\n"   # upstream's file was back
+    assert not (src / "extensions/telegram/src/a.test.ts").exists()
+
+
+def test_a_suite_test_the_patches_broke_blocks(plan):
+    rc, notes, _ = plan({"extensions/telegram/src/webhook.test.ts": {"suite": ["grace", "drain"], "alone": ["grace", "drain"],
+                                                                     "upstream": ["grace"]}})
+    assert rc == 1
+    assert notes == [
+        "PATCH-TESTS broken by the patches: extensions/telegram/src/webhook.test.ts > drain: fails alone, passes on "
+        "upstream's files",
+        "PATCH-TESTS fails upstream: extensions/telegram/src/webhook.test.ts > grace: fails alone on upstream's own "
+        "files too"]
+
+
+def test_a_file_that_does_not_load_upstream_counts_as_failing_there(plan):
+    rc, notes, _ = plan({"extensions/telegram/src/bot.test.ts": {"suite": ["replies"], "alone": ["replies"],
+                                                                 "upstream": ["*load*"]}})
+    assert rc == 0 and notes[0].startswith("PATCH-TESTS fails upstream: extensions/telegram/src/bot.test.ts > replies")
+
+
+def test_a_failure_in_a_file_the_patches_added_blocks_even_when_its_own_run_passed(plan):
+    rc, notes, runs = plan({"extensions/telegram/src/a.test.ts": {"suite": ["new one"], "alone": ["new one"]}})
+    assert rc == 1
+    assert notes == ["PATCH-TESTS broken by the patches: extensions/telegram/src/a.test.ts > new one: a file the "
+                     "patches added"]
+    assert len(runs) == 3                                  # no run on upstream's files: it has no upstream copy
+
+
+def test_an_unreadable_report_blocks(plan, monkeypatch):
+    monkeypatch.setenv("FAKE_VITEST_NO_REPORT", "1")
+    rc, notes, _ = plan({"extensions/telegram/src/webhook.test.ts": {"suite": ["grace"]}})
+    assert rc == 1 and "cannot be read" in notes[0]
+
+
+def test_a_failed_run_whose_report_names_no_failure_blocks(plan, monkeypatch):
+    monkeypatch.setenv("FAKE_VITEST_EMPTY_REPORT", "1")
+    rc, notes, runs = plan({"extensions/telegram/src/webhook.test.ts": {"suite": ["grace"]}})
+    assert rc == 1 and "cannot be read" in notes[0] and len(runs) == 2
+
+
+def test_the_build_runs_the_sorting_runner_and_keeps_its_report():
+    with open(os.path.join(ROOT, "scripts", "updates", "openclaw-source-patches.sh"), encoding="utf-8") as f:
+        script = f.read()
+    assert "python3 .suslik-image-patches.py run-tests .suslik-patch-tests.json" in script
+    assert "suslik-patch-tests.txt node_modules/.bin/vitest" not in script
+    assert "COPY patch-tests.txt /app/.suslik-patch-tests.txt" in script
