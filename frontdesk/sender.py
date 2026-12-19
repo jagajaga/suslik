@@ -40,6 +40,7 @@ ROW_SIGNER = {"day": "day-signer", "trip": "day-signer", "flags": "day-signer", 
 FOUND_TRIP = re.compile(r"^tf_[0-9a-f]{32}$")  # a found trip's id: graph-tools/trip_detect.py's evidence hash
 PARSE_KEYS = {"asks", "about", "lang"}
 PART_KEYS = {"intent", "range", "slot", "topic"}
+BY_PART = "by_part"                        # a mark's receivers: every circle that ticks all of its parts
 
 
 class Refusal(Exception):
@@ -101,7 +102,8 @@ class ReleaseState:
         nothing. Widenings made before the person's last move are void, as is one naming a contour that is gone,
         merged, split or never_out. Monotonic: every contour must still be allowed by the newest contours.set."""
         circle = self.circle_of(person)
-        out = {"intents": {}, "contours": set(), "where": "none", "trip_lead_days": None, "circle": circle}
+        out = {"intents": {}, "contours": set(), "where": "none", "trip_lead_days": None, "circle": circle,
+               "registry": None}
         if circle is None or circle not in self.policies:
             return out
         pol = self.policies[circle]
@@ -124,14 +126,20 @@ class ReleaseState:
         out["contours"] = contours
         out["where"] = out["intents"].get("whereabouts", "none")
         out["trip_lead_days"] = pol.get("trip_lead_days", 3)
+        out["registry"] = pol.get("registry")
         return out
 
-    def receives(self, person: str, receivers: dict | None, mark_seq: int) -> bool:
+    def receives(self, person: str, receivers, mark_seq: int, contours=()) -> bool:
         """A mark names this person, or their circle; a circle counts only for members who joined before the owner
-        signed the mark (adding a member is a widening, §5.6). A trip carries no receivers (`None`): its contours and
-        the person's whereabouts precision decide."""
+        signed the mark (adding a member is a widening, §5.6). `"by_part"`: every circle whose policy ticks all of the
+        mark's `contours` (at least one), whoever is in it now, as the circle's ticks say today. A trip carries no
+        receivers (`None`): the person's whereabouts precision decides."""
         if receivers is None:
             return True
+        if receivers == BY_PART:
+            circle = self.circle_of(person)
+            pol = self.policies.get(circle) if circle is not None else None
+            return pol is not None and bool(contours) and all(c in pol["contours"] for c in contours)
         if not isinstance(receivers, dict):
             return False
         if person in (receivers.get("people") or []):
@@ -160,7 +168,9 @@ def _ids(x) -> list:
     return [i for i in x if isinstance(i, str)] if isinstance(x, list) else []
 
 
-def _receivers(x) -> dict:
+def _receivers(x) -> dict | str:
+    if x == BY_PART:
+        return BY_PART
     x = x if isinstance(x, dict) else {}
     return {"circles": _ids(x.get("circles")), "people": _ids(x.get("people"))}
 
@@ -194,7 +204,10 @@ def release_state(st: CH.State) -> ReleaseState:
                 intents = {i: p for i, p in (b.get("intents") or {}).items() if i in R.LADDER and p in R.LADDER[i]}
                 rs.policies[b["circle"]] = {"intents": intents, "contours": _ids(b.get("contours")), "seq": seq,
                                             "trip_lead_days": int(b.get("trip_lead_days", 3)),
-                                            "quotes_auto": bool(b.get("quotes_auto"))}
+                                            "quotes_auto": bool(b.get("quotes_auto")),
+                                            # saved in the registry's form (ticks.policy_body): its version
+                                            "registry": b["registry"] if isinstance(b.get("registry"), int)
+                                            and not isinstance(b["registry"], bool) else None}
             elif op == "circle.members":
                 circle = b["circle"]
                 people = set(_ids(b.get("people")))
@@ -959,9 +972,12 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
             _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])
                   and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
             _need(obj.get("city") is None or obj.get("precision") == "city", "row_precision")
-            _need(t["contours"] and all(c in policy["contours"] for c in t["contours"]), "policy_contour")
+            # whereabouts releases a confirmed trip of no part; a trip of his parts goes only where every one of them
+            # is on (another job's trip shows only as busy); policy_for has already dropped a part gone or never shared
+            _need(all(c in policy["contours"] for c in t["contours"]), "policy_contour")
+            _need(t["contours"] or policy.get("registry") is not None, "policy_contour")   # no part: the new form only
             _need(rel.marks_hold(t["contours"], t["seq"]), "contour_changed")
-            _need(rel.receives(person, t["receivers"], t["seq"]), "not_a_receiver")
+            _need(rel.receives(person, t["receivers"], t["seq"], t["contours"]), "not_a_receiver")
         elif k == "quote":
             _check_quote(obj, person, policy, rel)
         else:
@@ -1020,7 +1036,7 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
     _need(m["contours"] and all(c in policy["contours"] and rel.contour_ok(c, for_fact) for c in m["contours"]),
           "policy_contour")
     _need(rel.marks_hold(m["contours"], m["seq"]), "contour_changed")
-    _need(rel.receives(person, m["receivers"], m["seq"]), "not_a_receiver")
+    _need(rel.receives(person, m["receivers"], m["seq"], m["contours"]), "not_a_receiver")
 
 
 def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:
@@ -1130,7 +1146,8 @@ def auto_body(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang:
         _need(sw is not None and sw["hash"] in switches, "auto_off")
     pol = {"intents": {i: x for i, x in own["intents"].items()}, "contours": {c for c in own["contours"]
                                                                             if rel.contour_ok(c)},
-           "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days")}
+           "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days"),
+           "registry": own.get("registry")}
     manifest = _day_manifest(item, rel, person, head_days, now, chains)
     rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, head_rel, now, chains)
     parts = resolve_parts(p, None, pol, {}, manifest["from"])

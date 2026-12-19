@@ -2,7 +2,8 @@
 """Writes the release path's shared vectors: frontdesk/vectors/canonical.json (the body canonical form),
 render.json (template bodies, byte for byte), sender-checks.json (what a sender accepts and refuses) and
 askers-fold.json (the askers chain's fold every reader shares), approvers-fold.json (the approvers chain's
-72-hour rules every chain reader applies) and hisdays.json (the day signer's his-days statement as the senders check it).
+72-hour rules every chain reader applies), hisdays.json (the day signer's his-days statement as the senders check it)
+and ticks.json (a circle's ticks and the records they sign, by frontdesk/circle_parts.json).
 
     python3 frontdesk/make_release_vectors.py [--check]
 
@@ -146,9 +147,11 @@ def all_vectors() -> dict:
     out = {"canonical.json": canonical_vectors()}
     try:
         import release_vectors
+        import ticks
     except ImportError:
         return out
     out.update(release_vectors.vectors())
+    out.update(ticks.vectors())
     return out
 
 

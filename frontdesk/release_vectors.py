@@ -20,6 +20,7 @@ import sender as S
 from release_world import HOUR, NOW, World, det, key
 
 PERSON, ASKER, CIRCLE = "pe_dana", "as_dana", "tc_friends"
+NEW_PERSON, NEW_ASKER, NEW_CIRCLE = "pe_bo", "as_bo", "tc_work"     # a circle saved in the registry's form
 TODAY = "2027-01-11"
 
 
@@ -182,6 +183,36 @@ def sender_vectors() -> dict:
                                                                     "deleted": True})          # his "Not right?"
         w.commit("release", "contours.set", "contours", {"contours": [contours[0], {**contours[1], "version": 2}]})
         w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
+        # the two forms of a policy (frontdesk/ticks.py policy_body): CIRCLE's was saved before the registry, so it
+        # carries no `registry`; NEW_CIRCLE's was saved in the registry's form. A trip of no part (`contours: []`)
+        # goes only to a circle in the new form. A mark `by_part` goes to every circle that ticks all of its parts.
+        w.commit("release", "contours.set", "contours", {"contours": [
+            contours[0], {**contours[1], "version": 2}, {**contours[0], "id": "ct_work"},
+            {**contours[0], "id": "ct_wide"}]})
+        w.commit("release", "policy.set", f"policy:{NEW_CIRCLE}", {
+            "circle": NEW_CIRCLE, "intents": {"availability": "segments", "whereabouts": "country", "status": "quotable"},
+            "contours": ["ct_open", "ct_work"], "trip_lead_days": 3, "registry": 2})
+        w.commit("release", "circle.members", f"members:{NEW_CIRCLE}", {"circle": NEW_CIRCLE, "people": [NEW_PERSON]})
+        w.commit("askers", "asker.invite", NEW_ASKER, {"asker": NEW_ASKER, "person": NEW_PERSON,
+                                                         "token_sha256": "ab" * 32, "expires_at": NOW + 7 * 24 * HOUR,
+                                                         "fingerprint": "bc" * 32})
+        w.confirm_device(NEW_ASKER, "ce" * 32)
+        bare = w.commit("release", "trip.confirm", "trip:tr_3", {"trip": "tr_3", "sha": "ad" * 32, "contours": [],
+                                                                  "deleted": False})
+        salt = "c2FsdHNhbHRzYWx0c2FsdA"
+        by_part = {}
+        for sid, text, parts in (("st_bp", "I mostly cycle to work.", ["ct_open"]),
+                                 ("st_bq", "I lead the night shift.", ["ct_open", "ct_work"]),
+                                 ("st_bs", "I sing in a choir.", ["ct_open", "ct_wide"])):
+            sha = P.hx(P.dcbor({"salt": salt, "text": text}))
+            mark = w.commit("release", "statement.mark", f"statement:{sid}", {"sha": sha, "contours": parts,
+                                                                               "receivers": "by_part"})
+            by_part[sid] = (text, sha, mark.hash)        # its row is signed with the others, after the last record
+        # PERSON alone may hear ct_wide (a widening), which CIRCLE does not tick: by_part still names only circles
+        # that tick every part, so st_bs passes his own policy and is refused as not his
+        w.commit("release", "policy.widen", f"widen:{PERSON}:ct_wide", {
+            "person": PERSON, "intent": None, "contour": "ct_wide", "precision": None, "from_ask": None,
+            "once": False, "void": False})
         ask_sha = P.ask_sha256(ASK)
         to = {"channel": "link", "asker": ASKER, "person": PERSON}
         remember = {}                   # one card's polite no with a Remember (asks.decide1), right and wrong
@@ -323,6 +354,33 @@ def sender_vectors() -> dict:
                           ("a found trip naming its city to someone who may hear only the country",
                            found(FOUND, "2027-01-20", "2027-01-21", city="Fredburg"))):
             cases.append((name, with_found(row, good), {}, NOW))
+        cases.append(("a trip of no part, to a circle saved before the registry",
+                      {**good, "rows": rows + [w.trip_row(PERSON, "tr_3", "2027-01-14", "2027-01-15", "Freedonia",
+                                                          None, bare.hash)]}, {}, NOW))
+        new_to = {"channel": "link", "asker": NEW_ASKER, "person": NEW_PERSON}
+        new_rows = [w.signed("day-signer", "row", {**o, "times": None, "local": None, **w.fresh()})
+                    for o in day_objs(person=NEW_PERSON, n=7).values()]
+        new_rows.append(w.trip_row(NEW_PERSON, "tr_3", "2027-01-14", "2027-01-15", "Freedonia", None, bare.hash))
+        new_parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(NEW_PERSON), {}, TODAY)
+        new_body, new_preview = R.render(new_parts, {r["obj"]["id"]: r["obj"] for r in new_rows}, "en", {}, "Alex",
+                                         ASK["tz"], "en", NEW_PERSON)
+        cases.append(("a trip of no part, to a circle saved in the registry's form",
+                      item(w.decision("ak_bo", ask_sha, new_to, "template", new_body, new_preview), ask="ak_bo",
+                           rows=new_rows,
+                           manifest=w.manifest(NEW_PERSON, TODAY, "2027-03-11", [f"t:{NEW_PERSON}:tr_3"]),
+                           flag=w.flags(NEW_PERSON, TODAY, "2027-03-11"),
+                           hisdays=w.plain_hisdays(NEW_PERSON, "ak_bo", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse,
+                                                   TODAY)), {}, NOW))
+        status = w.parse(ask_sha, [{**asks[0], "intent": "status", "range": None}])       # a quote tells no day
+        for sid, name in (("st_bp", "a quote marked by_part, every part of it ticked by this circle"),
+                          ("st_bq", "a quote marked by_part, one part of it not ticked by this circle"),
+                          ("st_bs", "a quote marked by_part, every part his to hear, one not ticked by his circle")):
+            q = w.quote_row(PERSON, sid, "statement", *by_part[sid], salt=salt)
+            qs = {"0": [q["obj"]["id"]]}
+            qparts = S.resolve_parts(status["obj"]["parse"], None, rel.policy_for(PERSON), qs, TODAY)
+            qbody, qpreview = R.render(qparts, {q["obj"]["id"]: q["obj"]}, "en", {}, "Alex", ASK["tz"], "en", PERSON)
+            cases.append((name, item(w.decision("ak_1", ask_sha, to, "template", qbody, qpreview), rows=rows + [q],
+                                     parse=status, flag=None, quotes=qs), {}, NOW))
         no_head = "no signed head of the day signer seen yet"
         cases.append((no_head, good, {}, NOW))
         for name, dec in remember.items():
@@ -337,6 +395,8 @@ def sender_vectors() -> dict:
                 records.append(open(CH.record_path(d, chain, r.seq), "rb").read().hex())
         asks = {a: {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR, "cred": c}
                 for a, c in (("ak_1", "cd" * 32), ("ak_2", "cd" * 32), ("ak_r", "ef" * 32), ("ak_u", "99" * 32))}
+        asks["ak_bo"] = {"asker": NEW_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
+                         "cred": "ce" * 32}
         asks["ak_tokyo"] = {"asker": ASKER, "ask": ASK_TOKYO, "received_at": NOW - 2 * HOUR,
                             "asked_at": NOW - 2 * HOUR, "cred": "cd" * 32}
         state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link", asks=asks)

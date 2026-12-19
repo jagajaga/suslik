@@ -299,7 +299,7 @@ test('answers: right, move, also and quote record his labels; stale and refused 
   ] }, 'x');
   assert.equal(out.done, 3);
   assert.deepEqual(out.stale, ['edge:f9']);
-  assert.deepEqual(out.refused.map((r) => r.why), ['Choose a contour for it.', 'It is about someone else.']);
+  assert.deepEqual(out.refused.map((r) => r.why), ['Choose a part for it.', 'It is about someone else.']);
   const d = t2.defs();
   assert.deepEqual(d.overrides.find((o) => o.key === 'f1').contours, [t.h.id, t.e.id].sort());
   assert.deepEqual(d.overrides.find((o) => o.key === 'f2').contours, [t.e.id, t.h.id].sort());

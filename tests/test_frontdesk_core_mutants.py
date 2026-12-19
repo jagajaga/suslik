@@ -21,6 +21,7 @@ ENTRY = "test_frontdesk_entrypoints.py"           # desk-core, desk-llm and the 
 RULES = "test_frontdesk_approver_rules.py"         # the approvers chain's 72-hour rules (chains.approver_rule)
 FED = "test_frontdesk_peers.py"                    # frontdesk/peers.py, the federation module, against a fake
 DEVICES = "test_frontdesk_devices.py"               # the devices' key-agreement keys and the wrapped audit keys (§14)
+TICKS = "test_circles_ticks.py"                    # a circle's ticks: the table, the read-back, one signed Save
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS, FED)      # PEERS uses FED's stand-in federation
 # what copy_tree copies, for the planner (scripts/ci-changes.py MUTANT_TARGETS); the kits and tests come from tests/
 COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
@@ -544,7 +545,8 @@ MUTANTS = [
     ("a move is not taken in one envelope", "core_ops.py", '"circle.members", "statement.mark"', '"statement.mark"',
      REVIEW, "a_move or half_a_move"),
     ("a circle's save leaves its members out", "core_routes.py",
-     '{"circle.name", "policy.set", "circle.members", "budgets.set"}', '{"circle.name", "policy.set", "budgets.set"}',
+     '{"circle.name", "policy.set", "circle.members", "budgets.set", "auto_switch.set"}',
+     '{"circle.name", "policy.set", "budgets.set", "auto_switch.set"}',
      REVIEW, "circles_save"),
     ("a circle's save takes another circle's members", "core_routes.py",
      'if i["leaf"]["body"].get("circle", i["leaf"]["body"].get("scope")) != req["params"]["id"]:', "if False:",
@@ -1401,6 +1403,60 @@ MUTANTS = [
      "        return 0", CORE, "request_goes"),
     ("an automatic answer tells a date he left out", "core_sched.py", ' or e["dropped"] or e["whole"]', ' or e["whole"]',
      CORE, "never_goes_automatically"),
+    # a circle's ticks (ticks.py) and its one signed Save (core_routes.py)
+    ("a save switches another circle", "core_routes.py", '            if body.get("circle") not in circles:',
+     "            if False:", TICKS, "refuses_a_switch"),
+    ("a new circle's save switches a circle another leaf names", "core_routes.py",
+     "        _auto_leaves(checked, set(named))",
+     '        _auto_leaves(checked, {i["leaf"]["body"].get("circle") for i in checked["changes"]})', TICKS,
+     "refuses_a_switch"),
+    ("a level that asks the owner may claim any detail", "ticks.py",
+     '                assert all(t["words"][lang][f"type.{k[\'id\']}.{lv[\'n\']}"] == t["words"][lang]["level.marked"]',
+     "                assert all(True", TICKS, "would_mislead"),
+    ("an old form reads back as telling less than goes", "ticks.py",
+     "        if all(rk(i, intents.get(i)) <= rk(i, lv[\"grants\"].get(i, \"none\")) for i in mine):",
+     "        if any(rk(i, intents.get(i)) <= rk(i, lv[\"grants\"].get(i, \"none\")) for i in mine):", TICKS,
+     "in_the_old_form_reads_back"),
+    ("a part whose trips go reads back as off", "ticks.py",
+     '    if held == "ask" and where in R.LADDER["whereabouts"] and R.rank("whereabouts", where) > 0:',
+     "    if False:", TICKS, "in_the_old_form_reads_back"),
+    ("a bool reads as a registry version", "ticks.py",
+     "    return r if isinstance(r, int) and not isinstance(r, bool) else None",
+     "    return r if isinstance(r, int) else None", TICKS, "in_the_old_form_reads_back"),
+    ("a new circle's save may name no circle or several", "core_routes.py",
+     "        if len(named) != 1:", "        if False:", TICKS, "refuses_a_switch"),
+    ("a body saved before the registry reads as saved in its form", "ticks.py",
+     '"registry": table()["version"] if _registry(policy) is not None else None}',
+     '"registry": table()["version"]}', TICKS, "in_the_old_form_reads_back"),
+    ("a save switches on while automatic answers are off", "core_routes.py",
+     "            if body.get(\"on\") and not desk.auto_answers:", "            if False:", TICKS, "refuses_a_switch"),
+    ("a save switches a quote intent on", "core_routes.py",
+     '            if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:', "            if False:", TICKS,
+     "refuses_a_switch"),
+    ("a switch off in a save skips the direct path", "core_routes.py",
+     'leaves=[i for i in last.values() if not i["leaf"]["body"].get("on")])', "leaves=[])", TICKS,
+     "switches_together"),
+    ("Automatic switches on what no cell grants", "ticks.py",
+     '"on": bool(automatic) and g.get(i, "none") != "none"}', '"on": bool(automatic)}', TICKS, "reads_back"),
+    ("a never-shared part can be on", "ticks.py", "        if not _shareable(p, contours):", "        if False:",
+     TICKS, "reads_back"),
+    ("a registry may make a quote intent automatic", "ticks.py",
+     '    assert set(t["automatic"]) <= set(POLICY_INTENTS) - set(R.QUOTE_INTENTS), t["automatic"]', "", TICKS,
+     "would_mislead"),
+    ("a registry may grant on a level it does not enforce", "ticks.py",
+     '            assert bool(lv.get("grants")) == lv["enforced"], (k["id"], lv["n"])', "", TICKS, "would_mislead"),
+    ("a level the server does not enforce is signed", "ticks.py",
+     '    on = [lv["n"] for lv in levels if lv["enforced"] and lv["n"] <= v]',
+     '    on = [lv["n"] for lv in levels if lv["n"] <= v]', TICKS, "only_enforced_levels"),
+    ("a never cell that is not enforced stands", "ticks.py",
+     '        return v if cells[v]["enforced"] else cells[v]["until"]', "        return v", TICKS,
+     "only_enforced_levels"),
+    ("a rule not enforced is left out of a ready-made circle", "ticks.py",
+     '    subs += [s for r, s in (c.get("when") or {}).items() if not rules[r]]', "    subs += []", TICKS,
+     "one_work_circle_per_job"),
+    ("an old form reads as the choice", "ticks.py",
+     '    if got != {k: v for k, v in want.items() if k != "circle"} or', "    if False and", TICKS,
+     "form_and_the_registry_words"),
 ]
 
 
@@ -1437,7 +1493,7 @@ CONTROLS = (((CORE, 0, 1),), ((PEERS, 0, 1),), ((GEN, 0, 1),),
             ((REVIEW, 2, REVIEW_GROUPS), (REVIEW, 3, REVIEW_GROUPS),
              (REVIEW, 4, REVIEW_GROUPS), (REVIEW, 5, REVIEW_GROUPS)),
             ((ENTRY, 0, 1), (REVIEW, 6, REVIEW_GROUPS), (REVIEW, 7, REVIEW_GROUPS)),
-            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1)),
+            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1), (TICKS, 0, 1)),
             ((REVIEW, 0, REVIEW_GROUPS), (REVIEW, 1, REVIEW_GROUPS)))
 # mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
 # runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its

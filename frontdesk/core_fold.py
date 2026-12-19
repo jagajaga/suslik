@@ -236,7 +236,8 @@ def _release(v: View, rec) -> None:
     if op == "policy.set":
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         c["policy"] = {"contours": list(b.get("contours") or []), "intents": dict(b.get("intents") or {}),
-                       "trip_lead_days": b.get("trip_lead_days", 3), "quotes_auto": bool(b.get("quotes_auto"))}
+                       "trip_lead_days": b.get("trip_lead_days", 3), "quotes_auto": bool(b.get("quotes_auto")),
+                       **({"registry": b["registry"]} if "registry" in b else {})}
     elif op == "circle.members":
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         before = set(c.get("members") or [])
