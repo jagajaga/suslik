@@ -116,6 +116,7 @@
 "tests/test_circles_release_hold.py": 22.3,
 "tests/test_circles_removed_device.py": 10.1,
 "tests/test_circles_standing.py": 12.6,
+"tests/test_circles_ticks.py": 3.0,
 "tests/test_circles_undo.py": 99.3,
 "tests/test_circles_undo.py::test_a_decision_signed_before_the_undo_was_seen_is_signed_again_and_taken_once": 3.6,
 "tests/test_circles_undo.py::test_a_late_copy_of_an_earlier_undo_does_not_take_back_the_new_answer": 3.4,

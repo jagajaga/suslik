@@ -1462,11 +1462,66 @@ def test_rows_finer_than_the_policy_now_are_refused(scene):
          "deleted": False},
         {"id": "ct_far", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
          "deleted": False}]})
-    far = scene.w.commit("release", "trip.confirm", "trip:tr_9", {"trip": "tr_9", "sha": "ad" * 32,
-                                                                 "contours": ["ct_far"], "deleted": False})
+    never = scene.w.commit("release", "trip.confirm", "trip:tr_9", {"trip": "tr_9", "sha": "ad" * 32,
+                                                                   "contours": ["ct_never"], "deleted": False})
     item = scene.item(body="x", preview="x")
-    extra = scene.w.trip_row(PERSON, "tr_9", "2027-01-20", "2027-01-21", "Freedonia", None, far.hash)
+    extra = scene.w.trip_row(PERSON, "tr_9", "2027-01-20", "2027-01-21", "Freedonia", None, never.hash)
     assert check(scene, {**item, "rows": item["rows"] + [extra]}).code == "policy_contour"
+
+
+def test_a_trip_goes_with_whereabouts_only_where_every_part_of_it_is_on(scene):
+    """A confirmed trip of no part goes with whereabouts alone, only to a circle saved in the registry's form (one
+    signed before needs a part, as it always did); a trip of his parts only where the circle has every one of them on
+    (another job's trip is not told); a part never shared, or deleted, holds it even where it is on."""
+    scene.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": c == "ct_never", "quotable_ok": True, "separate_storage": False,
+         "deleted": c == "ct_gone"} for c in ("ct_open", "ct_never", "ct_far", "ct_gone")]})
+    asks = [{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-20"}, "slot": None,
+             "topic": None}]
+    for contours, form, code in (([], {}, "policy_contour"), ([], {"registry": 2}, None),
+                                 ([], {"registry": True}, "policy_contour"),        # a bool is no version
+                                 (["ct_open"], {}, None), (["ct_open"], {"registry": 2}, None),
+                                 (["ct_far"], {"registry": 2}, "policy_contour"),
+                                 (["ct_open", "ct_far"], {"registry": 2}, "policy_contour"),
+                                 (["ct_gone"], {"registry": 2}, "policy_contour")):
+        scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy,
+                                                                      "contours": ["ct_open", "ct_gone"], **form})
+        trip = scene.w.commit("release", "trip.confirm", "trip:tr_1", {
+            "trip": "tr_1", "sha": scene.w.content('{"from": "2027-01-14", "to": "2027-01-16"}'),
+            "contours": contours, "deleted": False})
+        scene.trip_record = trip.hash
+        out = check(scene, scene.item(asks=asks))
+        assert (out.code if not out.ok else None) == code, (contours, out.code)
+
+
+def test_by_part_names_every_circle_that_ticks_all_of_a_marks_parts(scene):
+    """`receivers: "by_part"`: whoever is in a circle whose policy ticks every part of the mark, joined before the mark
+    or after it, as the ticks say now; nobody for a mark with no part, and nobody in no circle."""
+    w = scene.w
+    w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False, "deleted": False}
+        for c in ("ct_open", "ct_two")]})
+    mark = w.commit("release", "statement.mark", "statement:st_1", {
+        "sha": P.hx(scene.st_content), "contours": ["ct_open"], "receivers": "by_part"})
+    rel = S.release_state(w.state())
+    assert rel.statements[mark.hash]["receivers"] == "by_part"
+    assert rel.receives(PERSON, "by_part", mark.seq, ["ct_open"])
+    assert not rel.receives(PERSON, "by_part", mark.seq, ["ct_open", "ct_two"])      # one part not ticked
+    assert not rel.receives(PERSON, "by_part", mark.seq, [])                         # a mark of no part
+    assert not rel.receives("pe_eve", "by_part", mark.seq, ["ct_open"])              # in no circle
+    assert not rel.receives(PERSON, "by_parts", mark.seq, ["ct_open"])               # not the word
+    w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON, "pe_eve"]})
+    assert S.release_state(w.state()).receives("pe_eve", "by_part", mark.seq, ["ct_open"])   # joined after the mark
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "contours": []})
+    assert not S.release_state(w.state()).receives(PERSON, "by_part", mark.seq, ["ct_open"])  # unticked since
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy})
+    scene.st_mark = mark.hash
+    q = scene.quote()
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
+    item = scene.item(asks=asks, extra_rows=[q], quotes={"0": [q["obj"]["id"]]},
+                      policy=S.release_state(w.state()).policy_for(PERSON))
+    out = check(scene, item)
+    assert out.ok, out.code
 
 
 def test_the_key_must_be_an_approver_at_the_head_the_owner_signed_against(scene):

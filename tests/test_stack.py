@@ -2203,6 +2203,7 @@ def test_every_front_desk_service_mounts_exactly_its_allowed_host_sources():
 # every file a module opens under its own directory, by the patterns the modules build.
 FRONTDESK_SHIPS = ("vectors/digest_groups.json",     # core_decide, at import
                    "core_words.json",                # core_routes, genesis
+                   "circle_parts.json",              # ticks, the circles answer's read-back
                    "prompts/*.txt",                  # llmproxy refuses to start without them
                    "lang/*.json",                    # render, canonical
                    "territories.json",               # render, his country's name in brackets

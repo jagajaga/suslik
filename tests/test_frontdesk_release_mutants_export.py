@@ -34,7 +34,7 @@ MUTANTS = [
     ("desk-export quotes a fact without quotable_ok", "export.py", 'not rel.contour_ok(c, kind == "fact")',
      "not rel.contour_ok(c)", ["test_a_fact_needs_a_contour_that_allows_quoting_facts"]),
     ("desk-export ignores receivers", "export.py",
-     '            if not rel.receives(person, m["receivers"], m["seq"]):\n                continue',
+     '            if not rel.receives(person, m["receivers"], m["seq"], m["contours"]):\n                continue',
      "            if False:\n                continue", ["test_receivers_contours_and_hidden_characters"]),
     ("desk-export reads separate storage without the keyring", "export.py",
      "            if any(c in separate for c in m[\"contours\"]) and keyring is None:", "            if False:",
