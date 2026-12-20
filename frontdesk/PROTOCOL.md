@@ -333,13 +333,17 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 - **Circles are independent sets.** A person is in every circle whose newest list names them, and gets the union of
   what each circle allows, never more: `policy_for` gives each circle's policy (`each`, with the person's widenings)
   and their union. Whatever has none of his parts is read from the union: each intent at the finest precision any of
-  their circles allows (an answer's part is one intent), so the day rows' availability, hours and country. Whatever
+  their circles allows (an answer's part is one intent), so the day rows' availability and country; clock hours
+  (`times`, `local`) only where ONE circle tells both the segments and the city (`sender.hours_allowed`). Whatever
   has his parts is checked against one circle at a time and goes when ONE circle allows all of it alone
   (`sender.any_circle`): a trip (whereabouts, every part of it, the registry's form for a trip of no part, the
   receivers, the lead time), a found trip, a quote (a quote intent, every contour of the mark, the receivers) and a
   part row (every part at its tier). So a part never reaches someone through a circle that has it off because another
   circle of theirs tells something else: in a circle that tells where he is and has job A off, and one that has job A
-  on and tells nothing of where he is, a trip of job A goes to nobody. An automatic answer goes through one circle,
+  on and tells nothing of where he is, a trip of job A goes to nobody. When no circle lets it go, the refusal is
+  the first (by id) of a circle that shares the thing and refuses it for something else, before `policy_intent`,
+  `policy_contour` and `policy_part` (that circle does not share it at all). The drafter's list of what is not shared
+  reads the circles the same way (`draft_schema.not_ticked`). An automatic answer goes through one circle,
   the first (by id) with a switch on for every intent and named by the item, at that circle's own policy alone.
   Budgets: each the largest of the person's circles', then the person's own. A person in no circle gets nothing.
 - A `policy.widen` signed before the person's newest join into a circle they are in now is void, as is one naming a
@@ -475,7 +479,8 @@ release objects:
   - `state` is `free | busy | travel`, with `travel` only at `free_busy_travel_day` or finer and only where this
     person may receive the trip. At `segments`, `state` is the day's coarsest state.
   - `segs` is `{morning, afternoon, evening}` at `segments`, otherwise `null`.
-  - `times` is `{segment: [start_ms, end_ms]}` only when this person's whereabouts precision is `city`
+  - `times` is `{segment: [start_ms, end_ms]}` only when one circle of this person's tells both the segments and
+    whereabouts at `city`
     (the asker's clock times reveal the owner's zone, which is finer than a country with several; a sender refuses a
     row with hours for anyone else, `row_precision`, and desk-core drafts from none), otherwise `null`; `local` is `{segment: ["HH:MM", "HH:MM"]}` in
     the owner's home zone, for the preview, with the same rule.

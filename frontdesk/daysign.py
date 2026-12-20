@@ -771,9 +771,9 @@ def people(rel: S.ReleaseState) -> dict:
     for circle, ppl in rel.members.items():
         for p in ppl:
             pol = rel.policy_for(p)
-            day = max((pol["intents"].get(i, "none") for i in R.DAY_INTENTS), key=lambda x: R.rank("availability", x))
+            day = S.day_precision(pol)
             if (R.rank("availability", day) > 0 or R.rank("whereabouts", pol["where"]) > 0) and _SAFE.match(p):
-                out[p] = {**pol, "day": day}
+                out[p] = {**pol, "day": day, "hours": S.hours_allowed(pol)}
     return out
 
 
@@ -858,7 +858,7 @@ def _day_obj(person, d, row, pol, travel, withheld, tz, segs, country=None) -> d
     state = "travel" if travel_ok else ("busy" if sum(s != "free" for s in states) >= 2 else "free")
     seg_on = precision == "segments"
     times = local = None
-    if seg_on and R.hours_ok(pol["where"]):
+    if seg_on and pol["hours"]:                # one circle tells both the segments and where he is (S.hours_allowed)
         bounds = seg_bounds(d, tz, segs)
         times = {s: [a, b] for s, (a, b) in zip(R.SEGMENTS, bounds)}
         local = {s: [_hm(a), _hm(b)] for s, (a, b) in zip(R.SEGMENTS, segs[d.weekday()])}

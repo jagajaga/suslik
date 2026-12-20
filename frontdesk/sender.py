@@ -209,17 +209,35 @@ def each(policy: dict) -> list:
     return policy.get("each") or [policy]
 
 
+# refusals that say only that a circle does not share this at all (the kind of thing, or a part of it, is off there):
+# where another circle shares it and refuses for something else, that refusal says what really holds it back
+NOT_SHARED_HERE = frozenset({"policy_intent", "policy_contour", "policy_part"})
+
+
 def any_circle(policy: dict, check):
-    """check(one circle's policy) for each circle in turn: the first that passes is what goes; when none does, the
-    first circle's refusal. A part is checked against one circle at a time, never against the union, so it never
-    reaches someone through a circle that has it off."""
-    first = None
+    """check(one circle's policy) for each circle in turn: the first that passes is what goes. A part is checked
+    against one circle at a time, never against the union, so it never reaches someone through a circle that has it
+    off. When none passes, the most specific refusal: the first circle's (by id) that shares the thing and refuses
+    it for something else (its whereabouts, say), else the first circle's."""
+    refused = []
     for one in each(policy):
         try:
             return check(one)
         except Refusal as e:
-            first = first or e
-    raise first
+            refused.append(e)
+    raise next((e for e in refused if e.code not in NOT_SHARED_HERE), refused[0])
+
+
+def day_precision(policy: dict) -> str:
+    """The finest a day row may say of his availability: the finest of the day intents."""
+    return max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS), key=lambda p: R.rank("availability", p))
+
+
+def hours_allowed(policy: dict) -> bool:
+    """Clock hours on a day row (its `times`, `local`) only where ONE circle tells both his segments and enough of
+    where he is (R.hours_ok): never from one circle's segments and another's whereabouts. The day signer and the
+    senders read it the same way."""
+    return any(day_precision(one) == "segments" and R.hours_ok(one["where"]) for one in each(policy))
 
 
 def _ids(x) -> list:
@@ -1018,11 +1036,11 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
         _need(obj.get("id") not in out, "duplicate_row")
         if k == "day":
             _need(obj["id"] == f"d:{person}:{obj.get('date')}", "wrong_row")
-            avail = max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS), key=lambda p: R.rank("availability", p))
+            avail = day_precision(policy)
             _need(R.rank("availability", obj.get("precision", "segments")) <= R.rank("availability", avail),
                   "row_precision")
-            if obj.get("times") is not None:
-                _need(R.hours_ok(policy["where"]), "row_precision")
+            if obj.get("times") is not None or obj.get("local") is not None:
+                _need(hours_allowed(policy), "row_precision")
             place = obj.get("place")      # his country, never finer: no city, and none where none may be told
             _need(place is None or (isinstance(place, dict) and set(place) == {"country"}
                                     and R.rank("whereabouts", policy["where"]) >= R.rank("whereabouts", "country")),

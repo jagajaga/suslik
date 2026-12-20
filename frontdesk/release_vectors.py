@@ -21,8 +21,8 @@ from release_world import HOUR, NOW, World, det, key
 
 PERSON, ASKER, CIRCLE = "pe_dana", "as_dana", "tc_friends"
 NEW_PERSON, NEW_ASKER, NEW_CIRCLE = "pe_bo", "as_bo", "tc_work"     # a circle saved in the registry's form
-# someone in two circles (circles are independent sets): SET_WHERE tells where he is and has no part on, SET_JOB has
-# job ct_work on and tells nothing of where he is
+# someone in two circles (circles are independent sets): SET_WHERE tells where he is (his city) and only free or busy,
+# and has no part on; SET_JOB has job ct_work on and his segments, and tells nothing of where he is
 SET_PERSON, SET_ASKER, SET_WHERE, SET_JOB = "pe_kim", "as_kim", "tc_where", "tc_job"
 TODAY = "2027-01-11"
 
@@ -217,7 +217,7 @@ def sender_vectors() -> dict:
             "person": PERSON, "intent": None, "contour": "ct_wide", "precision": None, "from_ask": None,
             "once": False, "void": False})
         w.commit("release", "policy.set", f"policy:{SET_WHERE}", {
-            "circle": SET_WHERE, "intents": {"availability": "free_busy_day", "whereabouts": "country"},
+            "circle": SET_WHERE, "intents": {"availability": "free_busy_day", "whereabouts": "city"},
             "contours": [], "trip_lead_days": 3, "registry": 2})
         w.commit("release", "policy.set", f"policy:{SET_JOB}", {
             "circle": SET_JOB, "intents": {"availability": "segments", "status": "quotable"}, "contours": ["ct_work"],
@@ -393,17 +393,24 @@ def sender_vectors() -> dict:
         set_to = {"channel": "link", "asker": SET_ASKER, "person": SET_PERSON}
         set_rows = [w.signed("day-signer", "row", {**o, "times": None, "local": None, **w.fresh()})
                     for o in day_objs(person=SET_PERSON, n=7).values()]
+        set_hours = [w.signed("day-signer", "row", {**o, **w.fresh()})
+                     for o in day_objs(person=SET_PERSON, n=7).values()]
         set_his = w.plain_hisdays(SET_PERSON, "ak_kim", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse, TODAY)
         set_parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(SET_PERSON), {}, TODAY)
         for name, extra, trips in (
                 ("someone in two circles: each day at the finer circle's precision", [], []),
                 ("someone in two circles: a trip of a part one circle has on and the other tells where he is",
                  [w.trip_row(SET_PERSON, "tr_4", "2027-01-14", "2027-01-15", "Freedonia", None, job_trip.hash)],
-                 [f"t:{SET_PERSON}:tr_4"])):
-            set_body, set_preview = R.render(set_parts, {r["obj"]["id"]: r["obj"] for r in set_rows + extra}, "en",
+                 [f"t:{SET_PERSON}:tr_4"]),
+                # clock hours need the segments and the city from ONE circle: SET_JOB's segments and SET_WHERE's
+                # city give none, though the union has both
+                ("someone in two circles: clock hours from one circle's segments and the other's city", None, [])):
+            days = set_rows if extra is not None else set_hours
+            extra = extra or []
+            set_body, set_preview = R.render(set_parts, {r["obj"]["id"]: r["obj"] for r in days + extra}, "en",
                                              {}, "Alex", ASK["tz"], "en", SET_PERSON)
             cases.append((name, item(w.decision("ak_kim", ask_sha, set_to, "template", set_body, set_preview),
-                                     ask="ak_kim", rows=set_rows + extra,
+                                     ask="ak_kim", rows=days + extra,
                                      manifest=w.manifest(SET_PERSON, TODAY, "2027-03-11", trips),
                                      flag=w.flags(SET_PERSON, TODAY, "2027-03-11"), hisdays=set_his), {}, NOW))
         status = w.parse(ask_sha, [{**asks[0], "intent": "status", "range": None}])       # a quote tells no day

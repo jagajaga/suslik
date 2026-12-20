@@ -2188,7 +2188,8 @@ def test_a_trip_never_goes_through_a_circle_that_has_its_part_off(scene):
     pol = S.release_state(w.state()).policy_for(PERSON)
     assert pol["where"] == "country" and "ct_open" in pol["contours"]      # the union has both...
     out = check(scene, scene.item(asks=asks, policy=pol))
-    assert not out.ok and out.code == "policy_contour", out.code          # ...and still no circle lets it go
+    # ...and still no circle lets it go. The reason is the circle's that has the part on: where he is, not "off"
+    assert not out.ok and out.code == "row_precision", out.code
     w.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, "trip_lead_days": 3, "intents": {
         "availability": "segments", "whereabouts": "country"}, "contours": ["ct_open"]})
     out = check(scene, scene.item(asks=asks))
@@ -2213,7 +2214,8 @@ def test_a_quote_goes_only_through_a_circle_the_mark_names_and_that_has_its_part
                                       manifest=w.manifest(PERSON, TODAY, "2027-03-11", [])))
         return out.code if not out.ok else None
 
-    assert send({"circles": [CIRCLE], "people": []}) == "policy_contour"    # X names them, but has A off
+    # X names them, but has A off; Y has A on, but the mark does not name Y: the reason is Y's, which shares A
+    assert send({"circles": [CIRCLE], "people": []}) == "not_a_receiver"
     assert send({"circles": [OTHER], "people": []}) is None                 # Y names them and has A on
     assert send({"circles": [], "people": [PERSON]}) is None
     assert send("by_part") is None                                          # Y ticks A
@@ -2320,7 +2322,7 @@ def test_a_found_trip_goes_through_one_circle_that_has_its_part_on(scene):
     row = found_row(scene)
     item = scene.item(asks=WHERE, rows=days, extra_rows=[row],
                       manifest=w.manifest(PERSON, TODAY, "2027-03-11", [row["obj"]["id"]]))
-    assert check(scene, item).code == "policy_contour"
+    assert check(scene, item).code == "row_precision"       # the reason of the circle that has its part on
     w.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, "trip_lead_days": 3, "intents": {
         "availability": "segments", "whereabouts": "country"}, "contours": ["ct_open"]})
     days = [r for r in scene.rows() if r["obj"]["k"] == "day"]                # signed after the new policy
@@ -2328,3 +2330,77 @@ def test_a_found_trip_goes_through_one_circle_that_has_its_part_on(scene):
     item = scene.item(asks=WHERE, rows=days, extra_rows=[row],
                       manifest=w.manifest(PERSON, TODAY, "2027-03-11", [row["obj"]["id"]]))
     assert check(scene, item).ok, check(scene, item).code
+
+
+def test_clock_hours_go_only_where_one_circle_tells_both_the_segments_and_the_city(scene):
+    """Hours beside the asker's clock need the segments and the city from ONE circle. CIRCLE tells the segments and
+    only the country; OTHER tells the city and only free or busy. Neither gives hours alone, so someone in both gets
+    none, though the union has segments and the city. Once one circle tells both, hours go."""
+    w = scene.w
+    ask = [{"intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"}, "slot": None, "topic": None}]
+    _in_two(w, other={"intents": {"availability": "free_busy_day", "whereabouts": "city"}, "contours": []})
+    pol = S.release_state(w.state()).policy_for(PERSON)
+    assert (pol["intents"]["availability"], pol["where"]) == ("segments", "city") and not S.hours_allowed(pol)
+    item = scene.item(asks=ask)
+    assert check(scene, item).ok
+    assert check(scene, {**item, "rows": scene.rows(hours=True)}).code == "row_precision"
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {
+        **scene.policy["intents"], "whereabouts": "city"}})
+    assert S.hours_allowed(S.release_state(w.state()).policy_for(PERSON))
+    out = check(scene, scene.item(asks=ask, rows=scene.rows(hours=True)))
+    assert out.ok, out.code
+
+
+def test_the_reason_is_the_circle_s_that_shares_the_thing_and_refuses_it_for_something_else(scene):
+    """When no circle lets a row go, the refusal said is the most specific: a circle that has the part on and refuses
+    for its whereabouts says more than one that has the part off, whichever comes first by id. With no such circle,
+    the first circle's."""
+    for mine, other, code in (
+            ({"intents": {"whereabouts": "country"}, "contours": []}, {"intents": {}, "contours": ["ct_open"]},
+             "row_precision"),
+            ({"intents": {}, "contours": ["ct_open"]}, {"intents": {"whereabouts": "country"}, "contours": []},
+             "row_precision"),
+            ({"intents": {"whereabouts": "country"}, "contours": []},
+             {"intents": {"whereabouts": "city"}, "contours": []}, "policy_contour")):
+        _in_two(scene.w, mine=mine, other=other)
+        pol = S.release_state(scene.w.state()).policy_for(PERSON)
+        t = S.release_state(scene.w.state()).trips[scene.trip_record]
+        obj = {"precision": "country", "city": None}
+        with pytest.raises(S.Refusal) as e:
+            S.any_circle(pol, lambda one: S._check_trip(obj, t, PERSON, one, S.release_state(scene.w.state())))
+        assert e.value.code == code, (mine, other)
+
+
+def test_the_drafter_is_told_a_part_is_shared_only_where_one_circle_shares_it(scene):
+    """The drafter's list of what is not shared reads one circle at a time, as the senders release: a part on in one
+    circle and a quotable intent in another share no facts; a circle that tells where he is but has a part off, beside
+    one that has it on and tells nothing of where he is, leaves that part's trips with no one, so travel is called not
+    shared (the drafter says less, never "no trips"). One circle reads as before."""
+    import draft_schema as DS
+    w = scene.w
+    assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == []
+    _in_two(w, mine={"intents": {"availability": "segments", "whereabouts": "country"}, "contours": []},
+            other={"intents": {"status": "quotable"}, "contours": []})
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, "trip_lead_days": 3, "intents": {
+        "availability": "segments", "whereabouts": "country"}, "contours": ["ct_open"]})
+    assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == ["own_parts"]
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, "trip_lead_days": 3, "intents": {
+        "availability": "segments", "whereabouts": "country"}, "contours": []})
+    w.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, "trip_lead_days": 3, "intents": {
+        "status": "quotable"}, "contours": ["ct_open"]})
+    assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == ["travel"]
+
+
+def test_a_widening_signed_before_someone_joined_another_circle_is_void(scene):
+    """A widening counts only if signed after the person's newest join into a circle they are in now: added to a
+    second circle, what he remembered for them before no longer widens either circle."""
+    w = scene.w
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {
+        **scene.policy["intents"], "whereabouts": "none"}})
+    w.commit("release", "policy.widen", f"widen:{PERSON}:whereabouts", {
+        "person": PERSON, "intent": "whereabouts", "contour": None, "precision": "city", "from_ask": "ak_0",
+        "once": False, "void": False})
+    assert S.release_state(w.state()).policy_for(PERSON)["where"] == "city"
+    _in_two(w, other={"intents": {"availability": "free_busy_day"}, "contours": []}, order=(OTHER,))
+    pol = S.release_state(w.state()).policy_for(PERSON)
+    assert pol["where"] == "none" and [x["where"] for x in pol["each"]] == ["none", "none"]

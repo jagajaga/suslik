@@ -3178,10 +3178,13 @@ def test_someone_added_to_a_second_circle_is_in_both_and_gets_the_union(kit):
     s, out = kit.call("GET", "/v1/askers")
     [me] = [p for p in out["people"] if p["id"] == kit.person]
     assert (me["circles"], me["circle"]) == (both, None)
+    s, out = kit.call("GET", "/v1/trust-circles")                # the owner is shown who is in several circles
+    assert out["several"] == [{"person": kit.person, "circles": both}] and out["words"]["circle.several"]
     s, out = kit.call("PUT", f"/v1/trust-circles/{WIDE}/members", kit.signed([_members(WIDE)]))
     assert s == 200, out
     assert _gets(kit)["circle"] == ([kit.circle], [kit.circle])
     assert kit.card(ask)[0]["circle"] == kit.circle
+    assert kit.call("GET", "/v1/trust-circles")[1]["several"] == []
 
 
 @pytest.mark.parametrize("people", [["pe_CCCCCCCC", "pe_CCCCCCCC"], ["pe_CCCCCCCC", 3], "pe_CCCCCCCC", [""]])

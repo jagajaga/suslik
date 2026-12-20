@@ -427,6 +427,10 @@ def owner_router(desk: Desk) -> Router:
             # `contours`: his parts (and `never_out`, which can't be on); `intents`: for apps that still show the old
             # form, until they read `ticks`
             "circles": out, "contours": named,
+            # `several`: everyone in more than one circle (each gets what every circle of theirs allows), for the app
+            # to show the owner under `circle.several`, so a person placed twice by older records is never missed
+            "several": [{"person": p, "circles": cs} for p in sorted(v.person_circles)
+                        if len(cs := v.circles_of(p)) > 1],
             "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()],
             "versions": {f"{c}:{o}": n for (c, o), n in st.versions.items()}})
         out["words"] = {**out["words"], **TK.words(_lang(desk))}       # the registry's own: circles, kinds, levels

@@ -1849,3 +1849,26 @@ def test_a_trip_goes_through_one_circle_that_has_its_part_on_at_that_circles_whe
     [trip] = out["people"][PERSON]["trips"]
     assert (trip["precision"], trip["city"]) == ("country", None)          # CIRCLE's city never carries ct_work
     assert cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
+
+
+def test_clock_hours_need_the_segments_and_the_city_from_one_circle(cal):
+    """Circles are independent sets: tc_seg tells the segments and nothing of where he is, tc_city his city and only
+    free or busy. Neither gives hours alone, and someone in both gets none either: the union has segments and the city,
+    but no one circle does. A circle that tells both gives them."""
+    cal.w.commit("release", "policy.set", "policy:tc_seg", {
+        "circle": "tc_seg", "contours": ["ct_open"], "trip_lead_days": 3, "intents": {"availability": "segments"}})
+    cal.w.commit("release", "policy.set", "policy:tc_city", {
+        "circle": "tc_city", "contours": [], "trip_lead_days": 3,
+        "intents": {"availability": "free_busy_day", "whereabouts": "city"}})
+    cal.w.commit("release", "circle.members", "members:tc_seg", {"circle": "tc_seg", "people": ["pe_finn", "pe_ivy"]})
+    cal.w.commit("release", "circle.members", "members:tc_city", {"circle": "tc_city", "people": ["pe_gus", "pe_ivy"]})
+    cal.ready()
+    out = cal.compute()
+    for person in ("pe_finn", "pe_gus", "pe_ivy"):
+        assert not any(r["times"] or r["local"] for r in out["people"][person]["days"]), person
+    assert cal.day(out, "pe_ivy", "2027-01-12")["segs"] is not None                  # the segments themselves go
+    cal.w.commit("release", "policy.set", "policy:tc_seg", {
+        "circle": "tc_seg", "contours": ["ct_open"], "trip_lead_days": 3,
+        "intents": {"availability": "segments", "whereabouts": "city"}})
+    out = cal.compute()
+    assert all(r["times"] and r["local"] for r in out["people"]["pe_ivy"]["days"] if r["segs"])

@@ -14,6 +14,9 @@ MUTANTS = [
      '    ok = [pol["where"]] if trip_allowed(trip, person, {**pol, "circle": pol["circles"][0]}, rel, today) '
      'else []',
      ["test_a_trip_goes_through_one_circle_that_has_its_part_on_at_that_circles_whereabouts"]),
+    ("clock hours on day rows from the union", "daysign.py",
+     '"hours": S.hours_allowed(pol)}', '"hours": S.day_precision(pol) == "segments" and R.hours_ok(pol["where"])}',
+     ["test_clock_hours_need_the_segments_and_the_city_from_one_circle"]),
     ("a trip row takes the union's whereabouts", "daysign.py",
      "        trip_objs = [_trip_obj(person, t, where[id(t)]) for t",
      '        trip_objs = [_trip_obj(person, t, pol["where"]) for t',
@@ -94,7 +97,7 @@ MUTANTS = [
      '    travel_ok = travel and R.rank("availability", precision) >= R.rank("availability", "free_busy_travel_day")',
      "    travel_ok = travel", ["test_times_need_whereabouts_and_travel_needs_travel_precision"]),
     ("times show without whereabouts (day signer)", "daysign.py",
-     '    if seg_on and R.hours_ok(pol["where"]):', "    if seg_on:",
+     '    if seg_on and pol["hours"]:', "    if seg_on:",
      ["test_times_need_whereabouts_and_travel_needs_travel_precision"]),
     # review #130, round 2
     ("the senders' clamp runs a day past the horizon", "sender.py",

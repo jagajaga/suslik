@@ -91,7 +91,8 @@ def test_a_phone_that_opened_the_invite_is_a_to_do_with_what_desk_gate_holds_for
     sha, pub = another_device(kit)
     assert held(kit, sha, 1) == (200, {"ok": True})
     (row,) = asks_page(kit)["to_confirm"]
-    assert row == {"asker": kit.asker, "person": kit.person, "circle": kit.circle, "cred_sha256": sha, "cred_pub": pub,
+    assert row == {"asker": kit.asker, "person": kit.person, "circle": kit.circle, "circles": [kit.circle],
+                   "cred_sha256": sha, "cred_pub": pub,
                    "state": "registered", "opened_at": kit.clock(), "held": 1,
                    "line": "The phone that opened {person}'s invite asked 1 question. It reaches you once you "
                            "confirm that phone is {person}'s."}

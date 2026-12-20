@@ -1663,7 +1663,7 @@ class Desk:
                R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
                                           key=lambda p: R.rank("availability", p))) for d in days):
             return no("policy_precision")
-        if not R.hours_ok(policy["where"]) and any(d["obj"].get("times") is not None for d in days):
+        if not SND.hours_allowed(policy) and any(d["obj"].get("times") is not None for d in days):
             return no("stale")         # signed under a wider rule: the senders would refuse it. The next rows are near
         for d in days:
             date, s = d["obj"]["date"], d["obj"]["state"]
