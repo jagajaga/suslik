@@ -72,3 +72,5 @@ three usable photos or no worker, use the normal missing-evidence fallback.
 The worker processes one request at a time in temporary storage and returns
 geometry without source URLs or file contents. Stop it with
 `docker rm -f suslik-photo-plan`. Remove the stale socket when retiring it.
+
+See [dense geometry](LEARNED.md) for the optional MapAnything Apache worker.

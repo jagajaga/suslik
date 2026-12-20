@@ -16,9 +16,18 @@ article{border-radius:10px}button:hover,button:focus-visible{outline:2px solid c
  article{border-color:#314a42}article.active{background:#20493e}
  button[aria-pressed=true]{background:#08725a}
 }
+aside{margin-top:24px}aside h2{font-size:20px;margin:0}
+.evidence{margin:12px 0;padding:14px;border:1px solid #728c84;border-radius:16px}
+.evidence label{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-weight:600}
+.evidence select{background:transparent;color:inherit;font:inherit;border:1px solid #728c84;border-radius:10px;padding:8px;min-height:44px;color-scheme:light dark}
+.evidence svg{display:block;width:100%;margin:12px 0;background:#e8f3ee;border-radius:12px}
+.evidence [data-views]{stroke:#155943;stroke-width:7;stroke-linecap:round}
+.evidence [data-camera]{fill:#2445c3;stroke:white;stroke-width:2}
+.evidence .muted{opacity:.17}
+.evidence figcaption{font-size:14px}
 </style><h1>{{title}}</h1><p>{{note}}</p><section>
 {{buttons}}
-</section><main>{{details}}</main>
+</section><main>{{details}}</main>{{evidence}}
 <script>
 const buttons=[...document.querySelectorAll('button')], notes=[...document.querySelectorAll('article')];
 function fit(){buttons.forEach(b=>{const s=b.lastElementChild;s.hidden=false;s.style.display='';if(b.clientWidth<72||b.clientHeight<60||b.scrollHeight>b.clientHeight||b.scrollWidth>b.clientWidth)s.style.display='none'})}
@@ -27,4 +36,10 @@ buttons.forEach((b,i)=>{
  const select=()=>{buttons.forEach((x,j)=>{x.setAttribute('aria-pressed',String(i===j));notes[j].classList.toggle('active',i===j)});document.querySelector('main').replaceChildren(notes[i],...notes.filter(n=>n!==notes[i]))};
  b.onclick=select;notes[i].onclick=select;notes[i].onkeydown=e=>{if(e.key==='Enter')select()};
 });addEventListener('resize',fit);fit();
+document.querySelectorAll('.evidence select').forEach(select=>{
+ select.onchange=()=>select.closest('figure').querySelectorAll('path').forEach(path=>{
+  const ids=(path.dataset.views??path.dataset.camera).split(' ');
+  path.classList.toggle('muted',!!select.value&&!ids.includes(select.value));
+ });
+});
 </script>

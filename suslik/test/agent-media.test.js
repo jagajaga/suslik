@@ -297,6 +297,12 @@ test('geometry uses only saved, authorized pages and never counts as visual insp
     let data = Buffer.alloc(0);
     connection.on('data', chunk => {
       data = Buffer.concat([data, chunk]);
+      if (calls === 2) {
+        if (data.length < 316) return;
+        assert.deepEqual([data[0], data[1], data[106], data[211]], [3, 1, 3, 5]);
+        connection.end('{"status":"partial","registered":3}');
+        return;
+      }
       if (data.length < 1 + 5 * 105) return;
       assert.equal(data[0], 5);
       assert.equal(data.length, 526);
@@ -333,6 +339,11 @@ test('geometry uses only saved, authorized pages and never counts as visual insp
   const r = await run(input);
   assert.equal(r.details.geometry.registered, 3);
   assert.equal(calls, 1);
+  for (const views of [[1, 3], [0, 1, 3], [1, 3, 3], [1, 2, 6], [1, 2, 3.5], '1,2,3']) {
+    assert.equal((await run({ ...input, views })).details.ok, false);
+  }
   assert.equal(probe.fetches.length, 5);
+  assert.equal((await run({ ...input, views: [5, 1, 3] })).details.geometry.registered, 3);
+  assert.deepEqual(probe.fetches.slice(5).map(f => f.url), [urls[0], urls[2], urls[4]]);
   assert.ok(probe.requests.every(([, body]) => !body.inspected));
 });

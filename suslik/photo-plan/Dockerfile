@@ -4,6 +4,6 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt \
     && python -c "import pycolmap, numpy"
-COPY drawing.py reconstruct.py worker.py ./
+COPY drawing.py reconstruct.py dense.py learned.py worker.py ./
 USER 1000:1000
 CMD ["python", "-B", "worker.py"]

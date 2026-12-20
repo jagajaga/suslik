@@ -28,7 +28,10 @@ try {
     ['tall', example.blocks.slice(0, 2).map(b => ({ ...b, x: 25, y: b.x, h: b.w, w: 40 })), 0.4],
     ['offset', [{ ...example.blocks[0], x: 10, y: 10, w: 70, h: 50 }, { ...example.blocks[1], x: 10, y: 60, h: 30 }], 70/80],
   ]) {
-    attachDiagram(snapshot, 'item', fields, { ...example, blocks }, { publicOrigin: 'https://example.test' });
+    attachDiagram(snapshot, 'item', fields, { ...example, blocks }, { publicOrigin: 'https://example.test' }, [{
+      walls: [{ a: [0, 0], b: [2, 1], views: [1, 3] }, { a: [0, 0], b: [0, 1], views: [2, 3] }],
+      cameras: [1, 2, 3].map(index => ({ index, x: index / 2, y: 0.6, dx: 0, dy: -1 })),
+    }]);
     const { html } = linkedDiagram(agents, id, snapshot.diagrams.item.token);
     for (const width of [360, 600]) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: width === 360 ? 2 : 1,
@@ -58,6 +61,13 @@ try {
         assert.equal(await page.locator('article.active strong').textContent(), await button.getAttribute('aria-label'));
       }
       await page.locator('button').first().click();
+      await page.locator('select').selectOption('2');
+      assert.equal(await page.locator('path[data-camera]:not(.muted)').count(), 1);
+      assert.equal(await page.locator('path[data-views]:not(.muted)').getAttribute('data-views'), '2 3');
+      assert.ok(await page.locator('svg').evaluate(svg => {
+        const r = svg.getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && r.width > r.height;
+      }));
       if (process.env.SCREENSHOTS) await page.screenshot({ path: process.env.SCREENSHOTS + '/' + mode + '-' + width + '.png', fullPage: true });
       await page.close();
     }

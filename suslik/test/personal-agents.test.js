@@ -900,3 +900,31 @@ test('redirected images, previews and plan links keep their inspection across re
   check();
   assert.throws(() => send(result(direct + '-other')), /inspection/);
 });
+
+test('photo projections bind to requested views on the same saved gallery', async () => {
+  const env = setup();
+  const report = await running(env);
+  const state = env.agents.get(report.agentId);
+  env.agents.bridge.config = { publicOrigin: 'https://example.com' };
+  state.bundle.agent.fields.push({ key: 'drawing', type: 'link', label: 'Diagram' });
+  env.agents.save(state);
+  const key = 'projection';
+  const urls = [1, 2, 3].map(i => 'https://example.com/' + i);
+  const photos = { type: 'image', urls };
+  const submit = (fields, diagram) => env.runner.report({ ...report, items: [{ key, fields, diagram }] });
+  submit({ photos });
+  const cameras = [1, 2, 3].map(i => ({ photo: '0' + i + '.jpg', x: i, y: 0, dx: 0, dy: -1 }));
+  const wall = { a: [1, 2], b: [3, 5], views: cameras.map(c => c.photo) };
+  const save = w => env.runner.gallery({ ...report, key, sources: urls, projections: [{ cameras, walls: [w] }] });
+  assert.throws(() => save(wall), /source gallery/);
+  env.runner.media({ ...report, urls });
+  assert.throws(() => save({ ...wall, a: ['<script>', 1] }), /source gallery/);
+  assert.ok(save(wall).ok);
+  const diagram = { field: 'drawing', title: 'Estimated', note: 'Partial',
+    blocks: [{ x: 0, y: 0, w: 60, h: 40, label: 'Input', detail: 'Details' }] };
+  const result = () => Object.values(env.agents.get(report.agentId).diagrams)[0].data;
+  submit({}, diagram);
+  assert.deepEqual(result().groups[0].walls[0].views, [1, 2, 3]);
+  submit({ photos: { ...photos, urls: urls.slice(1) } }, diagram);
+  assert.equal(result().groups, undefined);
+});
