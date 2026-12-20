@@ -51,6 +51,7 @@ import { registerConditionalGet } from './conditional.js';
 import { previewChars, previewChats, previewInbox } from './previews.js';
 import { trustedProxies } from './trusted-proxies.js';
 import { registerMacMcp } from './mac-tools.js';
+import { registerAgentsContract } from './agents-contract.js';
 
 /** The bot's MCP endpoint for the owner's Mac tools (mac-tools.js). */
 export const MAC_MCP_PATH = '/internal/mcp/mac';
@@ -910,6 +911,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     registerCircles(api, theDesk);
     registerTaskProfiles(api, taskProfiles);
     registerOwnerZone(api, zones);
+    // Personal agents (src/agents-contract.js): the agents/v1 contract the apps vendor.
+    registerAgentsContract(api);
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };

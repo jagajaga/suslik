@@ -1,0 +1,96 @@
+{
+  "schema": "agents/v1",
+  "agent": {
+    "id": "ag_track1",
+    "title": "Fare watch",
+    "emoji": "✈️",
+    "goal": "Watch return fares from City A to City B for the second week of March and tell me when one is under 150.",
+    "state": "running",
+    "pauseReason": null,
+    "schedule": { "everyMinutes": 240, "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "timeZone": "Europe/Berlin" },
+    "ends": { "date": "2027-03-01" },
+    "budget": { "currency": "USD", "perDay": 0.5, "total": 10, "spentToday": 0.41, "spentTotal": 8.2, "warned": true, "resumesAt": null },
+    "sources": [{ "label": "Fare search", "url": "https://fares.example.com" }],
+    "notify": { "mode": "new-only", "push": "matches" },
+    "permissions": ["look", "teach"],
+    "fields": [
+      { "key": "route", "label": "Route", "type": "text" },
+      { "key": "out", "label": "Out", "type": "date" },
+      { "key": "back", "label": "Back", "type": "date" },
+      { "key": "price", "label": "Price", "type": "money" },
+      { "key": "carrier", "label": "Carrier", "type": "text" },
+      { "key": "stops", "label": "Stops", "type": "number" },
+      { "key": "state", "label": "State", "type": "status" },
+      { "key": "url", "label": "Book", "type": "link" }
+    ],
+    "pipeline": [{ "id": "watching", "label": "Watching" }, { "id": "gone", "label": "Gone", "final": true }],
+    "actions": [
+      { "id": "open", "label": "Open", "icon": "open", "kind": "look", "payload": { "open": "url" } },
+      { "id": "compare", "label": "Compare", "icon": "compare", "kind": "look", "payload": { "compare": true } },
+      { "id": "nostops", "label": "Direct only", "icon": "hide", "kind": "teach", "payload": { "rule": "Only direct flights" } }
+    ],
+    "layouts": [
+      { "id": "trend", "type": "tracker", "title": "Price", "titleField": "route", "series": [{ "field": "price", "label": "Cheapest" }], "threshold": { "value": 150, "direction": "below", "label": "Your limit" } },
+      { "id": "options", "type": "table", "title": "Options", "columns": ["out", "back", "carrier", "stops", "price", "state"], "sort": { "field": "price", "dir": "asc" } }
+    ],
+    "chatId": 102,
+    "createdFrom": 7,
+    "template": "fares",
+    "createdAt": 1797000000,
+    "updatedAt": 1797086400,
+    "lastRunAt": 1797086400,
+    "nextRunAt": 1797100800,
+    "counts": { "items": 2, "new": 0, "runs": 6 }
+  },
+  "runs": [
+    {
+      "id": "run_t6", "agentId": "ag_track1", "startedAt": 1797086400, "endedAt": 1797086460, "status": "ok", "cost": 0.05,
+      "summary": "Cheapest 162, down 9", "counts": { "found": 2, "new": 0, "changed": 1 },
+      "steps": [
+        { "id": 61, "runId": "run_t6", "ts": 1797086410, "kind": "info", "text": "Searched 7 date pairs" },
+        { "id": 62, "runId": "run_t6", "ts": 1797086450, "kind": "find", "text": "Mar 9–16 down to 162", "itemId": "it_t1" }
+      ]
+    },
+    { "id": "run_t5", "agentId": "ag_track1", "startedAt": 1797072000, "endedAt": 1797072030, "status": "error", "cost": 0.01, "summary": "The fare site did not answer" }
+  ],
+  "items": [
+    {
+      "id": "it_t1", "agentId": "ag_track1", "key": "A-B:2027-03-09:2027-03-16", "layout": null,
+      "fields": {
+        "route": { "type": "text", "value": "City A → City B" },
+        "out": { "type": "date", "value": "2027-03-09" },
+        "back": { "type": "date", "value": "2027-03-16" },
+        "price": { "type": "money", "amount": 162, "currency": "EUR" },
+        "carrier": { "type": "text", "value": "Carrier One" },
+        "stops": { "type": "number", "value": 0 },
+        "state": { "type": "status", "value": "Falling", "tone": "good" },
+        "url": { "type": "link", "url": "https://fares.example.com/r/a-b-0309" }
+      },
+      "status": "watching", "match": false, "unread": true,
+      "firstSeen": 1797000000, "lastChanged": 1797086450,
+      "points": { "price": [{ "ts": 1797000000, "value": 189 }, { "ts": 1797043200, "value": 171 }, { "ts": 1797086450, "value": 162 }] },
+      "history": [
+        { "ts": 1797000000, "kind": "seen", "text": "Found" },
+        { "ts": 1797086450, "kind": "changed", "text": "Price down 9", "changes": { "price": { "from": 171, "to": 162 } }, "runId": "run_t6" }
+      ],
+      "actions": []
+    },
+    {
+      "id": "it_t2", "agentId": "ag_track1", "key": "A-B:2027-03-10:2027-03-17", "layout": "options",
+      "fields": {
+        "route": { "type": "text", "value": "City A → City B" },
+        "out": { "type": "date", "value": "2027-03-10" },
+        "back": { "type": "date", "value": "2027-03-17" },
+        "price": { "type": "money", "amount": 205, "currency": "EUR" },
+        "carrier": { "type": "text", "value": "Carrier Two" },
+        "stops": { "type": "number", "value": 1 },
+        "state": { "type": "status", "value": "Sold out", "tone": "bad" }
+      },
+      "status": "gone", "match": false, "unread": false,
+      "firstSeen": 1797000000, "lastChanged": 1797043200,
+      "history": [{ "ts": 1797000000, "kind": "seen", "text": "Found" }, { "ts": 1797043200, "kind": "status", "text": "Gone" }],
+      "actions": []
+    }
+  ],
+  "rules": []
+}

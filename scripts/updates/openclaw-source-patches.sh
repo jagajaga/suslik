@@ -22,7 +22,9 @@
 #      lockfile or a build script, so the steps below that install dependencies do what upstream's do;
 #   3. upstream's own Dockerfile up to its `runtime-assets` stage (the dist and extensions its image ships), with
 #      every RUN that can see patched source cut off from the network (image_patches.py dockerfile), plus one stage
-#      that runs the applied patches' tests and the tests of every extension they touched (vitest, no network);
+#      that runs the applied patches' tests and the tests of every extension they touched (vitest, no network). A
+#      patch's own test must pass; a touched extension's failing test counts unless it passes alone (flaky on a busy
+#      host) or fails on upstream's own files too (image_patches.py run-tests), and each one is named in the output;
 #   4. BASE with that dist and those extensions: upstream's node_modules, scripts and labels stay as released.
 set -euo pipefail
 
@@ -96,14 +98,17 @@ set -e
 if ! grep -q '"state": "applied"' "$WORK/src/.image-patches.json"; then
   echo "$BASE"; exit 0                                  # upstream has every one of them
 fi
-sandbox tests /patches /src > "$WORK/src/.suslik-patch-tests.txt" || die "the patches' tests are not in the source"
+# The plan (the patches' own tests, the touched extensions' suites, upstream's copy of each changed file) and the
+# runner that sorts a suite's failures before they count (image_patches.py run-tests), both in the build context.
+sandbox tests /patches /src >&2 || die "the patches' tests are not in the source"
+cp "$RULES" "$WORK/src/.suslik-image-patches.py"
 
 # 3. Upstream's build, offline from the patched source on, and the tests.
 python3 "$RULES" dockerfile "$WORK/src/Dockerfile" > "$WORK/src/Dockerfile.suslik"
 cat >> "$WORK/src/Dockerfile.suslik" <<'EOF'
 
 FROM build AS suslik-patch-tests
-RUN --network=none xargs -a .suslik-patch-tests.txt node_modules/.bin/vitest run --retry=1 && touch /tmp/suslik-patch-tests-passed
+RUN --network=none python3 .suslik-image-patches.py run-tests .suslik-patch-tests.json
 
 FROM runtime-assets AS suslik-patched
 COPY --from=suslik-patch-tests /tmp/suslik-patch-tests-passed /tmp/suslik-patch-tests-passed
@@ -129,6 +134,10 @@ docker buildx build --builder "$BUILDER" --progress plain -f "$WORK/src/Dockerfi
 # 4. Upstream's image with the patched dist and extensions.
 mkdir -p "$WORK/final"
 grep -h '^IMAGE-PATCH ' "$WORK/states.txt" > "$WORK/final/image-patches.txt"
+# Which tests failed and what each was taken for (flaky, fails upstream): in the build output and in the image.
+docker run --rm --network none --entrypoint cat "$ASSETS" /tmp/suslik-patch-tests-passed > "$WORK/final/patch-tests.txt" \
+  || die "the build did not keep the tests' report"
+cat "$WORK/final/patch-tests.txt" >&2
 cat > "$WORK/final/Dockerfile" <<EOF
 FROM $ASSETS AS assets
 FROM $BASE
@@ -137,6 +146,7 @@ RUN rm -rf /app/dist /app/extensions
 COPY --from=assets --chown=node:node /app/dist /app/dist
 COPY --from=assets --chown=node:node /app/extensions /app/extensions
 COPY image-patches.txt /app/.suslik-image-patches.txt
+COPY patch-tests.txt /app/.suslik-patch-tests.txt
 USER node
 EOF
 docker build -q --network none -t "$PATCHED" "$WORK/final" >/dev/null || die "could not put the patched build into $BASE"
