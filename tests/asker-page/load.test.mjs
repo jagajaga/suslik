@@ -36,9 +36,7 @@ async function open(stand, { width = WIDTHS[0], reduced = false, init } = {}) {
     ...it, bad, loads: () => loads,
     go: (path = stand.fragment) => page.goto(`${stand.base}/${path}`, { waitUntil: "commit" }),
     lose: (path, times) => page.route(`**/${path}`, (r) => r.abort("internetdisconnected"), times ? { times } : {}),
-    // the page's own reloads, counted as they reach the stand: the line's 5 seconds run from the last of them. Waiting on
-    // the count, not on the clock: a lost file's error comes back through this process's route, which on a busy box took
-    // longer than the line's 5 seconds, and the line of the first load showed before its reload (gate runs of 18 Dec)
+    // the page's own reloads, counted as they reach the stand: the line is looked for on the last of them, not the clock
     reloaded: async (what, n, timeout = 20000) => {
       for (const end = Date.now() + timeout; loads < n && Date.now() < end;) await new Promise((x) => setTimeout(x, 100));
       if (loads < n) bad.push(`${what}: loaded ${loads} times in ${timeout / 1000} s, not ${n}`);
@@ -46,7 +44,19 @@ async function open(stand, { width = WIDTHS[0], reduced = false, init } = {}) {
     want: async (what, sel, timeout = 9000) =>
       (await page.locator(sel).first().waitFor({ timeout }).then(() => true, () => false))
         || (bad.push(`${what}: ${sel} not shown`), false),
+    // The line, once the page has loaded. Until style.css has come the line has no style and shows at once (the page's
+    // own way to say something when the style is lost too), before the style's 5 seconds have begun. Each load has that
+    // moment, the longer as this process, which every request goes through, is busy: a look then found the line, the style
+    // came and hid it for its 5 seconds, and the next look did not (CI, 18 and 19 Dec). In one wait in the page, for a
+    // load between two waits would start that moment again.
+    stuck: async (what, timeout = 9000) =>
+      (await page.waitForFunction(() => {
+        const ps = [...document.querySelectorAll("#stuck > p")];
+        return document.readyState === "complete" && ps.length && ps.every((p) => p.checkVisibility({ visibilityProperty: true }));
+      }, null, { timeout, polling: 100 }).then(() => true, () => false)) || (bad.push(`${what}: the line not shown`), false),
     line: async (what, shown) => {
+      await page.waitForFunction(() => document.readyState === "complete", null, { timeout: 15000 })
+        .catch(() => bad.push(`${what}: the page never loaded`));
       for (const lang of ["en", "ru"]) {
         const p = page.locator(`#stuck > p[lang=${lang}]`);
         if ((await p.isVisible()) !== shown) bad.push(`${what}: the line in ${lang} ${shown ? "not shown" : "shown"}`);
@@ -83,7 +93,7 @@ const CASES = {
     await t.lose(name);
     await t.go();
     await t.reloaded(`${name} never there`, 4);
-    await t.want(`${name} never there`, "#stuck > p[lang=en]", 15000);
+    await t.stuck(`${name} never there`, 15000);
     await t.line(`${name} never there`, true);
     if (t.loads() !== 4) t.bad.push(`${name} never there: loaded ${t.loads()} times, not 4`);
     if (shoot) await t.page.screenshot({ path: join(SHOTS, `load-stuck-${width}.png`) });
@@ -124,9 +134,18 @@ const CASES = {
     await t.lose("boot.js");
     await t.lose("app.js");
     await t.go();
-    await t.page.waitForTimeout(2500);
-    await t.line("no script, after 2.5 seconds", false);
-    await t.want("no script, for one who asked for less motion", "#stuck > p[lang=ru]");
+    // 2.5 seconds into the line's own 5, on the page's clock: this process can be seconds late on a busy box, and its
+    // 2.5 seconds were the line's 5 once (its node process stalled 150 ms at a time, 20 Dec). Once they
+    // are over, the look says nothing, for then the line is meant to show
+    await t.page.waitForFunction(() => document.readyState === "complete", null, { timeout: 15000 });
+    const { at, shown } = await t.page.evaluate(() => new Promise((done) => {
+      const s = document.getElementById("stuck");
+      const now = () => s.getAnimations()[0]?.currentTime;
+      setTimeout(() => done({ at: now() ?? 0, shown: s.checkVisibility({ visibilityProperty: true }) }),
+                 Math.max(0, 2500 - (now() ?? 2500)));
+    }));
+    if (shown && at < 5000) t.bad.push(`no script, after 2.5 seconds: the line shown, ${Math.round(at)} ms into its style`);
+    await t.stuck("no script, for one who asked for less motion");
     await t.line("no script", true);
     if (t.loads() !== 1) t.bad.push("loaded again with no script");
     return t;
@@ -136,7 +155,7 @@ const CASES = {
     const t = await open(stand, { width });
     for (const f of ["style.css", "boot.js", "app.js"]) await t.lose(f);
     await t.go();
-    await t.want("no script and no style", "#stuck > p[lang=en]", 3000);
+    await t.stuck("no script and no style", 3000);
     await t.line("no script and no style", true);
     if (shoot) await t.page.screenshot({ path: join(SHOTS, `load-bare-${width}.png`) });
     await t.page.unroute("**/boot.js");
@@ -155,7 +174,7 @@ const CASES = {
     });
     await t.go();
     await t.reloaded("a forged app.js", 4);
-    await t.want("a forged app.js", "#stuck > p[lang=en]", 15000);
+    await t.stuck("a forged app.js", 15000);
     if (t.loads() !== 4) t.bad.push(`a forged app.js: loaded ${t.loads()} times, not 4`);
     if ((await t.page.title()) === "forged" || await t.page.locator("#create").isVisible()) t.bad.push("a forged app.js ran");
     return t;
@@ -163,10 +182,14 @@ const CASES = {
   // the first request hangs: app.js runs and has nothing to show, so the line shows until it has
   hangs: async (stand) => {
     const t = await open(stand);
-    let go;
-    await t.page.route("**/v1/session", async (r) => { await new Promise((x) => (go = x)); await r.continue(); });
+    let go, asked;
+    const held = new Promise((x) => (asked = x));
+    await t.page.route("**/v1/session", async (r) => { await new Promise((x) => { go = x; asked(); }); await r.continue(); });
     await t.go();
-    await t.want("the session hangs", "#stuck > p[lang=en]");
+    await t.stuck("the session hangs");
+    // the request held, not assumed to be: each step goes through this process, late on a busy box
+    if (!(await Promise.race([held.then(() => true), new Promise((x) => setTimeout(x, 8000, false).unref())])))
+      return t.bad.push("the session hangs: the page never asked for it"), t;
     go();
     await t.want("the session came", "#create");
     await t.line("the session came", false);
