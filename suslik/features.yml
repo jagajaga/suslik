@@ -1411,9 +1411,9 @@ features:
     notes: "starts again at launch and login; the Mac stays awake while it runs (both can be turned off in Settings)"
   - id: agents
     title: "Personal agents: the Agents list, each agent's results in its layouts, its live stream, actions and settings"
-    android: missing
-    mac: missing
-    ios: missing
+    android: partial
+    mac: partial
+    ios: partial
     gateway: "GET /api/v1/agents/schema, GET /api/v1/agents/templates, GET /api/v1/agents, POST /api/v1/agents, GET /api/v1/agents/:id, POST /api/v1/agents/:id/:op, GET /api/v1/agents/:id/items, GET /api/v1/agents/:id/stream"
     notes: "contract agents/v1: suslik/contracts/agents/v1 (schema + golden fixtures, vendored by the apps)"
     android_deferred: "jagajaga/suslik-android#66 Android: Personal agents"
