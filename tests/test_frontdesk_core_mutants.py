@@ -932,10 +932,10 @@ MUTANTS = [
      '        if lc is not None and lc[0].get("ready_reason") == "no_approval":', "        if lc is not None:", REVIEW,
      "redrafts_only"),
     ("no_approval shown without its line", "vectors/words.json",
-     '   "ready.no_approval": "Automatic answers start after you send one standard answer.",\n', "",
+     '   "ready.no_approval": "Automatic answers start after you answer them once.",\n', "",
      REVIEW, "only_sends_carry"),
     ("no_approval's line missing from the shared words", "core_words.json",
-     '  "reason.no_approval": "Автоответы начнутся после того, как вы отправите один стандартный ответ.",\n',
+     '  "reason.no_approval": "Автоответы начнутся после вашего первого ответа.",\n',
      "", REVIEW, "only_sends_carry"),
     # each entry point binds its own interface address only, answers --check, and reads only its SETTINGS
     ("a wildcard listen address is taken", "fdhttp.py", '    if host.strip("[]") in WILDCARDS or not port.isdigit():',
