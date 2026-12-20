@@ -2120,6 +2120,22 @@ An action opens a preparation card in the agent chat. A separate approval is req
 - Actions: `look` runs in the app; `teach` goes to the agent's memory and applies from its next run; `act` is never
   done directly: the agent prepares it and the owner approves a Send/Approve card in the Inbox first.
 
+### Updating an existing result
+
+`suslik_agent_report` merges each item's `fields` by stable key within the agent. A price update can
+send just the price. Omitted fields, layout and media stay in place. Pass `null` for a declared field
+to remove it, `layout: null` for the default layout or `media: []` to clear item media. An image field
+and item media are separate. A supplied gallery replaces the previous gallery in full. A change to
+the primary source URL starts with fresh fields, layout and media. Use a different key for a different
+entity. Each report must restate its match decision and item actions. The stored bundle always uses
+the regular typed values.
+
+An optional server setting on the stored agent snapshot, `evidence`, names `required` field keys and
+a declared text field in `reason`. The runner checks each submitted result after merging. If a
+required value is missing, the result must include a nonblank explanation and cannot claim a match.
+The next run receives the missing keys to revisit. This verifies completeness only. The runner
+cannot establish the truth of an explanation or certify the contents of a linked image.
+
 ## Widgets
 
 The optional `media` array uses the same gallery as interactive cards. It travels with the message

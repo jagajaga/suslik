@@ -560,3 +560,135 @@ test('the next isolated run receives stable keys without copying private item hi
   assert.deepEqual(seen, [{ key: 'known', status: 'new', url: 'https://example.com/known' }]);
   assert.ok(!message.includes('Private full title'));
 });
+
+test('partial reports keep evidence without repeating old actions, matches or measurements', async () => {
+  const env = setup();
+  const report = await running(env);
+  const read = () => env.agents.get(report.agentId).bundle.items[0];
+  const submit = patch => env.runner.report({ ...report, items: [{ key: 'first', ...patch }] });
+  const media = [{ type: 'video', url: 'https://example.com/tour.mp4' }];
+  const fields = {
+    photos: { type: 'image', urls: ['https://example.com/1.jpg', 'https://example.com/2.jpg'] },
+    url: { type: 'link', url: 'https://example.com/listing' },
+    title: { type: 'text', value: 'Notes from the plans' },
+    area: { type: 'number', value: 42 },
+  };
+  const action = { id: 'apply', label: 'Apply', kind: 'act', payload: { intent: 'Request a draft' } };
+  const layout = env.agents.get(report.agentId).bundle.agent.layouts[0].id;
+  submit({ fields, media, match: true, actions: [action], layout });
+  const price = { type: 'money', amount: 1000, currency: 'EUR' };
+  const update = { fields: { price } };
+  submit(update);
+  submit(update);
+  const item = read();
+  assert.deepEqual(item.fields, { ...fields, price });
+  assert.deepEqual(item.media, media);
+  assert.equal(item.layout, layout);
+  assert.equal(item.history.length, 2);
+  assert.deepEqual(item.actions, []);
+  assert.equal(item.match, false);
+  assert.equal(item.points.area.length, 1);
+  assert.equal(item.points.price.length, 1);
+
+  assert.throws(() => submit({ fields: { unknown: null } }), /retry/);
+  assert.throws(() => submit({ fields: { photos: null }, media: null }), /retry/);
+  assert.deepEqual(read(), item);
+  submit({ fields: { photos: null, title: null }, media: [], layout: null });
+  assert.deepEqual(read().fields, { url: fields.url, area: fields.area, price });
+  assert.deepEqual(read().media, []);
+  assert.equal(read().layout, null);
+});
+
+test('different item keys and replacement source links never inherit old photos', async () => {
+  const env = setup();
+  const report = await running(env);
+  const submit = item => env.runner.report({ ...report, items: [item] });
+  const original = { key: 'one', fields: {
+    url: { type: 'link', url: 'https://example.com/1' },
+    photos: { type: 'image', urls: ['https://example.com/1.jpg'] },
+  }, media: [{ type: 'image', url: 'https://example.com/2.jpg' }] };
+  submit(original);
+  submit({ key: 'two', fields: { url: original.fields.url } });
+  submit({ key: 'one', fields: { url: { type: 'link', value: 'https://example.com/3' } } });
+  const { items } = env.agents.get(report.agentId).bundle;
+  assert.equal(items.length, 2);
+  for (const item of items) {
+    assert.equal(item.fields.photos, undefined);
+    assert.deepEqual(item.media, []);
+  }
+});
+
+test('widget links stay in the app and out of the next search and feedback examples', async () => {
+  const env = setup();
+  const report = await running(env);
+  const snapshot = env.agents.get(report.agentId);
+  snapshot.bundle.agent.fields.push({ key: 'evidence', label: 'Drawing', type: 'link' });
+  env.agents.save(snapshot);
+  const link = 'https://example.org/app/widget/id/private-token';
+  const url = 'https://example.org/public';
+  const item = { key: 'known', fields: {
+    evidence: { type: 'link', url: link },
+    url: { type: 'link', url },
+    title: { type: 'text', value: 'A drawing ' + link },
+  } };
+  env.runner.report({ ...report, items: [item], summary: 'Found one' });
+  const result = env.agents.get(report.agentId).bundle.items[0];
+  env.agents.command(report.agentId, 'action', { item: result.id, action: 'like', text: link });
+  await env.runner.finish(report.agentId, report.runId, 0.1, 'ok');
+  env.agents.command(report.agentId, 'run');
+  await env.runner.tick();
+  const message = env.calls.filter(c => c.method === 'cron.add').at(-1).spec.payload.message;
+  const { seen, memory } = JSON.parse(message.split('\n').at(-1));
+  assert.equal(seen[0].url, url);
+  assert.equal(memory[0].example.url.url, url);
+  assert.doesNotMatch(message, /private-token/);
+  env.runner.report({ ...report, runId: env.agents.get(report.agentId).bundle.runs[0].id,
+    items: [{ key: item.key, fields: { title: { type: 'text', value: 'New title' } } }] });
+  assert.equal(env.agents.get(report.agentId).bundle.items[0].fields.evidence.url, link);
+  const logs = [];
+  env.runner.log = msg => logs.push(msg);
+  env.oc.request = async () => { throw new Error('RPC failed for ' + link); };
+  await env.runner.tick();
+  assert.equal(logs.length, 1);
+  assert.doesNotMatch(logs[0], /private-token/);
+});
+
+test('stored evidence requirements apply to each merged result, including retries', async () => {
+  const env = setup();
+  const report = await running(env);
+  const snapshot = env.agents.get(report.agentId);
+  snapshot.bundle.agent.fields.push({ key: 'missing', type: 'text', label: 'Evidence gaps' });
+  snapshot.evidence = { required: ['photos', 'title'], reason: 'missing' };
+  env.agents.save(snapshot);
+  const read = () => env.agents.get(report.agentId).bundle;
+  const text = value => ({ type: 'text', value });
+  const title = text('First');
+  const photos = { type: 'image', urls: ['https://example.com/1.jpg'] };
+  const full = { key: 'first', fields: { title, photos }, match: true };
+  const partial = { key: 'second', fields: { title: text('Second') } };
+  const send = (...items) => env.runner.report({ ...report, items, evidence: null });
+  assert.throws(() => send(full, partial), /Missing photos/);
+  assert.throws(() => env.runner.report({ ...report, summary: 'Saved' }), /retry/i);
+  assert.equal(read().items.length, 0);
+  partial.fields.missing = text('   ');
+  assert.throws(() => send(partial), /Missing photos/);
+  partial.fields.missing = text('Source blocks gallery access');
+  assert.throws(() => send({ ...partial, match: true }), /Missing photos/);
+  send(full, partial);
+  send({ key: 'first', fields: { area: { type: 'number', value: 14 } }, match: true });
+  assert.throws(() => send({ key: 'first', fields: { title: text(' ') } }), /Missing title/);
+  assert.throws(() => send({ key: 'first', fields: { photos: null } }), /Missing photos/);
+  assert.throws(() => send({ key: 'second', fields: {}, match: true }), /Missing photos/);
+  send(partial);
+  env.runner.report({ ...report, summary: 'Two results' });
+  await env.runner.finish(report.agentId, report.runId, 0.1, 'ok');
+  env.agents.command(report.agentId, 'run');
+  await env.runner.tick();
+  const message = env.calls.filter(c => c.method === 'cron.add').at(-1).spec.payload.message;
+  const { seen, evidence } = JSON.parse(message.split('\n').at(-1));
+  assert.deepEqual(evidence, snapshot.evidence);
+  assert.deepEqual(seen.map(x => x.missing), [['photos'], []]);
+  const runId = read().runs[0].id;
+  env.runner.report({ ...report, runId, items: [{ key: 'second', fields: { photos, missing: null }, match: true }] });
+  assert.deepEqual(read().items[0].fields, { title: partial.fields.title, photos });
+});
