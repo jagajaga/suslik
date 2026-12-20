@@ -59,6 +59,7 @@ PYPI = {
     "weasyprint": "BSD-3-Clause",
     "webencodings": "BSD-3-Clause", "websockets": "BSD-3-Clause", "whatsapp-chat-exporter": "MIT",
     "xmod": "MIT",
+    "pycolmap": "BSD-3-Clause",
     # the local embedder (embedder/requirements.txt)
     "cloudpickle": "BSD-3-Clause", "filelock": "MIT", "fsspec": "BSD-3-Clause", "hf-xet": "Apache-2.0",
     "httpcore2": "BSD-3-Clause", "httpx2": "BSD-3-Clause", "huggingface-hub": "Apache-2.0",

@@ -46,3 +46,29 @@ check floor rejection and exercise the no-overlap path.
 - `plan.svg` plots the relative geometry with one panel per usable model.
   It omits filenames and samples large point sets for display. Keep the
   JSON, feature database and sparse models private.
+
+## Scheduled runs
+
+On Linux amd64, build the image from this directory on a build host. Load
+it alongside OpenClaw. Create a private directory named `photo-plan` under
+the host's existing OpenClaw state directory, owned by uid 1000, mode 0700.
+For example, with `STATE` set to the absolute path of that directory's parent
+
+```sh
+docker run -d --name suslik-photo-plan --restart unless-stopped \
+  --network none --read-only --memory=2g --cpus=2 --pids-limit=96 \
+  --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:size=384m \
+  -v "$STATE/photo-plan:/run/vision" suslik-photo-plan:local
+```
+
+OpenClaw uses `$HOME/.openclaw/photo-plan/plan.sock` or the explicit path in
+`SUSLIK_PLAN_SOCKET`. The plugin can call this optional worker only on a saved
+result in an authorized run. Pass `key` and `reconstruct: true` to
+`suslik_agent_media`. The plugin verifies each page and resizes up to 20
+images. Each numbered file corresponds to its one-based gallery position.
+This operation does not count towards visual inspection. With fewer than
+three usable photos or no worker, use the normal missing-evidence fallback.
+
+The worker processes one request at a time in temporary storage and returns
+geometry without source URLs or file contents. Stop it with
+`docker rm -f suslik-photo-plan`. Remove the stale socket when retiring it.

@@ -284,3 +284,55 @@ test('only decoded public images pass a guarded redirect destination to the gate
   await inspect();
   assert.deepEqual(probe.requests.at(-1)[1], { ...job, sessionKey, urls: [photo] });
 });
+
+test('geometry uses only saved, authorized pages and never counts as visual inspection', async t => {
+  const { createServer } = await import('node:net');
+  const { run, probe } = await setup(t);
+  const old = process.env.SUSLIK_PLAN_SOCKET;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-'));
+  const sock = path.join(dir, 'plan.sock');
+  let calls = 0;
+  const server = createServer(connection => {
+    calls++;
+    let data = Buffer.alloc(0);
+    connection.on('data', chunk => {
+      data = Buffer.concat([data, chunk]);
+      if (data.length < 1 + 5 * 105) return;
+      assert.equal(data[0], 5);
+      assert.equal(data.length, 526);
+      for (let i = 0; i < 5; i++) {
+        assert.equal(data[i * 105 + 1], i + 1);
+        assert.equal(data.readUInt32BE(i * 105 + 2), 100);
+      }
+      connection.end('{"status":"partial","registered":3}');
+    });
+  });
+  t.after(() => {
+    server.close();
+    if (old === undefined) delete process.env.SUSLIK_PLAN_SOCKET;
+    else process.env.SUSLIK_PLAN_SOCKET = old;
+    fs.rmSync(dir, { force: true, recursive: true });
+  });
+  process.env.SUSLIK_PLAN_SOCKET = sock;
+  const input = { key: 'saved', reconstruct: true };
+  assert.equal((await run(input)).details.ok, false);
+  await new Promise(resolve => server.listen(sock, resolve));
+  for (const bad of [{ images: [photo] }, { page }, { key: 'saved', offset: 1 }]) {
+    assert.equal((await run({ ...bad, reconstruct: true })).details.ok, false);
+  }
+  assert.equal(probe.fetches.length, 0);
+  const urls = Array.from({ length: 5 }, (_, i) => photo + i);
+  Object.defineProperty(probe, 'gallery', { get () {
+    const { offset } = probe.requests.at(-1)[1];
+    return { ok: true, urls: urls.slice(offset, offset + 4), nextOffset: offset ? null : 4, total: 5 };
+  } });
+  probe.allow = false;
+  assert.equal((await run(input)).details.ok, false);
+  assert.equal(probe.fetches.length, 0);
+  probe.allow = true;
+  const r = await run(input);
+  assert.equal(r.details.geometry.registered, 3);
+  assert.equal(calls, 1);
+  assert.equal(probe.fetches.length, 5);
+  assert.ok(probe.requests.every(([, body]) => !body.inspected));
+});
