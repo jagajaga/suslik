@@ -242,7 +242,9 @@ def _release(v: View, rec) -> None:
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         c["policy"] = {"contours": list(b.get("contours") or []), "intents": dict(b.get("intents") or {}),
                        "trip_lead_days": b.get("trip_lead_days", 3), "quotes_auto": bool(b.get("quotes_auto")),
-                       **({"registry": b["registry"]} if "registry" in b else {})}
+                       **({"registry": b["registry"]} if "registry" in b else {}),
+                       # a marker the old form never carries: kept, so every reader takes it as a block (ticks.blocks)
+                       **({"blocked": b["blocked"]} if "blocked" in b else {})}
     elif op == "policy.set2":
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         c["policy"] = {"set2": b}
