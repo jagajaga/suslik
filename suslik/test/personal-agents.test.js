@@ -541,3 +541,20 @@ test('worker updates invalidate only the matching agent chat for its owner', asy
   runner.workerChanged(agent.chatId, 1);
   assert.deepEqual(messages, [{ type: 'agent', data: agent }]);
 });
+
+test('the next isolated run receives stable keys without copying private item history', async () => {
+  const env = setup();
+  const report = await running(env);
+  const a = env.agents.get(report.agentId).bundle.agent;
+  const link = a.fields.find(f => f.type === 'link').key;
+  const item = { key: 'known', fields: { [link]: { type: 'link', url: 'https://example.com/known' },
+    title: { type: 'text', value: 'Private full title' } } };
+  env.runner.report({ ...report, items: [item], summary: 'One lead' });
+  await env.runner.finish(report.agentId, report.runId, 0.1, 'ok');
+  env.agents.command(a.id, 'run');
+  await env.runner.tick();
+  const message = env.calls.filter(c => c.method === 'cron.add').at(-1).spec.payload.message;
+  const { seen } = JSON.parse(message.split('\n').at(-1));
+  assert.deepEqual(seen, [{ key: 'known', status: 'new', url: 'https://example.com/known' }]);
+  assert.ok(!message.includes('Private full title'));
+});
