@@ -1397,6 +1397,20 @@ def assemble_dropped(label, vault, jsonl_path):
     return len(rows)
 
 
+def backup_enabled(label):
+    """Both scheduled sync and backfill enter here before opening Gmail."""
+    sys.path.insert(0, ROOT)
+    from scripts.sources import sources_dir
+    try:
+        with (sources_dir() / "settings.json").open(encoding="utf-8") as f:
+            disabled = json.load(f).get("sources", {}).get("gmail", {}).get("backupDisabled", [])
+    except FileNotFoundError:
+        return True
+    if not isinstance(disabled, list):
+        raise ValueError("Invalid Gmail backup selection")
+    return label not in disabled
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--account", required=True, choices=list(ACCOUNTS))
@@ -1409,6 +1423,9 @@ def main():
     ap.add_argument("--query", default="-in:spam -in:trash -category:promotions -category:social -category:forums -category:updates")
     a = ap.parse_args()
     label = a.account; account_email = ACCOUNTS[label][1]
+    if not backup_enabled(label):
+        print(f"Skipping {label}: backup disabled")
+        return
     contacts = load_contacts()
 
     if a.learn_prefixes:   # bootstrap subject-prefixes.json before the first sync (cheap: headers only)

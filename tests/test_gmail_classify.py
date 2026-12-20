@@ -505,3 +505,17 @@ def test_trim_quoted_wrapped_attribution_and_rules():
     assert gb.trim_quoted(body) == "ok"
     body = "Removing 1:\nback-1\n-------------\nKeeping 17:\nback-2"   # a plain dash rule is content
     assert gb.trim_quoted(body) == body
+
+
+def test_disabled_backup_stops_before_gmail(tmp_path, monkeypatch, capsys):
+    import sys
+    monkeypatch.setenv("SUSLIK_SOURCES_DIR", str(tmp_path))
+    assert gb.backup_enabled("work")
+    (tmp_path / "settings.json").write_text('{"sources":{"gmail":{"backupDisabled":["work"]}}}')
+    assert gb.backup_enabled("home")
+    monkeypatch.setattr(gb, "ACCOUNTS", {"work": ("WORK", "w@example.org")})
+    monkeypatch.setattr(gb, "load_contacts", lambda: pytest.fail("disabled account reached contacts"))
+    for args in ([], ["--query", "newer_than:4d"]):
+        monkeypatch.setattr(sys, "argv", ["gmail_backup.py", "--account", "work", *args])
+        gb.main()
+        assert "backup disabled" in capsys.readouterr().out
