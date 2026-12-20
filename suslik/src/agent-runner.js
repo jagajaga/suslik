@@ -112,14 +112,32 @@ function storedGallery (item) {
   return [...new Set(images(item.fields, item.media))].filter(url => mediaURL(url) && !/\/widget\//i.test(url));
 }
 
+// The plugin alone supplies destinations, after a guarded download and
+// successful image decode. Keep aliases within the run, out of tool inputs.
+function directImages (fields, media, destinations) {
+  if (!destinations) return;
+  const direct = url => typeof url === 'string' ? destinations[digest(url)] ?? url : url;
+  for (const field of Object.values(fields)) {
+    if (field?.type === 'image' && Array.isArray(field.urls)) field.urls = field.urls.map(direct);
+    if (field?.type === 'link' && field.url) field.url = direct(field.url);
+  }
+  if (Array.isArray(media)) for (const file of media) {
+    if (file?.type === 'image') file.url = direct(file.url);
+    if (file?.preview) file.preview = direct(file.preview);
+  }
+}
+
 function upsert (s, input, ts, reject, config) {
   const { agent, items, runs: [run] } = s.bundle;
   const old = items.find(i => i.key === input.key);
   const patch = canonicalFields(structuredClone(input.fields));
+  directImages(patch, null, s.job.destinations);
   const source = old && sourceField(agent, old.fields);
   // A reused key pointing to another record must not inherit evidence.
   const prior = source && patch[source] && patch[source].url !== old.fields[source].url ? null : old;
   const fields = { ...prior?.fields, ...patch };
+  const media = Object.hasOwn(input, 'media') ? structuredClone(input.media) : prior?.media ?? [];
+  directImages({}, media, s.job.destinations);
   // Clear only declared fields. Unknown keys still fail bundle validation.
   for (const def of agent.fields) {
     if (fields[def.key] === null) delete fields[def.key];
@@ -132,7 +150,6 @@ function upsert (s, input, ts, reject, config) {
   if (s.evidence) {
     const missing = missingEvidence(s.evidence, fields);
     if (s.evidence.inspect) {
-      const media = Object.hasOwn(input, 'media') ? input.media : prior?.media;
       const verified = new Set([...(prior && s.inspections?.[itemId] || []), ...(s.job.inspected || [])]);
       const hashes = [...new Set(images(fields, media).map(digest))];
       s.inspections ??= {};
@@ -145,7 +162,7 @@ function upsert (s, input, ts, reject, config) {
     }
   }
   // Approval and match decisions always belong to this particular report.
-  const data = { fields, media: Object.hasOwn(input, 'media') ? input.media : prior?.media ?? [],
+  const data = { fields, media,
     layout: Object.hasOwn(input, 'layout') ? input.layout : prior?.layout ?? null,
     match: input.match === true, actions: input.actions ?? [] };
   if (old && Object.keys(data).every(k => isDeepStrictEqual(data[k], old[k]))) return null;
@@ -249,12 +266,17 @@ export class AgentRunner {
       nextOffset: offset + 4 < urls.length ? offset + 4 : null };
   }
 
-  media ({ sessionKey, runId, agentId, urls, inspected }) {
+  media ({ sessionKey, runId, agentId, urls, inspected, destinations }) {
     const s = this.active({ sessionKey, runId, agentId });
     const batch = urls ?? inspected;
     if ((urls === undefined) === (inspected === undefined) || !Array.isArray(batch) ||
         !batch.length || batch.length > 4 || batch.some(u => !mediaURL(u) || /\/widget\//i.test(u))) {
       throw new BridgeError(400, 'Expected one to four public HTTPS addresses');
+    }
+    if (destinations !== undefined && (!inspected || !Array.isArray(destinations) || destinations.length !== inspected.length ||
+      destinations.some(u => u !== null && (!mediaURL(u) || !/^https:\/\/[\w.-]+\/[\w./-]+$/.test(u) ||
+        /\/widget\//i.test(u) || !/\/(?:[a-f0-9]{40}|[a-f0-9]{64})(?:\/raw|\.\w+)?$/i.test(u) || new URL(u).href !== u)))) {
+      throw new BridgeError(400, 'Invalid media destinations');
     }
     const hashes = batch.map(digest);
     const job = s.job;
@@ -264,15 +286,21 @@ export class AgentRunner {
       job.requested = [...new Set([...(job.requested || []), ...hashes])];
     } else {
       if (!hashes.every(h => job.requested?.includes(h))) throw new BridgeError(400, 'Unknown media request');
+      for (const [i, url] of (destinations || []).entries()) {
+        if (!url) continue;
+        job.destinations ??= {};
+        job.destinations[hashes[i]] = url;
+        hashes.push(digest(url));
+      }
       job.inspected = [...new Set([...(job.inspected || []), ...hashes])];
       // An unchanged result needs no report and should not be downloaded
       // again on every run. Only remember URLs that still belong to it.
       for (const item of s.bundle.items) {
-        const known = new Set(s.inspections?.[item.id]);
-        const added = storedGallery(item).map(digest).filter(hash => hashes.includes(hash));
-        if (!added.length) continue;
+        if (!storedGallery(item).some(url => hashes.includes(digest(url)))) continue;
+        directImages(item.fields, item.media, job.destinations);
+        const known = new Set([...(s.inspections?.[item.id] || []), ...hashes]);
         s.inspections ??= {};
-        s.inspections[item.id] = [...new Set([...known, ...added])];
+        s.inspections[item.id] = storedGallery(item).map(digest).filter(hash => known.has(hash));
       }
     }
     this.agents.save(s);

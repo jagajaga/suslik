@@ -5,6 +5,7 @@
 // The gateway gates agent media requests and handles all other operations
 // (suslik/docs/API.md "Interactive cards"). Install: deploy/install-openclaw-plugin.sh.
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { isIP } from 'node:net';
 import { definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
@@ -189,6 +190,21 @@ function mediaURL (value, base) {
   } catch { /* Skip malformed references. */ }
 }
 
+// Mobile galleries fetch a public file directly. Many redirects are signed
+// or short-lived. Only persist an explicitly cacheable public object whose
+// path names these exact bytes. The digest identifies a file, not a signer.
+function directImage (url, base, response, bytes) {
+  if (base === url || mediaURL(base) !== base || !/^https:\/\/[\w.-]+\/[\w./-]+$/.test(base)) return null;
+  const cache = response.headers.get('cache-control') || '';
+  if (!cache.split(',').some(value => value.trim().toLowerCase() === 'public') ||
+    /\b(private|no-store|no-cache)\b/i.test(cache) || response.headers.has('set-cookie')) return null;
+  const path = new URL(base).pathname;
+  const key = path.match(/\/([a-f0-9]{40}|[a-f0-9]{64})(?:\/raw|\.\w+)?$/i)?.[1];
+  if (!key || /\/widget\//i.test(path)) return null;
+  const hash = createHash(key.length === 40 ? 'sha1' : 'sha256').update(bytes).digest('hex');
+  return hash === key.toLowerCase() ? base : null;
+}
+
 function gallery (html, base, offset, isBlockedHostnameOrIp) {
   // Use the host's inert HTML parser. No browser, script execution or subrequests.
   const sdk = createRequire(import.meta.url).resolve('openclaw/plugin-sdk/plugin-entry');
@@ -281,11 +297,11 @@ async function agentMedia (sessionKey, params, signal) {
         url, requireHttps: true, pinDns: true, maxRedirects: 3, timeoutMs: 8000, signal, capture: false,
       });
       try {
-        if (!response.ok || (finalUrl && !mediaURL(finalUrl))) throw new Error('Public source unavailable');
+        if (!response.ok || (finalUrl && (!mediaURL(finalUrl) || isBlockedHostnameOrIp(new URL(finalUrl).hostname)))) throw new Error('Public source unavailable');
         const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
         if (html ? type !== 'text/html' : !type?.startsWith('image/')) throw new Error('Unexpected content type');
         const bytes = await readResponseWithLimit(response, (html ? 2 : 5) * 1024 * 1024, { timeoutMs: 5000 });
-        return { bytes, base: finalUrl || url };
+        return { bytes, base: finalUrl || url, direct: !html && directImage(url, finalUrl || url, response, bytes) };
       } finally { await release(); }
     };
     if (page) {
@@ -294,12 +310,13 @@ async function agentMedia (sessionKey, params, signal) {
       return result({ ok: true, page, ...data, inspected: [] });
     }
     const inspected = [];
+    const destinations = [];
     const blocked = [];
     const blocks = [];
     for (const url of new Set(urls)) {
       if (signal?.aborted) return denied();
       try {
-        const { bytes: buffer } = await load(url, false);
+        const { bytes: buffer, direct } = await load(url, false);
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(await detectMime({ buffer }))) throw new Error('Unsupported image');
         const size = await getImageMetadata(buffer);
         if (!size || !(size.width * size.height <= 20000000)) throw new Error('Invalid image dimensions');
@@ -307,9 +324,11 @@ async function agentMedia (sessionKey, params, signal) {
         if (!jpeg.length || jpeg.length > 300 * 1024) throw new Error('Invalid image size');
         blocks.push({ type: 'image', data: jpeg.toString('base64'), mimeType: 'image/jpeg' });
         inspected.push(url);
+        destinations.push(direct);
       } catch { blocked.push(url); }
     }
-    if (inspected.length && (signal?.aborted || !await gate({ inspected }))) return denied();
+    const receipt = destinations.some(Boolean) ? { inspected, destinations } : { inspected };
+    if (inspected.length && (signal?.aborted || !await gate(receipt))) return denied();
     return result({ ok: !!inspected.length, inspected, blocked, ...pagination }, blocks);
   } catch {
     return result({ ok: false, inspected: [], blocked: urls, ...pagination });

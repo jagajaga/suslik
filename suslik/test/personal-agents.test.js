@@ -852,3 +852,51 @@ test('saved galleries page by key, without leaking private links or repeating ch
   assert.equal(JSON.parse(msg.split('\n').at(-1)).seen[0].unchecked, 1);
   assert.ok(!msg.includes(urls[0]));
 });
+
+test('redirected images, previews and plan links keep their inspection across reports', async () => {
+  const env = setup();
+  const report = await running(env);
+  const snapshot = env.agents.get(report.agentId);
+  snapshot.bundle.agent.fields.push({ key: 'drawing', type: 'link', label: 'Diagram' });
+  snapshot.evidence = { required: ['photos'], reason: 'title', inspect: true };
+  env.agents.save(snapshot);
+  const photo = 'https://images.example/file';
+  const direct = 'https://cdn.example/assets/40bd001563085fc35165329ea1ff5c5ecbdbbeef/raw';
+  const unchanged = 'https://images.example/unchanged';
+  const urls = [photo, unchanged];
+  const media = args => env.runner.media({ ...report, ...args });
+  const result = (url, key = 'saved') => ({ key, match: true,
+    fields: { photos: { type: 'image', urls: [url, unchanged] }, drawing: { type: 'link', url } },
+    media: [{ type: 'image', url, preview: url }] });
+  const send = (...items) => env.runner.report({ ...report, items });
+  const read = () => env.agents.get(report.agentId);
+  const receipt = { inspected: urls, destinations: [direct, null] };
+  assert.throws(() => media(receipt), /Unknown/);
+  assert.throws(() => media({ urls, destinations: [direct, null] }), /Invalid/);
+  media({ urls });
+  for (const destinations of [[], [direct], [null, 1], ['http://cdn.example/file', null],
+    ['https://site.local/a', null], [direct + '?token=123', null], [direct + '/widget/x', null]]) {
+    assert.throws(() => media({ inspected: urls, destinations }), /Invalid/);
+  }
+  assert.throws(() => send(result(direct)), /inspection/);
+  send({ ...result(photo), match: false, fields: { ...result(photo).fields, title: { type: 'text', value: 'Pending' } } });
+  media(receipt);
+  assert.deepEqual(env.runner.gallery({ ...report, key: 'saved' }).urls, [direct, unchanged]);
+  send(result(photo), result(direct, 'new'));
+  const check = () => {
+    const state = read();
+    for (const item of state.bundle.items) {
+      assert.deepEqual(item.fields.photos.urls, [direct, unchanged]);
+      assert.equal(item.fields.drawing.url, direct);
+      assert.equal(item.media[0].url, direct);
+      assert.equal(item.media[0].preview, direct);
+      assert.equal(state.inspections[item.id].length, 2);
+    }
+  };
+  check();
+  media({ urls: [direct] });
+  media({ inspected: [direct] });
+  send(result(photo));
+  check();
+  assert.throws(() => send(result(direct + '-other')), /inspection/);
+});

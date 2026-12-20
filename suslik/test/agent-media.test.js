@@ -25,7 +25,7 @@ async function setup (t) {
       const probe = globalThis.mediaProbe;
       probe.fetches.push(opts);
       if (opts.url.includes('refused')) throw Error('internal diagnostic');
-      const response = new Response('123', { headers: { 'content-type': probe.type }, status: probe.status });
+      const response = new Response('123', { headers: { 'content-type': probe.type, ...probe.headers }, status: probe.status });
       return { response, finalUrl: probe.finalUrl, release: () => probe.releases++ };
     };
     export const isBlockedHostnameOrIp = host => host === 'site.local';
@@ -245,4 +245,42 @@ test('personal runs and their workers prepare sends and ask once for shell comma
   assert.equal(await check('message'), undefined);
   globalThis.fetch = async () => Response.json({});
   assert.equal((await check('exec')).block, true);
+});
+
+test('only decoded public images pass a guarded redirect destination to the gateway', async t => {
+  const { run, probe } = await setup(t);
+  const target = 'https://cdn.example/assets/40bd001563085fc35165329ea1ff5c5ecbdbbeef/raw';
+  const inspect = async () => run({ images: [photo] });
+  probe.finalUrl = target;
+  probe.headers = { 'cache-control': 'public, max-age=7200' };
+  const result = await run({ images: [photo, target, photo + '?refused'] });
+  assert.deepEqual(probe.requests.at(-1)[1], { ...job, sessionKey, inspected: [photo, target], destinations: [target, null] });
+  assert.deepEqual(result.details.inspected, [photo, target]);
+  assert.equal(probe.fetches[0].requireHttps, true);
+  assert.equal(probe.fetches[0].pinDns, true);
+  assert.equal(probe.fetches[0].maxRedirects, 3);
+  assert.ok(!JSON.stringify(await inspect()).includes(target));
+  for (const finalUrl of ['http://cdn.example/a', 'https://site.local/a', 'https://127.0.0.1/a',
+    'https://user@cdn.example/a', target + '#section']) {
+    probe.finalUrl = finalUrl;
+    assert.equal((await inspect()).details.ok, false);
+    assert.deepEqual(probe.requests.at(-1)[1].urls, [photo]);
+  }
+  for (const finalUrl of [target + '?signature=x', target + '/token/abc', target + '/widget/redacted',
+    target + '/%61', target + ';s=xx', target.replace('40bd', '40bc')]) {
+    probe.finalUrl = finalUrl;
+    assert.equal((await inspect()).details.ok, true);
+    assert.ok(!JSON.stringify(probe.requests.at(-1)[1]).includes(finalUrl));
+  }
+  probe.finalUrl = target;
+  for (const headers of [{}, { 'cache-control': 'public, no-store' }, { 'cache-control': 'private' },
+    { 'cache-control': 'public', 'set-cookie': 'example' }]) {
+    probe.headers = headers;
+    await inspect();
+    assert.deepEqual(probe.requests.at(-1)[1], { ...job, sessionKey, inspected: [photo] });
+  }
+  probe.headers = { 'cache-control': 'public' };
+  probe.output = 320000;
+  await inspect();
+  assert.deepEqual(probe.requests.at(-1)[1], { ...job, sessionKey, urls: [photo] });
 });
