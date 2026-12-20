@@ -677,12 +677,13 @@ async function device() {
 }
 
 // While the owner has a step to take, the page asks the gate every few seconds whether the owner took it, and when it is
-// looked at again: the code shows up, and the confirmation, without a reload.
+// looked at again: the code shows up, a new one in place of the old (the owner's "Send a new number"), and the
+// confirmation, without a reload.
 async function checkAgain() {
   if (!session || otherInvite() || document.visibilityState !== "visible" || session.device === "confirmed") return;
   const r = await api("GET", "/v1/session");
   if (r.status !== 200 || !r.doc) return;
-  if (r.doc.device !== session.device || r.doc.nonce !== session.nonce) {
+  if (r.doc.device !== session.device || r.doc.nonce !== session.nonce || r.doc.nonce_id !== session.nonce_id) {
     session = r.doc;
     await device();
     await refresh();

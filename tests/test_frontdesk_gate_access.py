@@ -215,9 +215,12 @@ def get_session(c):
     if c.state in OUT:
         return same_as_stranger(c, "GET", "/v1/session")
     st, _, doc = c.srv.call("GET", "/v1/session", cookie=c.cookie)
-    # `nonce`: whether GET /v1/nonce has its code now, which only the pending device's has (null once confirmed)
-    assert st == 200 and doc == {"asker": c.asker, "cred": c.cred, "device": DEVICE[c.state],
-                                 "nonce": c.state == "pending"}, (c.state, doc)
+    # `nonce`: whether GET /v1/nonce has its code now, which only the pending device's has (null once confirmed);
+    # `nonce_id` which one it is, a hash of it (tests/test_frontdesk_gate_held.py), and null for none
+    pending = c.state == "pending"
+    assert st == 200 and doc == {"asker": c.asker, "cred": c.cred, "device": DEVICE[c.state], "nonce": pending,
+                                 "nonce_id": doc["nonce_id"] if pending else None}, (c.state, doc)
+    assert not pending or G.nonce_id(c.w.gate.nonce_for({"asker": c.asker, "cred": c.cred})) == doc["nonce_id"]
 
 
 def get_approvers(c):

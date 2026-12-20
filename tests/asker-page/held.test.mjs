@@ -103,7 +103,8 @@ const MUTANTS = [
   ["\"No answer yet\" before the confirmation", '  } else if (session?.device !== "confirmed") {',
    "  } else if (false) {"],
   ["a refused question read as pending", '  } else if (item.state === "failed") {', "  } else if (false) {"],
-  ["the code only after a reload", "  if (r.doc.device !== session.device || r.doc.nonce !== session.nonce) {",
+  ["the code only after a reload",
+   "  if (r.doc.device !== session.device || r.doc.nonce !== session.nonce || r.doc.nonce_id !== session.nonce_id) {",
    "  if (false) {"],
 ];
 
