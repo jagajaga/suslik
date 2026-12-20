@@ -432,7 +432,7 @@ test('HTTP: the bot closes only its own chat\'s cards; a send tool reads whether
   await bot.close();
 });
 
-test('plugin: suslik_card_close closes a card of the calling session and says so', async () => {
+test('plugin: suslik_card and suslik_card_close act only in the calling session', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -456,6 +456,24 @@ test('plugin: suslik_card_close closes a card of the calling session and says so
     const entry = (await import(path.join(dir, 'index.js'))).default;
     const tools = {};
     entry.register({ registerTool (factory, { name }) { tools[name] = factory; }, registerInteractiveHandler () {}, on () {} });
+    const tool = tools.suslik_card({ sessionKey: key });
+    const { properties, additionalProperties } = tool.parameters;
+    assert.equal(additionalProperties, false);
+    assert.equal(properties.buttons.type, 'array');
+    assert.deepEqual(properties.buttons.items, properties.options.items);
+    const buttons = [{ id: 'invite', label: 'Invite', style: 'primary' }, { id: 'skip', label: 'Skip' }];
+    const spec = { kind: 'buttons', title: 'Invite guests?', buttons };
+    const canonical = { kind: spec.kind, title: spec.title, options: buttons };
+    const create = async (card) => (await tool.execute('invite', card)).details;
+    assert.equal((await tools.suslik_card({ sessionKey: 'agent:main:cron:x' }).execute('invite', spec)).details.ok, false);
+    assert.equal((await create({ ...spec, options: [{ label: 'Other' }] })).ok, false);
+    assert.equal((await create({ ...spec, kind: 'confirm' })).ok, false);
+    assert.match((await create({ ...spec, buttons: [{ id: 'send', label: 'Send' }] })).error, /exact final text/);
+    const made = await create(spec);
+    assert.equal(made.ok, true);
+    assert.deepEqual(env.cards.lookup(made.id).card, normalizeCard(canonical));
+    assert.deepEqual(await create(canonical), made, 'retrying with options keeps the same tool call id');
+
     const stranger = await tools.suslik_card_close({ sessionKey: 'agent:main:cron:x' }).execute('t0', { card: id, as: 'done' });
     assert.equal(stranger.details.ok, false);
     assert.equal(env.cards.lookup(id).state, 'open');

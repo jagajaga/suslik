@@ -60,7 +60,8 @@ const PARAMETERS = {
       },
     },
     sends: { type: 'boolean', description: 'true when the card approves sending something on his behalf (an email, a message, a post). Give the option that sends id "send" (a confirm: its submit sends). Such a card needs `text`, the exact final text.' },
-    options: { type: 'array', items: OPTION, description: 'buttons / choice.' },
+    options: { type: 'array', items: OPTION, description: 'Use options for both buttons and choice cards.' },
+    buttons: { type: 'array', items: OPTION, description: 'Alias for options on buttons cards only. Omit when using options.' },
     items: {
       type: 'array',
       description: 'checklist: e.g. one per email.',
@@ -454,10 +455,17 @@ export default definePluginEntry({
       name: 'suslik_card',
       description: DESCRIPTION,
       parameters: PARAMETERS,
-      async execute (toolCallId, params) {
+      async execute (toolCallId, { buttons, ...card }) {
+        if (buttons !== undefined) {
+          if (card.kind !== 'buttons' || card.options !== undefined) {
+            const error = 'Use buttons only for kind "buttons" and never together with options.';
+            return { content: [{ type: 'text', text: `Card not shown: ${error}` }], details: { ok: false, error } };
+          }
+          card.options = buttons;
+        }
         let r;
         try {
-          r = await post('/internal/cards', { sessionKey: ctx?.sessionKey || '', toolCallId, card: params });
+          r = await post('/internal/cards', { sessionKey: ctx?.sessionKey || '', toolCallId, card });
         } catch (e) {
           r = { status: 503, error: `Suslik is unreachable (${e.message}); ask in plain text instead.` };
         }
