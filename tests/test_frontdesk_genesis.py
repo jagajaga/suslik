@@ -393,6 +393,11 @@ def test_with_the_setting_a_self_hosted_server_takes_one_tap_and_the_anchor_once
         assert f.read() == P.unb64u(blob)
     again = G.app_get(d, "linux", enrol="app")
     assert (again["state"], again["tofu_secret"], again["fingerprint"]) == ("done", None, fp)
+    # a secret left beside a set-up (as a request that lost the race to the anchor used to leave one) is never handed out
+    CH.write_atomic(os.path.join(d, "enrol-app", "tofu.json"),
+                    json.dumps({"secret": P.b64u(os.urandom(16)), "expires_at": int(time.time()) + 600}).encode())
+    again = G.app_get(d, "linux", enrol="app")
+    assert (again["state"], again["tofu_secret"], again["fingerprint"]) == ("done", None, fp)
     # the terminal refuses too: no second genesis from either side
     out = []
     assert G.login(d, say=out.append, ask=lambda q: "yes") == 1 and "already set up" in out[0]
