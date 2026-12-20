@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { PersonalAgents, templates } from '../src/personal-agents.js';
+import { linkedDiagram, toolFields } from '../src/agent-diagram.js';
 import { AgentRunner } from '../src/agent-runner.js';
 import { localDay, nextRun, nextMidnight } from '../src/agent-schedule.js';
 
@@ -61,7 +62,7 @@ test('isolated job, validated reports, dedup, feedback and approval, budget roll
   const report = await running(env);
   const id = report.agentId;
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].spec.payload.toolsAllow, ['web_search', 'web_fetch', 'suslik_agent_report']);
+  assert.deepEqual(calls[0].spec.payload.toolsAllow, ['*']);
   assert.throws(() => runner.report({ ...report, sessionKey: 'agent:main' }), /active run/);
   const item = { key: 'first', fields: { title: { type: 'text', value: 'A' } } };
   assert.throws(() => runner.report({ ...report, items: [{ ...item, fields: { unknown: {} } }] }));
@@ -691,4 +692,73 @@ test('stored evidence requirements apply to each merged result, including retrie
   const runId = read().runs[0].id;
   env.runner.report({ ...report, runId, items: [{ key: 'second', fields: { photos, missing: null }, match: true }] });
   assert.deepEqual(read().items[0].fields, { title: partial.fields.title, photos });
+});
+
+test('inspection requires an active matching run and successful retrieval before a verified match', async () => {
+  const env = setup();
+  const report = await running(env);
+  assert.ok(env.runner.ownsJob(report.sessionKey));
+  assert.equal(env.runner.ownsJob('agent:main:cron:job10'), false);
+  const photo = 'https://example.com/image.jpg';
+  const state = env.agents.get(report.agentId);
+  state.evidence = { required: ['photos'], reason: 'title', inspect: true };
+  env.agents.save(state);
+  const media = args => env.runner.media({ ...report, ...args });
+  const urls = [photo];
+  assert.throws(() => media({ urls, sessionKey: 'agent:main:cron:job10' }), /active/);
+  assert.throws(() => media({ urls, runId: 'old' }), /active/);
+  assert.throws(() => media({ urls: ['https://example.com/widget/id/token'] }), /public/);
+  assert.throws(() => media({ inspected: urls }), /Unknown/);
+  assert.deepEqual(media({ urls }), { ok: true });
+  assert.ok(!JSON.stringify(env.agents.get(report.agentId).job).includes(photo));
+  const items = [{ key: 'one', fields: { photos: { type: 'image', urls } }, match: true }];
+  assert.throws(() => env.runner.report({ ...report, items }), /inspection/);
+  env.runner.report({ ...report, items: [{ ...items[0], match: false,
+    fields: { ...items[0].fields, title: { type: 'text', value: 'Could not inspect image' } } }] });
+  assert.throws(() => env.runner.report({ ...report, items }), /inspection/);
+  media({ inspected: urls });
+  env.runner.report({ ...report, items, summary: 'Complete' });
+  assert.throws(() => media({ urls }), /active/);
+});
+
+test('interactive diagram is scoped to an owner result and rotates after a change', async () => {
+  const env = setup();
+  const report = await running(env);
+  const { agentId } = report;
+  env.agents.bridge.config = { publicOrigin: 'https://example.com', basePath: '/app' };
+  env.agents.bridge.store = { chatById: () => ({ user_id: 1 }) };
+  const state = env.agents.get(agentId);
+  state.bundle.agent.fields.push({ key: 'drawing', type: 'link', label: 'Diagram' });
+  env.agents.save(state);
+  const block = { x: 0, y: 0, w: 60, h: 40, label: 'Input', detail: 'Details' };
+  const spec = { field: 'drawing', title: 'Flow', note: '<script>bad()</script>', blocks: [block] };
+  const submit = diagram => env.runner.report({ ...report, items: [{ key: 'flow', fields: {}, diagram }] });
+  const fields = () => env.agents.get(agentId).bundle.items[0].fields;
+  const view = token => linkedDiagram(env.agents, agentId, token);
+  assert.throws(() => submit({ ...spec, blocks: [block, block] }), /diagram/);
+  submit(spec);
+  const token = fields().drawing.url.split('/').pop();
+  assert.ok(view(token).html.includes('&lt;script&gt;'));
+  assert.equal(view(token + 'x'), null);
+  assert.deepEqual(toolFields(fields()), {});
+  submit(undefined);
+  assert.ok(view(token));
+  submit({ ...spec, note: 'Updated' });
+  assert.equal(view(token), null);
+  const next = fields().drawing.url.split('/').pop();
+  assert.ok(view(next));
+  env.agents.bridge.store.chatById = () => ({ user_id: 2 });
+  assert.equal(view(next), null);
+  submit(null);
+  assert.equal(fields().drawing, undefined);
+});
+
+test('an optional evidence policy stays on the server and follows revisions', async () => {
+  const { agents } = setup();
+  const evidence = { required: ['photos'], reason: 'title', inspect: true };
+  await assert.rejects(agents.draft({ template: 'rental', evidence: { ...evidence, reason: 'bad' } }), /evidence/);
+  const { agent } = await agents.draft({ template: 'rental', evidence }, 5);
+  assert.equal(agent.evidence, undefined);
+  const revised = await agents.draft({ reviseId: agent.id, goal: 'Updated objective' }, 5);
+  assert.deepEqual(agents.get(revised.agent.id).evidence, evidence);
 });

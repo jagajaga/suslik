@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title><style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:620px;padding:18px;background:#f6f7f4;color:#163930;font:16px/1.45 system-ui;overflow-wrap:anywhere}
+h1{font-size:24px;line-height:1.2;margin:0}p{margin:10px 0 18px;color:#425c55}
+section{border-radius:14px;overflow:hidden;position:relative;aspect-ratio:1;margin-bottom:16px;background:#e2e8e4;border:2px solid #26483d}
+button{color:inherit;position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:0;
+padding:0;cursor:pointer;background:#d7ede2;border:1px solid #375c51;font:600 14px/1.2 system-ui}
+button span{max-width:100%}button:nth-child(3n+2){background:#f7e7cf}button:nth-child(3n){background:#dce7f1}
+b{font-size:14px}button[aria-pressed=true]{color:white;background:#12614c}
+article{padding:10px 12px;border-bottom:1px solid #cedbd4;cursor:pointer}
+article.active{background:#d7ede2;border-radius:10px}strong{display:block;margin-bottom:3px}
+article{border-radius:10px}button:hover,button:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
+@media(prefers-color-scheme:dark){
+ body{background:#102622;color:#e5f6ef}p{color:#c3d6d1}button{color:#18362e}
+ article{border-color:#314a42}article.active{background:#20493e}
+ button[aria-pressed=true]{background:#08725a}
+}
+</style><h1>{{title}}</h1><p>{{note}}</p><section>
+{{buttons}}
+</section><main>{{details}}</main>
+<script>
+const buttons=[...document.querySelectorAll('button')], notes=[...document.querySelectorAll('article')];
+function fit(){buttons.forEach(b=>{const s=b.lastElementChild;s.hidden=false;s.style.display='';if(b.clientWidth<72||b.clientHeight<60||b.scrollHeight>b.clientHeight||b.scrollWidth>b.clientWidth)s.style.display='none'})}
+buttons.forEach((b,i)=>{
+ b.setAttribute('aria-label', notes[i].firstElementChild.textContent);
+ const select=()=>{buttons.forEach((x,j)=>{x.setAttribute('aria-pressed',String(i===j));notes[j].classList.toggle('active',i===j)});document.querySelector('main').replaceChildren(notes[i],...notes.filter(n=>n!==notes[i]))};
+ b.onclick=select;notes[i].onclick=select;notes[i].onkeydown=e=>{if(e.key==='Enter')select()};
+});addEventListener('resize',fit);fit();
+</script>

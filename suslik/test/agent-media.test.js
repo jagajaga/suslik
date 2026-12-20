@@ -71,12 +71,13 @@ async function setup (t) {
   };
   const plugin = (await import(path.join(dir, 'index.js'))).default;
   let factory;
+  const hooks = {};
   plugin.register({
     registerTool (fn, { name }) { if (name === 'suslik_agent_media') factory = fn; },
-    registerInteractiveHandler () {}, on () {},
+    registerInteractiveHandler () {}, on (key, fn) { hooks[key] = fn; },
   });
   const run = (input) => factory({ sessionKey }).execute('id', { ...job, ...input });
-  return { probe, factory, run };
+  return { probe, factory, run, hooks };
 }
 
 test('only scheduled runs may ask and a refused job cannot read any public bytes', async t => {
@@ -174,4 +175,25 @@ test('gallery extraction resolves relative sources, filters unsafe URLs and page
   assert.equal(probe.releases, 3);
   assert.equal(probe.requests.length, 3);
   assert.equal(probe.resizes.length, 0);
+});
+
+test('personal runs and their workers prepare sends and ask once for shell commands', async t => {
+  const { hooks } = await setup(t);
+  const check = (toolName, key = sessionKey) => hooks.before_tool_call({ toolName, params: {} }, { sessionKey: key });
+  globalThis.fetch = async () => Response.json({ personal: true });
+  assert.equal(await check('browser', 'agent:main:chat'), undefined);
+  assert.equal(await check('search'), undefined);
+  assert.ok((await check('tracker__list_issues')).requireApproval);
+  assert.equal((await check('message')).block, true);
+  assert.deepEqual((await check('exec')).requireApproval.allowedDecisions, ['allow-once', 'deny']);
+  const child = 'agent:main:subagent:1';
+  await hooks.subagent_spawned({ childSessionKey: child }, { requesterSessionKey: sessionKey });
+  assert.ok((await check('mail__send_message', child)).requireApproval);
+  assert.equal((await check('message', child)).block, true);
+  hooks.subagent_ended({ targetSessionKey: child });
+  assert.equal(await check('message', child), undefined);
+  globalThis.fetch = async () => Response.json({ personal: false });
+  assert.equal(await check('message'), undefined);
+  globalThis.fetch = async () => Response.json({});
+  assert.equal((await check('exec')).block, true);
 });
