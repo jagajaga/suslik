@@ -192,7 +192,7 @@ test("each mutant of the page's asker pin is caught", { skip }, async () => {
   try {
     await eachMutant(MUTANTS, 2, async ([what, text, repl], i) => {
       const bad = await life({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
-      assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
+      assert.ok(bad.length > 0, `no check caught the mutant: ${what}`);
       console.log(`mutant caught: ${what}: ${bad.join("; ")}`);
     });
   } finally {

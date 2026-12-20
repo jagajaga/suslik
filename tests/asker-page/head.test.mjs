@@ -109,7 +109,7 @@ test("a mutant of each line that keeps the head is caught by a failed check", { 
   try {
     for (const [i, [what, text, repl]] of MUTANTS.entries()) {
       const bad = await visits({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
-      assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
+      assert.ok(bad.length > 0, `no check caught the mutant: ${what}`);
       console.log(`mutant caught: ${what}: ${bad.join("; ")}`);
     }
   } finally {
