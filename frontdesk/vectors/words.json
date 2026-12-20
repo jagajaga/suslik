@@ -106,7 +106,7 @@
    "result.not_sent": "Your words weren't sent: this question changed. Decide again.",
    "risk.blocking_run": "Something on these days is hidden, new, not sorted yet or can't be read right now: {from}–{to}",
    "risk.cross_reader": "Together, people you answered would know you are away {from}–{to}",
-   "risk.first_ask": "{person}'s first answered question",
+   "risk.first_ask": "First answer to {person}",
    "risk.no_ai": "{person} chose: no AI",
    "risk.pattern": "{person} could see a weekly pattern",
    "risk.quote": "Quotes your own words",
