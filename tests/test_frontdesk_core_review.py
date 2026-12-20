@@ -2578,26 +2578,28 @@ def test_the_card_and_digest_words_read_as_agreed():
                                                              "asker.sign_out", "asker.heading_invite",
                                                              "asker.heading_signin", "asker.reinvite")] == [
         "Sign-in refused: this passkey may have been copied",
-        "This device is signed in to another invite. Sign out first to use this link.", "Sign out",
-        "You're invited to ask questions here", "Sign in to ask questions", "Re-invite",
+        "This browser already holds another invite", "Sign out",
+        "You're invited to ask questions", "Welcome back", "Re-invite",
         "Вход отклонён: возможно, этот ключ доступа скопирован",
-        "На этом устройстве уже открыто другое приглашение. Чтобы открыть эту ссылку, сначала выйдите.", "Выйти",
-        "Вас пригласили задавать здесь вопросы", "Войдите, чтобы задать вопрос", "Пригласить заново"]
-    # the asker page's question heading and the line under it; the ru heading names no one, since a name that is not
-    # declined cannot follow «Задайте вопрос»
+        "В этом браузере уже открыто другое приглашение", "Выйти",
+        "Вас пригласили задавать вопросы", "С возвращением", "Пригласить заново"]
+    # the asker page's question heading and the line under it; the ru heading puts the name after «Кому:», where a
+    # name that is not declined reads right
     assert [core[lang][k] for lang in ("en", "ru") for k in ("asker.intro", "asker.intro_note")] == [
-        "Ask {owner} a question", "{owner} sees it and decides what to answer.",
-        "Задайте вопрос", "{owner} увидит его и решит, что ответить."]
+        "Ask {owner}", "Answers use only what {owner} chose to share with you.",
+        "Кому: {owner}", "В ответах только то, чем {owner} разрешает с вами делиться."]
     # the dead-link and unreachable-desk headings and the line under each; neither names anyone (§9.1: the page has
     # only the name written in the link there, which anyone could forge)
     assert [core[lang][k] for lang in ("en", "ru") for k in ("asker.link_dead", "asker.link_dead_note", "asker.down",
                                                              "asker.down_note")] == [
-        "This link no longer works", "Ask for a new one.", "This Suslik can't be reached", "Try again later.",
-        "Эта ссылка больше не работает", "Попросите новую.", "Этот Суслик сейчас недоступен", "Попробуйте позже."]
+        "This link doesn't work any more", "It was already used, or a newer link replaced it.",
+        "Can't connect right now", "Nothing you typed is lost.",
+        "Эта ссылка больше не работает", "Ею уже воспользовались, или её заменила новая.",
+        "Сейчас не удаётся подключиться", "Всё, что вы ввели, на месте."]
     # a heading ends without a full stop
     for lang in ("en", "ru"):
         for k in ("asker.intro", "asker.link_dead", "asker.down",
-                  *(k for k in core[lang] if k.startswith("asker.heading"))):
+                  *(k for k in core[lang] if k.startswith("asker.heading") and not k.endswith("_note"))):
             assert not core[lang][k].rstrip().endswith("."), f"{lang} {k}: a heading ends without a full stop"
     # the approving devices' rows (GET /v1/approvers `state`); {date} is the app's, from provisional_until and the
     # pending revocation's effective_at

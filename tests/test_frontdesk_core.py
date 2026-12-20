@@ -706,9 +706,12 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     en, ru = R.words("en"), R.words("ru")
     assert {"asker.unchecked", "asker.new_device", "asker.record_note"} <= set(en)    # the asker page's source
     assert base(en) == base(ru), base(en) ^ base(ru)               # every word in both languages
-    # the ru question heading names no one (a name that is not declined cannot follow «Задайте вопрос»); the line
-    # under it, asker.intro_note, names the owner in the nominative
-    ru_drops = {"asker.intro": {"{owner}"}}
+    # a ru asker-page line names no one where the name would have to be declined (after a preposition, or as the one
+    # shown or sent to) or would need a gender (a past-tense verb); where the nominative fits, it names the owner
+    ru_drops = {k: {"{owner}"} for k in (
+        "asker.check_code_next", "asker.check_title", "asker.failed", "asker.from_auto", "asker.held",
+        "asker.placeholder", "asker.placeholder_more", "asker.unchecked", "asker.unconfirmed",   # declined
+        "asker.check_started", "asker.confirmed")}                                                 # a gender
     for k in base(en):                                             # with the same placeholders in every form
         assert set().union(*(re.findall(r"{\w+}", v) for x, v in en.items() if x.split("#")[0] == k)) - \
             ru_drops.get(k, set()) == \

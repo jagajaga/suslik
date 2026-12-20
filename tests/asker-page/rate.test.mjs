@@ -2,7 +2,7 @@
 // The two rate limits on the asker host show one line (CIRCLES.md §9.1, "the edge's rate limit"): the edge's, per client
 // address on every /v1/ path, and desk-gate's own, per session on the passkey option routes. Both answer 429
 // {"error":"rate"}; the page shows the same server-written line for either, wherever it lands (an ask, its options, a
-// sign-in, the session), never "This link no longer works" or a generic error. Pictured at a phone's and a desktop's
+// sign-in, the session), never "This link doesn't work any more" or a generic error. Pictured at a phone's and a desktop's
 // width; mutants of app.js, each re-pinned in its own copy of the page, are each caught.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
