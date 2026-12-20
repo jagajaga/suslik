@@ -351,6 +351,12 @@ harden_ssh() {
     echo "would reload ssh"
     return 0
   fi
+  # Ubuntu 24.04 starts sshd on the first connection. Before that, ssh.socket
+  # has no ssh.service RuntimeDirectory and both sshd -t and -T refuse to run.
+  sshd_runtime=${SUSLIK_SSHD_RUNTIME_DIR:-/run/sshd}
+  if [ ! -d "$sshd_runtime" ]; then
+    install -d -m 0755 "$sshd_runtime" || fail_with "could not create the ssh runtime directory"
+  fi
   install -m 0755 -d "$(dirname "$SSHD_DROPIN")"
   {
     echo "# Suslik setup (setup.sh): this server takes ssh keys only. Without a key, use the"
