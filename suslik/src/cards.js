@@ -553,6 +553,9 @@ export class Cards {
       throw Object.assign(new CardError(409, closed ? 'This card is closed' : 'Already answered'), { card: cardView(c) });
     }
     const a = validateAnswer(card, body);
+    const toolRequest = c.tool_call_id?.startsWith('inbox:agent-tool-');
+    const approval = toolRequest && this.bridge.personalAgents?.toolApprovals?.get(c.id);
+    if (toolRequest && (!approval || via !== 'app' || c.user_id !== 1)) throw new CardError(409, 'This approval is unavailable');
     this.bridge.personalAgents?.beforeAnswer?.(c.id, a);
     a.summary = answerSummary(card, a);
     a.at = nowSec();
@@ -562,7 +565,8 @@ export class Cards {
     if (!won) return this.settle(this.row(c.id), body, { via, clientId });
     this.refresh(c.id);
     this.bridge.mirror?.cardChanged?.(c.chat_id, c.id);
-    const handled = this.bridge.personalAgents?.answer(c.id, a);
+    if (approval) approval.resolve(a.option === 'allow');
+    const handled = approval || this.bridge.personalAgents?.answer(c.id, a);
     const preparation = handled ? false : this.bridge.personalAgents?.preparation(c.id, c.chat_id, a);
     if (preparation === false) {
       // The app expects an answer bubble even when no bot turn should follow.

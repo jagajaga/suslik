@@ -13,6 +13,7 @@ import {
 import { AuthError, OWNER_ID } from './auth.js';
 import { PairError } from './pairing.js';
 import { pairPage, assetLinks } from './pair-page.js';
+import { linkedDiagram, toolFields } from './agent-diagram.js';
 import { BridgeError } from './bridge.js';
 import { mergeDuplicateReplies } from './reply-dupes.js';
 import { FolderError } from './folders.js';
@@ -488,7 +489,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   // The Telegram copy's link to a widget: no session, the token is the permission, and the CSP sandbox gives the page
   // an opaque origin (no cookies or storage of this site, no network, no way to frame or call anything here).
   app.get('/widget/:id/:token', async (req, reply) => {
-    const page = bridge.widgets?.linked(req.params.id, req.params.token);
+    const page = bridge.widgets?.linked(req.params.id, req.params.token) ??
+      linkedDiagram(bridge.personalAgents, req.params.id, req.params.token);
     reply.header('cache-control', 'private, no-store').header('referrer-policy', 'no-referrer').header('x-content-type-options', 'nosniff').header('x-robots-tag', 'noindex');
     if (!page) return reply.code(404).type('text/plain; charset=utf-8').send('This widget is gone.');
     return reply.header('content-security-policy', LINK_CSP).header('permissions-policy', LINK_PERMISSIONS).header('x-frame-options', 'DENY').header('cross-origin-resource-policy', 'same-origin')
@@ -1184,7 +1186,7 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     const { items, rules, runs } = agents.get(agent.id).bundle;
     const from = Math.max(0, Number(req.body.offset) || 0);
     return { ok: true, agent, summary: runs[0]?.summary, total: items.length,
-      items: items.slice(from, from + 10).map(({ id, key, fields, status }) => ({ id, key, fields, status })),
+      items: items.slice(from, from + 10).map(({ id, key, fields, status }) => ({ id, key, fields: toolFields(fields), status })),
       rules: rules.filter(r => r.active) };
   });
   app.post('/internal/agents/draft', async req => {
@@ -1193,6 +1195,14 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     const { agent } = await bridge.personalAgents.draft(req.body.agent, chat.id);
     return { ok: true, id: agent.id };
   });
+  app.post('/internal/agents/tool-policy', async (req, reply) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try { return await bridge.agentRunner.toolPolicy(req.body, controller.signal); }
+    finally { reply.raw.off('close', cancel); }
+  });
+  app.post('/internal/agents/media', async req => bridge.agentRunner.media(req.body));
   app.post('/internal/agents/report', async req => bridge.agentRunner.report(req.body));
   app.post('/internal/cards', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');

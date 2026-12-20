@@ -2108,7 +2108,21 @@ The personal-agents skill proposes a draft with a Start card in an owner chat. F
 takes `agent.reviseId` from that chat. Edit also binds the next proposal for 15 minutes. A draft can replace
 an earlier draft, but replacing an approved schedule requires a new owner approval. For independent agents
 with the same title, pass `agent.separate=true` explicitly. Scheduled work runs
-as an isolated one-shot OpenClaw job with a finite tool list. Each new job receives active rules.
+as an isolated one-shot OpenClaw job under the bot’s current tool policy. Each new job receives active rules.
+The cards plugin checks scheduled direct messages and asks for single-use approval in the
+agent’s Suslik chat for shell commands, browser interactions and MCP calls. Approval applies to
+one waiting call, expires after 90 seconds and can only be given from the owner’s app. Tool visibility still depends on the installation,
+connected accounts and host policies. This hook covers supported tool calls and is not a sandbox.
+Install the matching plugin before enabling these jobs.
+
+Drafts can set an optional server-side `agent.evidence` with `required` field keys, a separate
+`reason` text field key and `inspect: true` to require image checks. The job can call
+`suslik_agent_media` with a public HTTPS page and offset, or up to four image URLs per call.
+Only the active session can record image checks. Successful retrieval does not prove relevance.
+Use `item.diagram` with a secondary link field key, title, note and up to 20 non-overlapping
+blocks. Each block has integer x, y, w and h on a 100 × 100 grid, a label and detail.
+The owner sees a sandboxed page. Anyone holding its secret link can view it until the diagram
+changes or the chat is deleted. Set diagram to null to remove it.
 The first inactive date is evaluated in the schedule's zone. Daily spending resets at local midnight.
 Reported usage is checked between jobs, so the last job can overshoot a limit. Missing costs pause the agent.
 An action opens a preparation card in the agent chat. A separate approval is required for delivery.
