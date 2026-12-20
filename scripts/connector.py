@@ -1433,10 +1433,11 @@ class Connector:
         argv = [sys.executable, os.path.join(self.host.root, "scripts", "stack-init.py"), "--secrets"]
         if google_add and "openclaw-gateway" in (also or []) and ASSISTANT_SERVICE in self.running():
             # Only the built-in endpoint takes precedence over stale local credentials.
-            check = ('{{range .Config.Env}}{{if eq . "GOOGLE_SIDECAR_URL=http://google-actions:8000"}}'
-                     'configured{{end}}{{end}}')
-            rc, result = self.host.run(["docker", "inspect", "--type", "container", "--format", check,
-                                        f"{self._project()}-openclaw-gateway-1"], timeout=15)
+            rc, result = self.host.run([
+                "docker", "inspect", "--type", "container", "--format",
+                '{{range .Config.Env}}{{if eq . "GOOGLE_SIDECAR_URL=http://google-actions:8000"}}configured{{end}}{{end}}',
+                f"{self._project()}-openclaw-gateway-1",
+            ], timeout=15)
             if rc == 0 and result.strip() == "configured":
                 argv.append("--google-add=" + google_add)
                 also = [ASSISTANT_SERVICE]
