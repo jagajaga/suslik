@@ -16,7 +16,7 @@ import { buildServer } from '../src/server.js';
 import { ConnectClient } from '../src/connect.js';
 import { Inbox } from '../src/inbox.js';
 import { apnsMessage } from '../src/push.js';
-import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents, suggestCircles } from '../src/circles-proxy.js';
+import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents, suggestCircles, withPeople } from '../src/circles-proxy.js';
 import { Contours } from '../src/contours.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -24,7 +24,7 @@ import { FakeOpenClaw } from './fake-openclaw.js';
 const SECRET = Buffer.from('12345678901234567890');
 
 /** desk-core, in memory: records each call and answers with what it got. */
-function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUnsigned = false, state = {} } = {}) {
+function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUnsigned = false, state = {}, proposals = null } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
@@ -38,6 +38,8 @@ function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUns
       return { status: 200, json: async () => ({ events: ev, cursor: ev.at(-1)?.id ?? after }) };
     }
     if (u.pathname === '/v1/asks/decisions') return { status: 409, json: async () => ({ error: 'stale', code: 'replay' }) };
+    if (proposals && u.pathname === '/v1/trust-circles/proposals') return { status: 200, json: async () => ({ title: 'T', proposals }) };
+    if (proposals && u.pathname === '/v1/askers') return { status: 200, json: async () => ({ people: [{ id: 'pe_AAAAAAAA', registry_id: 'p_alex' }] }) };
     if (refuseUnsigned && init.method !== 'GET' && /^\/v1\/(peers|asks\/outgoing)/.test(u.pathname) && !/\/cards\/[^/]+\/dismiss$/.test(u.pathname) &&
         !(init.body && JSON.parse(init.body).signed)) {
       return { status: 400, json: async () => ({ error: 'the body carries the owner\'s envelope as `signed`', code: 'bad_request' }) };
@@ -48,11 +50,11 @@ function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUns
   return { fetchImpl, calls };
 }
 
-async function setup ({ down = false, strangeBearer = false, connect = null, refuseUnsigned = false, setup: setupService = null, deskState = {} } = {}) {
+async function setup ({ down = false, strangeBearer = false, connect = null, refuseUnsigned = false, setup: setupService = null, deskState = {}, proposals = null, contours = null } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-'));
   fs.writeFileSync(path.join(tmp, 'desk.bearer'), 'gw-desk-bearer\n');
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
-  const fake = fakeDesk({ down, strangeBearer, refuseUnsigned, state: deskState });
+  const fake = fakeDesk({ down, strangeBearer, refuseUnsigned, state: deskState, proposals });
   const circlesDesk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'desk.bearer'), fetchImpl: fake.fetchImpl, connect, setup: setupService });
   const db = openDb(':memory:');
   const store = new Store(db);
@@ -60,7 +62,7 @@ async function setup ({ down = false, strangeBearer = false, connect = null, ref
   auth.setPassword('owner password 123');
   auth.setTotpSecret(SECRET);
   const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
-  const app = buildServer({ config, auth, bridge, store, circlesDesk });
+  const app = buildServer({ config, auth, bridge, store, circlesDesk, ...(contours && { contours }) });
   const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
   const h = { authorization: `Bearer ${r.json().token}` };
   const t = auth.createTestUser('t');
@@ -392,4 +394,47 @@ test('GET /api/v1/asks comes back with the suggestion filled from graph-tools; e
   const other = await app.inject({ method: 'GET', url: '/api/v1/asks/digest', headers: h });
   assert.equal(other.statusCode, 200);
   assert.equal(toTools.length, 1);                                       // no other route asks graph-tools
+});
+
+test('a proposed circle suggests only people desk-core has, by the registry ids on its part\'s facts', async () => {
+  const proposals = [{ id: 'pp_ct_job1', part: 'ct_job1' }, { id: 'pp_ct_rowing', part: 'ct_rowing' }];
+  const asked = [];
+  const desk = {
+    log: () => {},
+    call: async (method, p) => {
+      asked.push(`${method} ${p}`);
+      return { status: 200, body: { people: [{ id: 'pe_AAAAAAAA', registry_id: 'p_alex' }, { id: 'pe_BBBBBBBB', registry_id: null }] } };
+    },
+  };
+  const contours = {
+    url: 'http://graph-tools',
+    tools: async (method, route, body) => {
+      asked.push(`${method} ${route} ${body.parts.join(',')}`);
+      return { people: { ct_job1: [{ person_id: 'p_alex', facts: 4 }, { person_id: 'p_stranger', facts: 9 }], ct_rowing: [] } };
+    },
+  };
+  const got = await withPeople({ title: 'T', proposals }, desk, contours);
+  assert.deepEqual(asked, ['POST /circles/part-people ct_job1,ct_rowing', 'GET /v1/askers']);
+  assert.equal(got.people_known, true);
+  assert.deepEqual(got.proposals.map((p) => p.people), [
+    [{ id: 'pe_AAAAAAAA', facts: 4, why: { key: 'proposal.people.why', part: 'ct_job1' } }], []]);
+  // graph-tools down, or no graph-tools: no people, and the app is told it does not know
+  const down = await withPeople({ proposals }, desk, { url: 'x', tools: async () => { throw new Error('down'); } });
+  assert.equal(down.people_known, false);
+  assert.deepEqual(down.proposals.map((p) => p.people), [[], []]);
+  assert.equal((await withPeople({ proposals }, desk, { url: '' })).people_known, false);
+  const other = { path: '/v1/trust-circles/proposals' };
+  assert.equal(await withPeople(other, desk, contours), other, 'an answer without proposals passes unchanged');
+});
+
+test('the app\'s proposed circles come with the people graph-tools and desk-core both know', async () => {
+  const contours = {
+    enabled: false, url: 'http://graph-tools',
+    tools: async () => ({ people: { ct_job1: [{ person_id: 'p_alex', facts: 3 }, { person_id: 'p_stranger', facts: 5 }] } }),
+  };
+  const { app, h } = await setup({ proposals: [{ id: 'pp_ct_job1', part: 'ct_job1' }], contours });
+  const r = await app.inject({ method: 'GET', url: '/api/v1/trust-circles/proposals', headers: h });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.deepEqual(r.json(), { title: 'T', people_known: true, proposals: [{ id: 'pp_ct_job1', part: 'ct_job1',
+    people: [{ id: 'pe_AAAAAAAA', facts: 3, why: { key: 'proposal.people.why', part: 'ct_job1' } }] }] });
 });

@@ -1919,3 +1919,43 @@ def test_someone_on_blocked_and_in_another_circle_gets_no_rows(cal, form):
     cal.w.commit("release", "circle.members", "members:tc_blocked", {"circle": "tc_blocked", "people": []})
     out = cal.compute()
     assert out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
+
+
+@pytest.mark.parametrize("kind,part", [("work", "ct_job"), ("personal_life", "ct_fam"), ("interests", "ct_row")])
+def test_each_proposals_reason_says_exactly_what_its_circle_lets_the_day_signer_sign(cal, kind, part):
+    """The review's P6: a proposed circle, accepted as offered, and what the day signer then signs for someone in it,
+    against what its reason (`proposal.<kind>.why`) says. A work circle asks before telling where he is, so no trip
+    goes and a day he travels is plain busy: its reason claims no travel days. The family circle tells his city: its
+    own trips and those of no part go with their city, a trip of another part is busy, and every day row carries
+    clock times, which its reason says. A hobby circle tells free or busy each day and nothing of trips."""
+    import ticks as TK
+    cs = {"ct_open": {}, part: {"kind": kind}, "ct_other": {"kind": "work" if kind != "work" else "interests"}}
+    cal.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False, "deleted": False,
+         **({"kind": x["kind"]} if x else {})} for c, x in cs.items()]})
+    [pr] = [p for p in TK.proposals(cs) if p["part"] == part]
+    cal.w.commit("release", "policy.set2", "policy:tc_prop", TK.set2_body("tc_prop", pr["ticks"], cs))
+    cal.w.commit("release", "circle.members", "members:tc_prop", {"circle": "tc_prop", "people": ["pe_ivy"]})
+    cal.ready()
+    _trip(cal, "2027-01-25", "2027-01-27", contours=(part,))             # a trip of the proposal's own part
+    _trip(cal, "2027-02-08", "2027-02-09", contours=())                  # a trip of no part
+    _trip(cal, "2027-02-15", "2027-02-16", contours=("ct_other",))       # a trip of another part
+    out = cal.compute()
+    trips = sorted(t["from"] for t in out["people"]["pe_ivy"]["trips"])
+    states = {d: cal.day(out, "pe_ivy", d)["state"] for d in ("2027-01-26", "2027-02-08", "2027-02-15")}
+    hours = any(r["times"] for r in out["people"]["pe_ivy"]["days"])
+    en, ru = TK.words("en")[pr["why"]["key"]], TK.words("ru")[pr["why"]["key"]]
+    if kind == "personal_life":
+        assert trips == ["2027-01-25", "2027-02-08"] and all(
+            t["city"] for t in out["people"]["pe_ivy"]["trips"]), out["people"]["pe_ivy"]["trips"]
+        assert states == {"2027-01-26": "travel", "2027-02-08": "travel", "2027-02-15": "busy"}
+        assert hours
+        assert "clock times" in en and "trips with their city, except trips of your other parts" in en \
+            and "show as busy" in en
+        assert "с точным временем" in ru and "поездки с городом" in ru
+    else:
+        assert trips == [] and set(states.values()) == {"busy"} and not hours
+        assert not any(w in en for w in ("travel)", "which days you travel", "clock", "your trips", "city"))
+        assert not any(w in ru for w in ("дни в поездках", "точным временем", "город"))
+        if kind == "work":
+            assert "a day you travel shows as busy" in en and "день в поездке виден как занятый" in ru

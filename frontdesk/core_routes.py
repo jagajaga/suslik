@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 
 import chains as CH
 import core_decide as D
@@ -28,6 +29,8 @@ from fdhttp import HttpError, Router
 
 _WORDS = None
 LONG_POLL_S = 25
+PROPOSALS_META = "circle_proposals"    # {proposal id: {state: accepted | deleted, name, circle}}
+PROPOSAL_NAME_MAX = 80
 
 
 def words(lang: str) -> dict:
@@ -529,6 +532,85 @@ def owner_router(desk: Desk) -> Router:
         _auto_leaves(checked, {req["params"]["id"]})
         return 200, {"applied": _apply_with_auto(b, checked)}
     add("PUT", "/v1/trust-circles/:id/auto", auto_put)
+
+    # -- proposed circles: one per job, per hobby, per family group, from his own parts (ticks.proposals). What he did
+    # with each (renamed, deleted, accepted) is kept in circles.db's meta; nothing is shared until he signs one.
+    def _proposals_done() -> dict:
+        got = desk.db.meta(PROPOSALS_META, {})
+        return got if isinstance(got, dict) else {}
+
+    def _offered(v) -> list:
+        done = _proposals_done()
+        # a part some circle has on alone already has its circle; a circle of several parts (Work, Friends) does
+        # not stop a part from getting one of its own
+        alone = set()
+        for c in v.circles.values():
+            on = (c.get("policy") or {}).get("contours") or []
+            if not c.get("deleted") and len(on) == 1:
+                alone.add(on[0])
+        out = TK.proposals(v.contours, alone, [k for k, x in done.items() if x.get("state") in ("accepted", "deleted")])
+        for p in out:
+            p["name"]["text"] = (done.get(p["id"]) or {}).get("name")       # his rename, or null: the part's name
+        return out
+
+    def _proposal(v, pid: str) -> dict:
+        got = next((p for p in _offered(v) if p["id"] == pid), None)
+        if got is None:
+            raise HttpError(404, "no_proposal", "no such proposal")
+        return got
+
+    def _mark_proposal(pid: str, **kv) -> None:
+        with desk.db.tx() as db:
+            done = db.meta(PROPOSALS_META, {})
+            done = done if isinstance(done, dict) else {}
+            done[pid] = {**(done.get(pid) or {}), **kv}
+            db.set_meta(PROPOSALS_META, done)
+
+    def proposals_get(req):
+        w = TK.words(_lang(desk))
+        return 200, {"title": w["proposal.title"], "empty": w["proposal.none"], "words": w,
+                     "proposals": _offered(desk.view())}
+    add("GET", "/v1/trust-circles/proposals", proposals_get)
+
+    def proposal_accept(req):
+        """Accept a proposal: one new circle, its name, the proposal's ticks exactly as offered and the people he
+        keeps, under his signature. Edited ticks are a Save on the circle afterwards, or a circle of his own."""
+        pid = req["params"]["id"]
+        b = _body(req)
+        checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set2", "circle.members"}))
+        v = desk.view()
+        pr = _proposal(v, pid)
+        named = [i["leaf"]["body"].get("circle") for i in checked["changes"] if i["leaf"]["op"] == "circle.name"]
+        if len(named) != 1 or named[0] in v.circles:
+            raise HttpError(400, "bad_leaf", "a proposal becomes one new circle: one circle.name")
+        cid = named[0]
+        if any(i["leaf"]["body"].get("circle") != cid for i in checked["changes"]):
+            raise HttpError(400, "bad_leaf", "a leaf names another circle")
+        set2 = [i["leaf"]["body"] for i in checked["changes"] if i["leaf"]["op"] == "policy.set2"]
+        if set2 != [TK.set2_body(cid, pr["ticks"], v.contours)]:
+            raise HttpError(409, "proposal_changed", "sign the proposal's ticks as they are offered now")
+        out = _apply_with_auto(b, checked)
+        _mark_proposal(pid, state="accepted", circle=cid)
+        return 200, {"applied": out, "circle": cid}
+    add("POST", "/v1/trust-circles/proposals/:id/accept", proposal_accept)
+
+    def proposal_rename(req):
+        pid = req["params"]["id"]
+        name = _body(req).get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > PROPOSAL_NAME_MAX \
+                or unicodedata.normalize("NFC", name) != name or any(unicodedata.category(c)[0] == "C" for c in name):
+            raise HttpError(422, "bad_name", f"a name of 1 to {PROPOSAL_NAME_MAX} characters, no hidden ones")
+        _proposal(desk.view(), pid)
+        _mark_proposal(pid, name=name.strip())
+        return 200, {"renamed": pid}
+    add("POST", "/v1/trust-circles/proposals/:id/rename", proposal_rename)
+
+    def proposal_delete(req):
+        pid = req["params"]["id"]
+        _proposal(desk.view(), pid)
+        _mark_proposal(pid, state="deleted")
+        return 200, {"deleted": pid}
+    add("POST", "/v1/trust-circles/proposals/:id/delete", proposal_delete)
 
     # -- people and askers
     add("POST", "/v1/circles/people", lambda q: (200, {"applied": _signed_change(

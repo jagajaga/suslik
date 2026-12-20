@@ -908,8 +908,10 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     const theContours = contours || Contours.from(config, requestLog || (() => {}));
     registerContours(api, theContours);
     // Asks, approval, circles and askers (src/circles-proxy.js; circles phases 2 and 3): passed to desk-core literally,
-    // but for a first-time asker's suggested circle, from graph-tools (src/contours.js contact).
-    registerCircles(api, theDesk, { contact: typeof theContours?.contact === 'function' ? (ids) => theContours.contact(ids) : null });
+    // but for a first-time asker's suggested circle, from graph-tools (src/contours.js contact), and the proposed
+    // circles' people, which their parts' facts name (graph-tools through the contours routes' bearer).
+    registerCircles(api, theDesk, { contact: typeof theContours?.contact === 'function' ? (ids) => theContours.contact(ids) : null,
+      contours: theContours });
     registerTaskProfiles(api, taskProfiles);
     registerOwnerZone(api, zones);
 
