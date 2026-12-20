@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Overlay for the optional local model. Never mount a live home or checkout.
+services:
+  geometry:
+    cpus: 3
+    mem_limit: 6g
+    memswap_limit: 6g
+    volumes:
+      - type: bind
+        source: ${PHOTO_MODEL:?set the private CPU model directory}
+        target: /opt/learned
+        read_only: true
+        bind:
+          create_host_path: false

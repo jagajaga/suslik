@@ -160,7 +160,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `narwhals` | 2.29.0 | MIT | embedder |
 | `neo4j` | 5.28.8 | Apache-2.0 AND Python-2.0 | development, graph-tools, graph-ui |
 | `networkx` | 3.7 | BSD-3-Clause | embedder |
-| `numpy` | 2.3.3, 2.5.5 | BSD-3-Clause | embedder, suslik/meetings/server |
+| `numpy` | 2.3.3, 2.5.5 | BSD-3-Clause | embedder, suslik/meetings/server, suslik/photo-plan |
 | `onnxruntime` | 1.31.0 | MIT | suslik/meetings/server |
 | `opentelemetry-api` | 1.45.2 | Apache-2.0 | telegram-backup |
 | `packaging` | 26.3, 26.4 | Apache-2.0 OR BSD-2-Clause | development, embedder |
@@ -168,6 +168,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `pluggy` | 1.6.0 | MIT | development |
 | `protobuf` | 5.29.6 | BSD-3-Clause | whatsapp-importer |
 | `ptyprocess` | 0.7.0 | ISC | telegram-backup |
+| `pycolmap` | 4.2.1 | BSD-3-Clause | suslik/photo-plan |
 | `pycparser` | 3.11, 3.12 | BSD-3-Clause | development, graph-tools, stack/scheduler |
 | `pycryptodome` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
 | `pycryptodomex` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |

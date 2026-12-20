@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Run only on an amd64 host. Build on a builder and load the image before up --no-build.
+name: suslik-photo-plan
+services:
+  geometry:
+    build: .
+    image: suslik-photo-plan:local
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 96
+    tmpfs:
+      - /tmp:size=384m
+    volumes:
+      - type: bind
+        source: ${STATE:?set the OpenClaw state directory}/photo-plan
+        target: /run/vision
+        bind:
+          create_host_path: false

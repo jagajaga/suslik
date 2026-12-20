@@ -25,7 +25,7 @@ async function setup (t) {
       const probe = globalThis.mediaProbe;
       probe.fetches.push(opts);
       if (opts.url.includes('refused')) throw Error('internal diagnostic');
-      const response = new Response('123', { headers: { 'content-type': probe.type }, status: probe.status });
+      const response = new Response('123', { headers: { 'content-type': probe.type, ...probe.headers }, status: probe.status });
       return { response, finalUrl: probe.finalUrl, release: () => probe.releases++ };
     };
     export const isBlockedHostnameOrIp = host => host === 'site.local';
@@ -245,4 +245,105 @@ test('personal runs and their workers prepare sends and ask once for shell comma
   assert.equal(await check('message'), undefined);
   globalThis.fetch = async () => Response.json({});
   assert.equal((await check('exec')).block, true);
+});
+
+test('only decoded public images pass a guarded redirect destination to the gateway', async t => {
+  const { run, probe } = await setup(t);
+  const target = 'https://cdn.example/assets/40bd001563085fc35165329ea1ff5c5ecbdbbeef/raw';
+  const inspect = async () => run({ images: [photo] });
+  probe.finalUrl = target;
+  probe.headers = { 'cache-control': 'public, max-age=7200' };
+  const result = await run({ images: [photo, target, photo + '?refused'] });
+  assert.deepEqual(probe.requests.at(-1)[1], { ...job, sessionKey, inspected: [photo, target], destinations: [target, null] });
+  assert.deepEqual(result.details.inspected, [photo, target]);
+  assert.equal(probe.fetches[0].requireHttps, true);
+  assert.equal(probe.fetches[0].pinDns, true);
+  assert.equal(probe.fetches[0].maxRedirects, 3);
+  assert.ok(!JSON.stringify(await inspect()).includes(target));
+  for (const finalUrl of ['http://cdn.example/a', 'https://site.local/a', 'https://127.0.0.1/a',
+    'https://user@cdn.example/a', target + '#section']) {
+    probe.finalUrl = finalUrl;
+    assert.equal((await inspect()).details.ok, false);
+    assert.deepEqual(probe.requests.at(-1)[1].urls, [photo]);
+  }
+  for (const finalUrl of [target + '?signature=x', target + '/token/abc', target + '/widget/redacted',
+    target + '/%61', target + ';s=xx', target.replace('40bd', '40bc')]) {
+    probe.finalUrl = finalUrl;
+    assert.equal((await inspect()).details.ok, true);
+    assert.ok(!JSON.stringify(probe.requests.at(-1)[1]).includes(finalUrl));
+  }
+  probe.finalUrl = target;
+  for (const headers of [{}, { 'cache-control': 'public, no-store' }, { 'cache-control': 'private' },
+    { 'cache-control': 'public', 'set-cookie': 'example' }]) {
+    probe.headers = headers;
+    await inspect();
+    assert.deepEqual(probe.requests.at(-1)[1], { ...job, sessionKey, inspected: [photo] });
+  }
+  probe.headers = { 'cache-control': 'public' };
+  probe.output = 320000;
+  await inspect();
+  assert.deepEqual(probe.requests.at(-1)[1], { ...job, sessionKey, urls: [photo] });
+});
+
+test('geometry uses only saved, authorized pages and never counts as visual inspection', async t => {
+  const { createServer } = await import('node:net');
+  const { run, probe } = await setup(t);
+  const old = process.env.SUSLIK_PLAN_SOCKET;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-'));
+  const sock = path.join(dir, 'plan.sock');
+  let calls = 0;
+  const server = createServer(connection => {
+    calls++;
+    let data = Buffer.alloc(0);
+    connection.on('data', chunk => {
+      data = Buffer.concat([data, chunk]);
+      if (calls === 2) {
+        if (data.length < 316) return;
+        assert.deepEqual([data[0], data[1], data[106], data[211]], [3, 1, 3, 5]);
+        connection.end('{"status":"partial","registered":3}');
+        return;
+      }
+      if (data.length < 1 + 5 * 105) return;
+      assert.equal(data[0], 5);
+      assert.equal(data.length, 526);
+      for (let i = 0; i < 5; i++) {
+        assert.equal(data[i * 105 + 1], i + 1);
+        assert.equal(data.readUInt32BE(i * 105 + 2), 100);
+      }
+      connection.end('{"status":"partial","registered":3}');
+    });
+  });
+  t.after(() => {
+    server.close();
+    if (old === undefined) delete process.env.SUSLIK_PLAN_SOCKET;
+    else process.env.SUSLIK_PLAN_SOCKET = old;
+    fs.rmSync(dir, { force: true, recursive: true });
+  });
+  process.env.SUSLIK_PLAN_SOCKET = sock;
+  const input = { key: 'saved', reconstruct: true };
+  assert.equal((await run(input)).details.ok, false);
+  await new Promise(resolve => server.listen(sock, resolve));
+  for (const bad of [{ images: [photo] }, { page }, { key: 'saved', offset: 1 }]) {
+    assert.equal((await run({ ...bad, reconstruct: true })).details.ok, false);
+  }
+  assert.equal(probe.fetches.length, 0);
+  const urls = Array.from({ length: 5 }, (_, i) => photo + i);
+  Object.defineProperty(probe, 'gallery', { get () {
+    const { offset } = probe.requests.at(-1)[1];
+    return { ok: true, urls: urls.slice(offset, offset + 4), nextOffset: offset ? null : 4, total: 5 };
+  } });
+  probe.allow = false;
+  assert.equal((await run(input)).details.ok, false);
+  assert.equal(probe.fetches.length, 0);
+  probe.allow = true;
+  const r = await run(input);
+  assert.equal(r.details.geometry.registered, 3);
+  assert.equal(calls, 1);
+  for (const views of [[1, 3], [0, 1, 3], [1, 3, 3], [1, 2, 6], [1, 2, 3.5], '1,2,3']) {
+    assert.equal((await run({ ...input, views })).details.ok, false);
+  }
+  assert.equal(probe.fetches.length, 5);
+  assert.equal((await run({ ...input, views: [5, 1, 3] })).details.geometry.registered, 3);
+  assert.deepEqual(probe.fetches.slice(5).map(f => f.url), [urls[0], urls[2], urls[4]]);
+  assert.ok(probe.requests.every(([, body]) => !body.inspected));
 });
