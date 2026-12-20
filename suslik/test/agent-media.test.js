@@ -67,6 +67,7 @@ async function setup (t) {
   };
   globalThis.fetch = async (url, opts) => {
     probe.requests.push([url, JSON.parse(opts.body)]);
+    if (url.endsWith('/internal/agents/gallery')) return Response.json(probe.gallery ?? { ok: false });
     return Response.json({ ok: probe.allow && !(probe.refuseSecond && probe.requests.length === 2) });
   };
   const plugin = (await import(path.join(dir, 'index.js'))).default;
@@ -84,6 +85,8 @@ test('only scheduled runs may ask and a refused job cannot read any public bytes
   const { factory, run, probe } = await setup(t);
   for (const key of [undefined, 'agent:main:suslik:1', 'agent:main:subagent:child']) assert.equal(factory({ sessionKey: key }), null);
   for (const input of [{}, { page, images: [photo] }, { page, offset: -1 }, { images: [] },
+    { key: 'id', page }, { key: 'id', images: [photo] }, { key: 'id', offset: 1.5 },
+    { key: null }, { key: ' ' }, { key: 'x'.repeat(301) },
     { images: Array(5).fill(photo) }, { page: 'http://site.example' }, { images: ['file:///private'] },
     { images: ['data:image/jpeg;base64,abc'] }, { page: 'https://127.0.0.1/a' },
     { page: 'https://user@site.example/a' }, { page: 'https://site.example:8443' },
@@ -94,6 +97,44 @@ test('only scheduled runs may ask and a refused job cannot read any public bytes
   probe.allow = false;
   assert.equal((await run({ page })).details.ok, false);
   assert.deepEqual(probe.requests, [['http://bot.test/internal/agents/media', { ...job, sessionKey, urls: [page] }]]);
+  assert.equal(probe.fetches.length, 0);
+});
+
+test('a saved result uses the same media checks and pages through image blocks by offset', async t => {
+  const { run, probe, factory } = await setup(t);
+  assert.equal(factory({ sessionKey }).parameters.properties.key.maxLength, 300);
+  const key = 'item-1';
+  const blocked = 'https://images.example/refused.jpg';
+  const urls = [photo, blocked, photo + '?2', photo + '?3'];
+  probe.gallery = { ok: true, urls, nextOffset: 4, total: 5 };
+  const r = await run({ key });
+  const inspected = [photo, photo + '?2', photo + '?3'];
+  assert.deepEqual(probe.requests, [
+    ['http://bot.test/internal/agents/gallery', { ...job, sessionKey, key, offset: 0 }],
+    ['http://bot.test/internal/agents/media', { ...job, sessionKey, urls }],
+    ['http://bot.test/internal/agents/media', { ...job, sessionKey, inspected }],
+  ]);
+  assert.deepEqual(JSON.parse(r.content[0].text), { ok: true, inspected, blocked: [blocked], nextOffset: 4, total: 5 });
+  assert.deepEqual(r.content.map(block => block.type), ['text', 'image', 'image', 'image']);
+  probe.gallery = { ok: true, urls: [blocked], nextOffset: null, total: 5 };
+  const last = await run({ key, offset: r.details.nextOffset });
+  assert.equal(probe.requests[3][1].offset, 4);
+  assert.deepEqual(JSON.parse(last.content[0].text), { ok: false, inspected: [], blocked: [blocked], nextOffset: null, total: 5 });
+  assert.equal(probe.requests.length, 5);
+});
+
+test('saved results cannot bypass gallery permissions, URL limits or the run budget', async t => {
+  const { run, probe } = await setup(t);
+  for (const gallery of [{ ok: false, urls: [photo] }, { ok: true, urls: ['file:///private'] },
+    { ok: true, urls: Array(5).fill(photo) }, { ok: true, urls: [], nextOffset: null, total: 0 }]) {
+    probe.gallery = gallery;
+    assert.equal((await run({ key: 'item-1' })).details.ok, false);
+  }
+  assert.equal(probe.requests.length, 4);
+  probe.gallery = { ok: true, urls: [photo], nextOffset: null, total: 1 };
+  probe.allow = false;
+  assert.equal((await run({ key: 'item-1' })).details.ok, false);
+  assert.equal(probe.requests.length, 6);
   assert.equal(probe.fetches.length, 0);
 });
 
