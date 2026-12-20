@@ -37,6 +37,7 @@ def kit(tmp_path, monkeypatch):
     kit.clock.t = NOW - 86400_000 + MIN                       # the kit signs its genesis a day before NOW
     monkeypatch.setattr(export, "access_token", lambda sec, rt: "tok")
     monkeypatch.setattr(export, "account_timezone", lambda tok: "UTC")
+    monkeypatch.setattr(export, "send_as", lambda tok: [])
     monkeypatch.setattr(export, "list_calendars", lambda tok: [
         {"id": "cal-1@example.test", "summary": "Mine", "accessRole": "owner", "primary": True}])
     monkeypatch.setattr(export, "upcoming_events", lambda tok, cid, days, now=None: [EVENT])

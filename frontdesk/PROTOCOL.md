@@ -637,19 +637,24 @@ release objects:
     for the kinds' words. A `calendar.classify` or `calendar.seen` an older app signs is still taken: a class is his
     word on that calendar, and `calendar.seen` is read by no one.
 - **Whose calendar it is** (`daysign.calendar_class`, from each calendar of the fetch: `access_role`, `primary`,
-  `generated`, `data_owner`, as scripts/calendar-export.py writes them from Google's calendar list):
+  `generated`, `data_owner`, as scripts/calendar-export.py writes them from Google's calendar list; on an
+  experimental instance scripts/desk-inputs.py copies them from the main instance's calendar-settings.json, with
+  `account_address`, since its calendar ids are "account/name"):
   - a class he signed (`calendar.classify`) first;
   - "not mine": a calendar Google generated (holidays, birthdays), or one he can only read (`reader`,
     `freeBusyReader`);
-  - "mine": his primary calendar, or one whose data owner is he (his account's primary calendar id is his address);
+  - "mine": his primary calendar, or one whose data owner is he (his address in that account: its
+    `account_address`, else its primary calendar's id);
   - "shared": one he can write (`owner`, `writer`, `writerWithoutPrivateAccess`) whose data owner is someone else;
-  - unclassified: any other (no access role, or no data owner for a calendar he can write). Its events count as plain
+  - unclassified: any other (no access role, no data owner for a calendar he can write, or a data owner where his
+    own address is not known: a copy from before the main instance's export named them). Its events count as plain
     busy, and every range is flagged: fail-closed where the fetch does not say;
   - one calendar listed under two of his accounts (his primary shared read-only into another): his if any listing
     proves it, else unclassified where the listings disagree.
   Google's `organizer.self` and `attendees[].self` are about the calendar a copy is on, not about him: on Kim's
   calendar Kim's events and answers read as "self". So they count for him only on his own calendars; anywhere else he
-  is found by his accounts' addresses (`organizer_me`, `creator_me`, `my_response` in the fetch). Events of "not mine"
+  is found by his accounts' addresses (`organizer_me`, `creator_me`, `my_response` in the fetch); a shared calendar
+  with any copy that lacks them (an export from before them) is unclassified. Events of "not mine"
   calendars never count; of shared ones only those he organised or made, or is invited to (accepted, tentative, or not
   answered yet), by his address; of his own every one, so an invitation from anyone, one made from mail and the
   assistant's make his days busy at once (busy releases nothing about them; a run of three such hidden days is

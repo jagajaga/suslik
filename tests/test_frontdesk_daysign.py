@@ -235,7 +235,8 @@ def test_whose_calendar_it_is_is_decided_from_the_fetch():
     assert DS.calendar_class(c("owner"), me, {}) is None                     # owner, but whose: not said
     assert DS.calendar_class(c("", primary=True), me, {}) is None            # an older fetch: no access role
     assert DS.calendar_class(c("none", primary=True), me, {}) is None
-    assert DS.calendar_class(c("writer", data_owner="dana@example.test"), {}, {}) == "shared"   # no primary seen
+    assert DS.calendar_class(c("writer", data_owner="dana@example.test"), {}, {}) is None   # his address unknown
+    assert DS.calendar_class(c("writer", data_owner="kim@example.test"), {"personal": ""}, {}) is None
     said = {DS.calendar_hash("cal-x@example.test"): "not_mine"}
     assert DS.calendar_class(c(primary=True), me, said) == "not_mine"       # his signed word wins
     assert DS.calendar_class(c("reader"), me, {DS.calendar_hash("cal-x@example.test"): "mine"}) == "mine"
@@ -248,6 +249,16 @@ def test_whose_calendar_it_is_is_decided_from_the_fetch():
              "data_owner": "dana@example.test"}]
     assert DS.classes(cals, {"classes": {}}) == {"dana@example.test": "mine", "cal-y@example.test": "mine",
                                                  "dana@work.example": "mine", "cal-z@example.test": "shared"}
+    # a copy whose ids are "account/name" (scripts/desk-inputs.py) names his address beside each calendar
+    copy = [{"account": "personal", "id": "personal/Mine", "access_role": "owner", "primary": True,
+             "account_address": "dana@example.test"},
+            {"account": "personal", "id": "personal/Trips", "access_role": "owner", "data_owner": "DANA@example.test",
+             "account_address": "dana@example.test"},
+            {"account": "personal", "id": "personal/Family", "access_role": "writer", "data_owner": "kim@example.test",
+             "account_address": "dana@example.test"},
+            {"account": "work", "id": "work/Team", "access_role": "writer", "data_owner": "dana@example.test"}]
+    assert DS.classes(copy, {"classes": {}}) == {"personal/Mine": "mine", "personal/Trips": "mine",
+                                                 "personal/Family": "shared", "work/Team": None}
 
 
 def test_on_a_shared_calendar_only_what_he_takes_part_in_counts():
@@ -301,6 +312,27 @@ def test_an_event_a_delegate_made_on_his_calendar_is_not_his_own(cal):
     for creator, morning in ((True, "free"), (False, "busy")):
         cal.events = [ev("d", "2027-01-12T08:00:00Z", "2027-01-12T09:00:00Z", creator_me=creator)]
         assert segs(cal.compute({"d": SURE_OPEN}), PERSON, "2027-01-12")["morning"] == morning, creator
+
+
+@pytest.mark.parametrize("missing", [("organizer_me", "creator_me", "my_response"), ("organizer_me",), ("creator_me",),
+                                     ("my_response",)], ids=["all three", "organizer", "creator", "answer"])
+def test_an_export_that_does_not_name_him_by_address_leaves_a_shared_calendar_unknown(cal, missing):
+    """The host's hourly export may stay old after the container is new: a copy on a shared calendar that does not
+    say by address whether it is his cannot be read by its self flags (Kim's). That calendar is unknown: its events
+    plain busy, every range flagged, never a day signed free from it."""
+    cal.cals = [{"account": "personal", "id": MINE, "name": "Mine", "access_role": "owner", "primary": True},
+                {"account": "personal", "id": SHARED, "name": "Family", "access_role": "writer",
+                 "data_owner": "kim@example.test"}]
+    e = ev("kim", "2027-01-21T08:00:00Z", "2027-01-21T23:00:00Z", cal=SHARED, organizer_me=False, creator_me=False,
+           my_response="")
+    cal.events = [e]
+    out = cal.compute()
+    assert not out["unclassified"] and cal.day(out, PERSON, "2027-01-21")["state"] == "free"
+    cal.events = [{k: v for k, v in e.items() if k not in missing}]
+    out = cal.compute()
+    assert out["unclassified"] and cal.day(out, PERSON, "2027-01-21")["state"] == "busy"
+    assert DS.classes(cal.cals, {"classes": {}}, cal.events)[SHARED] is None
+    assert DS.classes(cal.cals, {"classes": {}}, [{**cal.events[0], "calendar_id": MINE}])[MINE] == "mine"   # his own
 
 @pytest.mark.parametrize("order", ["reader last", "reader first"])
 def test_one_calendar_listed_under_two_accounts_is_his_if_any_listing_proves_it(order):

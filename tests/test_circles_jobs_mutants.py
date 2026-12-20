@@ -28,7 +28,12 @@ WAITED = I + "test_a_missing_calendar_is_waited_for_then_flags_every_day_until_i
 ACCOUNT = I + "test_a_missing_account_stops_the_copy_until_it_answers_or_the_owner_says_so"
 CE = "scripts/calendar-export.py"
 ADDR = "test_calendar_horizon.py::test_him_on_each_copy_is_found_by_his_addresses"
+UPCOMING = "test_calendar_horizon.py::test_an_upcoming_record_names_him_by_address"
+ALIAS = "test_calendar_horizon.py::test_his_send_as_aliases_are_his_addresses_too"
 ADDRS = "test_calendar_horizon.py::test_the_horizon_knows_his_addresses_from_every_account_before_it_reads_an_event"
+ROLES_EXPORTED = "test_calendar_horizon.py::test_the_upcoming_export_names_each_calendars_role_for_an_experimental_copy"
+ROLES_COPIED = I + "test_the_main_exports_roles_decide_whose_each_calendar_is_and_an_older_export_flags"
+ROLES_STRICT = I + "test_the_roles_are_read_strictly_and_an_unclear_one_is_left_out"
 
 # (what breaks, file, text, replacement, the tests that must fail)
 MUTANTS = [
@@ -189,21 +194,47 @@ MUTANTS = [
      [G + "test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running"]),
     # ---- him on each copy, by his addresses (Google's self flags are about the calendar a copy is on)
     ("his answer is the calendar's self attendee's", CE,
-     '    his = next((a for a in attendees if str(a.get("email") or "").casefold() in mine), {})',
-     "    his = me", [ADDR]),
+     '                and str(a.get("email") or "").casefold() in mine), {})', "                and a.get(\"self\")), {})",
+     [ADDR, UPCOMING]),
     ("the organizer is him by the calendar's flag", CE,
      '"organizer_me": str((ev.get("organizer") or {}).get("email") or "").casefold() in mine,',
      '"organizer_me": (ev.get("organizer") or {}).get("self") is True,', [ADDR]),
     ("the creator is never him", CE, '"creator_me": str((ev.get("creator") or {}).get("email") or "").casefold() in mine,',
      '"creator_me": False,', [ADDR]),
     ("an address is compared case by case", CE,
-     '    his = next((a for a in attendees if str(a.get("email") or "").casefold() in mine), {})',
-     '    his = next((a for a in attendees if str(a.get("email") or "") in mine), {})', [ADDR]),
+     '                and str(a.get("email") or "").casefold() in mine), {})',
+     '                and str(a.get("email") or "") in mine), {})', [ADDR, UPCOMING]),
     ("his addresses come only from the accounts read before", CE,
-     "        listed.append((label, tok, cals))\n",
-     "        listed.append((label, tok, cals))\n        mine = frozenset(str(c.get('id')).casefold() for c in cals"
+     "        tzs[label] = account_timezone(tok)\n        listed.append((label, tok, cals))\n",
+     "        tzs[label] = account_timezone(tok)\n        listed.append((label, tok, cals))\n"
+     "        mine = frozenset(str(c.get('id')).casefold() for c in cals"
      " if c.get('primary') is True)\n        for cal in cals:\n            events += [horizon_record(label, cal['id'], e, "
      "mine) for e in upcoming_events(tok, cal['id'], days, now)]\n        listed.pop()\n", [ADDRS]),
+    # ---- whose each calendar is, on an experimental instance: the main export names it, desk-inputs copies it
+    ("the main export names no calendar's role", CE, "                roles.append(calendar_role(label, name, cal))\n",
+     "", [ROLES_EXPORTED]),
+    ("the main export names no address", CE,
+     '    addresses.update({label: c["id"] for label, _, cals in listed', '    addresses.update({} and {label: c["id"] for label, _, cals in listed',
+     [ROLES_EXPORTED]),
+    ("the copy reads no roles", DI, "int(mtime * 1000), *roles_of(settings))", "int(mtime * 1000))", [ROLES_COPIED]),
+    ("an older export's calendar is his", DI,
+     '            role = roles.get(cal_id) or {"access_role": "", "primary": False, "data_owner": ""}',
+     '            role = roles.get(cal_id) or {"access_role": "owner", "primary": True, "data_owner": ""}',
+     [ROLES_COPIED]),
+    ("the account's address is not copied", DI,
+     '                cals[cal_id]["account_address"] = addresses[r.get("account", "")]', "                pass",
+     [ROLES_COPIED, ROLES_EXPORTED]),
+    ("a malformed role is taken", DI, ' and isinstance(role["primary"], bool)', "", [ROLES_STRICT]),
+    ("the upcoming export names him by no address", CE, "    rec.update(him_by_address(ev, mine))\n", "",
+     [UPCOMING]),
+    ("his aliases are not his", CE, "    out.update(a for _, tok, _ in listed for a in send_as(tok))\n", "", [ALIAS]),
+    ("an alias Gmail would not give stops the export", CE, "    except (RuntimeError, OSError, ValueError):\n        return []",
+     "    except ValueError:\n        return []", [ALIAS]),
+    ("the copy drops his address fields", DI,
+     '            **{k: r[k] for k in ("organizer_me", "creator_me") if isinstance(r.get(k), bool)},\n', "",
+     [ROLES_COPIED]),
+    ("two calendars of one name keep a role", DI, "    return ({k: v for k, v in roles.items() if k not in twice},",
+     "    return (roles,", [ROLES_STRICT]),
 ]
 TREES = ("config", "scripts", "frontdesk")
 COPIED = ("scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "frontdesk/job_status.py",
