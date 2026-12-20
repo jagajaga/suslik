@@ -1463,14 +1463,19 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   `suggestion` text exactly, never a template sentence. `goes: true`: that text leaves at `release_at` (ms, a whole
   minute) unless he answers first; the app shows the one text (the draft) and the words `auto.goes` ("Goes
   automatically at {time} unless you answer first"), filling `{time}` from `release_at` in its own zone. `release_at`
-  is the release moment (the digest's time plus 45 minutes) of the first digest at or after both the question and its
-  ready draft came, so he has had the draft in front of him for at least those 45 minutes. `goes: false`: nothing goes
-  by itself, the question waits for him, and `why` says why (app words are not needed; the card's own lines say what
-  he must do): `unavailable`, `hold`, `suspended`, `over_budget`, `check_held` (the draft check held a text of his),
-  `writing` (he sent the draft check another text), `undone` (he took its answer back), `first_ask` and
-  `no_approval` (a first answer to a person always waits for him), `no_draft`, `not_an_answer` (a holding reply or a polite no), `checking` (draft-check has not
-  looked at the draft yet), `later`, `substitute`, any `ready_reason` of an automatic answer (`unconfirmed`, `quote`,
-  `today`, `blocking`, `auto_blocked`, `policy_precision`), or a code of the senders' check of the draft
+  is the release moment (the digest's time plus 45 minutes) of the first digest at or after the question, its ready
+  draft and this `goes: true` itself were all there. `goes: false`: nothing goes by itself, and the question waits
+  for him. That stays true when the reason clears without him (a draft or draft-check's verdict arriving): an answer
+  goes only at the release of a digest since whose time the card has said `goes: true` of that very text, without a
+  break, so he always has "Goes automatically at {time}" in front of him for the whole 45 minutes before anything
+  goes, and the app may say "Nothing goes out until you tap Send" whenever `goes` is false. `why` says why (app words
+  are not needed; the card's own lines say what he must do): `unavailable`, `hold`, `suspended`, `over_budget`,
+  `check_held` (the draft check held a text of his), `writing` (he sent the draft check another text), `undone` (he
+  took its answer back), `first_ask` and `no_approval` (a first answer to a person always waits for him),
+  `no_draft`, `not_an_answer` (a holding reply or a polite no), `auto_uncited` (the draft tells nothing of what it
+  was given), `checking` (draft-check has not looked at the draft yet), `later`, `substitute`, `auto_ungranted` (the
+  circle shares nothing of this kind of question), any `ready_reason` of an automatic answer (`unconfirmed`,
+  `quote`, `today`, `blocking`, `auto_blocked`, `policy_precision`), or a code of the senders' check of the draft
   (`auto_context`: what it was written from changed; `held`, `policy_contour`, `row_precision`, …; PROTOCOL.md §10).
 
 ```json
@@ -1859,7 +1864,8 @@ PUT /api/v1/trust-circles/:id/auto   signed: auto_switch.set (release), one leaf
 releases anything, and `explainer` here and `auto_explainer.text` in the settings answer say so in one line.
 
 Once available, only template intents (`availability`, `whereabouts`, `plans`, `meeting_request`) can be switched on; quote intents
-never (`allowed: false`). "≥ 20 unedited sends in a row" is a recommendation shown beside the switch, never a lock.
+never (`allowed: false`), nor an intent the circle shares nothing of (`allowed: false`; a leaf with `on: true` is 422
+`auto_ungranted`, judged by the circle's policy after the save, its own `policy.set`/`policy.set2` leaf included). "≥ 20 unedited sends in a row" is a recommendation shown beside the switch, never a lock.
 Switching off also goes on the direct path. Automatic answers are composed only at digest release moments, go out
 only at the circle's own precision, to a confirmed device, never to a first ask, never about today, and fall back to an
 ordinary card on any blocking flag or other reason (the card's `ready_reason` says which).

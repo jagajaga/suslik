@@ -437,7 +437,9 @@ def owner_router(desk: Desk) -> Router:
 
     def _auto_leaves(checked, circles) -> None:
         """The auto_switch.set leaves of a save: each for a circle this save is about, and on only where automatic
-        answers are available, for a template intent."""
+        answers are available, for a template intent the circle grants above `none` as it is after this save
+        (_intents_after): a switch over nothing shared would answer nothing."""
+        v = desk.view()
         for i in checked["changes"]:
             body = i["leaf"]["body"]
             if i["leaf"]["op"] != "auto_switch.set":
@@ -448,6 +450,21 @@ def owner_router(desk: Desk) -> Router:
                 raise HttpError(409, "auto_unavailable", words(_lang(desk))["auto.unavailable"])
             if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:
                 raise HttpError(422, "not_template", "only template intents answer automatically")
+            if body.get("on") and not RN.granted(_intents_after(checked, body["circle"], v), body["intent"]):
+                raise HttpError(422, "auto_ungranted", "the circle shares nothing of this kind of question")
+
+    def _intents_after(checked, circle, v) -> dict:
+        """The circle's {intent: level} once this save is applied: its last policy leaf here, else its policy now."""
+        pol = (v.circles.get(circle) or {}).get("policy") or {}
+        for i in checked["changes"]:
+            b = i["leaf"]["body"]
+            if b.get("circle") != circle:
+                continue
+            if i["leaf"]["op"] == "policy.set":
+                pol = {"intents": dict(b.get("intents") or {})}
+            elif i["leaf"]["op"] == "policy.set2":
+                pol = TK.derive(b, v.contours) if TK.readable(b, v.contours) else {}
+        return pol.get("intents") or {}
 
     def _apply_with_auto(b, checked) -> dict:
         # a policy.set2 every reader reads as signed, or none: one it cannot read would release nothing

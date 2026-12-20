@@ -38,6 +38,12 @@ SUBSTITUTE = "test_a_reading_he_picked_waits_for_him"
 NO_APPROVAL = "test_without_an_answer_he_sent_this_person_nothing_goes"
 BETWEEN = "test_between_a_digest_and_its_release_the_app_is_told_that_release"
 PAGE = "test_suslik_s_written_answer_reaches_the_page_as_text_without_a_row"
+SAID = "test_nothing_goes_by_itself_unless_its_card_said_so_since_the_digest"
+BREAK = "test_a_break_in_the_cards_word_after_the_digest_holds_it_to_the_next_release"
+UNGRANTED = "test_what_the_circle_grants_nothing_of_is_refused_by_auto_draft_itself"
+UNGRANTED_APP = "test_the_app_is_told_the_circle_grants_nothing_of_it"
+UNCITED = "test_a_draft_that_cites_none_of_its_rows_waits_for_him_and_the_app_is_told"
+SWITCH = "test_a_switch_is_never_turned_on_for_what_the_circle_grants_nothing_of"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
 MUTANTS = [
@@ -72,7 +78,7 @@ MUTANTS = [
      '        return {"goes": True, "release_at": None, "why": why}', TESTS, APP),
     # draft-check
     ("desk-core never asks draft-check about the draft", "core_sched.py",
-     "            auto_item(desk, r, lc[0], o, request=True)", "            pass", TESTS, ASKS),
+     "            auto_now(desk, r, lc[0], o, request=True)", "            pass", TESTS, ASKS),
     ("a request of an ask no longer open stays", "core_sched.py",
      "                _unlink(os.path.join(d, n))\n\n\nAUTO_COSIGN_WAIT_MS", "                pass\n\n\nAUTO_COSIGN_WAIT_MS",
      TESTS, ASKS),
@@ -122,7 +128,7 @@ MUTANTS = [
     ("desk-core binds without an answer he sent", "core_sched.py",
      '    if approved is None:\n        return "no_approval", None\n', "", TESTS, NO_APPROVAL),
     ("the app is told the next digest between a digest and its release", "core_sched.py",
-     'after = max(r["received_at"], ready_at)', "after = desk.clock()",
+     'after = max(r["received_at"], ready_at, since)', "after = desk.clock()",
      TESTS, BETWEEN),
     ("the senders take a quote by itself", "sender.py", "        _need(quotes_auto or not (",
      "        _need(True or not (", VECTORS, REPLAY),
@@ -140,6 +146,36 @@ MUTANTS = [
     ("the senders take a draft not in canonical form", "sender.py",
      '    _canonical(text, lang, owner, {"ask": {"lang": ask_lang}})\n    rows = item.get("rows")',
      '    rows = item.get("rows")', VECTORS, REPLAY),
+    # the review of #270 (delta): the card's word is the whole truth, and every rule stands on its own
+    ("a draft goes though its card did not say so since the digest", "core_sched.py",
+     '            if why is None and not _shown_by(desk, r["id"], item["draft"]["obj"]["text"], moment):',
+     "            if False:", TESTS, SAID),
+    ("the app is told the release of the draft, not of its own word", "core_sched.py",
+     'after = max(r["received_at"], ready_at, since)', 'after = max(r["received_at"], ready_at)', TESTS, SAID),
+    ("a break in the card's word is not one", "core_sched.py",
+     '    if text is None:\n        desk.db.x("DELETE FROM auto_shown WHERE ask=?", ask_id)\n',
+     "    if text is None:\n", TESTS, BREAK),
+    ("auto_draft leaves an intent granted at none to resolve_parts", "sender.py",
+     '        _need(R.granted(pol["intents"], a["intent"]), "auto_ungranted")', "        pass", TESTS, UNGRANTED),
+    ("the app is not told the circle grants nothing of it", "core_sched.py",
+     '    if not all(R.granted(pol.get("intents") or {}, p["intent"]) for p in card["parts"]):\n'
+     '        return "auto_ungranted"', "    if False:\n        pass", TESTS, UNGRANTED_APP),
+    ("the senders take a draft that cites none of its rows, or another", "sender.py",
+     '    _need(isinstance(used, list) and used and all(isinstance(u, str) for u in used) and set(used) <= ids,',
+     "    _need(True,", TESTS, CHECKERS),
+    ("the senders take a draft citing a row it was not given", "sender.py",
+     "all(isinstance(u, str) for u in used) and set(used) <= ids,", "all(isinstance(u, str) for u in used),",
+     TESTS, CHECKERS),
+    ("desk-core asks draft-check about a draft that cites nothing", "core_sched.py",
+     '    if not d.get("used"):\n        return "auto_uncited", None', "    if False:\n        pass", TESTS, UNCITED),
+    ("a switch is turned on for what the circle grants nothing of", "core_routes.py",
+     '            if body.get("on") and not RN.granted(_intents_after(checked, body["circle"], v), body["intent"]):',
+     "            if False:", TESTS, SWITCH),
+    ("a switch is judged by the policy before the save's own", "core_routes.py",
+     '            if i["leaf"]["op"] == "policy.set":\n                pol = {"intents": dict(b.get("intents") or {})}',
+     '            if False:\n                pass', TESTS, SWITCH),
+    ("the switch screen offers what the circle grants nothing of", "core_sched.py",
+     "intent in F.TEMPLATE_INTENTS and R.granted(grants, intent),", "intent in F.TEMPLATE_INTENTS,", TESTS, SWITCH),
     # desk-core's reissue of a refused draft
     ("a refused draft is reissued though a fact changed", "core_decide.py",
      "        SND.auto_draft(new, SND.release_state(st),", "        0 and SND.auto_draft(new, SND.release_state(st),",

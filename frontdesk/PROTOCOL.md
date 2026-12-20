@@ -858,7 +858,8 @@ It names no time: the sender draws it (§12, `slot`).
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
   `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
   `one_of_two_days`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
-  `auto_blocked`, `auto_bind`, `auto_found_trip`, `auto_draft`, `auto_context`, `auto_quote`.
+  `auto_blocked`, `auto_bind`, `auto_found_trip`, `auto_draft`, `auto_context`, `auto_quote`, `auto_ungranted`,
+  `auto_uncited`.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
   which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
   lifted. `asker_revoked` voids it, as every code does but the freshness ones (`older_than_head`, `stale`,
@@ -880,9 +881,13 @@ desk-core sends only this form; the senders still take the template form below (
 same but for the body. With `draft` the body is the draft's `text` exactly, and the sender (`sender.auto_draft`, the
 one function the senders, the day signer and desk-core itself run) also requires, besides the rules below:
 
+- every part's intent is granted above `none` by the circle's own policy (`auto_ungranted`), read from the policy
+  itself before the parts are resolved, and never from what desk-core made of a part;
 - `draft` verifies under desk-llm-proxy's key with kind `draft`, for this ask's hash and asker, with `kind:
   "answer"` (a `holding` reply or a polite no never goes by itself), `dropped: 0`, and a canonical text of at most
   1200 characters (`auto_draft`; `not_canonical`);
+- the draft's `used` names at least one of the rows in `rows` and no other row (`auto_uncited`): an answer that
+  tells nothing of the owner's data never goes by itself;
 - every row in `rows` passes the senders' own row check now, under the circle's own policy (`check_draft_row`:
   signer, this person, fresh, precision, the parts of a `policy.set2` and their tiers, receivers): a day row after
   today and within the manifest (`today`), a trip row listed in the manifest (`outside_manifest`) and never a found
@@ -897,8 +902,9 @@ one function the senders, the day signer and desk-core itself run) also requires
 - the flag statement (`flag: false`, `auto: true`) covers the parts' days and every day row's date.
 
 desk-core sends Suslik's written answer for an open ask at a digest's release moment only when, besides every rule
-here, the ask came and its draft was ready by that digest's time (so the owner had it in front of him for the whole
-delay), the ask is not held, suspended or over budget, the draft check did not hold a text of his for it
+here, the ask came and its draft was ready by that digest's time, and the card has said it goes (`auto.goes`, over
+this very text) since that time without a break (so the owner had "Goes automatically at {time}" in front of him for
+the whole delay, and nothing goes while, or after, the card says it waits for him), the ask is not held, suspended or over budget, the draft check did not hold a text of his for it
 (`check_held`), he has not sent the draft check another text for it, and it is not a first answer to the person
 (`approved`), nor one whose answer he took back (`undone`). Anything short of that: nothing goes, and the question waits for him. The app reads the moment as the
 card item's `auto.release_at` (suslik/docs/API.md).

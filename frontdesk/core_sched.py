@@ -94,9 +94,11 @@ def _prune(desk: Desk, now: int) -> None:
 
 def auto_rows(desk: Desk, circle: str) -> list:
     """The switch screen's rows: per template intent, on or off, and how many unedited sends in a row there were. While
-    automatic answers are unavailable (desk.auto_answers), no row may be switched on."""
+    automatic answers are unavailable (desk.auto_answers), no row may be switched on, nor one the circle grants
+    nothing of (core_routes' _auto_leaves refuses both)."""
     v = desk.view()
     members = set((v.circles.get(circle) or {}).get("members") or [])
+    grants = ((v.circles.get(circle) or {}).get("policy") or {}).get("intents") or {}
     out = []
     for intent in F.INTENTS:
         if intent == "other":
@@ -110,7 +112,8 @@ def auto_rows(desk: Desk, circle: str) -> list:
                 break
             n += 1
         out.append({"intent": intent, "on": bool(v.auto.get((circle, intent))),
-                    "allowed": desk.auto_answers and intent in F.TEMPLATE_INTENTS, "unedited_in_row": n,
+                    "allowed": desk.auto_answers and intent in F.TEMPLATE_INTENTS and R.granted(grants, intent),
+                    "unedited_in_row": n,
                     "recommended": desk.auto_answers and n >= RECOMMENDED_UNEDITED})
     return out
 
@@ -119,9 +122,10 @@ def auto_release(desk: Desk, release_at: int) -> list:
     """At a digest's release moment, hand desk-gate the open asks the owner's signed switch covers (§19 phase 3), each
     with Suslik's written answer, never a template ("send Suslik's answer if I don't"). Only an ask that came, and whose
     draft was ready, by the digest's moment (release_at less RELEASE_DELAY_MS) goes at this one: he has had the whole
-    delay to answer first. Anything short of every condition (auto_item) leaves the ask waiting for him, its reason in
-    the sealed summary; nothing else ever goes in its place. While automatic answers are unavailable, a signed switch
-    covers nothing."""
+    delay to answer first, and only one whose card has said so since that moment (auto_shown: "Goes automatically at
+    {time}", without a break): nothing goes while, or after, the card says it waits for him. Anything short of every
+    condition (auto_item) leaves the ask waiting for him, its reason in the sealed summary; nothing else ever goes in
+    its place. While automatic answers are unavailable, a signed switch covers nothing."""
     if not desk.auto_answers:
         return []
     moment = release_at - RELEASE_DELAY_MS
@@ -137,6 +141,8 @@ def auto_release(desk: Desk, release_at: int) -> list:
                 continue
             card = lc[0]
             why, item = auto_item(desk, r, card, o, moment=moment)
+            if why is None and not _shown_by(desk, r["id"], item["draft"]["obj"]["text"], moment):
+                why = "later"                          # the card has not said it goes for the whole delay
             if why in ("off", "later"):
                 continue
             if why is None:
@@ -145,10 +151,12 @@ def auto_release(desk: Desk, release_at: int) -> list:
                 why = "changed" if bind is None else None
             if why is not None:
                 fell.append({"ask": r["id"], "person": r["person"], "reason": why})
+                _shown(desk, r["id"], None)            # it waits for him: going again takes the card's whole word
                 continue
             # the day signer checks the item itself and co-signs the same bind (§12); until then nothing goes out.
             # {item, bind} and nothing else: the day signer refuses any other key
             CH.write_atomic(_cosign_in(desk, r["id"]), json.dumps({"item": item, "bind": bind}).encode(), mode=0o600)
+            _shown(desk, r["id"], None)                # handed off: should it be a card again, it is said again
             intents = sorted({p["intent"] for p in card["parts"]})
             rows = {s["obj"]["id"]: s for s in item["rows"]}
             with desk.db.tx() as db:
@@ -178,11 +186,11 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
 
     - automatic answers unavailable (`unavailable`), or a hold, a suspension or being over budget (desk.held_now);
     - the rules of every automatic answer: a confirmed device, not a first ask and an answer he approved to this
-      person before (`first_ask`, `no_approval`), template intents at the circle's own level, a flag statement that
-      lets its days go automatically, his days the asker's (_auto_blocker); a reading he picked (`substitute`);
+      person before (`first_ask`, `no_approval`), template intents the circle grants above `none` (`auto_ungranted`)
+      at its own level, a flag statement that lets its days go automatically, his days the asker's (_auto_blocker); a reading he picked (`substitute`);
     - his own words: the draft check held a text of his for it (`check_held`), or he is writing another (`writing`);
-    - Suslik's draft: ready (`no_draft`), a real answer, never a holding reply or a polite no (`not_an_answer`), and at
-      `moment` there by then, as was the ask (`later`);
+    - Suslik's draft: ready (`no_draft`), a real answer, never a holding reply or a polite no (`not_an_answer`),
+      citing something it was given (`auto_uncited`), and at `moment` there by then, as was the ask (`later`);
     - draft-check's `proceed` over its text (`checking` until there; `request` asks for it, auto_checks);
     - every check the senders make of it (sender.auto_draft, run here on the very item: its code), which covers every
       row it was given still passing with the same content, and the circle's policy as it is now."""
@@ -214,6 +222,8 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
         return "no_draft", None
     if d.get("kind") != "answer" or not isinstance(d.get("text"), str):
         return "not_an_answer", None
+    if not d.get("used"):
+        return "auto_uncited", None                   # sender.auto_draft's rule: it tells nothing of his data
     if chk is not None and chk["body_sha256"] != D.body_sha256(d["text"]):
         return "writing", None                        # he sent the draft check a text of his own: his answer comes
     if moment is not None and (r["received_at"] > moment or not isinstance(sug.get("ready_at"), int)
@@ -251,12 +261,14 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
 def auto_view(desk: Desk, r, card: dict) -> dict | None:
     """What the apps show of an open ask an automatic circle would answer (suslik/docs/API.md `auto`): `goes`, and
     `release_at` (ms), the moment Suslik's draft leaves unless the owner answers first: the release moment of the
-    first digest, from the one where both the ask and its ready draft were there, whose release has not run yet. Not
-    going: `why` (auto_item's reason), `release_at` null. None where the circle does not answer it by itself."""
+    first digest, from the one where the ask, its ready draft and this very `goes` (auto_shown) were all there, whose
+    release has not run yet. Not going: `why` (auto_item's reason), `release_at` null, and then nothing goes by
+    itself: auto_release sends only a draft whose card has said it goes since its digest's moment. None where the
+    circle does not answer it by itself."""
     o = desk.read_open(r["id"])
     if o is None or r["state"] != "open":
         return None
-    why, _ = auto_item(desk, r, card, o)
+    why, since = auto_now(desk, r, card, o)
     if why == "off":
         return None
     if why is not None:
@@ -264,7 +276,7 @@ def auto_view(desk: Desk, r, card: dict) -> dict | None:
     ready_at = (o.get("suggestion") or {}).get("ready_at")
     if not isinstance(ready_at, int):              # a draft from before ready_at was kept: it waits for the next one
         return {"goes": False, "release_at": None, "why": "later"}
-    after = max(r["received_at"], ready_at)
+    after = max(r["received_at"], ready_at, since)
     v, today = desk.view(), desk.today(desk.home_tz())
     for day in (today, today + dt.timedelta(days=1), today + dt.timedelta(days=2)):
         for m in D.digest_moments(desk, day, v):
@@ -272,6 +284,35 @@ def auto_view(desk: Desk, r, card: dict) -> dict | None:
                 at = max(m + RELEASE_DELAY_MS, desk.clock())
                 return {"goes": True, "release_at": at + -at % 60_000, "why": None}
     return {"goes": False, "release_at": None, "why": "later"}
+
+
+def auto_now(desk: Desk, r, card: dict, o: dict, request: bool = False) -> tuple[str | None, int | None]:
+    """auto_item now, and what the card says of it, kept (auto_shown): (None, since when it has said, without a
+    break, that this very draft goes by itself), or (why not, None). `request`: draft-check is asked for its verdict
+    first (auto_checks)."""
+    why, item = auto_item(desk, r, card, o, request=request)
+    if why == "checked":
+        why, item = auto_item(desk, r, card, o)
+    return why, _shown(desk, r["id"], None if why is not None else item["draft"]["obj"]["text"])
+
+
+def _shown(desk: Desk, ask_id: str, text: str | None) -> int | None:
+    """The card of `ask_id` says `text` goes by itself (None: it says it waits for him). Since when it has said so of
+    that text without a break, or None. A break, or another text, starts again from now: he gets the whole delay."""
+    if text is None:
+        desk.db.x("DELETE FROM auto_shown WHERE ask=?", ask_id)
+        return None
+    sha = D.body_sha256(text)
+    desk.db.x("INSERT INTO auto_shown(ask, body_sha256, since) VALUES(?,?,?) ON CONFLICT(ask) DO UPDATE SET "
+              "body_sha256=excluded.body_sha256, since=excluded.since WHERE body_sha256 != excluded.body_sha256",
+              ask_id, sha, desk.clock())
+    return desk.db.one("SELECT since FROM auto_shown WHERE ask=?", ask_id)["since"]
+
+
+def _shown_by(desk: Desk, ask_id: str, text: str, moment: int) -> bool:
+    """The card has said this very text goes by itself since `moment` or before (_shown), without a break."""
+    x = desk.db.one("SELECT body_sha256, since FROM auto_shown WHERE ask=?", ask_id)
+    return x is not None and x["body_sha256"] == D.body_sha256(text) and x["since"] <= moment
 
 
 def _auto_check_path(desk: Desk, side: str, ask_id: str) -> str:
@@ -318,8 +359,10 @@ def _request_auto_check(desk: Desk, r, signed: dict, owner_lang: str) -> None:
 
 def auto_checks(desk: Desk) -> None:
     """Each open ask an automatic circle would answer gets its draft to draft-check as soon as it is ready, so the
-    verdict is there by the release moment; a request or verdict of an ask no longer open goes."""
+    verdict is there by the release moment, and its card's word on going by itself (auto_now) kept every tick; a
+    request, verdict or that word of an ask no longer open goes."""
     if not desk.auto_answers:
+        desk.db.x("DELETE FROM auto_shown")
         return
     open_ids = set()
     for x in desk.db.q("SELECT id, person FROM asks WHERE state='open' AND channel='link'"):
@@ -327,7 +370,8 @@ def auto_checks(desk: Desk) -> None:
         r, lc = desk.db.one("SELECT * FROM asks WHERE id=?", x["id"]), desk.load_card(x["id"])
         o = desk.read_open(x["id"]) if lc is not None else None
         if r is not None and o is not None:
-            auto_item(desk, r, lc[0], o, request=True)
+            auto_now(desk, r, lc[0], o, request=True)
+    desk.db.x("DELETE FROM auto_shown WHERE ask NOT IN (SELECT id FROM asks WHERE state='open' AND channel='link')")
     for side in ("check-in", "check-out"):
         d = os.path.join(desk.dir, side)
         for n in os.listdir(d) if os.path.isdir(d) else []:
@@ -485,6 +529,8 @@ def _auto_blocker(card: dict, v: F.View, circle: str) -> str | None:
         return "first_ask"
     if any(p["intent"] not in F.TEMPLATE_INTENTS for p in card["parts"]):
         return "quote"
+    if not all(R.granted(pol.get("intents") or {}, p["intent"]) for p in card["parts"]):
+        return "auto_ungranted"                         # sender.auto_draft's rule: the circle shares nothing of it
     if any(p["status"] != "draft" for p in card["parts"]) or card["body"] is None:
         return "no_draft"
     if any(p["reason"] == "today" for p in card["parts"]):

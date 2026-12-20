@@ -1243,8 +1243,12 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
     the rules of every automatic answer (_check_auto):
 
     - the switches and the circle's own policy (_auto_policy), every part with a range and none about today;
+    - every part's intent granted above `none` at the circle's own level (`auto_ungranted`), read here from the
+      policy alone, never from what desk-core made of the part (its status) nor left to resolve_parts;
     - `draft`: desk-llm-proxy's signed draft for this ask and asker, a real answer (`kind: "answer"`, never a
-      holding reply or a polite no), written from every row it was given (`dropped: 0`), its text canonical;
+      holding reply or a polite no), written from every row it was given (`dropped: 0`), its text canonical, and
+      citing at least one of the rows it was given and no other (`used`: `auto_uncited`), so an answer that shares
+      nothing of his data never goes by itself;
     - `rows`: each passes the senders' own row check now under that policy (check_draft_row: signer, person,
       freshness, precision, parts, receivers), a day row within the manifest after today, a trip row listed in it
       and never a found one, a quote or part row only where the circle lets quotes go by themselves (`quotes_auto`,
@@ -1257,6 +1261,8 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
     Returns (body, released days, parts)."""
     import draft_schema as DS
     owner, p, pol = _auto_policy(item, rel, person, parse)
+    for a in p["asks"]:                              # nothing granted, nothing goes: before the parts are made
+        _need(R.granted(pol["intents"], a["intent"]), "auto_ungranted")
     quotes_auto = rel.policies[rel.circle_of(person)].get("quotes_auto") is True
     manifest = _day_manifest(item, rel, person, head_days, now, chains)
     parts = resolve_parts(p, None, pol, {}, manifest["from"])
@@ -1295,6 +1301,9 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
               "wrong_statement")
         _fresh(his, rel, head_days, now, chains)
     _need(DS.context_sha256(objs, his, DS.not_ticked(pol)) == d.get("context_sha256"), "auto_context")
+    used = d.get("used")                             # it tells something of what it was given, and nothing else
+    _need(isinstance(used, list) and used and all(isinstance(u, str) for u in used) and set(used) <= ids,
+          "auto_uncited")
     v = _signed(item.get("verdict"), "verdict", rel, "draft-check")
     _need(v.get("k") == "verdict" and v.get("body_sha256") == CN.body_sha256(text), "verdict_mismatch")
     _need(v.get("class") == "proceed", "held")

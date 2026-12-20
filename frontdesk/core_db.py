@@ -45,6 +45,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS seen_env_ctr ON seen_env(key, ctr);
 CREATE TABLE IF NOT EXISTS checks(ask TEXT PRIMARY KEY, body_sha256 TEXT, signed TEXT, verdict TEXT, state TEXT,
   at INTEGER);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS auto_shown(ask TEXT PRIMARY KEY, body_sha256 TEXT, since INTEGER);
 """
 
 

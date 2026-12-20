@@ -485,11 +485,17 @@ class Kit:
         return text
 
     def auto_verdict(self, ask_id, text, cls="proceed"):
-        """draft-check's verdict over a draft desk-core asked about (its own key, as the job writes it)."""
+        """draft-check's verdict over a draft desk-core asked about (its own key, as the job writes it), and desk-core's
+        next look at the ask (core_sched.auto_now, as its tick takes): from now its card says whether it goes."""
+        import core_sched as S
         obj = {"v": 1, "k": "verdict", "body_sha256": P.dhash({"text": text}), "class": cls, "detail": "",
                "at": self.clock()}
         CH.write_atomic(os.path.join(self.dir, "check-out", f"{ask_id}.auto.json"), json.dumps(
             compkey.sign_obj(self.owner.comp_keys["draft-check"], "draft-check", "verdict", obj)).encode())
+        r, lc = self.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id), self.desk.load_card(ask_id)
+        o = self.desk.read_open(ask_id) if lc is not None else None
+        if r is not None and o is not None and r["state"] == "open":
+            S.auto_now(self.desk, r, lc[0], o)
 
     def flag(self, person, rng, at=None):
         """desk-core's flag request for a range, and the day signer's next run answering it (`flag`, `auto`)."""

@@ -177,6 +177,29 @@ def test_a_first_answer_to_a_new_person_waits_for_him(kit):
     assert is_open(kit, a) and fell(kit) == ["first_ask"]
 
 
+def test_a_question_waiting_for_him_to_place_its_asker_never_goes_by_itself(kit):
+    """#259 with #270: he took the person out of the automatic circle after Suslik's draft was written and passed, so
+    they are in no circle and their question waits for him to place them (GET /v1/asks `first_asks`). Nothing of it
+    goes at the release moment, not that draft, not a template, at no later release either."""
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    assert kit.desk.read_open(a)["suggestion"]["state"] == "ready"
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/members", kit.signed([
+        ("release", "circle.members", f"members:{kit.circle}", {"circle": kit.circle, "people": []})]))
+    assert s == 200, out
+    s, page = kit.call("GET", "/v1/asks", query={"state": "open"})
+    assert s == 200, page
+    assert [x["asks"] for x in page["first_asks"]] == [[a]]
+    assert a not in [c["card"]["obj"]["ask"] for c in page["cards"] if c["card"]]
+    for at in (RELEASE, RELEASE + 86400_000):                     # the card signed in the circle is still there
+        assert S.auto_release(kit.desk, at) == []
+        assert is_open(kit, a) and autos(kit) == []
+        assert fell(kit) == []                     # not an automatic answer that fell back: theirs is no circle yet
+        assert not os.path.exists(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"))
+        S.tick(kit.desk)
+    assert kit.desk.db.one("SELECT 1 FROM decisions WHERE ask=?", a) is None
+
+
 def test_a_fact_that_changed_since_the_draft_keeps_it_waiting(kit):
     """The senders' row check: every row the draft was written from still passes, saying the same. A changed fact
     has the drafter write again (and that draft waits for the next digest); here the draft still there was written
@@ -226,7 +249,11 @@ def test_only_what_he_had_in_front_of_him_at_the_digest_goes(kit):
     for moment in (received - 1, ready - 1):                       # before the ask; after it, before its draft
         assert S.auto_release(kit.desk, moment + S.RELEASE_DELAY_MS) == []
         assert is_open(kit, a) and fell(kit) == []                 # not fallen back: it is for the next one
-    assert [x["ask"] for x in S.auto_release(kit.desk, ready + S.RELEASE_DELAY_MS)] == [a]
+    o = kit.desk.read_open(a)
+    o["suggestion"]["ready_at"] = ready + 600_000                  # written again after the moment, the same text
+    kit.desk._write_open(a, o)
+    assert S.auto_release(kit.desk, ready + S.RELEASE_DELAY_MS) == [] and is_open(kit, a) and fell(kit) == []
+    assert [x["ask"] for x in S.auto_release(kit.desk, ready + 600_000 + S.RELEASE_DELAY_MS)] == [a]
 
 
 # ------------------------------------------------------------------------------------------------ the app
@@ -249,6 +276,45 @@ def test_the_app_is_told_whether_and_when_it_goes(kit):
     _suspend(kit, True)
     it, _ = card_item(kit, a)
     assert it["auto"] == {"goes": False, "release_at": None, "why": "suspended"}
+
+
+def test_nothing_goes_by_itself_unless_its_card_said_so_since_the_digest(kit):
+    """The review of #270: the card said it waits for him ("Nothing goes out until you tap Send": no draft yet, then
+    draft-check not done), and the draft then went at the release. A draft goes at a release only when its card has
+    said "Goes automatically at {time}" since that digest's moment, without a break; then {time} is that release."""
+    first, a = first_then_another(kit)
+    auto_on(kit, ready=False)
+    assert card_item(kit, a)[0]["auto"]["why"] == "no_draft"
+    text = kit.auto_ready(a, verdict=None)                         # ready long before the digest's moment
+    assert card_item(kit, a)[0]["auto"]["why"] == "checking"
+    m = min(m for m in D.digest_moments(kit.desk, kit.desk.today(kit.desk.home_tz()), kit.desk.view())
+            if m >= kit.clock())
+    kit.clock.t = m + 60_000                                       # draft-check passes it a minute after it
+    kit.auto_verdict(a, text)
+    it, _ = card_item(kit, a)
+    assert it["auto"]["goes"] and it["auto"]["release_at"] > m + S.RELEASE_DELAY_MS     # the next digest's
+    assert S.auto_release(kit.desk, m + S.RELEASE_DELAY_MS) == [] and is_open(kit, a)
+    assert fell(kit) == [] and autos(kit) == []                    # not fallen back: it is for the next release
+    assert [x["ask"] for x in S.auto_release(kit.desk, kit.clock() + S.RELEASE_DELAY_MS)] == [a]
+
+
+def test_a_break_in_the_cards_word_after_the_digest_holds_it_to_the_next_release(kit):
+    """The card said it goes, then, after the digest's moment, that it waits for him (a hold, lifted again): it goes
+    at no release whose moment came before the card said it goes again."""
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    it, _ = card_item(kit, a)
+    release = it["auto"]["release_at"]                             # the first digest's, as the card says
+    assert it["auto"]["goes"] and release > kit.clock()
+    kit.clock.t = release - S.RELEASE_DELAY_MS + 60_000            # a minute after that digest's moment
+    kit.desk.db.x("INSERT INTO holds(person, since, reason) VALUES(?,?,?)", kit.person, kit.clock(), "probe")
+    assert card_item(kit, a)[0]["auto"] == {"goes": False, "release_at": None, "why": "hold"}
+    kit.desk.db.x("DELETE FROM holds WHERE person=?", kit.person)
+    kit.clock.t += 60_000
+    it, _ = card_item(kit, a)
+    assert it["auto"]["goes"] and it["auto"]["release_at"] > release
+    assert S.auto_release(kit.desk, release) == [] and is_open(kit, a) and fell(kit) == []
+    assert [x["ask"] for x in S.auto_release(kit.desk, kit.clock() + S.RELEASE_DELAY_MS)] == [a]
 
 
 def test_an_ask_of_a_circle_that_does_not_answer_by_itself_says_nothing(kit):
@@ -305,6 +371,7 @@ def test_the_real_draft_check_answers_desk_cores_request_and_a_failed_check_send
     text = kit.desk.read_open(a)["suggestion"]["signed"]["obj"]["text"]
     v = S.auto_verdict(kit.desk, a, text)
     assert v is not None and v["obj"]["body_sha256"] == P.dhash({"text": text})
+    S.auto_checks(kit.desk)                                        # desk-core's next tick reads the verdict
     if v["obj"]["class"] == "proceed":
         assert [x["ask"] for x in S.auto_release(kit.desk, RELEASE)] == [a]
     else:                                                          # no registry snapshot here: it cannot say clean
@@ -324,7 +391,7 @@ def _cosign_entry(kit):
 @pytest.mark.parametrize("what, code", [
     ("holding", "auto_draft"), ("other_ask", "auto_draft"), ("dropped", "auto_draft"), ("row_gone", "auto_context"),
     ("verdict_held", "held"), ("verdict_other", "verdict_mismatch"), ("no_verdict", "signed_shape"),
-    ("his_other", "wrong_statement")])
+    ("his_other", "wrong_statement"), ("uncited", "auto_uncited"), ("cites_another", "auto_uncited")])
 def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(kit, what, code):
     a, entry = _cosign_entry(kit)
     item = json.loads(json.dumps(entry["item"]))
@@ -338,6 +405,10 @@ def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(ki
         item["draft"] = compkey.sign_obj(key, "desk-llm-proxy", "draft", {**d, "dropped": 1})
     elif what == "row_gone":
         item["rows"] = item["rows"][1:]
+    elif what in ("uncited", "cites_another"):                     # a proxy that says it told nothing, or a row
+        assert d["used"] and set(d["used"]) <= {r["obj"]["id"] for r in item["rows"]}     # it was not given
+        used = [] if what == "uncited" else [*d["used"], "dy_not_given"]
+        item["draft"] = compkey.sign_obj(key, "desk-llm-proxy", "draft", {**d, "used": used})
     elif what == "his_other":                                      # a his-days statement for another question,
         import draft_schema as DSC                                 # the draft written from it
         his = {**item["hisdays"]["obj"], "ask_sha256": "ab" * 32}
@@ -363,6 +434,88 @@ def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(ki
     assert SND.check_outbound(full, state, SND.Ledger(), kit.clock()).code == code
     good = {**entry["item"], "bind": entry["bind"], "cosig": full["cosig"]}
     assert SND.check_outbound(good, state, SND.Ledger(), kit.clock()).ok
+
+
+def _grant(kit, level):
+    pol = SND.release_state(kit.owner.state()).policies[kit.circle]
+    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
+        "circle": kit.circle, "contours": pol["contours"], "intents": {**pol["intents"], "availability": level},
+        "trip_lead_days": 3, "quotes_auto": False})
+
+
+def test_what_the_circle_grants_nothing_of_is_refused_by_auto_draft_itself(kit):
+    """Defence in depth: the circle grants availability at `none` now. sender.auto_draft refuses it by its own rule
+    (`auto_ungranted`), read from the policy alone, before resolve_parts would (`policy_intent`) and whatever the
+    part's status: the day signer's co-sign, the senders and desk-core's reissue of a refused draft all run it."""
+    a, entry = _cosign_entry(kit)
+    _grant(kit, "none")
+    st = SND.release_state(kit.owner.state())
+    with open(os.path.join(kit.dir, "days", "head.json"), encoding="utf-8") as f:
+        head = SND._signed(json.load(f), "head", st, "day-signer")
+    with pytest.raises(SND.Refusal) as e:
+        SND.cosign_check({"item": entry["item"], "bind": entry["bind"]}, st, head, SND.Ledger(), a, kit.clock())
+    assert e.value.code == "auto_ungranted"
+    full = {**entry["item"], "bind": entry["bind"], "cosig": {"sig": compkey.sign_obj(
+        kit.owner.comp_keys["day-signer"], "day-signer", "bind", entry["bind"]["obj"])["sig"], "by": "day-signer"}}
+    assert SND.check_outbound(full, checker(kit, a), SND.Ledger(), kit.clock()).code == "auto_ungranted"
+
+
+def test_the_app_is_told_the_circle_grants_nothing_of_it(kit):
+    """desk-core mirrors that rule (_auto_blocker), so the card says why, not `no_draft` or `policy_precision`."""
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    assert card_item(kit, a)[0]["auto"]["goes"]
+    _grant(kit, "none")
+    assert card_item(kit, a)[0]["auto"] == {"goes": False, "release_at": None, "why": "auto_ungranted"}
+    assert S.auto_release(kit.desk, RELEASE) == [] and is_open(kit, a)
+    assert fell(kit) == ["auto_ungranted"]
+
+
+def test_a_draft_that_cites_none_of_its_rows_waits_for_him_and_the_app_is_told(kit):
+    """A proxy-signed answer that names no row it was given: desk-core says so at once (`auto_uncited`), before it
+    asks draft-check, and nothing goes."""
+    first, a = first_then_another(kit)
+    auto_on(kit, ready=False)
+    kit.drafting()
+    kit.desk.suggest(a)
+    o = kit.desk.read_open(a)
+    d = o["suggestion"]["signed"]["obj"]
+    o["suggestion"]["signed"] = compkey.sign_obj(kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "draft",
+                                                 {**d, "used": []})
+    kit.desk._write_open(a, o)
+    assert card_item(kit, a)[0]["auto"] == {"goes": False, "release_at": None, "why": "auto_uncited"}
+    S.auto_checks(kit.desk)
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", f"{a}.auto.json"))
+    assert S.auto_release(kit.desk, RELEASE) == [] and fell(kit) == ["auto_uncited"]
+
+
+def test_a_switch_is_never_turned_on_for_what_the_circle_grants_nothing_of(kit):
+    """core_routes' _auto_leaves: on only for an intent the circle grants above `none` once the save is applied (its
+    own policy leaf, else the policy now); the switch screen does not offer it."""
+    kit.setup_person()
+    path = f"/v1/trust-circles/{kit.circle}"
+
+    def switch(intent, on=True):
+        return ("release", "auto_switch.set", f"auto:{kit.circle}:{intent}",
+                {"circle": kit.circle, "intent": intent, "on": on})
+
+    def policy(intents):
+        return ("release", "policy.set", f"policy:{kit.circle}", {"circle": kit.circle, "contours": [],
+                                                                  "intents": intents, "trip_lead_days": 3,
+                                                                  "quotes_auto": False})
+    seq = len(kit.owner.state().records["release"])
+    s, out = kit.call("PUT", path + "/auto", kit.signed([switch("plans")]))
+    assert (s, out.get("code")) == (422, "auto_ungranted"), out
+    s, out = kit.call("PATCH", path, kit.signed([policy({"availability": "none"}), switch("availability")]))
+    assert (s, out.get("code")) == (422, "auto_ungranted"), out
+    assert len(kit.owner.state().records["release"]) == seq and not kit.desk.view().auto
+    _s, got = kit.call("GET", path + "/auto")
+    rows = {x["intent"]: x["allowed"] for x in got["rows"]}
+    assert rows["availability"] is True and rows["plans"] is False
+    s, out = kit.call("PATCH", path, kit.signed([policy({"availability": "free_busy_day", "plans": "free_busy_day"}),
+                                                 switch("plans")]))
+    assert s == 200, out
+    assert kit.desk.view().auto.get((kit.circle, "plans"))
 
 
 def test_a_refused_draft_goes_again_only_while_what_it_was_written_from_holds(kit):
@@ -460,7 +613,9 @@ def test_between_a_digest_and_its_release_the_app_is_told_that_release(kit, monk
     first, a = first_then_another(kit)
     auto_on(kit)
     import core_decide as CD
-    monkeypatch.setattr(S, "auto_item", lambda *x, **k: (None, {}))   # every check passes: the moment alone
+    draft = kit.desk.read_open(a)["suggestion"]["signed"]
+    monkeypatch.setattr(S, "auto_item", lambda *x, **k: (None, {"draft": draft}))   # every check passes: the moment
+
     today = kit.desk.today(kit.desk.home_tz())
     m = min(m for m in CD.digest_moments(kit.desk, today, kit.desk.view()) if m >= kit.clock())
     kit.clock.t = m + 60_000                                        # a minute after the digest he had it at
