@@ -26,7 +26,8 @@ The rules, each fail-closed:
   it, and a change he has not looked at holds no day.
 - **Him, on each copy.** Google's `organizer.self` and `attendees[].self` mean "the calendar this copy is on", not the
   signed-in owner: they say who he is only on his own calendars. On any other calendar he is found by his addresses
-  (scripts/calendar-export.py: `organizer_me`, `creator_me`, `my_response`, against each account's own address).
+  (scripts/calendar-export.py: `organizer_me`, `creator_me`, `my_response`, against each account's own address). A
+  shared calendar any copy on which lacks them (an export older than them) is unclassified.
 - **Which events count** (§7.4 point 2): none from "not mine" calendars; plain busy from unclassified ones (and then
   every range is flagged); on shared calendars only events he organised or made, or he is invited to (accepted,
   tentative or not answered yet), by his address; on his own every event (an invitation from anyone, one made from
@@ -219,9 +220,9 @@ def calendar_class(c: dict, me: dict, said: dict) -> str | None:
     """Whose calendar this is: "mine", "shared", "not_mine", or None where the fetch does not tell (its events count as
     plain busy and every range is flagged). His own word first, where an older app signed a `calendar.classify`
     (`said`, by calendar_hash). Else: a calendar Google generated (holidays, birthdays) or one he can only read is not
-    his; his primary calendar, and one whose data owner is he (`me`: each account's primary calendar id, his address),
-    is his; one he can write that someone else owns is shared. A calendar he can write with no data owner given, or
-    with no access role at all, is the ambiguous case."""
+    his; his primary calendar, and one whose data owner is he (`me`: each account's own address), is his; one he can
+    write that someone else owns is shared. A calendar he can write with no data owner given, or with no access role
+    at all, is the ambiguous case, and so is one with a data owner where his own address is not known."""
     if said.get(calendar_hash(c["id"])) in ("mine", "shared", "not_mine"):
         return said[calendar_hash(c["id"])]
     role, owner = c.get("access_role"), c.get("data_owner")
@@ -233,19 +234,34 @@ def calendar_class(c: dict, me: dict, said: dict) -> str | None:
     if c.get("primary") is True or (isinstance(owner, str) and isinstance(mine, str) and owner
                                      and owner.casefold() == mine.casefold()):
         return "mine"
-    return "shared" if isinstance(owner, str) and owner else None
+    return "shared" if isinstance(owner, str) and owner and isinstance(mine, str) and mine else None
 
 
-def classes(cals: list, ch: dict) -> dict:
-    """calendar id -> calendar_class, for every calendar of the fetch."""
+def classes(cals: list, ch: dict, events: list | None = None) -> dict:
+    """calendar id -> calendar_class, for every calendar of the fetch. His address in each account: its
+    `account_address` where the fetch gives one (scripts/desk-inputs.py, whose calendar ids are "account/name"), else
+    the id of its primary calendar (Google's is his address). With `events`: a shared calendar any copy on which does
+    not name him by address (`organizer_me`, `creator_me`, `my_response`: an export from before them, as the host's
+    script may be while the container is new) is unknown, since its self flags are someone else's."""
     me = {c.get("account"): c["id"] for c in cals if c.get("primary") is True}
+    me.update({c.get("account"): c["account_address"] for c in cals
+               if isinstance(c.get("account_address"), str) and c["account_address"]})
     out: dict = {}
     for c in cals:                       # one calendar may be listed under two of his accounts, each with its role
         k = calendar_class(c, me, ch["classes"])
         if c["id"] in out and out[c["id"]] != k:
             k = "mine" if "mine" in (k, out[c["id"]]) else None   # his if any listing proves it, else unknown
         out[c["id"]] = k
+    for e in events or []:
+        if out.get(e.get("calendar_id")) == "shared" and not named_him(e):
+            out[e.get("calendar_id")] = None
     return out
+
+
+def named_him(e: dict) -> bool:
+    """The fetch says by address whether this copy is his (scripts/calendar-export.py horizon_record)."""
+    return isinstance(e.get("organizer_me"), bool) and isinstance(e.get("creator_me"), bool) \
+        and isinstance(e.get("my_response"), str)
 
 
 def by_him(e: dict, cls: str | None) -> bool:
@@ -343,7 +359,7 @@ class Interval:
 def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseState, tz: ZoneInfo) -> list[Interval]:
     """The counted busy intervals, one per event, as the calendar is now (an event counts if any copy counts; it is
     about someone else if any copy is on a shared or unclassified calendar or it has other attendees)."""
-    cls_of = classes(cals, ch)
+    cls_of = classes(cals, ch, events)
     by_id: dict = {}
     for e in events:
         by_id.setdefault(str(e.get("id")), []).append(e)
@@ -778,7 +794,7 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     ext = [today + dt.timedelta(days=i) for i in range(-7 * SMOOTH_WEEKS, 0)] + days
     ivs = intervals(cals, events, ch, labels, rel, tz)
     tab = smooth(table(ivs, ext, tz, segs))
-    unclassified = any(c is None for c in classes(cals, ch).values())
+    unclassified = any(c is None for c in classes(cals, ch, events).values())
     trips = trips_for(rel, circles_dir, ivs, tz)
     # a found trip he spoke about (an edit to his own dates, or "Not right?"): its own dates too, kept from now on,
     # where trip_detect still cites it or an earlier run read it (`kept`, found-dates.json)
