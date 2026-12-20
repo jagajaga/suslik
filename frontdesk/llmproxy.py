@@ -24,7 +24,8 @@ It accepts only desk-llm's bearer and builds every provider request itself:
     or an owner `preview` signature (checked against log/approvers/); a draft only for an asker's text, never a
     preview's;
   - the pinned model for the parse and translations, and the owner's DRAFT_MODEL (a Claude model's name) for drafts;
-    fixed limits, thinking off, a structured output for the parse and the draft; no tools, no files, no betas but
+    fixed limits, thinking off as each model takes it (THINKING_OFF), a structured output for the parse and the
+    draft; no tools, no files, no betas but
     the subscription's own oauth one (OAUTH_BETA), which only lets its token in.
 It refuses `owner_only` asks and serves at most one parse and two translations per signed ask, whatever its text: two
 people may ask the same question, and one person twice. Drafts: one per signed ask and set of facts, and at most
@@ -76,6 +77,12 @@ PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
+# how each model is told not to think. Claude Sonnet 5.5 answers {"type": "disabled"} with a 400: its own off switch is
+# "between_tools", alone (any other thinking field beside it is a 400 too). Claude Haiku 5.5 takes "disabled". Any other
+# model gets no thinking field at all: Claude Opus 5.5 and Fable refuse "disabled" at every effort, and a model this
+# table does not know must not be sent one it may refuse. Both off switches hold only at effort high or below
+THINKING_OFF = {"claude-sonnet-5-5": {"type": "between_tools"}, "claude-haiku-5-5": {"type": "disabled"}}
+EFFORT = "low"
 MODEL_NAME = re.compile(r"^claude-[a-z0-9][a-z0-9.-]{0,62}$")
 PROVIDER_HOST = "api.anthropic.com"
 API_VERSION = "2023-06-01"
@@ -328,8 +335,10 @@ def error_kind(raw: bytes) -> str:
 def request_body(system: str, user_text: str, schema: dict | None, max_tokens: int, model: str = MODEL) -> dict:
     """Exactly these fields; nothing a caller supplies goes in but the signed text."""
     body = {"model": model, "max_tokens": max_tokens, "system": system,
-            "messages": [{"role": "user", "content": user_text}],
-            "thinking": {"type": "disabled"}, "output_config": {"effort": "low"}}
+            "messages": [{"role": "user", "content": user_text}]}
+    if model in THINKING_OFF:
+        body["thinking"] = dict(THINKING_OFF[model])
+    body["output_config"] = {"effort": EFFORT}
     if schema is not None:
         body["output_config"]["format"] = {"type": "json_schema", "schema": schema}
     return body

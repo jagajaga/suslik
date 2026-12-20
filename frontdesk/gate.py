@@ -1467,9 +1467,13 @@ class Gate:
         text = self._auto_text(item, res)
         answer = {"auto": True, "ask_sha256": ask_h, "body": {"text": text}, "switches": switches,
                   "parse": _signed_part(item.get("parse")), "flag": _signed_part(item.get("flag")),
-                  "rows": [_signed_part(r) for r in item.get("rows") or []],
+                  # Suslik's written answer reaches the page as his own words do: the text, never a row it was
+                  # written from (a day, a trip, a quote or a part of his the answer may not even use)
+                  "rows": [] if item.get("draft") is not None else [_signed_part(r) for r in item.get("rows") or []],
                   "bind": _signed_part(item.get("bind")),
                   "cosig": {"sig": item["cosig"].get("sig"), "by": item["cosig"].get("by")}}
+        if item.get("draft") is not None:       # Suslik's written answer: the page checks it is his for this ask
+            answer["draft"] = _signed_part(item["draft"])
         self._deliver(item, v, asker, now, moment, answer, pin=int(moment * 1000), kind="auto", meta=meta)
 
     def _auto_text(self, item: dict, res) -> str:

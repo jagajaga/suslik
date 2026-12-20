@@ -216,7 +216,7 @@ class ReleaseState:
 
 def each(policy: dict) -> list:
     """The policies to check something of his parts against, one at a time: policy_for's `each` (one per circle the
-    person is in), or the policy itself where it is one circle's (auto_body) or the person is in none (it allows
+    person is in), or the policy itself where it is one circle's (auto_policy) or the person is in none (it allows
     nothing, so the check refuses with the code it always had)."""
     return policy.get("each") or [policy]
 
@@ -1098,7 +1098,7 @@ def _check_found_trip(obj: dict, policy: dict, manifest: dict, rel: ReleaseState
     id or those days (a `trip.confirm` naming it, edited or deleted, or one whose body names days it meets: "Not
     right?" signs its dates, as the id changes with the evidence; `trip_overridden`), at his whereabouts
     precision, within the policy's contours, and never inside the circle's lead time (`trip_lead`): during a trip
-    "where are you?" stays "busy". Never in an automatic answer: auto_body refuses one in a part's dates."""
+    "where are you?" stays "busy". Never in an automatic answer: auto_draft refuses one among its rows."""
     tid, a, b = obj.get("trip"), obj.get("from"), obj.get("to")
     _need(isinstance(tid, str) and FOUND_TRIP.match(tid) is not None and obj["detected"] == tid
           and obj.get("record") is None and _iso(a) and _iso(b) and a <= b, "wrong_row")
@@ -1189,13 +1189,19 @@ def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.
     days = R.told_days(parts)
     if not days:
         return None
-    _need(flag is not None, "flagged")
+    obj = _flag_over(flag, days, person, rel, head_days, now, chains)
+    _need(obj.get("flag") is False or (obj.get("flag") is True and snd.get("flagged") is True and single), "flagged")
+    return obj
+
+
+def _flag_over(flag, days: list, person: str, rel: ReleaseState, head_days, now: int, chains=P.CHAINS) -> dict:
+    """The day signer's fresh flag statement about this person over every one of `days` (sorted, at least one)."""
+    _need(flag is not None and days, "flagged")
     obj = _signed(flag, "flags", rel, "day-signer")
     _need(obj.get("k") == "flags" and obj.get("person") == person, "flagged")
     _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)
           and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
     _fresh(obj, rel, head_days, now, chains)
-    _need(obj.get("flag") is False or (obj.get("flag") is True and snd.get("flagged") is True and single), "flagged")
     return obj
 
 
@@ -1238,7 +1244,9 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
     - desk-core's bind and the day signer's co-signature over this ask, recipient and body (check_bind).
 
     The item: {type: "auto", ask, switches: [record hash], rows, manifest, flag, parse, slot_at, approved, bind,
-    cosig}. The Outcome carries the verified bind obj (`bind`).
+    cosig, draft, verdict}: Suslik's written answer (auto_draft), its body the draft's text. One with no `draft` is
+    refused (`auto_template`): an automatic answer is never a template. The Outcome carries the verified bind obj
+    (`bind`).
 
     Only through _check: Stop all (first) and the suspension (last) are checked there, not here."""
     rel = state.rel
@@ -1261,8 +1269,9 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
         _need(entry["reason"] is None and not entry["name_place"] and not entry["cut"] and not entry["dropped"]
               and asker_range(asks[n]) is not None
               and entry["dates"] == [d.isoformat() for d in R.dates_of(asker_range(asks[n]))], "auto_blocked")
-    body, days, parts = auto_body(item, rel, person, parse, asked["ask"]["lang"], asked["ask"]["tz"],
-                                  _head(state, "day-signer"), _head(state, "desk-export"), ledger, now, state.chains)
+    # Suslik's own written answer, the owner's choice for automatic circles, and nothing else: never a template
+    body, days, parts = auto_draft(item, rel, person, parse, asked["ask"]["lang"], ask_hash, asked["asker"],
+                                   _head(state, "day-signer"), _head(state, "desk-export"), ledger, now, state.chains)
     to = {"channel": state.channel, "asker": asked["asker"], "person": person}
     obj = check_bind(item, rel, ask_hash, to, body, asked["received_at"])
     out = _ok({"ask": item["ask"], "person": person, "asker": asked["asker"], "nonce": "", "ctr_key": "",
@@ -1272,10 +1281,12 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
     return out
 
 
-def auto_body(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang: str, ask_tz: str, head_days,
-              head_rel, ledger: Ledger, now: int, chains=P.CHAINS) -> tuple[str, int, list]:
-    """The automatic answer's body as every checker renders it for itself, with its released days and parts: the
-    senders from what the gate received, the day signer from the parse alone (it never holds the ask)."""
+def _auto_policy(item: dict, rel: ReleaseState, person: str, parse: dict) -> tuple[dict, dict, list]:
+    """(owner, parse, policy) of an automatic answer: every part's intent a template intent with a verified switch on
+    for the person's circle, named by the item; the circle's own policy, never a widening (an automatic answer is at
+    the circle's own level), with the parts of a policy.set2 the drafter reads from. The circle is auto_circle's, one
+    of the person's with every switch the item names on, never the union of their circles, and none for someone on a
+    list that shares nothing."""
     _need(any(c in rel.policies for c in rel.circles_of(person)), "policy_intent")
     owner = rel.owner
     _need(owner.get("name") and owner.get("lang"), "no_owner_name")
@@ -1285,47 +1296,105 @@ def auto_body(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang:
         _need(part["intent"] in AUTO_INTENTS, "auto_intent")
     circle = auto_circle(rel, person, [part["intent"] for part in p["asks"]], switches)
     _need(circle is not None, "auto_off")
-    pol = auto_policy(rel, circle)
+    return owner, p, auto_policy(rel, circle)
+
+
+def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang: str, ask_hash: str, asker: str,
+               head_days, head_rel, ledger: Ledger, now: int, chains=P.CHAINS) -> tuple[str, int, list]:
+    """Suslik's written answer going by itself (the owner's choice: "send Suslik's answer if I don't"), as every
+    checker checks it: the senders from what the gate received, the day signer from the item alone, and desk-core
+    before it binds one. Its body is the draft's text, exactly; it goes only where every one of these holds, besides
+    the rules of every automatic answer (_check_auto):
+
+    - the switches and the circle's own policy (_auto_policy), every part with a range and none about today;
+    - every part's intent granted above `none` at the circle's own level (`auto_ungranted`), read here from the
+      policy alone, never from what desk-core made of the part (its status) nor left to resolve_parts;
+    - `draft`: desk-llm-proxy's signed draft for this ask and asker, a real answer (`kind: "answer"`, never a
+      holding reply or a polite no), written from every row it was given (`dropped: 0`), its text canonical, and
+      citing at least one of the rows it was given and no other (`used`: `auto_uncited`), so an answer that shares
+      nothing of his data never goes by itself;
+    - `rows`: each passes the senders' own row check now under that policy (check_draft_row: signer, person,
+      freshness, precision, parts, receivers), a day row within the manifest after today, a trip row listed in it
+      and never a found one, a quote or part row only where the circle lets quotes go by themselves (`quotes_auto`,
+      which policy.set2 never sets: `auto_quote`); and together with `hisdays` and the parts not shared they say exactly what the draft
+      was written from (its `context_sha256`), so not one fact changed, left or came since;
+    - `verdict`: draft-check's verdict over exactly this text, `proceed` (held is never sent without the owner);
+    - the day signer's flag statement, `flag: false` and `auto: true`, over every day it may tell (the parts' and
+      the rows'), and the budgets.
+
+    Returns (body, released days, parts)."""
+    import draft_schema as DS
+    _need(item.get("draft") is not None, "auto_template")      # never the template: a checked draft or nothing
+    owner, p, pol = _auto_policy(item, rel, person, parse)
+    for a in p["asks"]:                              # nothing granted, nothing goes: before the parts are made
+        _need(R.granted(pol["intents"], a["intent"]), "auto_ungranted")
+    quotes_auto = rel.policies[pol["circle"]].get("quotes_auto") is True
     manifest = _day_manifest(item, rel, person, head_days, now, chains)
-    rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, head_rel, now, chains)
     parts = resolve_parts(p, None, pol, {}, manifest["from"])
     for part in parts:
         _need(part["range"] is not None, "no_range")
         for d in R.dates_of(part["range"]):
             _need(manifest["from"] < d.isoformat() <= manifest["to"], "today")
-        for t in R.trips_in(rows, person, part["range"]):      # a found trip goes only in a draft he approves
-            _need(t.get("detected") is None, "auto_found_trip")
-    flag = item.get("flag")
-    _need(flag is not None, "flagged")
-    fobj = _check_flag(flag, parts, {}, False, person, rel, head_days,
-                       now, chains)
-    _need(fobj is not None and fobj.get("auto") is True, "auto_blocked")     # unsorted or model-labelled patterns
-    lang = R.body_lang(p["lang"], owner["lang"])
-    body, _preview = R.render(parts, rows, lang, rel.wording, owner["name"], ask_tz, owner["lang"], person)
-    _canonical(body, lang, owner, {"ask": {"lang": ask_lang}})
-    days = _within_budget(released_days(parts, rows, person), person, rel, ledger, now)
-    return body, days, parts
+    d = _signed(item.get("draft"), "draft", rel, "desk-llm-proxy")
+    _need(d.get("k") == "draft" and d.get("ask_sha256") == ask_hash and d.get("asker") == asker, "auto_draft")
+    _need(d.get("kind") == "answer" and d.get("dropped") == 0, "auto_draft")
+    text, lang = d.get("text"), d.get("lang")
+    _need(isinstance(text, str) and text and len(text) <= DS.MAX_TEXT and isinstance(lang, str), "auto_draft")
+    _canonical(text, lang, owner, {"ask": {"lang": ask_lang}})
+    rows = item.get("rows")
+    _need(isinstance(rows, list) and len(rows) <= 1000, "malformed")
+    objs, ids = [], set()
+    for s in rows:
+        # his own words and parts never go by themselves unless the circle says so (refused on the kind it claims,
+        # before anything else is read of it)
+        _need(quotes_auto or not (isinstance(s, dict) and isinstance(s.get("obj"), dict)
+                                  and s["obj"].get("k") in ("quote", "part")), "auto_quote")
+        obj = check_draft_row(s, person, pol, rel, head_days, head_rel, now, chains,
+                              manifest={"trips": [], "from": manifest["from"]})
+        _need(obj["id"] not in ids, "duplicate_row")
+        ids.add(obj["id"])
+        if obj["k"] == "day":
+            _need(manifest["from"] < obj["date"] <= manifest["to"], "today")
+        elif obj["k"] == "trip":
+            _need(obj["id"] in (manifest.get("trips") or []), "outside_manifest")
+            _need(obj.get("detected") is None, "auto_found_trip")    # a found trip goes only in a draft he approves
+        objs.append(obj)
+    his = None
+    if item.get("hisdays") is not None:
+        his = _signed(item["hisdays"], "hisdays", rel, "day-signer")
+        _need(his.get("k") == "hisdays" and his.get("person") == person and his.get("ask_sha256") == ask_hash,
+              "wrong_statement")
+        _fresh(his, rel, head_days, now, chains)
+    _need(DS.context_sha256(objs, his, DS.not_ticked(pol)) == d.get("context_sha256"), "auto_context")
+    used = d.get("used")                             # it tells something of what it was given, and nothing else
+    _need(isinstance(used, list) and used and all(isinstance(u, str) for u in used) and set(used) <= ids,
+          "auto_uncited")
+    v = _signed(item.get("verdict"), "verdict", rel, "draft-check")
+    _need(v.get("k") == "verdict" and v.get("body_sha256") == CN.body_sha256(text), "verdict_mismatch")
+    _need(v.get("class") == "proceed", "held")
+    told = sorted(set(R.told_days(parts)) | {o["date"] for o in objs if o["k"] == "day"})
+    fobj = _flag_over(item.get("flag"), told, person, rel, head_days, now, chains)
+    _need(fobj.get("flag") is False and fobj.get("auto") is True, "auto_blocked")
+    shown = set(told)
+    for o in objs:                                   # a trip shows its own dates, whole (released_days)
+        if o["k"] == "trip":
+            a, b = R._date(o["from"]), R._date(o["to"])
+            shown.update((a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1))
+    days = _within_budget(len(shown), person, rel, ledger, now)
+    return text, days, parts
 
 
 def auto_policy(rel: ReleaseState, circle: str) -> dict:
     """What an automatic answer through `circle` may tell: that circle's own policy alone (no widening, never the
-    union of the person's circles). Every row of the answer is checked against it (`_rows`): a day row carrying
-    another circle's whereabouts (its country) or clock hours is refused, so desk-core checks its rows the same way
-    before it hands the answer on."""
+    union of the person's circles), and the parts of a policy.set2 the drafter reads from. Every row of the answer is
+    checked against it (auto_draft): a day row carrying another circle's whereabouts (its country) or clock hours is
+    refused, and desk-core runs auto_draft itself before it hands the answer on."""
     own = rel.policies[circle]
     return {"intents": {i: x for i, x in own["intents"].items()}, "contours": {c for c in own["contours"]
                                                                               if rel.contour_ok(c)},
             "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days"),
-            "registry": own.get("registry"), "circle": circle}
-
-
-def auto_rows(rows, person: str, rel: ReleaseState, circle: str, manifest: dict, now: int) -> None:
-    """Whether every row of an automatic answer through `circle` is one the senders and the day signer pass against
-    that circle's own policy (auto_policy), the checks auto_body runs on them, freshness against the newest heads
-    aside (whoever calls this read them fresh). desk-core runs it before it signs a bind, so an answer whose rows
-    tell more than that one circle allows (another circle's country, clock hours) falls back to a card at once and
-    never waits for a co-signature that will not come. Raises Refusal."""
-    _rows(rows, person, auto_policy(rel, circle), manifest, rel, None, None, now)
+            "registry": own.get("registry"), "circle": circle,
+            "parts": {c: n for c, n in (own.get("parts") or {}).items() if rel.contour_ok(c)}}
 
 
 def auto_circle(rel: ReleaseState, person: str, intents: list, switches=None) -> str | None:
@@ -1420,10 +1489,12 @@ def cosign_check(entry, rel: ReleaseState, head_days: dict, ledger: Ledger, name
     person = a["person"]
     check_approved(item.get("approved"), rel, person)
     _need((resign or name not in ledger.asks) and name not in rel.undone, "replay")
-    _need(isinstance(item.get("rows"), list) and all(isinstance(r, dict) and r.get("by") == "day-signer"
-                                                    for r in item["rows"]), "wrong_signer")     # its own rows only
-    body, days, parts = auto_body(item, rel, person, parse, parse["ask_lang"], parse["ask_tz"], head_days, None,
-                                  ledger, now)
+    # Suslik's written answer and nothing else (auto_draft refuses a template, `auto_template`); also desk-export's
+    # rows it was written from, whose freshness it checks by their own not_after and heads (it reads no export head)
+    _need(isinstance(item.get("rows"), list) and all(
+        isinstance(r, dict) and r.get("by") in ("day-signer", "desk-export") for r in item["rows"]), "wrong_signer")
+    body, days, parts = auto_draft(item, rel, person, parse, parse["ask_lang"], obj["ask_sha256"],
+                                   parse["asker"], head_days, None, ledger, now)
     _need(obj["body_sha256"] == CN.body_sha256(body), "auto_bind")
     slot_at = item.get("slot_at")
     _need(isinstance(slot_at, int) and obj["at"] <= slot_at and obj["at"] <= now + AUTO_SKEW_MS

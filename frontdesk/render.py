@@ -92,6 +92,12 @@ def rank(intent: str, precision: str) -> int:
     return ladder.index(precision)
 
 
+def granted(intents: dict, intent: str) -> bool:
+    """A policy's `intents` ({intent: precision}) share something of `intent`: a known level above `none`."""
+    x = intents.get(intent, "none") if isinstance(intents, dict) else "none"
+    return isinstance(x, str) and x in LADDER.get(intent, ()) and rank(intent, x) > 0
+
+
 class _T:
     """One language's templates with the owner's overrides. An override that names a placeholder the code does not
     supply for that key is ignored (both sides ignore it the same way)."""

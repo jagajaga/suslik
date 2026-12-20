@@ -475,6 +475,8 @@ class Desk:
                 if r.body.get("on") is False:
                     import core_decide as D
                     D.resume_suspended(self, r.body["asker"])
+        import core_sched
+        core_sched.auto_off(self)            # a card that stopped going by itself says so now, not at the next tick
 
     def marks(self) -> list:
         """Every reader's signed mark (marks/<reader>/mark.cbor, PROTOCOL.md §9), passed on unread."""
@@ -1323,7 +1325,8 @@ class Desk:
         rows = [x for x in (store.day(person, d.isoformat()) for d in days) if x is not None]
         if days:
             rows += store.trips(person, {"from": days[0].isoformat(), "to": days[-1].isoformat()})[:4]
-        rows += self.own_part_rows(store, person, parse, o)
+        if not self.auto_without_parts(r, parse):
+            rows += self.own_part_rows(store, person, parse, o)
         # the signers' word for this person is there now: at his midnight every day row and the manifest end
         # together and are signed again minutes later, and a draft written in between would be written from nothing
         days_out = "calendar" not in unticked or "travel" not in unticked
@@ -1343,6 +1346,20 @@ class Desk:
                 "checked": checked,
                 "window": [days[0].isoformat(), days[-1].isoformat()] if days else None,
                 "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
+
+    def auto_without_parts(self, r, parse: dict | None) -> bool:
+        """An ask one of its person's circles answers by itself (sender.auto_circle: every intent asked switched on
+        there): its draft may go without him, so it is written without his own words and parts unless that circle
+        lets quotes go by themselves (`quotes_auto`, which policy.set2 never sets). The senders refuse such rows in it
+        (sender.auto_draft)."""
+        if channel_of(r) != "link":
+            return False
+        v = self.view()
+        intents = [a.get("intent") for a in (parse or {}).get("asks") or []]
+        circle = SND.auto_circle(SND.release_state(self.state()), r["person"], intents)   # the one it goes through
+        if not circle:
+            return False
+        return not ((v.circles.get(circle) or {}).get("policy") or {}).get("quotes_auto")
 
     def own_part_rows(self, store, person: str, parse: dict | None, o: dict) -> list:
         """The owner's own parts the writer may read: the statements he wrote and the facts he marked "may be quoted",
@@ -1437,7 +1454,7 @@ class Desk:
                 # else the new draft (or none) replaces it, kept with the facts it was given as they passed the check
                 if not (ready and not obj["kind"]):
                     sug.update(state="ready" if obj["kind"] else "failed", why=obj["why"], signed=got,
-                               policy=ctx["policy"], given=dict(ctx["checked"]))
+                               policy=ctx["policy"], given=dict(ctx["checked"]), ready_at=self.clock())
             elif why == "later":
                 tries = had.get("tries", 0) + 1
                 sug.update(tries=tries, next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])

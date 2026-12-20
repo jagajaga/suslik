@@ -20,8 +20,9 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 before(async () => {
   stand = await startStand();
   vectors.good = await stand.control("auto_vector");
-  for (const variant of ["flag", "noauto", "row", "intent", "uncovered", "parse", "two_circles", "person",
-                         "parse_asker", "bind_extra", "bind_kind", "bind_asker"])
+  for (const variant of ["flag", "noauto", "intent", "uncovered", "parse", "two_circles", "person",
+                         "parse_asker", "bind_extra", "bind_kind", "bind_asker", "template", "draft_holding",
+                         "draft_ask", "draft_asker", "draft_text"])
     vectors[variant] = await stand.control("auto_vector", { variant });
   // after every switch the stand signed, so the chain holds them all
   doc = await stand.control("approvers");
@@ -65,8 +66,6 @@ async function expectations(Lib) {
     "the flag flipped": [(a) => (a.flag.obj.flag = true), "flag"],
     "the flag's auto cleared": [(a) => (a.flag.obj.auto = false), "flag"],
     "the flag by desk-core": [(a) => (a.flag.by = "desk-core"), "flag"],
-    "a row changed": [(a) => (a.rows[0].obj.state = "busy"), "rows"],
-    "a row from desk-export": [(a) => (a.rows[0].by = "desk-export"), "rows"],
     "the parse changed": [(a) => (a.parse.obj.parse.asks[0].intent = "plans"), "parse"],
     "the parse by the day signer": [(a) => (a.parse.by = "day-signer"), "parse"],
     "the switch turned off": [(a) => (a.switches[0].leaf.body.on = false), "switch"],
@@ -92,11 +91,28 @@ async function expectations(Lib) {
   await check("an ask from another time zone", answer, good, "another asker",
               { ask: { ...good.ask, tz: "Asia/Tokyo" } });
   await check("this browser's own key differs", answer, good, "another asker", { credSha256: "0".repeat(64) });
-  for (const [variant, want] of [["flag", "flag"], ["noauto", "flag"], ["row", "rows"], ["intent", "intent"], ["uncovered", "switch"],
+  for (const [variant, want] of [["flag", "flag"], ["noauto", "flag"], ["intent", "intent"], ["uncovered", "switch"],
                                  ["parse", "parse"], ["two_circles", "switch"], ["person", "flag"],
                                  ["parse_asker", "another asker"], ["bind_extra", "bind"], ["bind_kind", "bind"],
-                                 ["bind_asker", "another asker"]])
+                                 ["bind_asker", "another asker"], ["template", "draft"], ["draft_holding", "draft"],
+                                 ["draft_ask", "draft"], ["draft_asker", "draft"], ["draft_text", "draft"]])
     await check(`signed, but ${variant}`, vectors[variant].answer, vectors[variant], want);
+  // never a template: Suslik's written answer is checked, and without it, or changed on the way, it fails; the
+  // template form (the day signer's rows, no draft) is refused whatever else is right
+  const template = vectors.template.answer;
+  for (const [what, [tamper, want]] of Object.entries({
+    "the draft by desk-core": [(a) => (a.draft.by = "desk-core"), "draft"],
+    "the draft's text changed": [(a) => (a.draft.obj.text = "Busy all week."), "draft"],
+    "the draft null": [(a) => (a.draft = null), "draft"],
+    "no draft": [(a) => delete a.draft, "draft"],
+    "a row beside the draft": [(a) => a.rows.push(clone(template.rows[0])), "rows"],
+    "no rows field": [(a) => delete a.rows, "rows"],
+  })) {
+    const a = clone(answer);
+    tamper(a);
+    await check(what, a, good, want);
+  }
+  if (!template.rows.length || template.draft !== undefined) wrong.push("the template vector is not the template form");
   // an automatic answer is not an owner-signed one
   const asOwners = { chain, askId: good.ask_id, askSha256: good.ask_sha256, asker: "as_dana" };
   if ((await Lib.verifyAnswer(answer, asOwners)) === "")
@@ -117,7 +133,6 @@ const MUTANTS = [
   ["quote intents automatic", "!intents.every((i) => AUTO_INTENTS.has(i))", "false"],
   ["a blocking flag", "flag.flag !== false || ", ""],
   ["a range not cleared to go out automatically", "flag.auto !== true || ", ""],
-  ["rows of another person", " || row.person !== o.to.person", ""],
   ["a flag for another person", " || flag.person !== o.to.person", ""],
   ["desk-core's binding unverified", 'const o = await verifyComponent(b, BIND_SIGNER, "bind", chain);', "const o = b.obj;"],
   ["the co-signer's binding unverified",
@@ -141,6 +156,15 @@ const MUTANTS = [
   ["a cut chain", '  if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";\n  const b = ans.bind',
    "  const b = ans.bind"],
   ["no component keys", "if (typeof pub === \"string\") components[name] = pub;", ";"],
+  ["an answer with no draft goes", '  if (!draft || draft.k !== "draft" ||',
+   '  if (ans.draft === undefined) {} else if (!draft || draft.k !== "draft" ||'],
+  ["a draft by any signer", 'const draft = await verifyComponent(ans.draft, "desk-llm-proxy", "draft", chain);',
+   "const draft = ans.draft?.obj;"],
+  ["a holding reply goes by itself", 'draft.kind !== "answer" || ', ""],
+  ["a draft for another ask", "draft.ask_sha256 !== askSha256 ||", ""],
+  ["a draft for another asker", "\n      draft.asker !== asker || ", "\n      "],
+  ["a draft of another text", " || draft.text !== ans.body.text", ""],
+  ["a row beside a draft", " || ans.rows.length) return", ") return"],
 ];
 
 test("every guard of verifyAuto can fail: each mutant of lib.js is caught", async () => {

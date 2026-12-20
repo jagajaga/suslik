@@ -346,9 +346,10 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   where he is, so a circle that has a part of it off says `policy_contour`. The drafter's list of what is not shared
   reads the circles the same way (`draft_schema.not_ticked`; travel is shared where one circle tells where he is).
   An automatic answer goes through one circle, the first (by id) with a switch on for every intent and named by the
-  item, at that circle's own policy alone (`sender.auto_policy`): every row of it is checked against that circle, so
-  desk-core checks them the same way (`sender.auto_rows`) and falls back to a card at once where a row tells more
-  (another circle's country, clock hours), rather than hand on an answer no co-signer passes.
+  item, at that circle's own policy alone (`sender.auto_policy`, through `sender._auto_policy`): every row of it is
+  checked against that circle, and desk-core runs the same `sender.auto_draft` before it binds one, so an answer
+  whose rows tell more (another circle's country, clock hours) stays a card at once, rather than be handed on for a
+  co-signature that will not come.
   Budgets: each the largest of the person's circles', then the person's own. A person in no circle gets nothing.
 - **A list that shares nothing blocks** (`sender.ReleaseState.blocked_by`, `ticks.shares_nothing`): a circle whose
   newest policy record, as signed, turns nothing on (a `policy.set2` whose every kind and part is `ask`, `off` or
@@ -627,8 +628,10 @@ release objects:
   or check_part_row, the day manifest, the limits of 14 day rows, 4 trips, 20 quotes and 20 part rows of at most 500
   characters) and was never read.
   desk-core shows a draft only when it verifies under desk-llm-proxy's key for this ask's hash and asker, and its
-  text and preview are canonical again (`draft_schema.verify`). It leaves only as the owner's own words (§10 `kind:
-  "owner"`), which he signs over its exact text; an automatic answer is never a draft.
+  text and preview are canonical again (`draft_schema.verify`). It leaves as the owner's own words (§10 `kind:
+  "owner"`), which he signs over its exact text, or, in a circle that answers by itself, as that circle's automatic
+  answer when he has not answered first (§10 "Suslik's written answer"): then and only then the text that goes is the
+  draft's, never a template sentence.
 - **Parse**: `{v, k: "parse", ask_sha256, asker, cred_sha256, ask_lang, ask_tz, asked_at, parse, translations:
   [{lang, text}] (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's
   own reading of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
@@ -647,7 +650,12 @@ release objects:
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
   - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with
     the same shape.
-- **Verdict**: `{v, k: "verdict", body_sha256, class: "proceed" | "held" | "failed", detail, at}`.
+- **Verdict**: `{v, k: "verdict", body_sha256, class: "proceed" | "held" | "failed", detail, at}`. draft-check
+  writes one for a text the owner signed (`check-in/<ask>.json`), or for the text of a written answer desk-llm-proxy
+  signed with `kind: "answer"` (`check-in/<ask>.auto.json` = `{draft, text, lang, owner_lang, asker_lang, ask, at}`,
+  whose `text` is the draft's, byte for byte; `draftcheck.drafted`), to `check-out/` under the same name. desk-core asks
+  for the second as soon as a draft of an automatic circle's ask is ready, and removes both files once the ask is no
+  longer open. The check is the same code over the same text either way.
   - `detail` is sealed (§6, purpose `verdict`) to the approver devices' audit key.
   - Without the data it compares against, the class is `failed` with `detail.reason` `no_graph` (no driver, or the
     graph refused) or `no_vault`: nothing is called clean unchecked.
@@ -887,7 +895,8 @@ It names no time: the sender draws it (§12, `slot`).
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
   `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
   `one_of_two_days`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
-  `auto_blocked`, `auto_bind`, `auto_found_trip`.
+  `auto_blocked`, `auto_bind`, `auto_found_trip`, `auto_draft`, `auto_context`, `auto_quote`, `auto_ungranted`,
+  `auto_uncited`, `auto_template`.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
   which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
   lifted. `asker_revoked` voids it, as every code does but the freshness ones (`older_than_head`, `stale`,
@@ -900,8 +909,46 @@ vectors (`type: "auto"` cases):
 
 ```
 { type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, hisdays, slot_at,
-  approved, bind, cosig }
+  approved, bind, cosig, draft, verdict }
 ```
+
+**Suslik's written answer.** In a circle that answers by itself, what goes when the owner does not answer first is
+Suslik's draft (§9 "Draft"), never a template sentence (the owner's choice: "send Suslik's answer if I don't").
+It is the only form: an item with no `draft` is refused (`auto_template`) by the one function the senders, the day
+signer and desk-core itself run (`sender.auto_draft`), and the asker page refuses an automatic answer with no draft.
+The body is the draft's `text` exactly, and `sender.auto_draft` also requires, besides the rules below:
+
+- every part's intent is granted above `none` by the circle's own policy (`auto_ungranted`), read from the policy
+  itself before the parts are resolved, and never from what desk-core made of a part;
+- `draft` verifies under desk-llm-proxy's key with kind `draft`, for this ask's hash and asker, with `kind:
+  "answer"` (a `holding` reply or a polite no never goes by itself), `dropped: 0`, and a canonical text of at most
+  1200 characters (`auto_draft`; `not_canonical`);
+- the draft's `used` names at least one of the rows in `rows` and no other row (`auto_uncited`): an answer that
+  tells nothing of the owner's data never goes by itself;
+- every row in `rows` passes the senders' own row check now, under the circle's own policy (`check_draft_row`:
+  signer, this person, fresh, precision, the parts of a `policy.set2` and their tiers, receivers): a day row after
+  today and within the manifest (`today`), a trip row listed in the manifest (`outside_manifest`) and never a found
+  one (`auto_found_trip`), a quote or part row (desk-export's) only where the circle's policy has `quotes_auto`
+  (`auto_quote`; `policy.set2` never sets it, so in practice never): desk-core writes such a circle's draft without
+  his own words and parts;
+- `draft_schema.context_sha256` over those rows, the his-days statement (`hisdays`, fresh, for this ask and person)
+  and the parts the circle's policy does not share equals the draft's `context_sha256` (`auto_context`): every fact it
+  was given is still there, saying the same, nothing came or left, and the circle shares what it shared;
+- `verdict` is draft-check's over exactly the text (`verdict_mismatch`), with `class: "proceed"` (`held`): a held
+  text never goes without the owner;
+- the flag statement (`flag: false`, `auto: true`) covers the parts' days and every day row's date.
+
+desk-core sends Suslik's written answer for an open ask at a digest's release moment only when, besides every rule
+here, the ask came and its draft was ready by that digest's time, and the card has said it goes (`auto.goes`, over
+this very text) since that time without a break (so the owner had "Goes automatically at {time}" in front of him for
+the whole delay, and nothing goes while, or after, the card says it waits for him). That digest went out on time
+(within 5 minutes of its moment): one sent late, after desk-core was down over its moment or once his digest times
+moved to a time already past, releases nothing, and the card names the next digest's release. A change of his digest
+times or home zone, or the person taken out of the circle (or its switch turned off), breaks the card's word at
+once, even when put back before desk-core's next tick. Further, the ask is not held, suspended or over budget, the draft check did not hold a text of his for it
+(`check_held`), he has not sent the draft check another text for it, and it is not a first answer to the person
+(`approved`), nor one whose answer he took back (`undone`). Anything short of that: nothing goes, and the question waits for him. The app reads the moment as the
+card item's `auto.release_at` (suslik/docs/API.md).
 
 `approved` is the first-answer proof, `{C, env, sender: {leaf, index, path}, sig}`: an answer item's `decision`
 without its page leaf. desk-core picks the newest owner-signed `asks.decide` or `asks.decide1` it holds whose sender
@@ -967,8 +1014,11 @@ and `check-in/flags/`, both read-only:
   with the parse's `ask_lang` and `ask_tz`;
 - `approved`, as above, for that person;
 - every rule of an automatic answer above (switches, precision, today, the flag, freshness, the budgets), from rows,
-  manifest and flag signed by itself and fresh against its own current head, never desk-core's copies trusted;
-- dhash(`{text}`) of its own rendering is `obj.body_sha256`;
+  manifest and flag signed by itself and fresh against its own current head, never desk-core's copies trusted (for
+  Suslik's written answer also desk-export's rows it was written from, where `quotes_auto` lets them in);
+- dhash(`{text}`) of its own rendering is `obj.body_sha256`; for Suslik's written answer, every rule of `draft`
+  above, from the rows in the item (desk-export's checked by their own `not_after` and heads: it reads no export
+  head), and dhash(`{text}`) of the draft's text is `obj.body_sha256`;
 - `obj.at ≤ slot_at`, `obj.at` no later than its own clock plus 5 minutes, and `slot_at` within a day of its own
   clock. It cannot check `received_at`, which only the gate holds;
 - last, the asker is not suspended (`asker_suspended`), so every code that voids comes first.
@@ -993,7 +1043,8 @@ bind = { v: 1, k: "auto", ask, ask_sha256, to: { channel: "link", asker, person 
 - `body_sha256` = dhash(`{text}`) over the body the asker reads (in the asker's language, never the owner's preview),
   and `at` is when desk-core signed. desk-core signs `bind` with kind `bind`, never `card`, and only when the
   proxy-signed parse names this asker (`parse.asker == to.asker`) and this ask (`parse.ask_sha256 == ask_sha256`),
-  the body it renders again is the card's, and `received_at ≤ at ≤ slot_at`. Otherwise the ask falls back to a card.
+  the body is the ready draft's text that passed sender.auto_draft just before, and `received_at ≤ at ≤ slot_at`.
+  Otherwise the ask stays a card, waiting for the owner.
 - desk-core writes `check-in/auto/<ask>.json` = `{item, bind: {obj, sig, by: "desk-core"}}` (mode 0600) and keeps
   the decision in state `cosign`. The day signer, having run its own checks, signs the same `obj` with kind `bind`
   and writes `days/auto/<ask>.json` = `{obj, sig, by: "day-signer"}`.
@@ -1168,19 +1219,20 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
     `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
   - Phase 3: an outbound `auto` item is `{type: "auto", ask, switches: [hash of each auto_switch.set record], rows,
-    manifest, flag, hisdays, parse, bind, cosig, slot_at}`. The gate takes only switches in its own release chain, on, the
+    manifest, flag, hisdays, parse, bind, cosig, slot_at, draft, verdict}`: Suslik's written answer, the only form
+    (§10; one with no `draft` is refused, `auto_template`). The gate takes only switches in its own release chain, on, the
     newest for their circle and intent, all of one circle, and not switched off on the direct path; then the senders'
     `check_auto`. **The binding.** No one signs an automatic answer per ask, so two components bind it to its ask,
     its asker and its text:
     - `bind: {obj, sig, by: "desk-core"}`, where `obj` (dCBOR, every field required, no other) is
       `{v: 1, k: "auto", ask, ask_sha256, to: {channel: "link", asker, person}, body_sha256, at}`: `ask_sha256` is
-      `ask_sha256(ask)`, `body_sha256` is `dhash({text})` of the rendered body (render.render for the parse, rows,
-      policy, quotes and first day, with no owner sentence), `at` is ms. desk-core signs it with its genesis component
-      key, kind `bind` (message `suslik-desk-core-bind-v1` ‖ H(dCBOR(obj))), only when its rendering equals the
-      card's body and its stored asker and person are those of `to`.
+      `ask_sha256(ask)`, `body_sha256` is `dhash({text})` of the body, the draft's text (Suslik's written answer),
+      `at` is ms. desk-core signs it with its genesis component key, kind `bind` (message
+      `suslik-desk-core-bind-v1` ‖ H(dCBOR(obj))), only over a draft its own run of `sender.auto_draft` passed, and
+      when its stored asker and person are those of `to`.
     - `cosig: {sig, by: "day-signer"}`: the day signer's signature over the same `obj`, kind `bind` (message
-      `suslik-day-signer-bind-v1` ‖ H(dCBOR(obj))), made only when its own rendering from its own rows and the signed
-      parse hashes to `body_sha256` (its rules are in §10). The two messages differ from each other and from every
+      `suslik-day-signer-bind-v1` ‖ H(dCBOR(obj))), made only when its own run of `sender.auto_draft` over the item
+      passes and the draft's text hashes to `body_sha256` (its rules are in §10). The two messages differ from each other and from every
       card's (`suslik-desk-core-card-v1`), and every verifier also requires `obj.k == "auto"`, which no card has.
     - The parse desk-llm-proxy signs for an ask names it: `asker`, `cred_sha256`, `ask_lang` and `ask_tz` (the ask's
       own `lang` and `tz`; the parse's `lang` stays the model's reading).
@@ -1198,7 +1250,9 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     more after the ask, and at most 6 distinct moments in any 24 hours; it delivers at that moment exactly, never at
     a slot.
   - An automatic answer in `GET /v1/asks` is `{auto: true, ask_sha256, body: {text}, switches: [page form], parse,
-    flag, rows, bind, cosig}`, `parse`, `flag` and each row `{obj, sig, by}`, `bind` and `cosig` as above.
+    flag, rows, bind, cosig, draft?}`, `parse`, `flag`, `draft` and each row `{obj, sig, by}`, `bind` and `cosig` as
+    above. With `draft` (Suslik's written answer) `rows` is empty: the asker gets the text, as of an answer the owner
+    signs himself, never a row it was written from.
   - **The invite link** is `https://<asker host>/#i=<asker>&t=<token>&f=<fingerprint>`, with `&n=<name>` optional.
     It is all in the fragment, so no server receives it or logs it, and the page takes it out of the address bar.
     `i` is the asker id (`[A-Za-z0-9_\-:.]{1,80}`), `t` base64url of the 16-byte invite token, `f` the hex
@@ -1246,11 +1300,13 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
       `cosig` under the day signer's (the auto co-signer), both over the same `obj` of exactly the fields `ask`,
       `ask_sha256`, `at`, `body_sha256`, `k`, `to` and `v`, with `v: 1` and `k: "auto"`; `obj.ask` the kept `id`,
       `obj.ask_sha256` `h`, `obj.to.channel` `link`, `obj.to.asker` the pinned asker; `dhash({text})` of the text shown
-      equal to `obj.body_sha256`; the flag's and every row's `person` equal to `obj.to.person`; the parse for `h`, with
+      equal to `obj.body_sha256`; the flag's `person` equal to `obj.to.person`; the parse for `h`, with
       template intents only, whose `asker` is the pinned asker, whose `ask_lang` and `ask_tz` are the kept ask's `lang`
       and `tz`, and whose `cred_sha256` is this browser's key hash when it holds the key (a synced passkey may not); the
       day signer's `flag: false` with `auto: true`; and owner-signed switches, on, of one circle, covering every intent.
-      It labels the answer as automatic. The page has no clock it trusts, so it checks nothing about `at`.
+      And `draft` (Suslik's written answer, always: an automatic answer without it fails): verified under
+      desk-llm-proxy's key with kind `draft`, `k: "draft"`, `kind: "answer"`, its `ask_sha256` `h`, its `asker` the
+      pinned asker and its `text` the text shown, with no rows at all. It labels the answer as automatic. The page has no clock it trusts, so it checks nothing about `at`.
     - An answer that fails, or whose ask this browser never kept, is never shown: the page says it could not check
       it (`asker.unchecked`), or, with no pin at all, to open the invite link on this device (`asker.new_device`).
 - **desk-core ← desk-gate** on `desk-core`:

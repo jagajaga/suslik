@@ -155,7 +155,9 @@ const CASES = {
     const t = await open(stand, { width });
     for (const f of ["style.css", "boot.js", "app.js"]) await t.lose(f);
     await t.go();
-    await t.stuck("no script and no style", 3000);
+    // no style, so nothing hides the line: shown once the page has loaded. 15 s for that load, as elsewhere here: 3 s ran out
+    // on a busy CI box (20 Dec), and no mutant needs this case to be quick
+    await t.stuck("no script and no style", 15000);
     await t.line("no script and no style", true);
     if (shoot) await t.page.screenshot({ path: join(SHOTS, `load-bare-${width}.png`) });
     await t.page.unroute("**/boot.js");

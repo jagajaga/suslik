@@ -473,21 +473,20 @@ def sender_vectors() -> dict:
                 "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **named), "slot_at": NOW,
                 "switches": [r.hash for r in w.state().records["release"] if r.op == "auto_switch.set"],
                 "approved": w.approved(to)}
-        auto_body = S.auto_body(auto, state.rel, PERSON, auto["parse"]["obj"], ASK["lang"], ASK["tz"],
-                                S._head(state, "day-signer"), S._head(state, "desk-export"), S.Ledger(), NOW)[0]
 
-        def bind(body=auto_body, **over):
+        def bind(body=DRAFT_TEXT, **over):
             b, c = w.bind({"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": ask_sha, "to": to,
                            "body_sha256": CN.body_sha256(body), "at": NOW - HOUR, **over})
             return {"bind": b, "cosig": c}
 
         auto["hisdays"] = his("ak_1", auto["parse"])
-        auto.update(bind())
-        cases.append(("phase 3: an automatic answer", auto, {}, NOW))
+        auto.update(bind(body))
+        # never the template: the form with no draft (its body rendered from the rows) is refused, whatever else holds
+        cases.append(("phase 3: a template answer, no draft of Suslik's", auto, {}, NOW))
+        drafted, drafts = draft_cases(w, state, auto, rows, ask_sha, to, later,
+                                      w.quote_row(PERSON, "st_bp", "statement", *by_part["st_bp"], salt=salt))
+        auto = drafted                              # every other rule of an automatic answer, on Suslik's written one
         cases.append(("phase 3: no answer the owner approved to this person", {**auto, "approved": None}, {}, NOW))
-        cases.append(("phase 3: a found trip in the asked dates", with_found(found(FOUND, "2027-01-14", "2027-01-15"),
-                                                                             auto), {}, NOW))
-        cases.append(("phase 3: a found trip on other days", with_found(later, auto), {}, NOW))
         cases.append(("phase 3: an approved answer to another person",
                       {**auto, "approved": w.approved({**to, "person": "pe_eve"})}, {}, NOW))
         cases.append(("phase 3: an approved polite no", {**auto, "approved": w.approved(to, "refusal")}, {}, NOW))
@@ -500,9 +499,6 @@ def sender_vectors() -> dict:
                       {**auto, "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **named, asked_at=NOW - 26 * HOUR)},
                       {}, NOW))
         cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {}, NOW))
-        cases.append(("phase 3: a range the day signer did not clear for automatic answers",
-                      {**auto, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {},
-                      NOW))
         cases.append(("phase 3: an ask from an unconfirmed device", {**auto, "ask": "ak_u"},
                       {}, NOW))
         today = [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"}, "slot": None,
@@ -512,6 +508,7 @@ def sender_vectors() -> dict:
                       {**auto, "parse": today_parse, "hisdays": his("ak_1", today_parse)}, {}, NOW))
         cases.append(("past not_after: the day signer's home-zone midnight has passed", auto,
                       {}, NOW + 3 * HOUR))
+        cases += drafts
         # the flag rule (PROTOCOL.md §10 "Flags"): what the statement says, and how the card was signed
         yes = w.flags(PERSON, TODAY, "2027-03-11", flag=True)
         alone = w.decision("ak_1", ask_sha, to, "template", body, preview, flagged=True)
@@ -557,6 +554,94 @@ def sender_vectors() -> dict:
                          "(PROTOCOL.md §10).",
                 "genesis_hex": w.genesis_raw.hex(), "records_hex": records, "heads": heads, "channel": "link",
                 "asks": state.asks, "cases": out}
+
+
+DRAFT_TEXT = "I'm free on Tuesday and Wednesday, my time."
+
+
+def draft_cases(w, state, auto, rows, ask_sha, to, found, quote) -> tuple[dict, list]:
+    """Suslik's written answer going by itself (PROTOCOL.md §10, sender.auto_draft): the draft desk-llm-proxy signed,
+    the rows it was written from (none of today), draft-check's verdict over its text, and the bind over that text.
+    `found`: a found trip's row after the lead time; `quote`: a quote row this circle may hear. Returns (the item that
+    goes, the cases)."""
+    import draft_schema as DS
+    text = DRAFT_TEXT
+    given = [r for r in rows if r["obj"]["k"] != "day" or r["obj"]["date"] > TODAY]
+    pol = S._auto_policy(auto, state.rel, PERSON, auto["parse"]["obj"])[2]
+    his_obj = auto["hisdays"]["obj"]
+    other_his = w.signed("day-signer", "hisdays", {**his_obj, "ask_sha256": "ab" * 32})
+
+    def draft(rs=given, his=his_obj, **over):
+        return w.signed("desk-llm-proxy", "draft", {
+            "v": 1, "k": "draft", "ask_sha256": ask_sha, "asker": ASKER,
+            "context_sha256": DS.context_sha256([r["obj"] for r in rs], his, DS.not_ticked(pol)), "dropped": 0,
+            "kind": "answer", "why": None, "text": over.pop("text", text), "preview": None,
+            "lang": over.pop("lang", "en"),
+            "used": [rs[1]["obj"]["id"]], "missing": [], "model": "stand-in", "at": NOW - HOUR, **over})
+
+    def bound(body=text, written=text, lang="en", **item):
+        b, c = w.bind({"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": ask_sha, "to": to,
+                       "body_sha256": CN.body_sha256(body), "at": NOW - HOUR})
+        return {**auto, "rows": given, "draft": draft(text=written, lang=lang),
+                "verdict": w.verdict(CN.body_sha256(written)), "bind": b, "cosig": c, **item}
+
+    good = bound()
+    with_found = given + [found]
+    found_manifest = w.manifest(PERSON, TODAY, "2027-03-11", [r["obj"]["id"] for r in with_found
+                                                              if r["obj"]["k"] == "trip"])
+    # the asked days (the 12th to the 14th) and a trip to the 15th: the trip's own days count too
+    short = [r for r in given if r["obj"]["k"] == "trip" or r["obj"]["date"] <= "2027-01-14"]
+    # one of his own parts' facts (desk-export's part row), which no automatic answer may carry: refused on its kind,
+    # before anything else is read of it
+    likes = "I like long walks by the sea."
+    part = w.signed("desk-export", "row", {
+        "v": 1, "k": "part", "id": f"p:{PERSON}:edge:likes", "person": PERSON, "key": "edge:likes", "text": likes,
+        "sha256": P.hx(likes.encode("utf-8")), "never": [], "tier": 1, "contours": ["ct_open"], **w.fresh()})
+    # "I am free on Tuesday and Wednesday" in Russian, written as escapes so the tree holds no Cyrillic here
+    ru = "\u042f \u0441\u0432\u043e\u0431\u043e\u0434\u0435\u043d \u0432\u043e \u0432\u0442\u043e\u0440\u043d\u0438\u043a \u0438 \u0432 \u0441\u0440\u0435\u0434\u0443."
+    return good, [
+        ("phase 3: a draft with a found trip", {**good, "rows": with_found, "manifest": found_manifest,
+                                                "draft": draft(with_found)}, {}, NOW),
+        ("phase 3: a draft with a trip the manifest does not list",
+         {**good, "manifest": w.manifest(PERSON, TODAY, "2027-03-11", [])}, {}, NOW),
+        ("phase 3: a draft with a his-days statement for another question",
+         {**good, "hisdays": other_his, "draft": draft(his=other_his["obj"])}, {}, NOW),
+        ("phase 3: a draft with a quote, where quotes never go by themselves",
+         {**good, "rows": given + [quote], "draft": draft(given + [quote])}, {}, NOW),
+        ("phase 3: a draft whose trip runs past the asked days", {**good, "rows": short, "draft": draft(short)}, {},
+         NOW),
+        ("phase 3: a draft not in canonical form", bound("I'm free on  Tuesday.", "I'm free on  Tuesday."), {}, NOW),
+        ("phase 3: Suslik's written answer", good, {}, NOW),
+        ("phase 3: Suslik's holding reply", {**good, "draft": draft(kind="holding")}, {}, NOW),
+        ("phase 3: Suslik's polite no", {**good, "draft": draft(kind="decline")}, {}, NOW),
+        ("phase 3: a draft written for another ask", {**good, "draft": draft(ask_sha256="ab" * 32)}, {}, NOW),
+        ("phase 3: a draft written for another asker", {**good, "draft": draft(asker="as_other")}, {}, NOW),
+        ("phase 3: a draft some of whose rows the proxy dropped", {**good, "draft": draft(dropped=1)}, {}, NOW),
+        ("phase 3: a draft that cites none of its rows", {**good, "draft": draft(used=[])}, {}, NOW),
+        ("phase 3: a draft citing a row it was not given",
+         {**good, "draft": draft(used=[given[1]["obj"]["id"], "dy_not_given"])}, {}, NOW),
+        ("phase 3: a draft not desk-llm-proxy's", {**good, "draft": w.signed("desk-core", "draft",
+                                                                             draft()["obj"])}, {}, NOW),
+        ("phase 3: a bind over another text than the draft's", bound("Not this answer."), {}, NOW),
+        ("phase 3: a draft written from a row that is no longer given", {**good, "rows": given[:-1]}, {}, NOW),
+        ("phase 3: a draft written from a row of today", {**good, "rows": rows, "draft": draft(rows)}, {}, NOW),
+        ("phase 3: a draft written before a day changed", {**good, "draft": draft(given[:-1])}, {}, NOW),
+        ("phase 3: a draft draft-check held", {**good, "verdict": w.verdict(CN.body_sha256(text), "held")}, {}, NOW),
+        ("phase 3: a draft draft-check could not check",
+         {**good, "verdict": w.verdict(CN.body_sha256(text), "failed")}, {}, NOW),
+        ("phase 3: a verdict over another text", {**good, "verdict": w.verdict(CN.body_sha256("Other."))}, {}, NOW),
+        ("phase 3: a draft with no verdict", {**good, "verdict": None}, {}, NOW),
+        ("phase 3: a draft over a range not cleared for automatic answers",
+         {**good, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {}, NOW),
+        # the review of #270 (round 3): each rule of the one shared check on its own
+        ("phase 3: a draft over days the day signer flagged, its statement saying auto all the same",
+         {**good, "flag": w.flags(PERSON, TODAY, "2027-03-11", flag=True, auto=True)}, {}, NOW),
+        ("phase 3: a draft with a part row of his, where his parts never go by themselves",
+         {**good, "rows": given + [part], "draft": draft(given + [part])}, {}, NOW),
+        ("phase 3: a draft whose verdict another component signed",
+         {**good, "verdict": w.signed("desk-core", "verdict", good["verdict"]["obj"])}, {}, NOW),
+        ("phase 3: a draft in its own language, neither his nor the asker's", bound(ru, ru, lang="ru"), {}, NOW),
+    ]
 
 
 def _entry(dates, n=0, **over) -> dict:

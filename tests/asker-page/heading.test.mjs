@@ -44,11 +44,13 @@ async function walk(env = {}, lang = "en", shoot = false) {
     return it.page;
   };
   // a check, not a wait the run depends on: false when it does not show in time
-  const shows = (loc) => loc.waitFor({ timeout: 5000 }).then(() => true, () => false);
+  const shows = (loc, timeout = 5000) => loc.waitFor({ timeout }).then(() => true, () => false);
   // the state has settled when `ready` shows; then the heading is `key`'s (none: null), the form shown with "intro"
   // alone, and the note under the heading exactly when the words pair one with it
   const state = async (page, name, ready, key) => {
-    if (!(await shows(page.locator(ready)))) return bad.push(`${name}: ${ready} not shown`);
+    // the state's own sign gets 15 seconds, as the page's loads do elsewhere: on a busy CI box this walk took 46 s, not
+    // its usual 9, and a sign 5 s late read as a state never reached (09-no-passkeys, 20 Dec)
+    if (!(await shows(page.locator(ready), 15000))) return bad.push(`${name}: ${ready} not shown`);
     await page.waitForLoadState("networkidle");
     const heading = await page.locator("h1").isVisible();
     const asks = await page.locator("#question").isVisible();
