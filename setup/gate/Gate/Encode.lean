@@ -357,7 +357,7 @@ write_files:
     encoding: b64
     content: <base64 of the answers file>
 runcmd:
-  - [sh, -c, "curl -fsSL --retry 3 '<setupUrl>' -o /root/suslik-setup.sh && echo '<setupSha256>  /root/suslik-setup.sh' | sha256sum -c - && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh <setup code> || { echo '<why>'; poweroff; }"]
+  - [sh, -c, "curl -fsSL --retry 3 '<setupUrl>' -o /root/suslik-setup.sh && echo '<setupSha256>  /root/suslik-setup.sh' | sha256sum -c - && mkdir -p -m 0755 /run/sshd && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh <setup code> || { echo '<why>'; poweroff; }"]
 ssh_pwauth: false
 ```
 With `withGithub` (pre-release builds, contract §6) `curl` also sends
@@ -387,7 +387,7 @@ def cloudConfig (answers : List Part) (release : Release) (withGithub : Bool) : 
     else []
   let run : Part := .lit (cat
     [ b!"'", release.setupUrl, b!"' -o /root/suslik-setup.sh && echo '", release.setupSha256
-    , b!"  /root/suslik-setup.sh' | sha256sum -c - && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh " ])
+    , b!"  /root/suslik-setup.sh' | sha256sum -c - && mkdir -p -m 0755 /run/sshd && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh " ])
   let stop : Part := .lit (cat
     [ b!" || { echo 'Suslik setup stopped before it could report to the setup page; switching this server off. "
     , b!"Its log: /var/log/cloud-init-output.log'; poweroff; }\"]", nl

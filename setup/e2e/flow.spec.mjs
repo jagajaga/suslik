@@ -128,7 +128,7 @@ test('hetzner happy path', async ({ page, mocks }, info) => {
   ].join('\n')));
   expect(cc.runcmd).toContain("curl -fsSL --retry 3 'https://github.com/jagajaga/suslik/releases/download/v0.0.0-test/setup.sh'");
   // a cloud server: setup.sh hardens it, and a setup that stops before the server can answer switches it off
-  expect(cc.runcmd).toContain('&& SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh ');
+  expect(cc.runcmd).toContain('&& mkdir -p -m 0755 /run/sshd && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh ');
   expect(cc.runcmd).toMatch(/ \|\| \{ echo '[^']+'; poweroff; \}"\]$/);
   expect(body.user_data).toMatch(/\nssh_pwauth: false\n$/);
   expect(cc.runcmd).toContain(`echo '${'0'.repeat(64)}  /root/suslik-setup.sh' | sha256sum -c -`);
