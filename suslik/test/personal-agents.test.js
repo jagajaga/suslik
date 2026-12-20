@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { PersonalAgents, templates } from '../src/personal-agents.js';
 import { AgentRunner } from '../src/agent-runner.js';
-import { nextRun, nextMidnight } from '../src/agent-schedule.js';
+import { localDay, nextRun, nextMidnight } from '../src/agent-schedule.js';
 
 const sec = str => Date.parse(str) / 1000;
 const start = sec('2026-03-08T12:00Z');
@@ -181,6 +181,37 @@ test('owner chat drafts via the plugin API, then a real app card starts only its
   assert.equal(cancel.json().message.role, 'user');
   assert.equal(cancel.json().message.text, 'Cancel');
   assert.equal((await app.inject({ url, headers })).json().agent.state, 'running');
+  const propose = agent => bot.inject({ method: 'POST', url: '/internal/agents/draft',
+    headers: { authorization: 'Bearer local' }, payload: { sessionKey: payload.sessionKey, agent } });
+  assert.equal((await propose(payload.agent)).json().id, id, 'an exact retry after Start returns the running agent');
+  const pause = await app.inject({ method: 'POST', url: url + '/pause', headers, payload: {} });
+  assert.equal(pause.statusCode, 200, pause.body);
+  const retry = await propose(payload.agent);
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.equal(retry.json().id, id, 'an exact retry leaves the previous schedule paused');
+  const revision = { reviseId: id, goal: 'New goal' };
+  const replaced = await propose(revision);
+  assert.equal(replaced.statusCode, 200, replaced.body);
+  const replacement = bridge.personalAgents.get(replaced.json().id).bundle;
+  const again = await propose(revision);
+  assert.equal(again.statusCode, 200, again.body);
+  assert.equal(again.json().id, replacement.agent.id);
+  assert.equal(bridge.personalAgents.get(id).bundle.agent.state, 'paused');
+  assert.equal((await propose({ ...revision, separate: true })).statusCode, 400, 'contradictory intent is invalid');
+  cards.attachPending(chat.id, null);
+  const replacementCard = bridge.personalAgents.get(replacement.agent.id).card;
+  const approve = { ...answer, url: answer.url.replace(card, replacementCard),
+    payload: { ...answer.payload, clientId: 'approve-revision' } };
+  const working = bridge.personalAgents.get(id);
+  working.job = { id: 'existing' };
+  bridge.personalAgents.save(working);
+  assert.equal((await app.inject(approve)).statusCode, 409);
+  assert.equal(cards.row(replacementCard).state, 'open');
+  working.job = null;
+  bridge.personalAgents.save(working);
+  assert.equal((await app.inject(approve)).statusCode, 200);
+  assert.equal(bridge.personalAgents.get(id).bundle.agent.state, 'stopped');
+  assert.equal(bridge.personalAgents.get(replacement.agent.id).bundle.agent.state, 'running');
 });
 
 test('only changed media counts as a new revision and invalid galleries roll back', async () => {
@@ -268,6 +299,201 @@ test('stream connects while idle, resumes at the next step and ends when device 
   assert.match(text, /next/);
   assert.doesNotMatch(text, /earlier|private/);
   assert.equal(agents.events.listenerCount(report.agentId), 0);
+});
+
+test('draft retries are idempotent and only an explicit choice links same-title plans', async () => {
+  const { agents, calls } = setup();
+  const first = { template: 'fares', goal: 'Compare next week' };
+  const [a, b] = await Promise.all([agents.draft(first, 8), agents.draft(first, 8)]);
+  assert.equal(a.agent.id, b.agent.id);
+  assert.equal(calls.length, 1);
+  const next = { ...first, goal: 'Compare tomorrow' };
+  await assert.rejects(agents.draft(next, 8), /separate/);
+  const distinct = await agents.draft({ ...next, separate: true }, 8);
+  const otherChat = await agents.draft(first, 9);
+  assert.equal(agents.list().length, 3);
+  await assert.rejects(agents.draft({ ...first, reviseId: a.agent.id }, 9), /this chat/);
+  await assert.rejects(agents.draft({ ...first, reviseId: a.agent.id }), /this chat/);
+  const input = { reviseId: a.agent.id, goal: 'Different destination' };
+  const updated = await agents.draft(input, 8);
+  assert.equal((await agents.draft(input, 8)).agent.id, updated.agent.id);
+  assert.deepEqual(agents.list().map(a => a.id), [updated.agent.id, otherChat.agent.id, distinct.agent.id]);
+  assert.equal(agents.history(updated.agent.id).revisions[0].id, a.agent.id);
+  assert.throws(() => agents.command(a.agent.id, 'start'), /read-only/);
+  assert.throws(() => agents.beforeAnswer('card1', { option: 'start' }), /replaced/);
+  agents.answer('card1', { option: 'start' });
+  assert.equal(agents.get(updated.agent.id).bundle.agent.state, 'draft');
+});
+
+test('Edit is bound to the source chat, expires, and never starts a schedule', async () => {
+  const { agents } = setup();
+  const { agent } = await agents.draft({ template: 'fares' }, 12);
+  assert.equal(agents.answer('card1', { option: 'edit' }), false);
+  await agents.draft({ template: 'fares' }, 13);
+  const updated = await agents.draft({ goal: 'Compare only direct flights' }, 12);
+  assert.equal(agents.history(agent.id).currentId, updated.agent.id);
+  assert.equal(updated.agent.state, 'draft');
+  assert.equal(agents.list().length, 2);
+  agents.answer(agents.get(updated.agent.id).card, { option: 'edit' });
+  agents.now = () => start + 3600;
+  await assert.rejects(agents.draft({ template: 'fares', goal: 'New plan' }, 12), /separate/);
+});
+
+test('only an approved revision retires a schedule and carries spending even across midnight', async () => {
+  const { agents, calls } = setup();
+  const old = (await agents.draft({ template: 'research', budget: { perDay: 1, total: 3 } }, 8)).agent.id;
+  agents.command(old, 'start');
+  const cancel = await agents.draft({ reviseId: old, goal: 'Not this' }, 8);
+  assert.match(calls.at(-1).card.text, /Replaces/);
+  assert.equal(calls.at(-1).card.options[0].label, 'Replace and start');
+  agents.command(cancel.agent.id, 'stop');
+  assert.equal(agents.get(old).bundle.agent.state, 'running');
+  const proposal = await agents.draft({ reviseId: old, goal: 'Keep this' }, 8);
+  const next = await agents.draft({ reviseId: old, goal: 'Keep the latest' }, 8);
+  const card = agents.get(next.agent.id).card;
+  const active = agents.get(old);
+  active.job = { id: 'existing' };
+  agents.save(active);
+  assert.throws(() => agents.beforeAnswer(card, { option: 'start' }), /busy/);
+  assert.throws(() => agents.command(next.agent.id, 'start'), /busy/);
+  assert.equal(agents.get(old).job.id, 'existing');
+  assert.equal(agents.get(next.agent.id).card, card);
+  agents.now = () => start + 86400;
+  active.job = null;
+  active.day = localDay(agents.now(), 'UTC');
+  Object.assign(active.bundle.agent.budget, { spentToday: 1, spentTotal: 2 });
+  agents.save(active);
+  agents.answer(card, { option: 'start' });
+  const result = agents.get(next.agent.id).bundle.agent;
+  assert.equal(result.budget.spentToday, 1);
+  assert.equal(result.budget.spentTotal, 2);
+  assert.equal(result.pauseReason, 'budget');
+  assert.equal(agents.get(old).bundle.agent.state, 'stopped');
+  assert.deepEqual(agents.history(result.id).revisions.map(a => a.id), [proposal.agent.id, old]);
+});
+
+test('explicit reconciliation preserves all six earlier rows, their results and their spending, with one schedule', async () => {
+  const { agents, runner, calls } = setup();
+  const ids = [];
+  for (let n = 0; n < 7; n++) {
+    agents.now = () => start + n;
+    const { agent } = await agents.draft({ template: 'research', schedule: { everyMinutes: 30 }, separate: true, goal: 'Revision ' + n,
+      budget: { perDay: 5, total: 9 } }, 55);
+    ids.push(agent.id);
+    if (n >= 5) agents.command(agent.id, 'start');
+  }
+  const current = ids.pop();
+  const former = ids.at(-1);
+  const previous = agents.get(former);
+  previous.bundle.items.push({ id: 'it_old', agentId: former, key: 'old', fields: { title: { type: 'text', value: 'Old' } },
+    status: 'new', firstSeen: 1, lastChanged: 1, history: [], actions: [] });
+  previous.bundle.agent.budget.spentTotal = previous.bundle.agent.budget.spentToday = 1;
+  agents.save(previous);
+  const latest = agents.get(current);
+  latest.bundle.agent.budget.spentTotal = latest.bundle.agent.budget.spentToday = 2;
+  agents.save(latest);
+  const reloaded = new PersonalAgents(agents);
+  assert.equal(reloaded.list().length, 7, 'startup alone never merges agents');
+  const reconcile = previousIds => reloaded.command(current, 'reconcile', { previousIds });
+  assert.throws(() => reconcile([...ids, current]));
+  assert.throws(() => reconcile([former, former]));
+  assert.throws(() => reconcile([...ids, 'missing']));
+  assert.equal(agents.list().length, 7);
+  const kept = reconcile(ids);
+  assert.equal(kept.agent.budget.spentTotal, 3);
+  assert.equal(kept.agent.budget.spentToday, 3);
+  assert.deepEqual(agents.list().map(a => a.id), [current]);
+  assert.deepEqual(agents.db.prepare("SELECT id FROM personal_agents WHERE state IN ('running','paused')").all().map(row => row.id), [current]);
+  assert.deepEqual(agents.history(current).revisions.map(a => a.id), ids.toReversed());
+  assert.equal(agents.get(former).bundle.items[0].key, 'old');
+  assert.throws(() => reconcile(ids));
+  assert.equal(agents.get(current).bundle.agent.budget.spentTotal, 3);
+  agents.command(current, 'run');
+  await runner.tick();
+  assert.equal(calls.filter(c => c.method === 'cron.add').length, 1);
+});
+
+test('history and redacted workers are owner-only and workers use only the agent chat', async t => {
+  const { default: Fastify } = await import('fastify');
+  const { registerPersonalAgents } = await import('../src/personal-agents.js');
+  const { agents } = setup();
+  const old = (await agents.draft({ template: 'research' }, 42)).agent;
+  const current = (await agents.draft({ reviseId: old.id, goal: 'Updated goal' }, 42)).agent;
+  const expected = { id: 'work', parentId: null, status: 'running', title: 'Search', stepCount: 1,
+    startedAt: 123, endedAt: null, step: { label: 'Read' } };
+  agents.bridge.background = { forChat (chatId) {
+    assert.equal(chatId, current.chatId);
+    assert.notEqual(chatId, 42);
+    return [{ ...expected, chatId, thinking: 'secret', result: 'secret', step: { label: 'Read', summary: 'secret' } },
+      { ...expected, chatId: 42, title: 'Other chat' }];
+  } };
+  const app = Fastify();
+  t.after(() => app.close());
+  app.addHook('preHandler', async req => { req.device = { user_id: req.headers.owner ? 1 : 2 }; });
+  registerPersonalAgents(app, agents);
+  const url = '/api/v1/agents/' + current.id;
+  const headers = { owner: 'true' };
+  assert.equal((await app.inject({ url: url + '?includeRevisions=1' })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'POST', url: url + '/reconcile', payload: { previousIds: [old.id] } })).statusCode, 403);
+  const plain = (await app.inject({ url, headers })).json();
+  assert.equal(plain.workers, undefined);
+  const expanded = (await app.inject({ url: url + '?includeRevisions=1', headers })).json();
+  assert.deepEqual(expanded.workers, [expected]);
+  assert.equal(expanded.revisions[0].id, old.id);
+  const earlier = '/api/v1/agents/' + old.id;
+  assert.equal((await app.inject({ url: earlier, headers })).json().agent.goal, old.goal);
+  assert.deepEqual((await app.inject({ url: earlier + '?revisions=1', headers })).json(),
+    { currentId: current.id, revisions: expanded.revisions });
+});
+
+test('a failed reconciliation rolls back, and paused agents stay under owner control', async () => {
+  const { agents } = setup();
+  const make = async chat => {
+    const { agent } = await agents.draft({ template: 'fares', separate: true }, chat);
+    agents.command(agent.id, 'start');
+    agents.command(agent.id, 'pause');
+    return agent.id;
+  };
+  const old = await make(2);
+  const keep = await make(2);
+  const other = await make(3);
+  const reconcile = ids => agents.command(keep, 'reconcile', { previousIds: ids });
+  assert.throws(() => reconcile([other]), /another chat/);
+  const busy = agents.get(old);
+  busy.job = { id: 'active' };
+  agents.save(busy);
+  assert.throws(() => reconcile([old]), /busy/);
+  busy.job = null;
+  agents.save(busy);
+  agents.db.exec(`CREATE TRIGGER abort_save BEFORE UPDATE ON personal_agents WHEN NEW.id='${keep}'
+    BEGIN SELECT RAISE(ABORT,'storage failed'); END`);
+  assert.throws(() => reconcile([old]), /storage failed/);
+  assert.equal(agents.get(old).bundle.agent.state, 'paused');
+  assert.equal(agents.history(keep).revisions.length, 0);
+  agents.db.exec('DROP TRIGGER abort_save');
+  assert.equal(reconcile([old]).agent.state, 'paused');
+  assert.equal(agents.get(keep).bundle.agent.nextRunAt, null);
+  assert.equal(agents.get(other).bundle.agent.state, 'paused');
+});
+
+test('same schedule revision waits for the next paid slot and respects total spending', async () => {
+  const { agents } = setup();
+  const old = (await agents.draft({ template: 'fares' }, 99)).agent;
+  agents.command(old.id, 'start');
+  const s = agents.get(old.id);
+  s.bundle.agent.lastRunAt = start - 60;
+  s.bundle.agent.nextRunAt = start + 3600;
+  s.bundle.agent.budget.spentTotal = 1;
+  agents.save(s);
+  const next = await agents.draft({ reviseId: old.id, goal: 'Revision' }, 99);
+  const approved = agents.command(next.agent.id, 'start').agent;
+  assert.equal(approved.nextRunAt, start + 3600);
+  assert.equal(approved.budget.spentTotal, 1);
+  const limited = await agents.draft({ reviseId: approved.id, budget: { perDay: 1, total: 1 } }, 99);
+  const paused = agents.command(limited.agent.id, 'start').agent;
+  assert.equal(paused.pauseReason, 'budget');
+  assert.equal(paused.nextRunAt, null);
+  assert.equal(paused.budget.spentTotal, 1);
 });
 
 test('rejected batches stay open for corrections and never become successful empty reports', async () => {
