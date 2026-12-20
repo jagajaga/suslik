@@ -28,7 +28,7 @@ import { block, button, codeBlock, field, message, para, serviceRow } from './ui
 
 const CHECK_SETTLE_MS = 700;
 
-export const SERVICES_STEP_INTRO = 'Go through them one by one: connect each service you want, skip the rest. A key goes only '
+export const SERVICES_STEP_INTRO = 'Connect the services you want and skip the rest. A key goes only '
   + 'to your new server, never to your cloud provider; a sign-in that needs your phone is finished in the Suslik app, '
   + 'and its Inbox reminds you.';
 
@@ -157,7 +157,16 @@ export function renderServicesStep(deps = {}) {
     title.textContent = g.title;
     const shared = g.shared.length ? googleShared(g) : null;
     if (shared) groupParts.push(shared.draw);
-    const el = block('service-group', [title, para(g.blurb, 'service-group-blurb'), shared ? shared.element : null, ...g.services.map((s) => rowFor(s, g))]);
+    const all = g.id === 'google' ? button('Connect all Google services', () => {
+      for (const id of GOOGLE_SIGNIN_PARTS) decisions[id] = 'connect';
+      changed();
+    }, { testid: 'service-google-all' }) : null;
+    if (all) groupParts.push((m) => {
+      const selected = GOOGLE_SIGNIN_PARTS.every((id) => m.services.some((s) => s.id === id && s.decision === 'connect'));
+      all.disabled = selected;
+      all.textContent = selected ? 'All four selected' : 'Connect all Google services';
+    });
+    const el = block('service-group', [title, para(g.blurb, 'service-group-blurb'), all ? block('service-actions', [all]) : null, shared ? shared.element : null, ...g.services.map((s) => rowFor(s, g))]);
     el.setAttribute('data-testid', 'service-group-' + g.id);
     return el;
   });

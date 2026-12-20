@@ -35,7 +35,7 @@ const LINKS_BAD_RE = new RegExp('[\\s\\\\\\u0000-\\u001f\\u007f-\\u009f\\u2028\\
 // The new server's one-time "Sign in with Google" (services.js googleSigninLink; suslik/src/connect.js
 // registerGoogleSetupLink): on the server's own name, that one path, a 43-character token and the parts asked for.
 const LINKS_SERVER_RE = new RegExp('^https://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?/api/v1/connect/google/from-setup\\?t=[A-Za-z0-9_-]{43}'
-  + '&parts=(?:gmail|calendar|contacts)(?:,(?:gmail|calendar|contacts)){0,2}$');
+  + '(?:&parts=(?:gmail|calendar|contacts)(?:,(?:gmail|calendar|contacts)){0,2})?$');
 
 // Returns url when it is safe to link, else null. Whitespace, control characters and backslashes
 // are refused so the browser cannot read the URL differently from this check.
