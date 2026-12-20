@@ -158,18 +158,19 @@ What it costs when on:
   assistant (its token, read-only) when this instance's settings say it runs on one (`AI_PROVIDER=claude-subscription`),
   or on `DESK_LLM_API_KEY` when that is set.
 
-**The scheduled jobs.** There is no scheduler here, so this machine's cron starts them, with three lines that
+**The scheduled jobs.** There is no scheduler here, so this machine's cron starts them, with the four lines that
 `scripts/experimental.py cron-block` prints for this checkout. They are appended by hand, between their two marker
 lines, after saving a copy of the crontab (`crontab -l > crontab.before-circles`); to remove them, delete from the BEGIN
 line to the END line. They have to be there before circles is set up: the names and the calendar are then made already,
-and desk-export and draft-check take their first marks within a minute or two after it. Nothing they start costs money,
-calls a model or runs contour-label.
+and desk-export and draft-check take their first marks within a minute or two after it. Nothing they start costs money
+or runs contour-label; only `trip-detect` may call a model, once a day at most, and only where the owner turned it on.
 
 | Line | When | What |
 |---|---|---|
 | `desk-dirty` | every minute | looks at a few files; starts desk-export when something was signed or its last run is 15 minutes old, and draft-check when a text of the owner's waits |
 | `names` | twice an hour | the folded names of the main instance's people registry, into `circles/registry/`: without them nothing of the owner's is released |
 | `horizon` | twice an hour | the main instance's calendar export, into `circles/calendar/`; it reaches 7 days, and a question about a later day comes without a drafted answer |
+| `trip-detect` | daily, 05:50 | with `SUSLIK_TRIP_DETECT=1` only (else nothing): the owner's trips, from that calendar copy and this graph, into `circles/trips-found/`, which the day signer reads (graph-tools/trip_detect.py). One model call a day at most, on the main instance's assistant's subscription (read-only, as desk-llm-proxy), none when nothing changed. It waits for a live call, a graph not loaded and checked (graph-tools healthy), too little disk or memory, and refuses while `circles/trips-found` or `data/graph-subcap` is missing or not this instance's user's. It finds nothing in an event or fact that has no label yet (contour-label) |
 
 - **The main instance's files** are read only inside the one-off container `desk-inputs`, through read-only mounts, with no
   network. The registry is copied into that container's memory before SQLite opens it, so nothing appears beside the

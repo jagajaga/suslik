@@ -268,6 +268,22 @@ services:
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.229
 
+  # trip-detect (scripts/experimental.py trip-detect, daily from cron, with SUSLIK_TRIP_DETECT=1): the graph-tools
+  # image, run only, reading this instance's graph and calendar copy and writing its circles/trips-found. Its model is
+  # the owner's subscription, through the main instance's assistant's token (read-only), as desk-llm-proxy's here.
+  # No swap: the machine's belongs to the main instance; the kernel picks this one first if memory runs out.
+  trip-detect:
+    volumes:
+      - type: bind
+        source: ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/state
+        target: /oc-state
+        read_only: true
+        bind:
+          create_host_path: false
+    memswap_limit: 512m
+    oom_score_adj: 1000
+    cpus: 1
+
   circles-login:
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
     profiles: ["experimental-off"]

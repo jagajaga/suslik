@@ -156,6 +156,97 @@ def test_a_failed_pass_is_a_failure(labelling):
     assert exp.label(None, False, runner=_Ran(code=1)) == 1
 
 
+@pytest.fixture
+def tripping(labelling, monkeypatch, tmp_path):
+    """trip-detect turned on, its folders in place and this user's, the graph loaded and checked."""
+    checkout = tmp_path / "checkout"
+    (checkout / "data" / "graph-subcap").mkdir(parents=True)
+    (tmp_path / "circles" / "trips-found").mkdir(parents=True)
+    labelling.update(SUSLIK_TRIP_DETECT="1", PUID=str(os.getuid()), COMPOSE_PROFILES="experimental-circles")
+    monkeypatch.setattr(exp, "ROOT", str(checkout))
+    monkeypatch.setattr(exp, "wait_healthy", lambda service, timeout_s: service == "graph-tools")
+    said = []
+    monkeypatch.setattr(exp, "log", said.append)
+    return labelling, said
+
+
+def test_trip_detect_runs_once_and_says_what_it_found(tripping):
+    ran = _Ran(out="trip-detect: 2 trips\nRESULT 2 trip\n")
+    assert exp.trip_detect(False, runner=ran) == 0
+    assert ran.calls == [("run", "--rm", "--no-deps", "trip-detect", "run")]
+    assert tripping[1][-1] == "trip-detect: 2 trip"
+
+
+@pytest.mark.parametrize("off", ["circles off", "never turned on", "turned off", "not 1", "front desk off"])
+def test_trip_detect_does_nothing_and_says_nothing_unless_the_owner_turned_it_on(tripping, off):
+    vals, said = tripping
+    if off == "circles off":
+        vals["SUSLIK_CIRCLES_DIR"] = ""
+    if off == "never turned on":
+        del vals["SUSLIK_TRIP_DETECT"]
+    if off == "turned off":
+        vals["SUSLIK_TRIP_DETECT"] = ""
+    if off == "not 1":
+        vals["SUSLIK_TRIP_DETECT"] = "yes"
+    if off == "front desk off":
+        vals["COMPOSE_PROFILES"] = ""
+    ran = _Ran()
+    assert (exp.trip_detect(False, runner=ran), ran.calls, said) == (0, [], [])
+
+
+@pytest.mark.parametrize("why", ["live call", "no graph", "graph not checked", "disk", "memory"])
+def test_trip_detect_skips_rather_than_risk_the_main_instance(tripping, monkeypatch, why):
+    if why == "live call":
+        monkeypatch.setattr(exp, "live_call", lambda p: True)
+    if why == "no graph":
+        monkeypatch.setattr(exp, "graph_nodes", lambda: None)
+    if why == "graph not checked":
+        monkeypatch.setattr(exp, "wait_healthy", lambda service, timeout_s: False)
+    if why == "disk":
+        monkeypatch.setattr(exp, "disk_problem", lambda *a: "free disk would fall")
+    if why == "memory":
+        monkeypatch.setattr(exp, "memory_problem", lambda *a: "too little memory left")
+    ran = _Ran()
+    assert exp.trip_detect(False, runner=ran) == 2 and ran.calls == []
+    assert tripping[1] and tripping[1][-1].startswith("trip-detect skipped: ")
+
+
+@pytest.mark.parametrize("why", ["no trips-found", "no graph-subcap", "someone else's folders", "settings"])
+def test_trip_detect_refuses_where_docker_would_make_a_folder_as_root(tripping, monkeypatch, tmp_path, why):
+    vals, said = tripping
+    if why == "no trips-found":
+        (tmp_path / "circles" / "trips-found").rmdir()
+    if why == "no graph-subcap":
+        (tmp_path / "checkout" / "data" / "graph-subcap").rmdir()
+    if why == "someone else's folders":
+        vals["PUID"] = str(os.getuid() + 1)
+    if why == "settings":
+        monkeypatch.setattr(exp, "settings_problems", lambda s, v="": ["COMPOSE_PROJECT_NAME is the main instance's"])
+    ran = _Ran()
+    assert exp.trip_detect(False, runner=ran) == 1 and ran.calls == []
+    assert said and "refused" in said[-1]
+    assert not (tmp_path / "circles" / "trips-found").exists() or why != "no trips-found"
+
+
+def test_trip_detect_dry_run_and_a_failed_run(tripping):
+    ran = _Ran()
+    assert exp.trip_detect(True, runner=ran) == 0 and ran.calls == []
+    assert exp.trip_detect(False, runner=_Ran(code=1)) == 1
+
+
+def test_the_main_instances_subscription_reaches_trip_detect_read_only():
+    """Its model is the owner's subscription, through the main instance's assistant's token (this instance has no
+    assistant of its own), read-only, never made by Docker; no swap, and the first the kernel picks."""
+    import yaml
+    svc = yaml.load(open(os.path.join(ROOT, "stack", "optional", "suslik", "EXPERIMENTAL_OF_DATA_DIR.yml"),
+                         encoding="utf-8").read(),
+                    type("L", (yaml.SafeLoader,), {"yaml_constructors": {**yaml.SafeLoader.yaml_constructors,
+                         "!override": lambda ld, n: ld.construct_sequence(n)}}))["services"]["trip-detect"]
+    assert svc["volumes"] == [{"type": "bind", "source": "${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/state",
+                               "target": "/oc-state", "read_only": True, "bind": {"create_host_path": False}}]
+    assert svc["memswap_limit"] == "512m" and svc["oom_score_adj"] == 1000
+
+
 UPCOMING = [
     {"account": "personal", "calendar": "Invented", "id": "e1", "summary": "Invented standup",
      "start": "2027-01-12T09:00:00+00:00", "end": "2027-01-12T09:30:00+00:00", "all_day": False,

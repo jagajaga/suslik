@@ -266,7 +266,9 @@ def test_the_block_is_marked_and_each_line_stands_alone(box):
     how, block = out.split(exp.CRON_BEGIN)
     assert all(line.startswith("#") for line in how.splitlines()) and "crontab -l >" in how and "stop and say so" in how
     lines = block.split(exp.CRON_END)[0].strip().splitlines()
-    assert len(lines) == 3 and block.rstrip().endswith(exp.CRON_END)
+    assert len(lines) == 4 and block.rstrip().endswith(exp.CRON_END)
+    assert [line.split(None, 5)[:5] for line in lines if "experimental.py trip-detect)" in line] == [
+        ["50", "5", "*", "*", "*"]]
     for line in lines:
         assert "%" not in line and "/dev/null" not in line and f" mkdir -p {box.data}/experimental && (" in line
         assert "PATH=/usr/local/bin:/usr/bin:/bin python3" in line

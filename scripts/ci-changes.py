@@ -328,7 +328,7 @@ MUTANT_TARGETS = {
         "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "scripts/trip-detect.sh",
         "scripts/calendar-export.py", "config/instance_settings.sh", "config/instance_settings.py", "frontdesk/",
         "tests/test_circles_jobs.py", "tests/test_desk_inputs.py", "tests/test_frontdesk_daysign.py",
-        "tests/test_calendar_horizon.py",
+        "tests/test_calendar_horizon.py", "tests/test_experimental.py",
         "tests/test_frontdesk_genesis.py", "tests/frontdesk_kit.py"),
     "tests/test_circles_first_start_mutants.py": (
         "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
