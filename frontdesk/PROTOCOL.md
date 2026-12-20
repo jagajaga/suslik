@@ -326,12 +326,29 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   `personal_life`, or `null`). Only a circle signed with `policy.set2` gets part rows (below): its part levels say how
   detailed a fact (`facts`, the table's tier 1 to `fact_tiers`) may be; a circle signed with `policy.set` gets only
   the facts the owner marked.
-- `circle.members` is the whole list. A person in two circles is in none. A `policy.widen` signed before the person's
-  last move into a circle is void, as is one naming a contour whose version changed, or that was deleted, merged or
-  split, after it was signed. `once` widenings count only for `from_ask`.
-- Receivers of a mark count a circle only for members who joined before the mark was signed: adding a member is a
-  widening until the owner confirms the mark again. A trip is released to a person whose policy allows all its
-  contours and whose whereabouts precision is not `none`.
+- `circle.members` is the whole list, exactly `{circle, people}` with `circle` the one its obj `members:<circle>`
+  names and `people` a list of person ids, each once (`ticks.members_of`). A body of any other shape empties the
+  circle: it never falls back to the list signed before; desk-core refuses one before it is appended (422
+  `bad_members`).
+- **Circles are independent sets.** A person is in every circle whose newest list names them, and gets the union of
+  what each circle allows, never more: `policy_for` gives each circle's policy (`each`, with the person's widenings)
+  and their union. Whatever has none of his parts is read from the union: each intent at the finest precision any of
+  their circles allows (an answer's part is one intent), so the day rows' availability, hours and country. Whatever
+  has his parts is checked against one circle at a time and goes when ONE circle allows all of it alone
+  (`sender.any_circle`): a trip (whereabouts, every part of it, the registry's form for a trip of no part, the
+  receivers, the lead time), a found trip, a quote (a quote intent, every contour of the mark, the receivers) and a
+  part row (every part at its tier). So a part never reaches someone through a circle that has it off because another
+  circle of theirs tells something else: in a circle that tells where he is and has job A off, and one that has job A
+  on and tells nothing of where he is, a trip of job A goes to nobody. An automatic answer goes through one circle,
+  the first (by id) with a switch on for every intent and named by the item, at that circle's own policy alone.
+  Budgets: each the largest of the person's circles', then the person's own. A person in no circle gets nothing.
+- A `policy.widen` signed before the person's newest join into a circle they are in now is void, as is one naming a
+  contour whose version changed, or that was deleted, merged or split, after it was signed. `once` widenings count
+  only for `from_ask`.
+- Receivers of a mark count a circle only for members who joined it before the mark was signed: adding a member is a
+  widening until the owner confirms the mark again. `"by_part"` and a circle among the receivers count only through
+  the circle that allows the mark's parts. A trip is released to a person one of whose circles allows all its
+  contours and a whereabouts precision that is not `none`.
 - A `statement.mark`, `quote.mark` or `trip.confirm` holds only while none of its contours changed version (a merge,
   split or new description bumps it) or was deleted after it was signed (`marks_hold`; §5.5 of the circles design).
 - A change record signed in an `asks.decide` (batch) envelope never counts, wherever it sits; every reader skips
@@ -502,7 +519,8 @@ release objects:
     detailed it is (1 general to 3 specific), `never` the never-without-asking categories it touches (only an empty
     list is ever signed). `sha256` is hex(H(UTF-8 text)).
   - desk-export signs one for each person in a circle signed with `policy.set2` when every one of its parts is on
-    there at a level whose `facts` is at least `tier`; never one about someone else, naming someone, in separate
+    there, in that one circle, at a level whose `facts` is at least `tier` (a fact of two parts goes to someone in
+    two circles only where one of them has both); never one about someone else, naming someone, in separate
     storage, unsorted, labelled before the labeller asked its tier, or not canonical; the newest 400 at most.
   - It is for the drafter alone: desk-llm-proxy and desk-core read it only through `sender.check_part_row` (the same
     rules against the person's policy now), and a sender refuses it in any answer (`wrong_row`). The drafter tells it
@@ -673,7 +691,7 @@ release objects:
 **The card** (kind `card`, signed by desk-core):
 
 ```
-{ v, k: "card", id: "cd_…", ask: "ak_…", channel: "link", asker, person, circle,
+{ v, k: "card", id: "cd_…", ask: "ak_…", channel: "link", asker, person, circle, circles,
   question: { ask: {text, owner_only, lang, tz}, ask_sha256, assertion: Assertion },
   parse: {obj, sig, by} | null,
   parts: [ { n, intent, range, slot, precision, status: "draft" | "no_draft", reason, rows: [ids], quotes: [ids] } ],
@@ -690,6 +708,8 @@ release objects:
   heads, export_seq }
 ```
 
+- `circles` are every circle the person is in, sorted; `circle` is the one when there is exactly one, else `null`
+  (for apps that show one).
 - `suggestion` is the drafter's written reply for this question (§9 "Draft"). `null` where none is written: no
   drafter, an owner's preview, an ask held or over its budget. `drafting`: not written yet (desk-core writes it after
   the card, once the question is read). `ready`: `signed` is the proxy-signed draft. `failed` with `why`: `paused`
@@ -880,7 +900,8 @@ others, are drafted again. `approved` is not part of the bind.
 The sender sends one only when all of these hold:
 
 - every part's intent is a template intent (`availability`, `whereabouts`, `plans`, `meeting_request`; never a quote)
-  and the person's circle has a verified `auto_switch.set` on for it, named in `switches`;
+  and one circle of the person's has a verified `auto_switch.set` on for it, named in `switches` (the same circle for
+  every part: the first by id with every switch on and named, `sender.auto_circle`);
 - each part is at the circle's own precision: no `policy.widen`, no Adjust, and the proxy-signed parse, never a
   substitute;
 - the ask came from a confirmed device credential of that asker (`asks[ask].cred` in the gate's record, confirmed by

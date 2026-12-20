@@ -1759,19 +1759,6 @@
      "personal_life": 1,
      "work": 1
     }
-   },
-   {
-    "id": "anyone",
-    "levels": {
-     "availability": "ask",
-     "contact": "ask",
-     "whereabouts": "ask"
-    },
-    "parts": {
-     "interests": "off",
-     "personal_life": "never",
-     "work": 1
-    }
    }
   ],
   "fact_tiers": 3,
@@ -1997,8 +1984,7 @@
     "circles": [
      "family_friends",
      "work",
-     "known",
-     "anyone"
+     "known"
     ],
     "id": "private",
     "shift": -1
@@ -2037,8 +2023,6 @@
     "cell.ask.line": "Nothing is shared. The question comes to you.",
     "cell.never": "Never",
     "cell.off": "Off",
-    "circle.anyone": "Anyone else",
-    "circle.anyone.line": "People you don't know, or haven't confirmed yet",
     "circle.blocked": "Blocked",
     "circle.blocked.line": "No circle shares anything with them. Their questions still come to you.",
     "circle.family_friends": "Friends and family",
@@ -2104,8 +2088,6 @@
     "cell.ask.line": "\u041d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u0441\u043e\u043e\u0431\u0449\u0430\u0435\u0442\u0441\u044f. \u0412\u043e\u043f\u0440\u043e\u0441 \u043f\u0440\u0438\u0445\u043e\u0434\u0438\u0442 \u0432\u0430\u043c.",
     "cell.never": "\u041d\u0438\u043a\u043e\u0433\u0434\u0430",
     "cell.off": "\u0412\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e",
-    "circle.anyone": "\u0412\u0441\u0435 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435",
-    "circle.anyone.line": "\u041d\u0435\u0437\u043d\u0430\u043a\u043e\u043c\u044b\u0435 \u0438\u043b\u0438 \u0435\u0449\u0451 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043d\u043d\u044b\u0435",
     "circle.blocked": "\u0417\u0430\u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435",
     "circle.blocked.line": "\u041d\u0438 \u043e\u0434\u0438\u043d \u043a\u0440\u0443\u0433 \u043d\u0438\u0447\u0435\u0433\u043e \u0438\u043c \u043d\u0435 \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442. \u0418\u0445 \u0432\u043e\u043f\u0440\u043e\u0441\u044b \u0432\u0441\u0451 \u0440\u0430\u0432\u043d\u043e \u043f\u0440\u0438\u0445\u043e\u0434\u044f\u0442 \u0432\u0430\u043c.",
     "circle.family_friends": "\u0414\u0440\u0443\u0437\u044c\u044f \u0438 \u0441\u0435\u043c\u044c\u044f",
@@ -2611,108 +2593,6 @@
     }
    ],
    "circle": "known",
-   "parts_by_kind": {
-    "interests": [
-     "ct_rowing"
-    ],
-    "personal_life": [
-     "ct_family"
-    ],
-    "work": [
-     "ct_job1",
-     "ct_job2"
-    ]
-   },
-   "preset": "open"
-  },
-  {
-   "choices": [
-    {
-     "choice": {
-      "levels": {
-       "availability": "ask",
-       "contact": "ask",
-       "whereabouts": "ask"
-      },
-      "parts": {
-       "ct_family": "off",
-       "ct_job1": "off",
-       "ct_job2": "off",
-       "ct_rowing": "off"
-      }
-     },
-     "own": null
-    }
-   ],
-   "circle": "anyone",
-   "parts_by_kind": {
-    "interests": [
-     "ct_rowing"
-    ],
-    "personal_life": [
-     "ct_family"
-    ],
-    "work": [
-     "ct_job1",
-     "ct_job2"
-    ]
-   },
-   "preset": "private"
-  },
-  {
-   "choices": [
-    {
-     "choice": {
-      "levels": {
-       "availability": "ask",
-       "contact": "ask",
-       "whereabouts": "ask"
-      },
-      "parts": {
-       "ct_family": "off",
-       "ct_job1": 1,
-       "ct_job2": 1,
-       "ct_rowing": "off"
-      }
-     },
-     "own": null
-    }
-   ],
-   "circle": "anyone",
-   "parts_by_kind": {
-    "interests": [
-     "ct_rowing"
-    ],
-    "personal_life": [
-     "ct_family"
-    ],
-    "work": [
-     "ct_job1",
-     "ct_job2"
-    ]
-   },
-   "preset": "balanced"
-  },
-  {
-   "choices": [
-    {
-     "choice": {
-      "levels": {
-       "availability": "ask",
-       "contact": "ask",
-       "whereabouts": "ask"
-      },
-      "parts": {
-       "ct_family": "off",
-       "ct_job1": 1,
-       "ct_job2": 1,
-       "ct_rowing": "off"
-      }
-     },
-     "own": null
-    }
-   ],
-   "circle": "anyone",
    "parts_by_kind": {
     "interests": [
      "ct_rowing"

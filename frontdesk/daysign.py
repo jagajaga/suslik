@@ -738,7 +738,16 @@ def midnight_after(now: int, tz) -> int:
     return int(dt.datetime(d.year, d.month, d.day, tzinfo=tz).timestamp() * 1000)
 
 
+def trip_where(trip: dict, person: str, pol: dict, rel: S.ReleaseState, today: dt.date) -> str:
+    """The finest whereabouts a trip goes at to this person: that of the finest of their circles that lets it go
+    alone (trip_allowed, one circle at a time: a part never goes through a circle that has it off), "none" where
+    none does. The senders check its row against each circle the same way (sender.any_circle)."""
+    ok = [one["where"] for one in S.each(pol) if trip_allowed(trip, person, one, rel, today)]
+    return max(ok, key=lambda w: R.rank("whereabouts", w)) if ok else "none"
+
+
 def trip_allowed(trip: dict, person: str, pol: dict, rel: S.ReleaseState, today: dt.date) -> bool:
+    """Whether ONE circle's policy (an item of policy_for's `each`) lets this trip go."""
     lead = pol.get("trip_lead_days")
     lead = 3 if lead is None else int(lead)
     # a trip of his parts goes only where every one of them is on (another job's trip is plain busy); a trip he
@@ -749,14 +758,15 @@ def trip_allowed(trip: dict, person: str, pol: dict, rel: S.ReleaseState, today:
             and (bool(trip["contours"]) or (trip.get("detected") is None and pol.get("registry") is not None))
             and all(c in pol["contours"] and rel.contour_ok(c) for c in trip["contours"])
             and (trip.get("detected") is not None or rel.marks_hold(trip["contours"], trip["seq"]))
-            and rel.receives(person, trip["receivers"], trip["seq"], trip["contours"])
+            and rel.receives(person, trip["receivers"], trip["seq"], trip["contours"], pol.get("circle"))
             and trip["from"] >= today + dt.timedelta(days=lead))
 
 
 # ------------------------------------------------------------------------------------------------ the run
 
 def people(rel: S.ReleaseState) -> dict:
-    """Everyone in exactly one circle whose policy lets some day or trip out: person -> policy."""
+    """Everyone in a circle whose policy lets some day or trip out: person -> policy (the union of their circles,
+    with `each`)."""
     out = {}
     for circle, ppl in rel.members.items():
         for p in ppl:
@@ -815,7 +825,8 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
            "spans": owned,
            "kept": {"date": yesterday.isoformat(), "until": kept_until} if yesterday else None}
     for person, pol in people(rel).items():
-        my_trips = [t for t in trips if trip_allowed(t, person, pol, rel, today)]
+        where = {id(t): trip_where(t, person, pol, rel, today) for t in trips}
+        my_trips = [t for t in trips if where[id(t)] != "none"]
         travel = {t["from"] + dt.timedelta(days=i) for t in my_trips for i in range((t["to"] - t["from"]).days + 1)}
         withheld = {t["from"] + dt.timedelta(days=i) for t in trips if t not in my_trips
                     for i in range((t["to"] - t["from"]).days + 1)}
@@ -823,8 +834,7 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
         rows = []
         for d in ([yesterday] if yesterday else []) + days:
             rows.append(_day_obj(person, d, tab[d], pol, d in travel, d in withheld, tz, segs, country))
-        trip_objs = [_trip_obj(person, t, pol) for t in my_trips if t["to"] >= today and t["from"] <= last] \
-            if R.rank("whereabouts", pol["where"]) > 0 else []
+        trip_objs = [_trip_obj(person, t, where[id(t)]) for t in my_trips if t["to"] >= today and t["from"] <= last]
         out["people"][person] = {"days": rows, "trips": trip_objs, "block": block, "pol": pol,
                                  "auto_block": auto_block, "away": {d.isoformat() for d in travel | withheld},
                                  "country": country if R.rank("whereabouts", pol["where"]) > 0 else None}
@@ -866,11 +876,11 @@ def _hm(h: float) -> str:
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
-def _trip_obj(person, t, pol) -> dict:
+def _trip_obj(person, t, where: str) -> dict:
     found = {"detected": t["detected"], "contours": t["contours"]} if t.get("detected") is not None else {}
-    return {"v": 1, "k": "trip", "id": f"t:{person}:{t['trip']}", "person": person, "precision": pol["where"],
+    return {"v": 1, "k": "trip", "id": f"t:{person}:{t['trip']}", "person": person, "precision": where,
             "trip": t["trip"], "from": t["from"].isoformat(), "to": t["to"].isoformat(), "country": t["country"],
-            "city": t["city"] if pol["where"] == "city" else None, "record": t["record"], "sources": t["sources"],
+            "city": t["city"] if where == "city" else None, "record": t["record"], "sources": t["sources"],
             **found}
 
 

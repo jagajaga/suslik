@@ -3101,7 +3101,7 @@ def _gets(kit) -> dict:
     import sender as SND
     v, rel = kit.desk.view(), SND.release_state(kit.desk.state())
     intents = rel.policy_for(kit.person)["intents"]
-    return {"circle": (v.circle_of(kit.person), rel.circle_of(kit.person)),
+    return {"circle": (v.circles_of(kit.person), rel.circles_of(kit.person)),
             "remembered": len(v.widenings.get(kit.person, [])),
             "desk": {i: v.allowed(kit.person, i) for i in ("availability", "whereabouts")},
             "sender": {i: intents.get(i, "none") for i in ("availability", "whereabouts")}}
@@ -3128,7 +3128,7 @@ def test_a_move_to_a_circle_that_tells_more_voids_what_was_remembered(kit, how):
     else:
         s, out = kit.call("POST", "/v1/circles/changes", kit.signed(move[::-1] if how == "joined_first" else move))
         assert s == 200 and len(out["applied"]["records"]) == 2, out
-    assert _gets(kit) == {"circle": (WIDE, WIDE), "remembered": 0,
+    assert _gets(kit) == {"circle": ([WIDE], [WIDE]), "remembered": 0,
                           "desk": {"availability": "segments", "whereabouts": "none"},
                           "sender": {"availability": "segments", "whereabouts": "none"}}
     assert kit.card(ask)[1] != before
@@ -3157,6 +3157,47 @@ def test_half_a_move_does_what_a_plain_members_change_does(kit, half, tmp_path):
         assert s == 200, out
         got.append(_gets(k))
     assert got[0] == got[1] and got[0]["remembered"] == 0, got
+
+
+def test_someone_added_to_a_second_circle_is_in_both_and_gets_the_union(kit):
+    """Circles are independent sets: adding a person to another circle keeps them in the first. desk-core and the
+    senders read both, each intent at the finer circle's precision; adding them voids what was remembered, as a
+    move does; the card and the people list name both circles. Taking them off one list leaves the other."""
+    _two_circles(kit)
+    ask, s, out = kit.ask()
+    assert s == 200, out
+    kit.desk.process_pending()
+    s, out = kit.call("PUT", f"/v1/trust-circles/{WIDE}/members", kit.signed([_members(WIDE, kit.person)]))
+    assert s == 200, out
+    both = sorted([kit.circle, WIDE])
+    assert _gets(kit) == {"circle": (both, both), "remembered": 0,
+                          "desk": {"availability": "segments", "whereabouts": "none"},
+                          "sender": {"availability": "segments", "whereabouts": "none"}}
+    card = kit.card(ask)[0]
+    assert (card["circles"], card["circle"]) == (both, None)
+    s, out = kit.call("GET", "/v1/askers")
+    [me] = [p for p in out["people"] if p["id"] == kit.person]
+    assert (me["circles"], me["circle"]) == (both, None)
+    s, out = kit.call("PUT", f"/v1/trust-circles/{WIDE}/members", kit.signed([_members(WIDE)]))
+    assert s == 200, out
+    assert _gets(kit)["circle"] == ([kit.circle], [kit.circle])
+    assert kit.card(ask)[0]["circle"] == kit.circle
+
+
+@pytest.mark.parametrize("people", [["pe_CCCCCCCC", "pe_CCCCCCCC"], ["pe_CCCCCCCC", 3], "pe_CCCCCCCC", [""]])
+def test_a_members_list_not_of_its_shape_is_never_appended(kit, people):
+    """Every reader would read such a list as an empty circle (ticks.members_of): desk-core refuses it first, on
+    every route that takes circle.members."""
+    _two_circles(kit)
+    files = _files(kit)
+    leaf = ("release", "circle.members", f"members:{WIDE}", {"circle": WIDE, "people": people})
+    for method, path in (("PUT", f"/v1/trust-circles/{WIDE}/members"), ("POST", "/v1/circles/changes"),
+                         ("PATCH", f"/v1/trust-circles/{WIDE}")):
+        s, out = kit.call(method, path, kit.signed([leaf]))
+        assert (s, out["code"]) == (422, "bad_members") and _files(kit) == files, (path, out)
+    s, out = kit.call("PUT", f"/v1/trust-circles/{WIDE}/members", kit.signed([
+        ("release", "circle.members", f"members:{WIDE}", {"circle": WIDE, "people": [], "also": 1})]))
+    assert (s, out["code"]) == (422, "bad_members"), out
 
 
 def test_a_circles_save_takes_its_name_policy_and_members_and_no_other_circles(kit):

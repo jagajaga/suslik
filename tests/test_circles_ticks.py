@@ -173,8 +173,8 @@ def test_ready_made_circles_presets_and_one_work_circle_per_job():
     assert work["levels"] == {"availability": 1, "whereabouts": "ask", "contact": "ask"}       # outside hours
     assert work["parts"]["ct_job1"] not in ("off", "ask") and work["parts"]["ct_job2"] == "off"
     assert TK.template("work", "balanced", {"interests": ["ct_row"]}) == []                  # no job, no work circle
-    (_, anyone), = TK.template("anyone", "private", jobs)
-    assert anyone["parts"] == {"ct_job1": "off", "ct_job2": "off", "ct_row": "off", "ct_fam": "off"}
+    with pytest.raises(StopIteration):                    # no "Anyone else": a person in no circle gets nothing
+        TK.template("anyone", "private", jobs)
     (_, known), = TK.template("known", "private", jobs)
     assert known["levels"]["availability"] == "ask" and known["parts"]["ct_row"] == "off"
     (_, ff), = TK.template("family_friends", "open", jobs)

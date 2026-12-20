@@ -20,6 +20,7 @@ that could change it could make a level mean more than the owner saw.
     ticks_of(policy, auto) -> {levels, parts, automatic}: a circle's records read back
     form_of(policy, auto, contours) -> "ticks" when the records are exactly what their read-back signs, else "old"
     template(circle, preset, parts_by_kind) -> [(name, choice)]: a ready-made circle (one per job for `per_part`)
+    members_of(body, obj) -> (circle, people | None): a circle.members record as every reader takes it
 """
 from __future__ import annotations
 
@@ -280,6 +281,22 @@ def derive(body: dict, contours: dict) -> dict:
     # `registry`: saved in the registry's form, so a trip of no part goes with whereabouts alone (sender, day signer)
     return {**out, "intents": {i: g.get(i, "none") for i in POLICY_INTENTS}, "contours": sorted(parts),
             "parts": parts, "kinds": eff["levels"], "registry": body["registry"]}
+
+
+def members_of(body, obj) -> tuple:
+    """A circle.members record as every reader takes it: (circle, set of people), its whole list. The circle is the
+    one its obj (`members:<circle>`) names, None when it names none (no reader applies it). A body that is not
+    exactly {circle: that circle, people: [person id, each once]} gives (circle, None): the circle has nobody in it,
+    never the list signed before. A person may be on several circles' lists: circles are independent sets."""
+    circle = obj[len("members:"):] if isinstance(obj, str) and obj.startswith("members:") else ""
+    if not circle:
+        return None, None
+    ppl = body.get("people") if isinstance(body, dict) else None
+    if not isinstance(body, dict) or set(body) != {"circle", "people"} or body["circle"] != circle \
+            or not isinstance(ppl, list) or not all(isinstance(p, str) and p for p in ppl) \
+            or len(set(ppl)) != len(ppl):
+        return circle, None
+    return circle, set(ppl)
 
 
 def auto_bodies(circle: str, choice: dict, automatic: bool) -> list[dict]:

@@ -21,6 +21,9 @@ from release_world import HOUR, NOW, World, det, key
 
 PERSON, ASKER, CIRCLE = "pe_dana", "as_dana", "tc_friends"
 NEW_PERSON, NEW_ASKER, NEW_CIRCLE = "pe_bo", "as_bo", "tc_work"     # a circle saved in the registry's form
+# someone in two circles (circles are independent sets): SET_WHERE tells where he is and has no part on, SET_JOB has
+# job ct_work on and tells nothing of where he is
+SET_PERSON, SET_ASKER, SET_WHERE, SET_JOB = "pe_kim", "as_kim", "tc_where", "tc_job"
 TODAY = "2027-01-11"
 
 
@@ -213,6 +216,20 @@ def sender_vectors() -> dict:
         w.commit("release", "policy.widen", f"widen:{PERSON}:ct_wide", {
             "person": PERSON, "intent": None, "contour": "ct_wide", "precision": None, "from_ask": None,
             "once": False, "void": False})
+        w.commit("release", "policy.set", f"policy:{SET_WHERE}", {
+            "circle": SET_WHERE, "intents": {"availability": "free_busy_day", "whereabouts": "country"},
+            "contours": [], "trip_lead_days": 3, "registry": 2})
+        w.commit("release", "policy.set", f"policy:{SET_JOB}", {
+            "circle": SET_JOB, "intents": {"availability": "segments", "status": "quotable"}, "contours": ["ct_work"],
+            "trip_lead_days": 3, "registry": 2})
+        for c in (SET_WHERE, SET_JOB):
+            w.commit("release", "circle.members", f"members:{c}", {"circle": c, "people": [SET_PERSON]})
+        w.commit("askers", "asker.invite", SET_ASKER, {"asker": SET_ASKER, "person": SET_PERSON,
+                                                         "token_sha256": "ac" * 32, "expires_at": NOW + 7 * 24 * HOUR,
+                                                         "fingerprint": "bd" * 32})
+        w.confirm_device(SET_ASKER, "cf" * 32)
+        job_trip = w.commit("release", "trip.confirm", "trip:tr_4", {"trip": "tr_4", "sha": "ae" * 32,
+                                                                    "contours": ["ct_work"], "deleted": False})
         ask_sha = P.ask_sha256(ASK)
         to = {"channel": "link", "asker": ASKER, "person": PERSON}
         remember = {}                   # one card's polite no with a Remember (asks.decide1), right and wrong
@@ -371,6 +388,24 @@ def sender_vectors() -> dict:
                            flag=w.flags(NEW_PERSON, TODAY, "2027-03-11"),
                            hisdays=w.plain_hisdays(NEW_PERSON, "ak_bo", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse,
                                                    TODAY)), {}, NOW))
+        # someone in two circles gets the union for what has no part (each day at segments, from SET_JOB), and a
+        # part only through a circle that allows all of it alone: job ct_work's trip goes through neither circle
+        set_to = {"channel": "link", "asker": SET_ASKER, "person": SET_PERSON}
+        set_rows = [w.signed("day-signer", "row", {**o, "times": None, "local": None, **w.fresh()})
+                    for o in day_objs(person=SET_PERSON, n=7).values()]
+        set_his = w.plain_hisdays(SET_PERSON, "ak_kim", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse, TODAY)
+        set_parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(SET_PERSON), {}, TODAY)
+        for name, extra, trips in (
+                ("someone in two circles: each day at the finer circle's precision", [], []),
+                ("someone in two circles: a trip of a part one circle has on and the other tells where he is",
+                 [w.trip_row(SET_PERSON, "tr_4", "2027-01-14", "2027-01-15", "Freedonia", None, job_trip.hash)],
+                 [f"t:{SET_PERSON}:tr_4"])):
+            set_body, set_preview = R.render(set_parts, {r["obj"]["id"]: r["obj"] for r in set_rows + extra}, "en",
+                                             {}, "Alex", ASK["tz"], "en", SET_PERSON)
+            cases.append((name, item(w.decision("ak_kim", ask_sha, set_to, "template", set_body, set_preview),
+                                     ask="ak_kim", rows=set_rows + extra,
+                                     manifest=w.manifest(SET_PERSON, TODAY, "2027-03-11", trips),
+                                     flag=w.flags(SET_PERSON, TODAY, "2027-03-11"), hisdays=set_his), {}, NOW))
         status = w.parse(ask_sha, [{**asks[0], "intent": "status", "range": None}])       # a quote tells no day
         for sid, name in (("st_bp", "a quote marked by_part, every part of it ticked by this circle"),
                           ("st_bq", "a quote marked by_part, one part of it not ticked by this circle"),
@@ -397,6 +432,8 @@ def sender_vectors() -> dict:
                 for a, c in (("ak_1", "cd" * 32), ("ak_2", "cd" * 32), ("ak_r", "ef" * 32), ("ak_u", "99" * 32))}
         asks["ak_bo"] = {"asker": NEW_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
                          "cred": "ce" * 32}
+        asks["ak_kim"] = {"asker": SET_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
+                          "cred": "cf" * 32}
         asks["ak_tokyo"] = {"asker": ASKER, "ask": ASK_TOKYO, "received_at": NOW - 2 * HOUR,
                             "asked_at": NOW - 2 * HOUR, "cred": "cd" * 32}
         state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link", asks=asks)

@@ -1505,15 +1505,16 @@ def test_by_part_names_every_circle_that_ticks_all_of_a_marks_parts(scene):
         "sha": P.hx(scene.st_content), "contours": ["ct_open"], "receivers": "by_part"})
     rel = S.release_state(w.state())
     assert rel.statements[mark.hash]["receivers"] == "by_part"
-    assert rel.receives(PERSON, "by_part", mark.seq, ["ct_open"])
-    assert not rel.receives(PERSON, "by_part", mark.seq, ["ct_open", "ct_two"])      # one part not ticked
-    assert not rel.receives(PERSON, "by_part", mark.seq, [])                         # a mark of no part
-    assert not rel.receives("pe_eve", "by_part", mark.seq, ["ct_open"])              # in no circle
-    assert not rel.receives(PERSON, "by_parts", mark.seq, ["ct_open"])               # not the word
+    assert rel.receives(PERSON, "by_part", mark.seq, ["ct_open"], CIRCLE)
+    assert not rel.receives(PERSON, "by_part", mark.seq, ["ct_open", "ct_two"], CIRCLE)      # one part not ticked
+    assert not rel.receives(PERSON, "by_part", mark.seq, [], CIRCLE)                         # a mark of no part
+    assert not rel.receives("pe_eve", "by_part", mark.seq, ["ct_open"], CIRCLE)              # not in it
+    assert not rel.receives(PERSON, "by_part", mark.seq, ["ct_open"])                        # through no circle
+    assert not rel.receives(PERSON, "by_parts", mark.seq, ["ct_open"], CIRCLE)               # not the word
     w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON, "pe_eve"]})
-    assert S.release_state(w.state()).receives("pe_eve", "by_part", mark.seq, ["ct_open"])   # joined after the mark
+    assert S.release_state(w.state()).receives("pe_eve", "by_part", mark.seq, ["ct_open"], CIRCLE)   # joined after
     w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "contours": []})
-    assert not S.release_state(w.state()).receives(PERSON, "by_part", mark.seq, ["ct_open"])  # unticked since
+    assert not S.release_state(w.state()).receives(PERSON, "by_part", mark.seq, ["ct_open"], CIRCLE)  # unticked
     w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy})
     scene.st_mark = mark.hash
     q = scene.quote()
@@ -2135,3 +2136,195 @@ def test_a_part_row_is_read_only_at_the_tier_its_circles_level_allows_and_never_
     with pytest.raises(S.Refusal) as e:                            # never in an answer
         S._rows([_part(w)], PERSON, st.policy_for(PERSON), {"trips": []}, st, None, head, NOW)
     assert e.value.code == "wrong_row"
+
+
+# ------------------------------------------------------------------------------------------------ circles are sets
+
+OTHER = "tc_rowing"
+
+
+def _in_two(w, mine=None, other=None, order=None):
+    """The person in CIRCLE and OTHER, each with its own policy.set (their whole bodies, contours included)."""
+    for c, pol in ((CIRCLE, mine), (OTHER, other)):
+        if pol is not None:
+            w.commit("release", "policy.set", f"policy:{c}", {"circle": c, "trip_lead_days": 3, **pol})
+    for c in order or (CIRCLE, OTHER):
+        w.commit("release", "circle.members", f"members:{c}", {"circle": c, "people": [PERSON]})
+
+
+def test_someone_in_two_circles_gets_the_union_of_each_and_one_circle_reads_as_before(scene):
+    """Circles are independent sets: a person on two lists is in both and gets, intent by intent, the finest either
+    allows, every part either has on, and `each` circle's own policy; one list alone reads as it always did; on no
+    list, nothing (there is no "Anyone else")."""
+    w = scene.w
+    one = S.release_state(w.state()).policy_for(PERSON)
+    assert one["circles"] == [CIRCLE] and [x["circle"] for x in one["each"]] == [CIRCLE]
+    assert {k: one[k] for k in ("intents", "contours", "where", "trip_lead_days")} == {
+        "intents": scene.policy["intents"], "contours": {"ct_open"}, "where": "country", "trip_lead_days": 3}
+    _in_two(w, other={"intents": {"availability": "free_busy_day", "whereabouts": "city"}, "contours": [],
+                      "trip_lead_days": 1})
+    rel = S.release_state(w.state())
+    both = rel.policy_for(PERSON)
+    assert rel.circles_of(PERSON) == both["circles"] == [CIRCLE, OTHER]
+    assert both["intents"] == {**scene.policy["intents"], "whereabouts": "city"} and both["where"] == "city"
+    assert both["contours"] == {"ct_open"} and both["trip_lead_days"] == 1
+    assert [(x["circle"], x["where"], x["contours"]) for x in both["each"]] == [
+        (CIRCLE, "country", {"ct_open"}), (OTHER, "city", set())]
+    nobody = rel.policy_for("pe_eve")
+    assert (nobody["intents"], nobody["contours"], nobody["each"], nobody["circles"]) == ({}, set(), [], [])
+    import ticks as TK
+    assert "anyone" not in [c["id"] for c in TK.table()["circles"]]
+
+
+def test_a_trip_never_goes_through_a_circle_that_has_its_part_off(scene):
+    """The review's case: one circle tells where he is and has job A off, the other has job A on and tells nothing of
+    where he is. His trip for job A goes to nobody: each circle alone refuses it, whatever the union says. Once one
+    circle has both, it goes, at that circle's own whereabouts."""
+    w = scene.w
+    asks = [{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-20"}, "slot": None,
+             "topic": None}]
+    _in_two(w, mine={"intents": {"availability": "segments", "whereabouts": "country"}, "contours": []},
+            other={"intents": {"availability": "segments"}, "contours": ["ct_open"]})
+    pol = S.release_state(w.state()).policy_for(PERSON)
+    assert pol["where"] == "country" and "ct_open" in pol["contours"]      # the union has both...
+    out = check(scene, scene.item(asks=asks, policy=pol))
+    assert not out.ok and out.code == "policy_contour", out.code          # ...and still no circle lets it go
+    w.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, "trip_lead_days": 3, "intents": {
+        "availability": "segments", "whereabouts": "country"}, "contours": ["ct_open"]})
+    out = check(scene, scene.item(asks=asks))
+    assert out.ok, out.code
+
+
+def test_a_quote_goes_only_through_a_circle_the_mark_names_and_that_has_its_part_on(scene):
+    """A mark for circle X of part A goes to someone in X and Y only where X itself has A on: Y having A on does not
+    carry X's mark, nor X naming them carry Y's part. A mark that names the person goes wherever a circle of theirs
+    has the part on."""
+    w = scene.w
+    _in_two(w, mine={"intents": {"status": "quotable"}, "contours": []},
+            other={"intents": {"status": "quotable"}, "contours": ["ct_open"]})
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
+
+    def send(receivers):
+        mark = w.commit("release", "statement.mark", "statement:st_1", {
+            "sha": P.hx(scene.st_content), "contours": ["ct_open"], "receivers": receivers})
+        scene.st_mark = mark.hash
+        q = scene.quote()
+        out = check(scene, scene.item(asks=asks, rows=[q], quotes={"0": [q["obj"]["id"]]},
+                                      manifest=w.manifest(PERSON, TODAY, "2027-03-11", [])))
+        return out.code if not out.ok else None
+
+    assert send({"circles": [CIRCLE], "people": []}) == "policy_contour"    # X names them, but has A off
+    assert send({"circles": [OTHER], "people": []}) is None                 # Y names them and has A on
+    assert send({"circles": [], "people": [PERSON]}) is None
+    assert send("by_part") is None                                          # Y ticks A
+    w.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, "trip_lead_days": 3,
+                                                           "intents": {}, "contours": ["ct_open"]})
+    # Y has A on but tells no quote, X tells quotes but has A off: refused with the first circle's reason
+    assert send({"circles": [OTHER], "people": []}) == "policy_contour"
+    assert send({"circles": [], "people": [PERSON]}) == "policy_contour"
+
+
+def test_receivers_count_a_circle_only_for_who_joined_that_circle_before_the_mark(scene):
+    """Joining circle Y after a mark for Y is a widening, even for someone in X long before it."""
+    w = scene.w
+    w.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, **scene.policy})
+    w.commit("release", "circle.members", f"members:{OTHER}", {"circle": OTHER, "people": []})
+    mark = w.commit("release", "statement.mark", "statement:st_1", {
+        "sha": P.hx(scene.st_content), "contours": ["ct_open"], "receivers": {"circles": [OTHER], "people": []}})
+    _in_two(w, order=(OTHER,))
+    rel = S.release_state(w.state())
+    assert not rel.receives(PERSON, {"circles": [OTHER], "people": []}, mark.seq, ["ct_open"], OTHER)
+    assert not rel.receives(PERSON, {"circles": [OTHER], "people": []}, mark.seq, ["ct_open"], CIRCLE)
+    assert not rel.receives(PERSON, {"circles": [CIRCLE], "people": []}, mark.seq, ["ct_open"], OTHER)
+    assert rel.receives(PERSON, {"circles": [CIRCLE], "people": []}, mark.seq, ["ct_open"], CIRCLE)
+    assert not rel.receives(PERSON, {"circles": [CIRCLE], "people": []}, mark.seq, ["ct_open"], "tc_none")
+
+
+def test_a_part_row_of_two_parts_goes_only_where_one_circle_has_both(scene):
+    """A fact sorted into job A and rowing, for someone in a circle with A and one with rowing: neither circle has
+    both, so the drafter never reads it. Each part's own fact, at each circle's tier, it reads."""
+    w = scene.w
+    _kinds(w)
+    import ticks as TK
+    for c, parts in ((CIRCLE, {"ct_open": 1}), (OTHER, {"ct_hobby": 2})):
+        w.commit("release", "policy.set2", f"policy:{c}", {
+            "circle": c, "kinds": {"availability": 1, "whereabouts": "ask", "contact": "ask"}, "parts": parts,
+            "registry": TK.table()["version"]})
+    w.commit("release", "circle.members", f"members:{OTHER}", {"circle": OTHER, "people": [PERSON]})
+    st = S.release_state(w.state())
+    head = w.head("desk-export")["obj"]
+    assert st.policy_for(PERSON)["parts"] == {"ct_open": 1, "ct_hobby": 2}
+
+    def code(row):
+        try:
+            S.check_draft_row(row, PERSON, st.policy_for(PERSON), st, None, head, NOW)
+            return "ok"
+        except S.Refusal as e:
+            return e.code
+
+    assert code(_part(w, tier=1)) == "ok" and code(_part(w, tier=3, contours=["ct_hobby"])) == "ok"
+    assert code(_part(w, tier=2)) == "policy_part"                          # job A only at level 1, in its circle
+    assert code(_part(w, tier=1, contours=["ct_open", "ct_hobby"])) == "policy_contour"
+
+
+def test_a_members_body_not_of_its_shape_empties_its_circle(scene):
+    """circle.members is exactly {circle, people}, each person once, for the circle its obj names. Anything else
+    leaves nobody in that circle: never the list signed before it."""
+    w = scene.w
+    for body in ({"circle": CIRCLE, "people": [PERSON, PERSON]}, {"circle": CIRCLE, "people": [PERSON, 7]},
+                 {"circle": CIRCLE, "people": PERSON}, {"circle": OTHER, "people": [PERSON]},
+                 {"circle": CIRCLE, "people": [PERSON], "also": []}, {"people": [PERSON]},
+                 {"circle": CIRCLE, "people": [PERSON, ""]}):
+        w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
+        assert S.release_state(w.state()).circles_of(PERSON) == [CIRCLE]
+        w.commit("release", "circle.members", f"members:{CIRCLE}", body)
+        rel = S.release_state(w.state())
+        assert rel.circles_of(PERSON) == [] and rel.members[CIRCLE] == set(), body
+        assert rel.policy_for(PERSON)["intents"] == {}, body
+
+
+def test_an_automatic_answer_goes_through_one_circle_at_its_own_policy(scene):
+    """auto_circle: the first of the person's circles with a switch on for every intent, each named by the item; its
+    policy alone, never the union."""
+    w = scene.w
+    _in_two(w, other={"intents": {"availability": "free_busy_day"}, "contours": []})
+    on = {c: w.commit("release", "auto_switch.set", f"auto:{c}:availability",
+                      {"circle": c, "intent": "availability", "on": True}).hash for c in (OTHER,)}
+    rel = S.release_state(w.state())
+    assert S.auto_circle(rel, PERSON, ["availability"]) == OTHER
+    assert S.auto_circle(rel, PERSON, ["availability"], {on[OTHER]}) == OTHER
+    assert S.auto_circle(rel, PERSON, ["availability"], set()) is None
+    assert S.auto_circle(rel, PERSON, ["availability", "whereabouts"]) is None
+    assert S.auto_circle(rel, PERSON, []) is None
+    assert S.auto_circle(rel, "pe_eve", ["availability"]) is None
+
+
+def test_budgets_take_the_largest_of_the_persons_circles_then_their_own(scene):
+    w = scene.w
+    w.commit("release", "budgets.set", "budgets:default", {"scope": "default", "days_ask": 10})
+    w.commit("release", "budgets.set", f"budgets:{CIRCLE}", {"scope": CIRCLE, "days_ask": 5, "days_month": 300})
+    assert S.release_state(w.state()).budget(PERSON) == {**S.DEFAULT_BUDGET, "days_ask": 5, "days_month": 300}
+    _in_two(w, other={"intents": {}, "contours": []})
+    assert S.release_state(w.state()).budget(PERSON) == {**S.DEFAULT_BUDGET, "days_ask": 10, "days_month": 300}
+    w.commit("release", "budgets.set", f"budgets:{PERSON}", {"scope": PERSON, "days_ask": 2})
+    assert S.release_state(w.state()).budget(PERSON) == {**S.DEFAULT_BUDGET, "days_ask": 2, "days_month": 300}
+
+
+def test_a_found_trip_goes_through_one_circle_that_has_its_part_on(scene):
+    """A found trip carries its own parts: it goes only through a circle of the person's that tells where he is and
+    has every one of its parts on, never the union of one that tells where and one that has the part."""
+    w = scene.w
+    _in_two(w, mine={"intents": {"availability": "segments", "whereabouts": "country"}, "contours": []},
+            other={"intents": {"availability": "segments"}, "contours": ["ct_open"]})
+    days = [r for r in scene.rows() if r["obj"]["k"] == "day"]
+    row = found_row(scene)
+    item = scene.item(asks=WHERE, rows=days, extra_rows=[row],
+                      manifest=w.manifest(PERSON, TODAY, "2027-03-11", [row["obj"]["id"]]))
+    assert check(scene, item).code == "policy_contour"
+    w.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, "trip_lead_days": 3, "intents": {
+        "availability": "segments", "whereabouts": "country"}, "contours": ["ct_open"]})
+    days = [r for r in scene.rows() if r["obj"]["k"] == "day"]                # signed after the new policy
+    row = found_row(scene)
+    item = scene.item(asks=WHERE, rows=days, extra_rows=[row],
+                      manifest=w.manifest(PERSON, TODAY, "2027-03-11", [row["obj"]["id"]]))
+    assert check(scene, item).ok, check(scene, item).code

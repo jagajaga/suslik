@@ -515,8 +515,9 @@ def owner_router(desk: Desk) -> Router:
         now = desk.clock()
         w = words(_lang(desk))
         people = {}
-        for pid in set(v.people) | set(v.person_circle) | {a.person for a in v.askers.values()}:
-            people[pid] = {"id": pid, "circle": v.circle_of(pid), "registry_id": v.people.get(pid, {}).get(
+        for pid in set(v.people) | set(v.person_circles) | {a.person for a in v.askers.values()}:
+            cs = v.circles_of(pid)          # `circle`: the one, for apps that show one (null in none or several)
+            people[pid] = {"id": pid, "circle": cs[0] if len(cs) == 1 else None, "circles": cs, "registry_id": v.people.get(pid, {}).get(
                 "registry_id"), "widenings": v.widenings.get(pid, []), "invites": [], "devices": [],
                 "budgets": v.budgets.get(pid), "held": bool(desk.db.one("SELECT 1 FROM holds WHERE person=?", pid))}
             since = now - desk.audit_days * DAY_MS                      # what the released ledger still holds

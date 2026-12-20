@@ -129,9 +129,11 @@ def auto_release(desk: Desk, release_at: int) -> list:
         if lc is None:
             continue
         card = lc[0]
-        circle = v.circle_of(r["person"])
         intents = [p["intent"] for p in card["parts"]]
-        if not circle or not intents or not all(v.auto.get((circle, i)) for i in intents):
+        # the first of their circles with every switch on: the answer is that circle's own (sender.auto_circle)
+        circle = next((c for c in v.circles_of(r["person"]) if intents and all(v.auto.get((c, i)) for i in intents)),
+                      None)
+        if not circle:
             continue
         why = desk.held_now(r) or _auto_blocker(card, v, circle)      # a hold raised since the digest's draft
         if why:

@@ -1821,3 +1821,31 @@ def test_a_his_days_request_wakes_the_day_signer(cal):
     key = DS._watch_key(cal.dir)
     _request(cal, _parse(cal))
     assert DS._watch_key(cal.dir) != key
+
+
+def test_a_trip_goes_through_one_circle_that_has_its_part_on_at_that_circles_whereabouts(cal):
+    """Circles are independent sets. Someone in a circle that tells where he is but has the trip's part off, and in
+    one that has the part on but tells nothing of where he is, gets no trip: its days are plain busy. Once a circle
+    of theirs has both, the trip goes at the finest whereabouts of a circle that lets it go alone, not the union's."""
+    cal.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False} for c in ("ct_open", "ct_work")]})
+    cal.ready()
+    _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_work",))
+    cal.w.commit("release", "policy.set", f"policy:{CIRCLE2}", {
+        "circle": CIRCLE2, "contours": ["ct_work"], "trip_lead_days": 3, "quotes_auto": False,
+        "intents": {"availability": "free_busy_travel_day"}})
+    cal.w.commit("release", "circle.members", f"members:{CIRCLE2}", {"circle": CIRCLE2, "people": [OTHER, PERSON]})
+    out = cal.compute()
+    assert out["people"][PERSON]["pol"]["where"] == "country" and "ct_work" in out["people"][PERSON]["pol"]["contours"]
+    assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+    cal.w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False,
+        "intents": {"availability": "segments", "whereabouts": "city"}})
+    cal.w.commit("release", "policy.set", f"policy:{CIRCLE2}", {
+        "circle": CIRCLE2, "contours": ["ct_work"], "trip_lead_days": 3, "quotes_auto": False,
+        "intents": {"availability": "free_busy_travel_day", "whereabouts": "country"}})
+    out = cal.compute()
+    [trip] = out["people"][PERSON]["trips"]
+    assert (trip["precision"], trip["city"]) == ("country", None)          # CIRCLE's city never carries ct_work
+    assert cal.day(out, PERSON, "2027-01-26")["state"] == "travel"

@@ -1618,16 +1618,20 @@ not, and show `level.notYet` beside it. A circle's choice (`ticks`: `levels` per
 Answers: I approve each or Automatic) is turned by that table into the `policy.set2` body (the levels themselves,
 `ticks.set2_body`; apps that predate it sign the `policy.set` body) and one `auto_switch.set` per automatic intent, signed with the name and the people in one envelope to `PATCH` (or `POST` for a new circle).
 The registry also holds the ready-made circles (Inner circle, Friends and family, one Work circle per job part, People
-I know, Anyone else, and a Blocked list), the presets Private, Balanced (the default) and Open, and the data never
+I know, and a Blocked list; there is no "Anyone else": a person in no circle gets nothing), the presets Private, Balanced (the default) and Open, and the data never
 shared without asking. `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records
 are not exactly what their read-back signs (a circle saved before the registry, or a part since marked never shared):
 the app shows `circle.oldForm` with the choice pre-filled, and nothing changes until he saves. The app reads the
-choice back from the verified chain itself; `ticks` and `form` only spare it the work. **One circle per person.** The senders count a person who is on two circles'
-lists in none, so nothing leaves for them until one list drops them (PROTOCOL.md §4). desk-core shows them in the circle
-whose list was signed last, so an app never signs the new list without the old one. Moving a person to another circle voids their widenings (the app
-lists them first) and redrafts their open asks. A move is one signature: the `circle.members` of the circle left and of
-the circle joined in one envelope to `POST /api/v1/circles/changes`, taken together or not at all. Deleting a circle
-moves its members to no circle. A person in no circle gets nothing released.
+choice back from the verified chain itself; `ticks` and `form` only spare it the work. **Circles are independent sets.** A
+circle is a set of his parts and a set of people; none contains another. A person may be on several circles' lists
+and gets the union of what each circle allows, and no more: anything of his parts (a trip, a quote, a fact for the
+drafter) goes only where one circle allows all of it alone, so a part never reaches someone through a circle that
+has it off because another circle of theirs tells something else (PROTOCOL.md §4). `circle.members` is a circle's whole
+list, `{circle, people}`, each person once; any other body is refused (422 `bad_members`). Adding a person to a circle
+voids their widenings (the app lists them first) and redrafts their open asks; so does a move, which is the
+`circle.members` of the circle left and of the circle joined in one envelope to `POST /api/v1/circles/changes`, taken
+together or not at all. Deleting a circle takes its members out of it. A person in no circle gets nothing released:
+their question waits, and nothing is shared until the owner places them.
 
 ### People who can ask (askers)
 
@@ -1639,11 +1643,12 @@ POST /api/v1/circles/people/:id/place   signed: circle.members (release), one fo
      "words"}
 GET  /api/v1/askers → {"title", "text", "empty", "words": Words, "host": "<asker host>" | null,
                        "can_invite": true, "invite_refused": null | "<why>", "people": [Person]}
-Person = {"id": "pe_…", "circle": "tc_…" | null, "registry_id": null | "<id>", "names": {"person": "<hint>"},
+Person = {"id": "pe_…", "circles": ["tc_…"], "circle": "tc_…" | null, "registry_id": null | "<id>", "names": {"person": "<hint>"},
   "widenings": [{"intent" | "contour", "precision", "made_from_ask": "ak_…" | null, "seq": 12}],
   "invites": [{"asker": "as_…", "state": "not_opened" | "used" | "awaiting_confirmation" | "expired" | "revoked",
                "expires_at": 1795620000000, "opened_at": 1795620000000 | null, "line": "<one sentence>"}],
   // opened_at: when the first device registered from the link; a line's {date} is filled from it
+  // circles: every circle they are in, sorted; circle: that one when there is exactly one, else null (older apps)
   "devices": [{"asker": "as_…", "cred_sha256": "<hex>", "cred_pub": "<base64url SEC1>" | null,
                "state": "registered" | "pending" | "nonce_sent" | "confirmed" | "revoked" | "cannot_confirm",
                "registered_at": 1795620000000, "copied_at": 1795620000000 | null, "line": "<one sentence>"}],

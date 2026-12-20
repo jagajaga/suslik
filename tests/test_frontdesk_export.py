@@ -153,7 +153,7 @@ def test_a_run_signs_rows_the_sender_accepts(shop):
         name = hashlib.sha256(qid.encode()).hexdigest()
         row = S._signed(json.load(open(os.path.join(shop.dir, "release", PERSON, "quotes", f"{name}.json"))),
                         "row", rel, "desk-export")
-        S._check_quote(row, PERSON, pol, rel)                              # the sender's own check passes
+        S.any_circle(pol, lambda one, row=row: S._check_quote(row, PERSON, one, rel))   # the sender's own check
     assert not EX.dirty(shop.dir, os.path.join(shop.dir, "nope.json"), NOW + 60_000)
     r = EX.run(shop.dir, FakeDriver({UUID: "Alex played the cello once."}), NOW + 60_000, shop.state)
     assert r["rows"] == 1 and r["lapsed"] == 1 and "questions" not in r   # the lapsed fact is quoted no more,
@@ -392,3 +392,36 @@ def test_a_run_signs_part_rows_the_drafters_check_accepts(shop, tmp_path):
     doc = json.load(open(os.path.join(shop.dir, "release", PERSON, "parts", f"{name}.json")))
     obj = S.check_draft_row(doc, PERSON, rel.policy_for(PERSON), rel, None, head, NOW)
     assert obj["text"] == WORK and obj["tier"] == 1
+
+
+def test_rows_for_someone_in_two_circles_go_only_through_one_that_allows_all_of_them(shop):
+    """Circles are independent sets. A quote marked for one circle goes to its members only where that circle itself
+    has its part on; a fact of two parts only where one circle has both. Another circle of theirs with the part on
+    carries neither."""
+    import ticks as TK
+    w = shop.w
+    w.commit("release", "policy.set", "policy:tc_rowing", {
+        "circle": "tc_rowing", "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False,
+        "intents": {"status": "quotable"}})
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, "contours": [], "trip_lead_days": 3, "quotes_auto": False, "intents": {"status": "quotable"}})
+    w.commit("release", "circle.members", "members:tc_rowing", {"circle": "tc_rowing", "people": [PERSON]})
+    # st_1 is marked for CIRCLE, which has ct_open off; the fact names the person, so tc_rowing carries it
+    assert shop.texts(shop.compute()) == [FACT]
+    w.commit("release", "statement.mark", "statement:st_1", {
+        "sha": shop.st_sha, "contours": ["ct_open"], "receivers": {"circles": ["tc_rowing"], "people": []}})
+    assert shop.texts(shop.compute()) == [FACT, "I mostly cycle to work."]
+    C = EX.contours_rule()
+    items = [("u-work", WORK, ["ct_open"], 1, [], False),
+             ("u-hobby", "Alex rows on the river.", ["ct_hobby"], 1, [], False),
+             ("u-both", "Alex rows with the night shift.", ["ct_open", "ct_hobby"], 1, [], False)]
+    labels = _labels(C, items)
+    facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
+    _set2(shop, {"ct_open": 1})
+    w.commit("release", "policy.set2", "policy:tc_rowing", {
+        "circle": "tc_rowing", "kinds": {"availability": "ask", "whereabouts": "ask", "contact": "ask"},
+        "parts": {"ct_hobby": 2}, "registry": TK.table()["version"]})
+    check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
+    rel = S.release_state(w.state())
+    got = sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set())[PERSON])
+    assert got == ["Alex rows on the river.", WORK]

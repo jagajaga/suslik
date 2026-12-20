@@ -8,6 +8,16 @@ TESTS = "test_frontdesk_daysign.py"
 
 # (what breaks, file, text, replacement, the test nodes that must fail)
 MUTANTS = [
+    # circles are independent sets: a trip goes through one circle that lets it go alone, at that circle's whereabouts
+    ("a trip goes by the union of the person's circles", "daysign.py",
+     '    ok = [one["where"] for one in S.each(pol) if trip_allowed(trip, person, one, rel, today)]',
+     '    ok = [pol["where"]] if trip_allowed(trip, person, {**pol, "circle": pol["circles"][0]}, rel, today) '
+     'else []',
+     ["test_a_trip_goes_through_one_circle_that_has_its_part_on_at_that_circles_whereabouts"]),
+    ("a trip row takes the union's whereabouts", "daysign.py",
+     "        trip_objs = [_trip_obj(person, t, where[id(t)]) for t",
+     '        trip_objs = [_trip_obj(person, t, pol["where"]) for t',
+     ["test_a_trip_goes_through_one_circle_that_has_its_part_on_at_that_circles_whereabouts"]),
     ("an invitation of tuned length measures the calendar", "daysign.py",
      "            busy = bool(foreign) or own_cover * 2 >= (b - a)", "            busy = own_cover * 2 >= (b - a)",
      ["test_hidden_weekly_patterns_are_smoothed"]),
@@ -71,7 +81,7 @@ MUTANTS = [
      '        flag = any(lo <= d <= hi for d in p["block"])',
      ["test_an_unclassified_calendar_flags_every_range_and_a_stale_fetch_signs_nothing"]),
     ("trip receivers are not checked", "daysign.py",
-     '            and rel.receives(person, trip["receivers"], trip["seq"], trip["contours"])\n', "",
+     '            and rel.receives(person, trip["receivers"], trip["seq"], trip["contours"], pol.get("circle"))\n', "",
      ["test_a_trip_goes_only_to_its_receivers_and_a_withheld_trip_blocks_its_days"]),
     ("a stale calendar fetch is used", "daysign.py",
      '        if now is not None and not now - FETCH_MAX_AGE_MS <= int(meta["fetched_at"]) <= now + 600_000:',
