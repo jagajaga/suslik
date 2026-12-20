@@ -786,7 +786,12 @@ for (const end of ['pause', 'finish']) test('only an app tap can release the wai
   const method = 'POST';
   assert.equal((await bot.inject({ method, url, payload })).statusCode, 401);
   assert.equal((await runner.toolPolicy({ ...payload, detail: 'password' })).allowed, false);
-  assert.equal((await runner.toolPolicy({ ...payload, detail: 'x'.repeat(601) })).allowed, false);
+  assert.equal((await runner.toolPolicy({ ...payload, detail: 'x'.repeat(32001) })).allowed, false);
+  const fromJob = (path, data) => bot.inject({ method, url: '/internal/agents/' + path,
+    headers: { authorization: 'Bearer local' }, payload: { sessionKey, agentId, runId, ...data } });
+  assert.equal((await fromJob('results', {})).json().agent.id, agentId);
+  assert.equal((await fromJob('results', { sessionKey: 'agent:main:cron:other' })).statusCode, 409);
+  assert.equal((await fromJob('gallery', { key: 'missing' })).statusCode, 400);
   const pending = bot.inject({ method, url, payload, headers: { authorization: 'Bearer local' } }).then(r => r.json());
   for (let i = 0; i < 50 && !agents.toolApprovals.size; i++) await new Promise(resolve => setImmediate(resolve));
   const [id] = agents.toolApprovals.keys();
@@ -794,9 +799,13 @@ for (const end of ['pause', 'finish']) test('only an app tap can release the wai
   assert.equal(JSON.parse(cards.row(id).spec).text, payload.detail);
   const answer = { action: 'option', option: 'allow', clientId: 'approved' };
   await assert.rejects(cards.settle(cards.row(id), answer, { via: 'telegram' }), /unavailable/);
-  const another = runner.toolPolicy(payload);
+  const full = JSON.stringify({ command: '```' + 'x'.repeat(1250) + 'END' });
+  const another = runner.toolPolicy({ ...payload, detail: full });
   const secondId = [...agents.toolApprovals.keys()].at(-1);
   assert.notEqual(id, secondId);
+  const longMessage = store.message(chatId, cards.row(secondId).message_id);
+  assert.ok(longMessage.text.includes('END'));
+  assert.ok(!longMessage.text.includes('```x'));
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].id, 1);
   assert.ok(!JSON.stringify(notifications).includes('pwd'));
@@ -816,4 +825,30 @@ for (const end of ['pause', 'finish']) test('only an app tap can release the wai
   assert.equal((await stale).allowed, false);
   assert.equal(agents.toolApprovals.size, 0);
   assert.equal((await runner.toolPolicy(payload)).allowed, false);
+});
+
+test('saved galleries page by key, without leaking private links or repeating checks on unchanged results', async () => {
+  const env = setup();
+  const report = await running(env);
+  const snapshot = env.agents.get(report.agentId);
+  snapshot.evidence = { required: ['photos'], reason: 'title', inspect: true };
+  env.agents.save(snapshot);
+  const urls = Array.from({ length: 5 }, (_, i) => 'https://example.com/image-' + i);
+  const item = { key: 'saved', fields: { photos: { type: 'image', urls },
+    title: { type: 'text', value: 'Unconfirmed' } }, media: [{ type: 'image', url: urls[0] }] };
+  env.runner.report({ ...report, items: [item] });
+  const read = offset => env.runner.gallery({ ...report, key: 'saved', offset });
+  assert.throws(() => read(-1), /offset/);
+  assert.throws(() => env.runner.gallery({ ...report, key: 'saved', runId: 'stale' }), /active/);
+  assert.deepEqual(read(0), { ok: true, urls: urls.slice(0, 4), total: 5, nextOffset: 4 });
+  assert.deepEqual(read(4), { ok: true, urls: urls.slice(4), total: 5, nextOffset: null });
+  env.runner.media({ ...report, urls: read(0).urls });
+  env.runner.media({ ...report, inspected: read(0).urls });
+  env.runner.report({ ...report, summary: 'Partial' });
+  await env.runner.finish(report.agentId, report.runId, 0.1, 'ok');
+  env.agents.command(report.agentId, 'run');
+  await env.runner.tick();
+  const msg = env.calls.filter(c => c.method === 'cron.add').at(-1).spec.payload.message;
+  assert.equal(JSON.parse(msg.split('\n').at(-1)).seen[0].unchecked, 1);
+  assert.ok(!msg.includes(urls[0]));
 });

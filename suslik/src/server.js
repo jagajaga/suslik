@@ -1179,15 +1179,18 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     return chat;
   };
   app.post('/internal/agents/results', async req => {
-    const chat = agentChat(req);
     const agents = bridge.personalAgents;
-    const agent = agents.list().find(a => a.chatId === chat.id);
+    const scheduled = req.body?.runId != null || req.body?.agentId != null;
+    const snapshot = scheduled ? bridge.agentRunner.active(req.body) : null;
+    const chat = scheduled ? null : agentChat(req);
+    const agent = scheduled ? snapshot.bundle.agent : agents.list().find(a => a.chatId === chat.id);
     if (!agent) throw new BridgeError(404, 'Open the agent’s own chat for results');
-    const { items, rules, runs } = agents.get(agent.id).bundle;
+    const { items, rules, runs } = (snapshot ?? agents.get(agent.id)).bundle;
     const from = Math.max(0, Number(req.body.offset) || 0);
-    return { ok: true, agent, summary: runs[0]?.summary, total: items.length,
+    const results = { ok: true, agent, summary: runs[0]?.summary, total: items.length,
       items: items.slice(from, from + 10).map(({ id, key, fields, status }) => ({ id, key, fields: toolFields(fields), status })),
       rules: rules.filter(r => r.active) };
+    return JSON.parse(JSON.stringify(results, (_, v) => typeof v === 'string' && /\/widget\//i.test(v) ? '[private widget]' : v));
   });
   app.post('/internal/agents/draft', async req => {
     const chat = agentChat(req);
@@ -1202,6 +1205,7 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     try { return await bridge.agentRunner.toolPolicy(req.body, controller.signal); }
     finally { reply.raw.off('close', cancel); }
   });
+  app.post('/internal/agents/gallery', async req => bridge.agentRunner.gallery(req.body));
   app.post('/internal/agents/media', async req => bridge.agentRunner.media(req.body));
   app.post('/internal/agents/report', async req => bridge.agentRunner.report(req.body));
   app.post('/internal/cards', async (req) => {
