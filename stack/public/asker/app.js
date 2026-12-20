@@ -518,7 +518,8 @@ async function renderAsk(item) {
   const mine = (store.history || []).find((x) => x.id === item.id);
   const card = el("section", "card qa");
   const at = Number.isFinite(item.received_at) ? item.received_at : mine?.at;
-  card.append(el("p", "label", say("you_asked", { date: at ? fmtDate(at) : "" })));
+  // an ask this browser didn't send came from another device of the same asker: the gate keeps no question text
+  card.append(el("p", "label", say(mine ? "you_asked" : "asked_elsewhere", { date: at ? fmtDate(at) : "" })));
   if (mine) card.append(el("p", "q", mine.ask.text));
   card.dataset.state = item.state;
   if (item.state === "answered") {
@@ -528,9 +529,19 @@ async function renderAsk(item) {
     const credSha256 = store.credPub ? L.hex(await L.sha256(L.unb64u(store.credPub))) : null;
     const opts = { chain, askId: mine?.id, askSha256: mine?.h, ask: mine?.ask, asker: store.asker, credSha256,
                    seenHead: store.heads?.[chain?.fingerprint] ?? null, revoked };
-    if (chain && store.asker && pinState !== "none" && mine)
-      why = auto ? await L.verifyAuto(item.answer, opts) : await L.verifyAnswer(item.answer, opts);
-    if (why === "") {
+    if (chain && store.asker && pinState !== "none") {
+      if (mine) why = auto ? await L.verifyAuto(item.answer, opts) : await L.verifyAnswer(item.answer, opts);
+      // asked on another device: checked against the id and hash the gate lists, which the owner's signature binds;
+      // an automatic answer is checked only where it was asked (its parse needs that browser's key); here its line says
+      // only that one may have come, for "automatic" is the gate's word, unchecked
+      else {
+        const ownIds = new Set((store.history || []).map((x) => x.id));
+        why = await L.verifyOtherDevice(item, { chain, asker: store.asker, ownIds, seenHead: opts.seenHead, revoked });
+      }
+    }
+    if (!mine && why === "auto") {
+      card.append(line("auto_elsewhere"));
+    } else if (why === "") {
       card.append(answerBox(item.answer.body.text, auto, item.answered_at));
       if (mine && !mine.answer) {
         mine.answer = { text: item.answer.body.text, at: item.answered_at, auto };
@@ -576,7 +587,9 @@ async function renderAsk(item) {
 async function refresh() {
   const { status, doc } = await api("GET", "/v1/asks");
   if (status !== 200) return;
-  const asks = doc.asks || [];
+  // each ask once: a gate listing an id twice must not show one signed answer as two
+  const seen = new Set();
+  const asks = (doc.asks || []).filter((a) => !seen.has(a.id) && seen.add(a.id));
   const cards = await Promise.all(asks.map(renderAsk));                       // oldest first, as the gate lists them
   // answers this browser verified before, now past the gate's 7 days, stay in its own history, before the rest
   const shown = new Set(asks.map((a) => a.id));
