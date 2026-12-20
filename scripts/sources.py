@@ -885,7 +885,7 @@ def status(s: dict[str, str] | None = None, d: Path | None = None, now: float | 
         elif sid == "gmail":
             g = gmail_backup(s, cache)
             e["scope"] = g["scope"]
-            e.setdefault("backup", {})["accounts"] = g["accounts"]
+            e.setdefault("backup", {}).update(accounts=g["accounts"], accountSelection=True)
         elif sid == "notes":
             e["scope"] = notes_scope(s)
         elif sid == "location":
