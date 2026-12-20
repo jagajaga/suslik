@@ -81,6 +81,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/proto.py", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §10)",
     ("frontdesk/plural.py", "FORMS"): "protocol ids: CLDR's plural category names per language (plural_vectors.json)",
     ("frontdesk/llmproxy.py", "SIG_KEYS"): "a wire format's field names: the proofs desk-llm-proxy takes for a text",
+    ("frontdesk/llmproxy.py", "DRAFT_KEYS"): "a wire format's field names: a draft request's body (PROTOCOL.md §12)",
     ("frontdesk/llmproxy.py", "FRAME_KEYS"): "a wire format's field names: a peer's MLS frame (federation's frame.rs)",
     ("frontdesk/llmproxy.py", "Proxy._write_draft.res"): "a wire format's field names: the signed draft (PROTOCOL.md §9)",
     ("frontdesk/llmproxy.py", "router.draft"): "protocol ids: the proxy's refusal codes, each with its HTTP status (PROTOCOL.md §12)",

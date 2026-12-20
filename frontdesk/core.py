@@ -67,10 +67,10 @@ DRAFT_WAIT_S = 75                  # the proxy's one draft call (llmproxy.DRAFT_
 def drafter_client(url: str, bearer: str):
     """desk-llm's /v1/draft: the signed ask and the rows read for it. A refusal of this very ask (its drafts used up,
     these facts drafted already, its proof) is final; the provider's 503 (the subscription paused, too slow) is not."""
-    def call(ask: dict, signature: dict, rows: list, manifest, hisdays):
+    def call(ask: dict, signature: dict, rows: list, manifest, hisdays, parse=None):
         status, out = H.call(url.rstrip("/") + "/v1/draft", "POST",
                              {"text_obj": ask, "signature": signature, "rows": rows, "manifest": manifest,
-                              "hisdays": hisdays}, bearer=bearer, timeout=DRAFT_WAIT_S)
+                              "hisdays": hisdays, "parse": parse}, bearer=bearer, timeout=DRAFT_WAIT_S)
         if status != 200:
             raise NoReading(f"desk-llm answered {status}", final=status in (400, 403, 409, 413) and
                             out.get("code") not in ("asker", "chains"))

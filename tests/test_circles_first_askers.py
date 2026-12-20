@@ -131,7 +131,7 @@ def test_its_questions_wait_out_of_the_cards_and_come_once_he_confirms(kit):
 
 def drafter_of(kit):
     """A drafter that writes down the question it was given and drafts nothing (no try left)."""
-    def drafter(ask, sig, rows, manifest, hisdays):
+    def drafter(ask, sig, rows, manifest, hisdays, parse=None):
         drafter.got.append(ask["text"])
         raise core_desk.NoReading("model", final=True)
     drafter.got = []
@@ -190,6 +190,46 @@ def test_no_model_drafts_a_question_read_before_its_person_left_every_circle(kit
     worker(kit)
     assert drafted == []
     assert [r["asks"] for r in asks_page(kit)["first_asks"]] == [[a]]
+
+
+BLOCKED = "tc_CCCCCCCC"
+
+
+def test_no_model_reads_a_question_from_someone_on_a_list_that_shares_nothing(kit):
+    """The review of #265, round 3: someone on a list that shares nothing (Blocked) gets only the polite no, whatever
+    their other circles allow. So no question of theirs goes to a model, neither one asked now (no parse) nor one read
+    before they were put on it (no draft), and none is urgent, though their other circle is: the card says why
+    (`blocked`) and offers nothing but the no. Off that list, they are read, drafted and urgent as anyone else."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    before, _, _ = kit.ask(text="Free on the 20th?")
+    kit.desk.process_pending()
+    assert kit.desk.read_open(before).get("parse") is not None                # read while only in that circle
+    kit.owner.commit("changes", "circle.name", f"circle:{kit.circle}", {
+        "circle": kit.circle, "name_sha": kit.desk.view().circles[kit.circle]["name_sha"], "urgent": True})
+    kit.owner.commit("release", "policy.set", f"policy:{BLOCKED}", {"circle": BLOCKED, "intents": {}, "contours": [],
+                                                                    "trip_lead_days": 3})
+    assert members(kit, BLOCKED, [kit.person])[0] == 200
+    drafted = drafter_of(kit)
+    kit.llm_calls.clear()
+    a, _, _ = kit.ask(text="Free on the 21st?")
+    kit.desk.process_pending()
+    worker(kit)
+    assert kit.llm_calls == [] and drafted == []          # neither the parse nor the drafter, for either question
+    assert kit.desk.read_again() is False                 # and nothing due: the worker does not spin on it
+    assert kit.desk.redraft_waiting() == 0                # nor is its card signed again and again
+    for x in (before, a):
+        card = kit.card(x)[0]
+        assert (card["ready_reason"], card["parts"], card["body"]) == ("blocked", [], None), card["ready_reason"]
+        assert card["suggestion"] == {"state": "failed", "why": "blocked", "signed": None}
+    assert [r["urgent"] for r in kit.desk.db.q("SELECT urgent FROM asks ORDER BY received_at")] == [0, 0]
+    assert members(kit, BLOCKED, [])[0] == 200
+    assert kit.desk.read_again() is True and kit.desk.redraft_waiting() >= 1
+    assert [x["text"] for x, _ in kit.llm_calls] == ["Free on the 21st?"]    # read once off that list
+    assert kit.card(a)[0]["ready_reason"] != "blocked" and kit.card(a)[0]["parts"]
+    assert kit.desk.db.one("SELECT urgent FROM asks WHERE id=?", a)["urgent"] == 1        # its circle is urgent
+    worker(kit)
+    assert set(drafted) == {"Free on the 20th?", "Free on the 21st?"}
 
 
 def test_no_phone_to_confirm_once_confirmed_revoked_or_copied(kit):

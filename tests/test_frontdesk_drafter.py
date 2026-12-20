@@ -72,7 +72,8 @@ def context(kit, person=None, days=("2027-01-20", "2027-01-21", "2027-01-22")):
     store = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock())
     person = person or kit.person
     rows = [store.day(person, d) for d in days]
-    return {"rows": [r for r in rows if r is not None], "manifest": store.day_manifest(person), "hisdays": None}
+    return {"rows": [r for r in rows if r is not None], "manifest": store.day_manifest(person), "hisdays": None,
+            "parse": None}
 
 
 def draft(proxy, kit, ctx=None, **kw):
@@ -396,6 +397,29 @@ def test_a_steered_writer_can_only_tell_what_this_person_may_be_told(w, question
         {"role": "user", "content": question}]
 
 
+def test_a_draft_reads_only_the_proxys_own_reading_of_that_very_ask(w):
+    """desk-core names the reading an automatic circle may answer by (`parse`, so the draft is written from that
+    circle's own policy: sender.draft_policy). Only one this proxy signed, for this very ask and asker, is read; any
+    other is refused (`parse`) before the model is asked, and costs the ask no draft. With no circle answering by
+    itself the reading changes nothing: the same facts, the same draft."""
+    kit, proxy, model = w
+    req, ctx = asked(kit), context(kit)
+
+    def reading(key="desk-llm-proxy", **over):
+        obj = {"v": 1, "k": "parse", "ask_sha256": P.ask_sha256(req["text_obj"]), "asker": kit.asker,
+               "cred_sha256": AS.cred_sha256(kit.cred_pub), "ask_lang": "en", "ask_tz": "Europe/Lisbon",
+               "asked_at": kit.clock(), "parse": kit.parse, "translations": [], "model": "stand-in",
+               "at": kit.clock(), **over}
+        return compkey.sign_obj(kit.owner.comp_keys[key], "desk-llm-proxy", "parse", obj)
+    for bad in (reading(ask_sha256="00" * 32), reading(asker="as_BBBBBBBB"), reading(key="day-signer"),
+                reading(k="draft"), reading(parse={**kit.parse, "asks": []}), {"obj": {}, "sig": "", "by": "x"}):
+        assert refused(lambda: proxy.draft({**req, **ctx, "parse": bad})) == "parse"
+    assert model.bodies == []
+    out = proxy.draft({**req, **ctx, "parse": reading()})
+    assert out["obj"]["kind"] == "answer" and len(model.bodies) == 1
+    assert proxy.draft({**req, **ctx}) == out and len(model.bodies) == 1
+
+
 def test_desk_llm_forwards_a_draft_unchanged_in_a_fresh_worker(w, tmp_path):
     kit, proxy, model = w
     keys = tmp_path / "llm-keys"
@@ -439,11 +463,11 @@ def d(w):
     kit, proxy, model = w
     calls = []
 
-    def drafter(ask, sig, rows, manifest, hisdays):
+    def drafter(ask, sig, rows, manifest, hisdays, parse=None):
         calls.append((ask, sig, rows, manifest, hisdays))
         try:
             out = proxy.draft({"text_obj": ask, "signature": sig, "rows": rows, "manifest": manifest,
-                               "hisdays": hisdays})
+                               "hisdays": hisdays, "parse": parse})
             drafter.got.append("draft")
             return out
         except LP.Refused as e:
@@ -871,7 +895,8 @@ def test_a_found_trip_reaches_the_writer_outside_the_lead_time_only(d):
     trip_id = f"t:{kit.person}:{found}"
     assert [x["obj"]["id"] for x in ctx["rows"] if x["obj"]["k"] == "trip"] == [trip_id]
     assert trip_id in ctx["checked"]                              # desk-core's own check keeps it too
-    out = proxy.draft({**asked(kit), "rows": ctx["rows"], "manifest": ctx["manifest"], "hisdays": None})
+    out = proxy.draft({**asked(kit), "rows": ctx["rows"], "manifest": ctx["manifest"], "hisdays": None,
+                       "parse": None})
     assert out["obj"]["dropped"] == 0
     assert "[t1] Away Wed 2027-01-20 to Thu 2027-01-21: in DE" in model.bodies[-1]["system"]
     # the same row, checked as if his today were two days later: inside the lead time, refused
@@ -882,7 +907,7 @@ def test_a_found_trip_reaches_the_writer_outside_the_lead_time_only(d):
                   proxy.signed_heads(rel).get("day-signer"), None, kit.clock())
     assert why.value.code == "trip_lead"
     out = proxy.draft({**asked(kit, text="And where are you then?"), "rows": ctx["rows"], "manifest": None,
-                       "hisdays": None})
+                       "hisdays": None, "parse": None})
     assert out["obj"]["dropped"] == len(ctx["rows"])              # no manifest: no day and no trip
 
 

@@ -47,6 +47,7 @@ SWITCH = "test_a_switch_is_never_turned_on_for_what_the_circle_grants_nothing_of
 MOVED = "test_his_digest_moved_to_a_moment_past_never_sends_it_before_the_time_he_was_shown"
 LATE = "test_a_digest_sent_late_after_a_restart_releases_nothing_and_the_card_says_the_next"
 BACK = "test_taken_out_of_the_circle_and_back_before_a_tick_starts_the_cards_word_again"
+TWO = "test_someone_in_two_circles_gets_the_automatic_circle_s_own_answer"
 
 
 def checkers(case: str) -> str:
@@ -219,6 +220,18 @@ MUTANTS = [
     ("a refused draft is reissued though a fact changed", "core_decide.py",
      "        SND.auto_draft(new, SND.release_state(st),", "        0 and SND.auto_draft(new, SND.release_state(st),",
      TESTS, REISSUE),
+    # the review of #265, round 3: an automatic answer for someone in two circles is written from its circle alone
+    ("the proxy writes an automatic answer from the union of her circles", "llmproxy.py",
+     '        policy = SND.draft_policy(rel, person, self.reading(req["parse"], rel, h, who))',
+     "        policy = rel.policy_for(person)", TESTS, TWO),
+    ("desk-core reads an automatic answer's context from the union of her circles", "core_desk.py",
+     '        policy = SND.draft_policy(rel, person, ((reading or {}).get("obj") or {}).get("parse"))',
+     "        policy = rel.policy_for(person)", TESTS, TWO),
+    ("desk-core hands the proxy no reading of the ask", "core_desk.py",
+     '            return None\n        return o.get("parse")\n', '            return None\n        return None\n', TESTS, TWO),
+    ("a draft is written from the union where a circle answers by itself", "sender.py",
+     "    return auto_policy(rel, circle) if circle is not None else rel.policy_for(person)",
+     "    return rel.policy_for(person)", TESTS, TWO),
 ]
 NODES = {t: sorted({m[5] for m in MUTANTS if m[4] == t}) for t in (TESTS, VECTORS, GATE)}
 CHUNK = 6
