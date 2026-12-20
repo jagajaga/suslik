@@ -41,8 +41,15 @@
         and "shown as busy", so every event counts only once the owner has seen it and any overlap is busy; it reaches 7
         days. Nothing is pulled, built or started while desk-core is not running, and nothing here costs money. Exit 0:
         ran; 2: skipped; 1: failed. When each last succeeded: DATA_DIR/circles/jobs/ (./install doctor circles).
+    experimental.py trip-detect [--dry-run]
+        on the machine (cron, daily, after the night's refresh-graph): one pass of trip-detect (graph-tools/trip_detect.py)
+        where the front desk is on and the owner turned it on (SUSLIK_TRIP_DETECT=1; off, it does nothing and says
+        nothing). It writes only this instance's DATA_DIR/circles/trips-found, which the day signer reads, and calls the
+        model at most once a day, on the main instance's assistant's subscription (read-only), as desk-llm-proxy does.
+        The same guards as label, with graph-tools healthy (the graph loaded and checked), and trips-found/ and
+        data/graph-subcap this instance's user's (front-desk makes both). Exit 0: ran (or off); 2: skipped; 1: failed.
     experimental.py cron-block
-        prints those three crontab lines for this checkout, between two marker lines. It writes no crontab.
+        prints those crontab lines for this checkout, and trip-detect's, between two marker lines. It writes no crontab.
     experimental.py asker-block
         where circles is on: prints the asker host's block for the machine's own Caddy, which terminates TLS for
         ASKER_PUBLIC_NAME and proxies it to desk-edge on 127.0.0.1:EXPERIMENTAL_ASKER_PORT, and the tmpfiles.d line
@@ -513,6 +520,59 @@ def seal(dry_run: bool, runner=None) -> int:
     return 0
 
 
+TRIP_DISK = 16 * 1024 ** 2     # trips-found/: the trips it found and its memo, with room to spare
+TRIP_MEMORY = "512m"           # trip-detect's mem_limit (stack/compose.yml)
+
+
+def trip_detect(dry_run: bool, runner=None) -> int:
+    """One trip-detect pass (graph-tools/trip_detect.py) where circles and its front desk are on and the owner turned
+    it on (SUSLIK_TRIP_DETECT=1; off, it says nothing). Behind label's guards, with this graph loaded and checked
+    (graph-tools healthy: refresh-graph starts it only after a load, and after the pass over sealed items where there
+    is one), and with the two folders it writes in place and this instance's user's, never one Docker made as root."""
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"trip-detect refused: {p}")
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR") or get("SUSLIK_TRIP_DETECT") != "1" or not front_desk_on():
+        return 0
+    if live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        log("trip-detect skipped: a live call is on in the main instance")
+        return 2
+    free_here, free_docker = free_disk(get("DATA_DIR"))
+    why = disk_problem(free_here, TRIP_DISK, free_docker,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"trip-detect skipped: {why}")
+        return 2
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), mem_bytes(TRIP_MEMORY),
+                             int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"trip-detect skipped: {why}")
+        return 2
+    if not graph_nodes() or not wait_healthy("graph-tools", 1):
+        log("trip-detect skipped: this instance's graph is not loaded and checked (graph-tools is not healthy)")
+        return 2
+    uid = int(get("PUID") or 1000)
+    for d in (os.path.join(_real(get("DATA_DIR")), "circles", "trips-found"), os.path.join(ROOT, "data", "graph-subcap")):
+        if not os.path.isdir(d) or os.stat(d).st_uid != uid:
+            log(f"trip-detect refused: {d} is missing or not owned by uid {uid}; `scripts/experimental.py front-desk` "
+                f"makes it, and one Docker made belongs to root until it is given to {uid}")
+            return 1
+    if dry_run:
+        log("dry run: would run trip-detect; guards fine")
+        return 0
+    r = (runner or stack)("run", "--rm", "--no-deps", "trip-detect", "run", check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"trip-detect failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"trip-detect: {result[-1][7:] if result else 'done'}")
+    return 0
+
+
 # ----------------------------------------------------------------------------- circles' scheduled jobs
 
 def circles_job(mode: str, dry_run: bool, runner=subprocess.run, accept: bool = False) -> int:
@@ -560,6 +620,7 @@ CIRCLES_JOB_MEMORY = "512m"        # each job's own mem_limit (stack/compose.yml
 # that one that fails is made good long before the day signer calls the calendar old (3 h)
 CRON_BEGIN, CRON_END = "# BEGIN suslik experimental circles jobs", "# END suslik experimental circles jobs"
 CRON = {"desk-dirty": "* * * * *", "names": "7,37 * * * *", "horizon": "12,42 * * * *"}
+DAILY = {"trip-detect": "50 5 * * *"}     # after the night's refresh-graph (02:10) has loaded and checked the graph
 
 
 def accept_calendars() -> int:
@@ -584,13 +645,14 @@ def cron_block(root: str, data: str) -> str:
             raise ValueError(f"a path no crontab line can hold as it is: {p}")
     lines = [f"{when} mkdir -p {logs} && (cd {root} && PATH=/usr/local/bin:/usr/bin:/bin python3 "
              f"scripts/experimental.py {cmd}) >>{logs}/circles-cron.log 2>&1"
-             for cmd, when in CRON.items()]
+             for cmd, when in {**CRON, **DAILY}.items()]
     return "\n".join([CRON_BEGIN, *lines, CRON_END]) + "\n"
 
 
 CRON_HOW = """# Before: save a copy (crontab -l > crontab.before-circles) and look whether a line of these jobs is there already;
 # if one is, stop and say so: this block replaces nothing. Then append the block below; no other line changes.
-# To remove it, delete from its BEGIN line to its END line. No job here costs money or starts contour-label.
+# To remove it, delete from its BEGIN line to its END line. No job here costs money or starts contour-label; only
+# trip-detect calls a model, at most once a day, and only with SUSLIK_TRIP_DETECT=1 (the owner's subscription).
 """
 
 
@@ -946,6 +1008,7 @@ def main(argv: list[str]) -> int:
     se.add_argument("--dry-run", action="store_true")
     for cmd in CRON:
         sub.add_parser(cmd).add_argument("--dry-run", action="store_true")
+    sub.add_parser("trip-detect").add_argument("--dry-run", action="store_true")
     sub.add_parser("cron-block")
     sub.add_parser("accept-calendars")
     fd = sub.add_parser("front-desk")
@@ -972,6 +1035,8 @@ def main(argv: list[str]) -> int:
         return seal(a.dry_run)
     if a.cmd in CRON:
         return circles_job(cron_mode(a.cmd), a.dry_run)
+    if a.cmd == "trip-detect":
+        return trip_detect(a.dry_run)
     if a.cmd == "accept-calendars":
         return accept_calendars()
     if a.cmd == "cron-block":

@@ -34,6 +34,12 @@ ADDRS = "test_calendar_horizon.py::test_the_horizon_knows_his_addresses_from_eve
 ROLES_EXPORTED = "test_calendar_horizon.py::test_the_upcoming_export_names_each_calendars_role_for_an_experimental_copy"
 ROLES_COPIED = I + "test_the_main_exports_roles_decide_whose_each_calendar_is_and_an_older_export_flags"
 ROLES_STRICT = I + "test_the_roles_are_read_strictly_and_an_unclear_one_is_left_out"
+X = "test_experimental.py::"
+TRIP_RUNS = X + "test_trip_detect_runs_once_and_says_what_it_found"
+TRIP_OFF = [X + f"test_trip_detect_does_nothing_and_says_nothing_unless_the_owner_turned_it_on[{c}]"
+            for c in ("never turned on", "turned off", "not 1")]
+TRIP_SKIP = X + "test_trip_detect_skips_rather_than_risk_the_main_instance"
+TRIP_ROOT = X + "test_trip_detect_refuses_where_docker_would_make_a_folder_as_root"
 
 # (what breaks, file, text, replacement, the tests that must fail)
 MUTANTS = [
@@ -233,6 +239,36 @@ MUTANTS = [
     ("the copy drops his address fields", DI,
      '            **{k: r[k] for k in ("organizer_me", "creator_me") if isinstance(r.get(k), bool)},\n', "",
      [ROLES_COPIED]),
+    # ---- trip-detect on an experimental instance
+    ("trip-detect runs without the owner's yes", EX, ' or get("SUSLIK_TRIP_DETECT") != "1" or not front_desk_on():',
+     " or not front_desk_on():", TRIP_OFF),
+    ("trip-detect runs during a live call", EX,
+     '    if live_call(get("EXPERIMENTAL_OF_PROJECT")):\n        log("trip-detect skipped: a live call',
+     '    if False:\n        log("trip-detect skipped: a live call', [TRIP_SKIP + "[live call]"]),
+    ("trip-detect reads a graph that is not checked", EX,
+     'if not graph_nodes() or not wait_healthy("graph-tools", 1):', "if not graph_nodes():",
+     [TRIP_SKIP + "[graph not checked]"]),
+    ("trip-detect's disk is not looked at", EX, "why = disk_problem(free_here, TRIP_DISK,",
+     "why = None and disk_problem(free_here, TRIP_DISK,", [TRIP_SKIP + "[disk]"]),
+    ("trip-detect's memory is not looked at", EX, "why = memory_problem(mem_available(f.read()), mem_bytes(TRIP_MEMORY),",
+     "why = None and memory_problem(mem_available(f.read()), mem_bytes(TRIP_MEMORY),", [TRIP_SKIP + "[memory]"]),
+    ("trip-detect writes a folder of someone else's", EX,
+     "        if not os.path.isdir(d) or os.stat(d).st_uid != uid:", "        if not os.path.isdir(d):",
+     [TRIP_ROOT + "[someone else's folders]"]),
+    ("trip-detect leaves a missing folder to Docker", EX,
+     "        if not os.path.isdir(d) or os.stat(d).st_uid != uid:",
+     "        if os.path.isdir(d) and os.stat(d).st_uid != uid:",
+     [TRIP_ROOT + "[no trips-found]", TRIP_ROOT + "[no graph-subcap]"]),
+    ("trip-detect's settings are not checked", EX, '            log(f"trip-detect refused: {p}")\n        return 1',
+     '            log(f"trip-detect refused: {p}")\n        return 0', [TRIP_ROOT + "[settings]"]),
+    ("a failed trip-detect counts as done", EX,
+     '        log(f"trip-detect failed (exit {r.returncode}); see docker logs of the run")\n        return 1',
+     '        log(f"trip-detect failed (exit {r.returncode}); see docker logs of the run")\n        return 0',
+     [X + "test_trip_detect_dry_run_and_a_failed_run"]),
+    ("trip-detect's result is not said", EX, "    log(f\"trip-detect: {result[-1][7:] if result else 'done'}\")",
+     "    log(\"trip-detect: done\")", [TRIP_RUNS]),
+    ("the crontab has no trip-detect line", EX, "for cmd, when in {**CRON, **DAILY}.items()]",
+     "for cmd, when in CRON.items()]", [J + "test_the_block_is_marked_and_each_line_stands_alone"]),
     ("two calendars of one name keep a role", DI, "    return ({k: v for k, v in roles.items() if k not in twice},",
      "    return (roles,", [ROLES_STRICT]),
 ]
