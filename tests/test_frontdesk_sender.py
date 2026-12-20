@@ -2344,6 +2344,10 @@ def test_clock_hours_go_only_where_one_circle_tells_both_the_segments_and_the_ci
     item = scene.item(asks=ask)
     assert check(scene, item).ok
     assert check(scene, {**item, "rows": scene.rows(hours=True)}).code == "row_precision"
+    local = [scene.w.day_row(PERSON, r["obj"]["date"], r["obj"]["state"], r["obj"]["segs"], times=None,
+                             local={x: ["08:00", "13:00"] for x in R.SEGMENTS}) if r["obj"]["k"] == "day" else r
+             for r in scene.rows(hours=False)]
+    assert check(scene, {**item, "rows": local}).code == "row_precision"        # his clock hours alone, no `times`
     w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {
         **scene.policy["intents"], "whereabouts": "city"}})
     assert S.hours_allowed(S.release_state(w.state()).policy_for(PERSON))
@@ -2354,13 +2358,18 @@ def test_clock_hours_go_only_where_one_circle_tells_both_the_segments_and_the_ci
 def test_the_reason_is_the_circle_s_that_shares_the_thing_and_refuses_it_for_something_else(scene):
     """When no circle lets a row go, the refusal said is the most specific: a circle that has the part on and refuses
     for its whereabouts says more than one that has the part off, whichever comes first by id. With no such circle,
-    the first circle's."""
+    the first circle's. A trip's parts are checked before where he is, so a circle that has its part off says so
+    (policy_contour) even where it tells nothing of where he is: no circle has the part on, so no whereabouts is
+    named as the reason, for a confirmed trip or one Suslik found."""
     for mine, other, code in (
             ({"intents": {"whereabouts": "country"}, "contours": []}, {"intents": {}, "contours": ["ct_open"]},
              "row_precision"),
             ({"intents": {}, "contours": ["ct_open"]}, {"intents": {"whereabouts": "country"}, "contours": []},
              "row_precision"),
             ({"intents": {"whereabouts": "country"}, "contours": []},
+             {"intents": {"whereabouts": "city"}, "contours": []}, "policy_contour"),
+            # the review's P4: no circle has the trip's part on; the first tells nothing of where he is
+            ({"intents": {"availability": "free_busy_day"}, "contours": []},
              {"intents": {"whereabouts": "city"}, "contours": []}, "policy_contour")):
         _in_two(scene.w, mine=mine, other=other)
         pol = S.release_state(scene.w.state()).policy_for(PERSON)
@@ -2369,13 +2378,27 @@ def test_the_reason_is_the_circle_s_that_shares_the_thing_and_refuses_it_for_som
         with pytest.raises(S.Refusal) as e:
             S.any_circle(pol, lambda one: S._check_trip(obj, t, PERSON, one, S.release_state(scene.w.state())))
         assert e.value.code == code, (mine, other)
+        row, rel = found_row(scene)["obj"], S.release_state(scene.w.state())
+        with pytest.raises(S.Refusal) as e:
+            S.any_circle(pol, lambda one: S._check_found_trip(row, one, {"from": TODAY}, rel))
+        assert e.value.code == code, ("found", mine, other)
+
+    # several circles that share the thing and refuse it each for something else: the first's, by id, never the last's
+    def refuse(one):
+        raise S.Refusal({"tc_a": "row_precision", "tc_b": "trip_lead", "tc_c": "contour_changed"}[one["circle"]])
+    for each, code in (([{"circle": "tc_a"}, {"circle": "tc_b"}], "row_precision"),
+                       ([{"circle": "tc_b"}, {"circle": "tc_a"}, {"circle": "tc_c"}], "trip_lead")):
+        with pytest.raises(S.Refusal) as e:
+            S.any_circle({"each": each}, refuse)
+        assert e.value.code == code
 
 
 def test_the_drafter_is_told_a_part_is_shared_only_where_one_circle_shares_it(scene):
     """The drafter's list of what is not shared reads one circle at a time, as the senders release: a part on in one
-    circle and a quotable intent in another share no facts; a circle that tells where he is but has a part off, beside
-    one that has it on and tells nothing of where he is, leaves that part's trips with no one, so travel is called not
-    shared (the drafter says less, never "no trips"). One circle reads as before."""
+    circle and a quotable intent in another share no facts. Travel is shared where one circle tells where he is, as
+    for someone in one circle: a trip of a part that circle has off is plain busy, whatever a circle that tells nothing
+    of where he is has on (the review's P5: no "missing: travel" that points at a circle already sharing it). One
+    circle reads as before; someone on a list that shares nothing is told nothing is shared."""
     import draft_schema as DS
     w = scene.w
     assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == []
@@ -2388,7 +2411,21 @@ def test_the_drafter_is_told_a_part_is_shared_only_where_one_circle_shares_it(sc
         "availability": "segments", "whereabouts": "country"}, "contours": []})
     w.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, "trip_lead_days": 3, "intents": {
         "status": "quotable"}, "contours": ["ct_open"]})
+    assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == []
+    _kinds(w)                                        # the review's P5: X tells where with ct_open, Y quotes ct_hobby
+    _in_two(w, mine={"intents": {"availability": "segments", "whereabouts": "country"}, "contours": ["ct_open"]},
+            other={"intents": {"status": "quotable"}, "contours": ["ct_hobby"]})
+    assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == []
+    _in_two(w, mine={"intents": {"status": "quotable"}, "contours": ["ct_open"]},       # where only in the second
+            other={"intents": {"whereabouts": "city"}, "contours": []})
+    assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == ["calendar"]
+    _in_two(w, mine={"intents": {"status": "quotable"}, "contours": ["ct_open"]},
+            other={"intents": {"availability": "segments"}, "contours": []})
     assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == ["travel"]
+    w.commit("release", "policy.set", "policy:tc_blocked", {"circle": "tc_blocked", "intents": {}, "contours": [],
+                                                            "trip_lead_days": 3})
+    w.commit("release", "circle.members", "members:tc_blocked", {"circle": "tc_blocked", "people": [PERSON]})
+    assert DS.not_ticked(S.release_state(w.state()).policy_for(PERSON)) == ["calendar", "travel", "own_parts"]
 
 
 def test_a_widening_signed_before_someone_joined_another_circle_is_void(scene):
@@ -2404,3 +2441,78 @@ def test_a_widening_signed_before_someone_joined_another_circle_is_void(scene):
     _in_two(w, other={"intents": {"availability": "free_busy_day"}, "contours": []}, order=(OTHER,))
     pol = S.release_state(w.state()).policy_for(PERSON)
     assert pol["where"] == "none" and [x["where"] for x in pol["each"]] == ["none", "none"]
+
+
+BLOCKED = "tc_blocked"
+
+
+def _blocked(w, form="old"):
+    """Blocked as the registry makes it, signed in either form (an old app's policy.set, or the registry template's
+    policy.set2), and a list that names only the person: an old move into Blocked that never re-signed the list it
+    left, so the person is still on Friends' list too."""
+    import ticks as TK
+    if form == "old":
+        w.commit("release", "policy.set", f"policy:{BLOCKED}", {"circle": BLOCKED, "intents": {}, "contours": [],
+                                                                "trip_lead_days": 3})
+    else:
+        [(_, choice)] = TK.template("blocked")
+        w.commit("release", "policy.set2", f"policy:{BLOCKED}", TK.set2_body(BLOCKED, choice, {}))
+    return w.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [PERSON]})
+
+
+@pytest.mark.parametrize("form", ["old", "set2"])
+def test_someone_on_blocked_and_in_another_circle_gets_nothing_from_any_circle(scene, form):
+    """The review's B1: Dana is in Friends, which shares her days and answers automatically, and on Blocked's list.
+    A list that shares nothing blocks: she gets nothing from any circle, as its line says. No data (a template answer
+    of Friends' days is refused), no automatic answer (no circle to go through), no widening, whatever was remembered
+    for her before or after; only the polite no. A circle that shares something adds to the union as before, and off
+    Blocked's list she gets Friends' again."""
+    import ticks as TK
+    w = scene.w
+    ledger = auto_scene(scene)
+    friends = S.release_state(w.state()).policy_for(PERSON, "ak_1")       # what desk-core drafted from before
+    assert check(scene, scene.item()).ok and check(scene, auto_item(scene), ledger).ok
+    _blocked(w, form)
+    w.commit("release", "policy.widen", f"widen:{PERSON}:whereabouts", {
+        "person": PERSON, "intent": "whereabouts", "contour": None, "precision": "city", "from_ask": "ak_1",
+        "once": False, "void": False})
+    rel = S.release_state(w.state())
+    assert rel.circles_of(PERSON) == [BLOCKED, CIRCLE] and rel.blocked_by(PERSON) == [BLOCKED]
+    pol = rel.policy_for(PERSON, "ak_1")
+    assert (pol["intents"], pol["contours"], pol["where"], pol["each"], pol["parts"], pol["blocked"]) == (
+        {}, set(), "none", [], {}, [BLOCKED])
+    assert S.auto_circle(rel, PERSON, ["availability"]) is None
+    assert not S.hours_allowed(pol)
+    out = check(scene, scene.item(policy=friends))          # Friends' days, as drafted before she was blocked
+    assert not out.ok and out.code == "row_precision", out.code
+    out = check(scene, auto_item(scene), S.Ledger())
+    assert not out.ok and out.code == "auto_off", out.code
+    body = "Alex can't answer this one."
+    assert check(scene, scene.item(kind="refusal", body=body, preview=body)).ok      # the polite no still goes
+    # a circle that shares something is no block: someone in it and Friends gets the union, as before
+    w.commit("release", "policy.set", f"policy:{BLOCKED}", {"circle": BLOCKED, "intents": {"status": "quotable"},
+                                                            "contours": [], "trip_lead_days": 3})
+    rel = S.release_state(w.state())
+    assert rel.blocked_by(PERSON) == [] and rel.policy_for(PERSON)["intents"]["availability"] == "segments"
+    assert TK.shares_nothing("policy.set2", {"kinds": {"availability": "off", "contact": "never"}, "parts": {}})
+    assert not TK.shares_nothing("policy.set2", {"kinds": {"availability": "ask"}, "parts": {"ct_open": 1}})
+    assert not TK.shares_nothing("policy.set2", {"kinds": [], "parts": {}})       # not of its shape: no block
+    # what he signed decides, never what goes today: a circle whose one part is deleted since shares nothing now,
+    # and is still no block
+    w.commit("release", "policy.set2", f"policy:{BLOCKED}", {
+        "circle": BLOCKED, "kinds": {"availability": "ask", "whereabouts": "ask", "contact": "ask"},
+        "parts": {"ct_hobby": 1}, "registry": TK.table()["version"]})
+    _kinds(w)
+    assert S.release_state(w.state()).blocked_by(PERSON) == []
+    w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": c == "ct_never", "quotable_ok": True, "separate_storage": False,
+         "deleted": c == "ct_hobby", "kind": "interests" if c == "ct_hobby" else "work"}
+        for c in ("ct_open", "ct_hobby", "ct_never")]})
+    rel = S.release_state(w.state())
+    assert rel.policies[BLOCKED]["contours"] == [] and rel.blocked_by(PERSON) == []
+    # off Blocked's list, Friends' answers go again
+    _blocked(w, form)
+    w.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": []})
+    assert S.release_state(w.state()).blocked_by(PERSON) == []
+    out = check(scene, scene.item())
+    assert out.ok, out.code

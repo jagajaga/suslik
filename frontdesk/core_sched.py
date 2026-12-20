@@ -121,6 +121,7 @@ def auto_release(desk: Desk, release_at: int) -> list:
         return []
     v = desk.view()
     st = desk.state()
+    rel = SND.release_state(st)
     sent, fell = [], []
     release_at = max(release_at, desk.clock())         # the bind's `at` is never after the slot (§12)
     release_at += -release_at % 60_000                 # and the gate takes a moment only on a whole minute (§12)
@@ -130,20 +131,24 @@ def auto_release(desk: Desk, release_at: int) -> list:
             continue
         card = lc[0]
         intents = [p["intent"] for p in card["parts"]]
-        # the first of their circles with every switch on: the answer is that circle's own (sender.auto_circle)
-        circle = next((c for c in v.circles_of(r["person"]) if intents and all(v.auto.get((c, i)) for i in intents)),
-                      None)
+        # the circle the senders and the day signer take, by the same check (sender.auto_circle): the first of their
+        # circles with every switch on, its own policy alone; none for someone on a list that shares nothing
+        circle = SND.auto_circle(rel, r["person"], intents)
         if not circle:
             continue
         why = desk.held_now(r) or _auto_blocker(card, v, circle)      # a hold raised since the digest's draft
         if why:
             fell.append({"ask": r["id"], "person": r["person"], "reason": why})
             continue
-        rel = SND.release_state(st)
         switches = sorted({(rel.auto_on(circle, i) or {}).get("hash") for i in intents} - {None})
         mat = D.material(desk, None, desk.read_open(r["id"]), card)
         if mat is None or len(switches) != len(set(intents)) or D.flag_content(mat["flag"]) != D.flag_content(card["flag"]):
             fell.append({"ask": r["id"], "person": r["person"], "reason": "changed"})
+            continue
+        try:        # rows of the person's union may tell more than this one circle: the senders would refuse them
+            SND.auto_rows(list(mat["rows"].values()), r["person"], rel, circle, mat["manifest"]["obj"], desk.clock())
+        except SND.Refusal:
+            fell.append({"ask": r["id"], "person": r["person"], "reason": "policy_precision"})
             continue
         # sender._check_auto's item: the switches it relies on, the rows the body renders from, the manifest, the
         # "no flag" row and the proxy's parse; the sender renders the body itself, so no card goes with it

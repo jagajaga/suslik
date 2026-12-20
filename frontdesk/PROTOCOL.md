@@ -342,10 +342,21 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   circle of theirs tells something else: in a circle that tells where he is and has job A off, and one that has job A
   on and tells nothing of where he is, a trip of job A goes to nobody. When no circle lets it go, the refusal is
   the first (by id) of a circle that shares the thing and refuses it for something else, before `policy_intent`,
-  `policy_contour` and `policy_part` (that circle does not share it at all). The drafter's list of what is not shared
-  reads the circles the same way (`draft_schema.not_ticked`). An automatic answer goes through one circle,
-  the first (by id) with a switch on for every intent and named by the item, at that circle's own policy alone.
+  `policy_contour` and `policy_part` (that circle does not share it at all); a trip's parts are checked before
+  where he is, so a circle that has a part of it off says `policy_contour`. The drafter's list of what is not shared
+  reads the circles the same way (`draft_schema.not_ticked`; travel is shared where one circle tells where he is).
+  An automatic answer goes through one circle, the first (by id) with a switch on for every intent and named by the
+  item, at that circle's own policy alone (`sender.auto_policy`): every row of it is checked against that circle, so
+  desk-core checks them the same way (`sender.auto_rows`) and falls back to a card at once where a row tells more
+  (another circle's country, clock hours), rather than hand on an answer no co-signer passes.
   Budgets: each the largest of the person's circles', then the person's own. A person in no circle gets nothing.
+- **A list that shares nothing blocks** (`sender.ReleaseState.blocked_by`, `ticks.shares_nothing`): a circle whose
+  newest policy record, as signed, turns nothing on (a `policy.set2` whose every kind and part is `ask`, `off` or
+  `never`, or a `policy.set` with no intent above `none` and no contour) is a block list, as Blocked is in the
+  registry. Anyone on it gets nothing from any circle, however many others they are in: `policy_for` gives them
+  nothing (no widening counts either) and `auto_circle` no circle, in the senders, the day signer (no rows) and
+  desk-core alike; only the polite no goes. What he signed decides, never what it releases today, so a circle
+  whose parts were deleted since is no block. desk-core lists such a person under `several` with `blocked`.
 - A `policy.widen` signed before the person's newest join into a circle they are in now is void, as is one naming a
   contour whose version changed, or that was deleted, merged or split, after it was signed. `once` widenings count
   only for `from_ask`.

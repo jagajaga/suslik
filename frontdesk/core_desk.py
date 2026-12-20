@@ -1035,6 +1035,8 @@ class Desk:
         policy = copy(policy)
         policy["each"] = [copy(one) for one in policy.get("each") or []]
         for leaf in pending or []:
+            if policy.get("blocked") and leaf.get("op") == "policy.widen":
+                continue            # on a list that shares nothing: a widening counts for them nowhere (policy_for)
             b = leaf.get("body") or {}
             if leaf.get("op") == "parse.substitute" and b.get("ask") == ask:
                 parse = b.get("parse")
@@ -1134,7 +1136,8 @@ class Desk:
         check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
         reason = self._ready_reason(parts, body, flag, first, dev, v, circles, stale, rng is not None, held, proof,
                                     check_held, self._unread(r, o), his == "stale")
-        widen = self._widen(parts, v, person)
+        # someone on a list that shares nothing gets nothing, widenings included (sender.blocked_by): none to offer
+        widen = None if policy.get("blocked") else self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
                 "channel": "group" if group else "link", "asker": asker, "person": person,
@@ -1663,7 +1666,8 @@ class Desk:
                R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
                                           key=lambda p: R.rank("availability", p))) for d in days):
             return no("policy_precision")
-        if not SND.hours_allowed(policy) and any(d["obj"].get("times") is not None for d in days):
+        if not SND.hours_allowed(policy) and any(d["obj"].get("times") is not None or d["obj"].get("local") is not None
+                                                 for d in days):
             return no("stale")         # signed under a wider rule: the senders would refuse it. The next rows are near
         for d in days:
             date, s = d["obj"]["date"], d["obj"]["state"]

@@ -1,5 +1,673 @@
 {
- "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are choices, each capped to what the server enforces (`effective`), and the bodies they sign (policy.set, then one auto_switch.set per automatic intent, in this order); `refusals` are choices that make no body; `readback` is records read back into a choice, `form` \"old\" where the app shows the circle as saved in the old form, to check and save again; `templates` are the ready-made circles per preset, for invented parts by kind (a Work circle of its own per job where the preset makes one). A part's id starts with \"ct_\": it is one of the owner's contours. `set2` is policy.set2: a choice (null: a body built by hand), the body it signs and what every reader derives from it with the contours (each with its `kind`) as they are now.",
+ "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are choices, each capped to what the server enforces (`effective`), and the bodies they sign (policy.set, then one auto_switch.set per automatic intent, in this order); `refusals` are choices that make no body; `readback` is records read back into a choice, `form` \"old\" where the app shows the circle as saved in the old form, to check and save again; `templates` are the ready-made circles per preset, for invented parts by kind (a Work circle of its own per job where the preset makes one). A part's id starts with \"ct_\": it is one of the owner's contours. `set2` is policy.set2: a choice (null: a body built by hand), the body it signs and what every reader derives from it with the contours (each with its `kind`) as they are now. `blocks`: whether a circle's policy record shares nothing (`nothing`, ticks.shares_nothing): its list then blocks, and anyone on it gets nothing from any circle.",
+ "blocks": [
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_family": 3,
+     "ct_job1": 2,
+     "ct_job2": 2,
+     "ct_rowing": 2
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made inner, private"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_job2",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made inner, private, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_family": 3,
+     "ct_job1": 2,
+     "ct_job2": 2,
+     "ct_rowing": 2
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made inner, balanced"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_job2",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made inner, balanced, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_family": 3,
+     "ct_job1": 2,
+     "ct_job2": 2,
+     "ct_rowing": 2
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made inner, open"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_job2",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made inner, open, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 1,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_family": 1,
+     "ct_job1": 1,
+     "ct_job2": 1,
+     "ct_rowing": 1
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made family_friends, private"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_job2",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "free_busy_day",
+     "meeting_request": "free_busy_day",
+     "plans": "free_busy_day",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made family_friends, private, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_family": 2,
+     "ct_job1": 2,
+     "ct_job2": 2,
+     "ct_rowing": 2
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made family_friends, balanced"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_job2",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made family_friends, balanced, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_family": 3,
+     "ct_job1": 3,
+     "ct_job2": 3,
+     "ct_rowing": 2
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made family_friends, open"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_job2",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made family_friends, open, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "nothing": true,
+   "op": "policy.set2",
+   "why": "ready-made work, private"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": true,
+   "op": "policy.set",
+   "why": "ready-made work, private, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 1,
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {
+     "ct_family": 1,
+     "ct_job1": 1,
+     "ct_rowing": 1
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made work, balanced"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "free_busy_day",
+     "meeting_request": "free_busy_day",
+     "plans": "free_busy_day",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made work, balanced, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 2,
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {
+     "ct_family": 2,
+     "ct_job1": 2,
+     "ct_rowing": 2
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made work, open"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "segments",
+     "meeting_request": "segments",
+     "plans": "segments",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made work, open, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "nothing": true,
+   "op": "policy.set2",
+   "why": "ready-made known, private"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": true,
+   "op": "policy.set",
+   "why": "ready-made known, private, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 1,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_family": 1,
+     "ct_job1": 1,
+     "ct_job2": 1,
+     "ct_rowing": 1
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made known, balanced"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_job2",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "free_busy_day",
+     "meeting_request": "free_busy_day",
+     "plans": "free_busy_day",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made known, balanced, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 1,
+     "contact": "ask",
+     "whereabouts": 1
+    },
+    "parts": {
+     "ct_family": 1,
+     "ct_job1": 1,
+     "ct_job2": 1,
+     "ct_rowing": 1
+    },
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "ready-made known, open"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [
+     "ct_family",
+     "ct_job1",
+     "ct_job2",
+     "ct_rowing"
+    ],
+    "intents": {
+     "availability": "free_busy_day",
+     "meeting_request": "free_busy_day",
+     "plans": "free_busy_day",
+     "preference": "quotable",
+     "recommendation": "quotable",
+     "status": "quotable",
+     "whereabouts": "city"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": false,
+   "op": "policy.set",
+   "why": "ready-made known, open, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "nothing": true,
+   "op": "policy.set2",
+   "why": "ready-made blocked, private"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": true,
+   "op": "policy.set",
+   "why": "ready-made blocked, private, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "nothing": true,
+   "op": "policy.set2",
+   "why": "ready-made blocked, balanced"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": true,
+   "op": "policy.set",
+   "why": "ready-made blocked, balanced, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "nothing": true,
+   "op": "policy.set2",
+   "why": "ready-made blocked, open"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "nothing": true,
+   "op": "policy.set",
+   "why": "ready-made blocked, open, the old form"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": {
+     "availability": "ask",
+     "contact": "never",
+     "whereabouts": "off"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "nothing": true,
+   "op": "policy.set2",
+   "why": "every kind at a cell that releases nothing"
+  },
+  {
+   "body": {
+    "circle": "tc_x",
+    "kinds": [
+     "availability",
+     "whereabouts",
+     "contact"
+    ],
+    "parts": {},
+    "registry": 3
+   },
+   "nothing": false,
+   "op": "policy.set2",
+   "why": "not of its shape: no block (it releases nothing anyway)"
+  }
+ ],
  "makes": [
   {
    "auto": [

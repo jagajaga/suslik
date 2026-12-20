@@ -21,6 +21,7 @@ that could change it could make a level mean more than the owner saw.
     form_of(policy, auto, contours) -> "ticks" when the records are exactly what their read-back signs, else "old"
     template(circle, preset, parts_by_kind) -> [(name, choice)]: a ready-made circle (one per job for `per_part`)
     members_of(body, obj) -> (circle, people | None): a circle.members record as every reader takes it
+    shares_nothing(op, body) -> whether a circle's policy record turns nothing on: its list blocks (sender.blocked_by)
 """
 from __future__ import annotations
 
@@ -283,6 +284,26 @@ def derive(body: dict, contours: dict) -> dict:
             "parts": parts, "kinds": eff["levels"], "registry": body["registry"]}
 
 
+def shares_nothing(op: str, body) -> bool:
+    """Whether a circle's policy record, as signed, turns nothing on: Blocked as the registry makes it, or any circle
+    set to share nothing, in either form. A policy.set2 whose every kind and part is at a cell that releases nothing
+    (`ask`, `off`, `never`), or a policy.set with no intent above `none` and no contour. Its list is a block: anyone
+    on it gets nothing from any circle, however many others they are in (sender.ReleaseState.blocked_by). Read from
+    the body as he signed it, never from what it releases today, so a part deleted since never turns a circle into a
+    block; a body of another shape is none (every reader already releases nothing for it)."""
+    if not isinstance(body, dict):
+        return False
+    if op == "policy.set2":
+        kinds, parts = body.get("kinds"), body.get("parts")
+        return isinstance(kinds, dict) and isinstance(parts, dict) \
+            and all(isinstance(v, str) and v in NONE for v in [*kinds.values(), *parts.values()])
+    if op == "policy.set":
+        intents, contours = body.get("intents"), body.get("contours")
+        return (intents is None or isinstance(intents, dict) and all(v == "none" for v in intents.values())) \
+            and (contours is None or contours == [])
+    return False
+
+
 def members_of(body, obj) -> tuple:
     """A circle.members record as every reader takes it: (circle, set of people), its whole list. The circle is the
     one its obj (`members:<circle>`) names, None when it names none (no reader applies it). A body that is not
@@ -493,6 +514,21 @@ def vectors() -> dict:
             ({**signed, "intents": {}}, kc, "a key the body does not have: nothing goes"),
             ({k_: v for k_, v in signed.items() if k_ != "registry"}, kc, "a key missing: nothing goes")):
         set2.append({"choice": None, "contours": cs, "body": body, "derived": derive(body, cs), "why": why})
+    # a list that shares nothing blocks (sender.blocked_by): every ready-made circle's records, in both forms, and a
+    # policy.set2 with every kind at a cell that releases nothing, of its shape and not
+    every = {c: {"kind": kind} for kind, cs in jobs.items() for c in cs}
+    blocks = []
+    for t in templates:
+        ch, why = t["choices"][0]["choice"], f"ready-made {t['circle']}, {t['preset']}"
+        blocks.append({"op": "policy.set2", "body": set2_body("tc_x", ch, every), "why": why})
+        blocks.append({"op": "policy.set", "body": policy_body("tc_x", ch, every), "why": f"{why}, the old form"})
+    cells = {k: NONE[n % len(NONE)] for n, k in enumerate(kinds("kind"))}
+    off = {**set2_body("tc_x", {"levels": {}, "parts": {}}, every), "kinds": cells}
+    blocks.append({"op": "policy.set2", "body": off, "why": "every kind at a cell that releases nothing"})
+    blocks.append({"op": "policy.set2", "body": {**off, "kinds": list(cells)},
+                   "why": "not of its shape: no block (it releases nothing anyway)"})
+    for b in blocks:
+        b["nothing"] = shares_nothing(b["op"], b["body"])
     return {"ticks.json": {
         "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are choices, "
                  "each capped to what the server enforces (`effective`), and the bodies they sign (policy.set, then "
@@ -502,6 +538,8 @@ def vectors() -> dict:
                  "for invented parts by kind (a Work circle of its own per job where the preset makes one). A "
                  "part's id starts with \"ct_\": it is one of the owner's contours. `set2` is policy.set2: a choice "
                  "(null: a body built by hand), the body it signs and what every reader derives from it with "
-                 "the contours (each with its `kind`) as they are now.",
+                 "the contours (each with its `kind`) as they are now. `blocks`: whether a circle's policy record "
+                 "shares nothing (`nothing`, ticks.shares_nothing): its list then blocks, and anyone on it gets "
+                 "nothing from any circle.",
         "table": table(), "makes": makes, "refusals": refusals, "readback": readback, "templates": templates,
-        "set2": set2}}
+        "set2": set2, "blocks": blocks}}

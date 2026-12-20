@@ -101,6 +101,11 @@ def test_a_phone_that_opened_the_invite_is_a_to_do_with_what_desk_gate_holds_for
     (row,) = asks_page(kit)["to_confirm"]
     assert row["held"] == 0 and row["line"] == "Confirm that the phone that opened {person}'s invite is {person}'s."
     assert kit.desk.db.q("SELECT * FROM held_asks") == []
+    # in two circles: both named, and no one `circle` (apps that show one show none)
+    kit.owner.commit("release", "circle.members", "members:tc_BBBBBBBB", {"circle": "tc_BBBBBBBB",
+                                                                          "people": [kit.person]})
+    (row,) = asks_page(kit)["to_confirm"]
+    assert (row["circle"], row["circles"]) == (None, sorted([kit.circle, "tc_BBBBBBBB"]))
 
 
 def test_its_questions_wait_out_of_the_cards_and_come_once_he_confirms(kit):

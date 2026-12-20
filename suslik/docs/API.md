@@ -1031,7 +1031,7 @@ reads come from the cache).
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
   `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
-  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
+  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them on a list that shares nothing), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
   `answers.approve` and `answers.auto` and its `answers.auto.line`, and `circle.oldForm`, the banner over a circle
   saved in the old form; the circles answer adds the registry's own words for circles, kinds, levels, presets and the
   never list, from frontdesk/circle_parts.json),
@@ -1577,7 +1577,7 @@ GET /api/v1/trust-circles → {
   "circles": [Circle],
   "intents": [{"id": "availability", "precisions": ["none", "free_busy_day", "free_busy_travel_day", "segments"]}, …],
   "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true, "kind": "work" | "interests" | "personal_life" | null}],
-  "several": [{"person": "pe_…", "circles": ["tc_…", "tc_…"]}],
+  "several": [{"person": "pe_…", "circles": ["tc_…", "tc_…"], "blocked": []}],
   "versions": {"<chain>:<obj>": n} }
 Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": false,
           "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
@@ -1633,11 +1633,17 @@ voids their widenings (the app lists them first) and redrafts their open asks; s
 `circle.members` of the circle left and of the circle joined in one envelope to `POST /api/v1/circles/changes`, taken
 together or not at all. Deleting a circle takes its members out of it. A person in no circle gets nothing released:
 their question waits, and nothing is shared until the owner places them. Clock hours on day rows go only where one
-circle tells both the segments and the city, never from one circle's segments and another's city. `several` lists
+circle tells both the segments and the city, never from one circle's segments and another's city. A list that
+shares nothing blocks: a circle whose policy, as signed, turns nothing on (Blocked as the registry makes it, or any
+circle set to share nothing) gives anyone on it nothing from any circle, however many others they are in: no data,
+no automatic answer, no widening, only the polite no (PROTOCOL.md §4). `several` lists
 everyone in more than one circle: records signed before circles were sets may have put someone on two lists (a move
 whose old list was never re-signed), and such a person now gets what both circles allow, so the app shows the list
-under `circle.several` for the owner to check. When no circle lets a thing go, the reason given is that of a circle
-that shares it and refuses it for something else (its whereabouts, say), before one that has it off.
+under `circle.several` for the owner to check. `blocked` names those of their circles that share nothing: such a
+person gets nothing at all, and the app shows them once with `circle.several.blocked` (`{circles}` their other
+circles, `{blocked}` the ones that block) so he can take them off one list. When no circle lets a thing go, the
+reason given is that of a circle that shares it and refuses it for something else (its whereabouts, say), before one
+that has it off.
 
 ### People who can ask (askers)
 

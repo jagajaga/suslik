@@ -14,6 +14,9 @@ MUTANTS = [
      '    ok = [pol["where"]] if trip_allowed(trip, person, {**pol, "circle": pol["circles"][0]}, rel, today) '
      'else []',
      ["test_a_trip_goes_through_one_circle_that_has_its_part_on_at_that_circles_whereabouts"]),
+    ("the day signer signs rows for someone on Blocked's list", "sender.py",
+     "        if blocked:\n            return out", "        if False:\n            return out",
+     ["test_someone_on_blocked_and_in_another_circle_gets_no_rows"]),
     ("clock hours on day rows from the union", "daysign.py",
      '"hours": S.hours_allowed(pol)}', '"hours": S.day_precision(pol) == "segments" and R.hours_ok(pol["where"])}',
      ["test_clock_hours_need_the_segments_and_the_city_from_one_circle"]),

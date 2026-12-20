@@ -111,7 +111,7 @@ MUTANTS = [
      "    if reply_lang != owner_lang:\n        preview = _text(preview, langs)",
      "    if False:\n        preview = _text(preview, langs)", LANG),
     ("travel counts as shared without whereabouts", "draft_schema.py",
-     '    if not any(one["where"] != "none" and parts <= set(one["contours"]) for one in each):', "    if False:",
+     '    if not any(one["where"] != "none" for one in each):', "    if False:",
      WRITTEN),
     ("desk-llm sends a draft to the parse", "llm.py", '    proxy = os.environ["PROXY_URL"].rstrip("/") + path',
      '    proxy = os.environ["PROXY_URL"].rstrip("/") + "/v1/parse"', HTTP),

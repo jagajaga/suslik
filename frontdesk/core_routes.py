@@ -21,6 +21,7 @@ import devices as DV
 import plural as PL
 import proto as P
 import render as RN
+import sender as SND
 import ticks as TK
 from core_desk import DAY_MS, DECISION_VALID_MS, Desk
 from fdhttp import HttpError, Router
@@ -412,6 +413,7 @@ def owner_router(desk: Desk) -> Router:
     # -- trust circles
     def circles(req):
         v, st = desk.view(), desk.state()
+        rel = SND.release_state(st)
         out = []
         for cid, c in v.circles.items():
             if c.get("deleted"):
@@ -428,8 +430,10 @@ def owner_router(desk: Desk) -> Router:
             # form, until they read `ticks`
             "circles": out, "contours": named,
             # `several`: everyone in more than one circle (each gets what every circle of theirs allows), for the app
-            # to show the owner under `circle.several`, so a person placed twice by older records is never missed
-            "several": [{"person": p, "circles": cs} for p in sorted(v.person_circles)
+            # to show the owner under `circle.several`, so a person placed twice by older records is never missed.
+            # `blocked`: those of their circles that share nothing (sender.blocked_by, the check every reader runs):
+            # such a list blocks, so they get nothing from any circle, and the app says so once (circle.several.blocked)
+            "several": [{"person": p, "circles": cs, "blocked": rel.blocked_by(p)} for p in sorted(v.person_circles)
                         if len(cs := v.circles_of(p)) > 1],
             "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()],
             "versions": {f"{c}:{o}": n for (c, o), n in st.versions.items()}})

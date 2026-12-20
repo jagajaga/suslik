@@ -47,19 +47,18 @@ def said_sha256(o: dict) -> str:
 
 def not_ticked(policy: dict) -> list:
     """The data parts a person's circles do not share, from the policy recomputed from log/release/ (sender's
-    policy_for): calendar (no day intent), travel (no circle that tells where he is with every part the person's
-    circles have on), own_parts (no circle with both a contour and a quotable intent). Each is read one circle at a
-    time (`each`), as the senders release it, so a part is never called shared where it goes to no one: a trip of
-    a part goes only through a circle that has the part on and tells where he is, and a quote only through one with
-    the part and a quotable intent. Where only some trips can go, travel is called not shared: the drafter then says
-    less, never that he has no trips."""
+    policy_for): calendar (no day intent), travel (no circle that tells where he is), own_parts (no circle with both
+    a contour and a quotable intent). Each is read one circle at a time (`each`), as the senders release it, so a
+    part is never called shared where it goes to no one: a quote goes only through one circle with the part and a
+    quotable intent. Travel is shared where one circle tells where he is, as for someone in one circle: a trip of a
+    part that circle has off is plain busy there, whatever another circle that tells nothing of where he is has on.
+    Someone on a list that shares nothing (policy_for's `blocked`) is told nothing is shared."""
     import render as R
     each = policy.get("each") or [policy]
-    parts = set().union(*(set(one["contours"]) for one in each))
     out = []
     if not any(one["intents"].get(i, "none") != "none" for one in each for i in R.DAY_INTENTS):
         out.append("calendar")
-    if not any(one["where"] != "none" and parts <= set(one["contours"]) for one in each):
+    if not any(one["where"] != "none" for one in each):
         out.append("travel")
     if not any(one["contours"] and any(one["intents"].get(i, "none") != "none" for i in R.QUOTE_INTENTS)
                for one in each):

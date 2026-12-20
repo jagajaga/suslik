@@ -24,6 +24,8 @@ NEW_PERSON, NEW_ASKER, NEW_CIRCLE = "pe_bo", "as_bo", "tc_work"     # a circle s
 # someone in two circles (circles are independent sets): SET_WHERE tells where he is (his city) and only free or busy,
 # and has no part on; SET_JOB has job ct_work on and his segments, and tells nothing of where he is
 SET_PERSON, SET_ASKER, SET_WHERE, SET_JOB = "pe_kim", "as_kim", "tc_where", "tc_job"
+# someone in SET_JOB and on Blocked's list (a list that shares nothing blocks: nothing from any circle)
+BLK_PERSON, BLK_ASKER, BLOCKED = "pe_lev", "as_lev", "tc_blocked"
 TODAY = "2027-01-11"
 
 
@@ -223,7 +225,15 @@ def sender_vectors() -> dict:
             "circle": SET_JOB, "intents": {"availability": "segments", "status": "quotable"}, "contours": ["ct_work"],
             "trip_lead_days": 3, "registry": 2})
         for c in (SET_WHERE, SET_JOB):
-            w.commit("release", "circle.members", f"members:{c}", {"circle": c, "people": [SET_PERSON]})
+            w.commit("release", "circle.members", f"members:{c}", {
+                "circle": c, "people": [SET_PERSON] + ([BLK_PERSON] if c == SET_JOB else [])})
+        w.commit("release", "policy.set", f"policy:{BLOCKED}", {"circle": BLOCKED, "intents": {}, "contours": [],
+                                                                "trip_lead_days": 3})
+        w.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [BLK_PERSON]})
+        w.commit("askers", "asker.invite", BLK_ASKER, {"asker": BLK_ASKER, "person": BLK_PERSON,
+                                                         "token_sha256": "af" * 32, "expires_at": NOW + 7 * 24 * HOUR,
+                                                         "fingerprint": "bd" * 32})
+        w.confirm_device(BLK_ASKER, "d1" * 32)
         w.commit("askers", "asker.invite", SET_ASKER, {"asker": SET_ASKER, "person": SET_PERSON,
                                                          "token_sha256": "ac" * 32, "expires_at": NOW + 7 * 24 * HOUR,
                                                          "fingerprint": "bd" * 32})
@@ -413,6 +423,18 @@ def sender_vectors() -> dict:
                                      ask="ak_kim", rows=days + extra,
                                      manifest=w.manifest(SET_PERSON, TODAY, "2027-03-11", trips),
                                      flag=w.flags(SET_PERSON, TODAY, "2027-03-11"), hisdays=set_his), {}, NOW))
+        # SET_JOB's days in a template answer to someone also on Blocked's list: refused, as for someone in no circle
+        blk_to = {"channel": "link", "asker": BLK_ASKER, "person": BLK_PERSON}
+        blk_rows = [w.signed("day-signer", "row", {**o, "times": None, "local": None, **w.fresh()})
+                    for o in day_objs(person=BLK_PERSON, n=7).values()]
+        blk_body, blk_preview = R.render(set_parts, {r["obj"]["id"]: r["obj"] for r in blk_rows}, "en", {}, "Alex",
+                                         ASK["tz"], "en", BLK_PERSON)
+        cases.append(("someone on Blocked's list and in a circle that shares their days: nothing from any circle",
+                      item(w.decision("ak_lev", ask_sha, blk_to, "template", blk_body, blk_preview), ask="ak_lev",
+                           rows=blk_rows, manifest=w.manifest(BLK_PERSON, TODAY, "2027-03-11", []),
+                           flag=w.flags(BLK_PERSON, TODAY, "2027-03-11"),
+                           hisdays=w.plain_hisdays(BLK_PERSON, "ak_lev", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse,
+                                                   TODAY)), {}, NOW))
         status = w.parse(ask_sha, [{**asks[0], "intent": "status", "range": None}])       # a quote tells no day
         for sid, name in (("st_bp", "a quote marked by_part, every part of it ticked by this circle"),
                           ("st_bq", "a quote marked by_part, one part of it not ticked by this circle"),
@@ -441,6 +463,8 @@ def sender_vectors() -> dict:
                          "cred": "ce" * 32}
         asks["ak_kim"] = {"asker": SET_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
                           "cred": "cf" * 32}
+        asks["ak_lev"] = {"asker": BLK_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
+                          "cred": "d1" * 32}
         asks["ak_tokyo"] = {"asker": ASKER, "ask": ASK_TOKYO, "received_at": NOW - 2 * HOUR,
                             "asked_at": NOW - 2 * HOUR, "cred": "cd" * 32}
         state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link", asks=asks)
