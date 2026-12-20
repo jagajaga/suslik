@@ -80,6 +80,8 @@ test('the schema refuses what it must', () => {
 
 test('the reference checks refuse what the schema cannot see', () => {
   const cases = [
+    [(b) => { b.items[0].fields.photos.urls[0] = 'https://localhost/photo'; }, /public HTTPS image/],
+    [(b) => { b.agent.actions.push(b.agent.actions[0]); }, /action id appears twice/],
     [(b) => { b.agent.layouts[0].titleField = 'name'; }, /name is not one of the agent's fields/],
     [(b) => { b.agent.layouts[1].geoField = 'title'; }, /geoField title is text, not geo/],
     [(b) => { b.items[0].fields.extra = { type: 'text', value: 'x' }; }, /field extra is not one of/],

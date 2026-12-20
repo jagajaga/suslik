@@ -1414,8 +1414,8 @@ features:
     android: missing
     mac: missing
     ios: missing
-    gateway: "GET /api/v1/agents/schema"
-    notes: "contract agents/v1: suslik/contracts/agents/v1 (schema + golden fixtures, vendored by the apps); the rest of the routes land with the server"
+    gateway: "GET /api/v1/agents/schema, GET /api/v1/agents/templates, GET /api/v1/agents, POST /api/v1/agents, GET /api/v1/agents/:id, POST /api/v1/agents/:id/:op, GET /api/v1/agents/:id/items, GET /api/v1/agents/:id/stream"
+    notes: "contract agents/v1: suslik/contracts/agents/v1 (schema + golden fixtures, vendored by the apps)"
     android_deferred: "jagajaga/suslik-android#66 Android: Personal agents"
     mac_deferred: "jagajaga/suslik-mac#100 Mac: Personal agents"
     ios_deferred: "jagajaga/suslik-mac#101 iPhone: Personal agents"

@@ -6,6 +6,7 @@
 // (checkBundle): every key a layout or item names is one of the agent's fields, every status is in its pipeline,
 // every action is one its permissions allow.
 import fs from 'node:fs';
+import { mediaError, mediaURL } from './interactive-media.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -155,12 +156,15 @@ export function checkAgent (agent) {
   return errors;
 }
 
-function checkActions (agent, actions, where) {
+function checkActions (agent, actions, where, inherited = []) {
   const errors = [];
   const perms = new Set(agent.permissions || []);
   const fields = new Map((agent.fields || []).map((f) => [f.key, f]));
   const statuses = new Set((agent.pipeline || []).map((p) => p.id));
+  const ids = new Set(inherited.map(a => a.id));
   for (const a of actions) {
+    if (ids.has(a.id)) errors.push(`${where} ${a.id}: action id appears twice`);
+    ids.add(a.id);
     if (!perms.has(a.kind)) errors.push(`${where} ${a.id}: ${a.kind} is not in the agent's permissions`);
     const p = a.payload || {};
     if (p.open && fields.get(p.open)?.type !== 'link') errors.push(`${where} ${a.id}: open ${p.open} is not a link field`);
@@ -178,8 +182,15 @@ export function checkItem (agent, item) {
   const fields = new Map((agent.fields || []).map((f) => [f.key, f]));
   const statuses = new Set((agent.pipeline || []).map((p) => p.id));
   const where = `item ${item.id}`;
+  if (item.media !== undefined) {
+    const error = mediaError(item.media);
+    if (error) errors.push(`${where}: ${error}`);
+  }
   if (item.agentId !== agent.id) errors.push(`${where}: agentId ${item.agentId} is not ${agent.id}`);
   for (const [k, v] of Object.entries(item.fields || {})) {
+    if (v?.type === 'image' && Array.isArray(v.urls) && v.urls.some(url => !mediaURL(url))) {
+      errors.push(`${where}: field ${k} needs public HTTPS image addresses`);
+    }
     const def = fields.get(k);
     if (!def) errors.push(`${where}: field ${k} is not one of the agent's fields`);
     else if (!valueTypeOk(def.type, v)) errors.push(`${where}: field ${k} is ${v?.type}, the agent says ${def.type}`);
@@ -190,7 +201,7 @@ export function checkItem (agent, item) {
   }
   if (statuses.size && !statuses.has(item.status)) errors.push(`${where}: status ${item.status} is not in the pipeline`);
   if (item.layout != null && !(agent.layouts || []).some((l) => l.id === item.layout)) errors.push(`${where}: layout ${item.layout} is not one of the agent's`);
-  errors.push(...checkActions(agent, item.actions || [], `${where} action`));
+  errors.push(...checkActions(agent, item.actions || [], `${where} action`, agent.actions || []));
   return errors;
 }
 

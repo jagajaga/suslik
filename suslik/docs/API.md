@@ -1939,6 +1939,21 @@ Live check without the owner's inbox: `POST /internal/test-users/:id/notify` on 
 
 ## Interactive cards
 
+Every card, including a card delivered through the Inbox, and every personal agent result may include
+an ordered `media` array of up to 20 photos and videos. For example,
+
+```json
+{"media":[
+  {"type":"image","url":"https://media.example.com/view.jpg","caption":"View from the entrance"},
+  {"type":"video","url":"https://media.example.com/tour.mp4","preview":"https://media.example.com/poster.jpg"}
+]}
+```
+
+Use direct HTTPS links. The optional preview is a still image, the optional caption is at most 300
+characters. Clients display thumbnails in order and open the tapped item in the native viewer.
+Media is for viewing only. Opening it never answers the card or approves an action. Do not send
+device tokens or session cookies to media hosts. Older clients may ignore this field.
+
 The bot can attach one interactive card to a reply: buttons, a single choice, a checklist, a short form or a
 confirmation. It decides that itself, with the `suslik_card` tool of the `suslik-cards` OpenClaw plugin
 (`openclaw/extensions/suslik-cards` in this repository), which posts the card to the bot listener
@@ -2063,6 +2078,19 @@ pipeline, every action is one its permissions allow).
 | | |
 |---|---|
 | `GET /api/v1/agents/schema` | the contract itself (`$defs`: Agent, Schedule, Budget, Layout, Value, ResultItem, Action, Rule, Run, Step, StreamEvent) |
+| `GET /api/v1/agents` | Owner only. Returns `{agents: Agent[]}` including drafts. |
+| `GET /api/v1/agents/templates` | Prefilled definitions for the draft tool. |
+| `POST /api/v1/agents` | Create an inert draft with its own chat. Supply a template id in `template` and overrides, or the complete editable definition. |
+| `GET /api/v1/agents/:id` | Bundle with results, rules and the last 100 runs, newest first. |
+| `GET /api/v1/agents/:id/items` | Filter by `status`, sort by `firstSeen` or `lastChanged`, page by `offset` and `limit` (maximum 100). |
+| `GET /api/v1/agents/:id/stream` | SSE with named events, JSON data, step ids and Last-Event-ID replay. Fetch the bundle after reconnecting. |
+| `POST /api/v1/agents/:id/:op` | Owner commands return a Bundle. Use `start`, `pause`, `resume`, `stop` or `run` with an empty object. Use `edit` with changed fields while draft or paused, `read` with optional item id, `action` with `{item,action,text?}`, or `undo` with `{rule}`. |
+
+The personal-agents skill proposes a draft with a Start card in an owner chat. Scheduled work runs
+as an isolated one-shot OpenClaw job with a finite tool list. Each new job receives active rules.
+The first inactive date is evaluated in the schedule's zone. Daily spending resets at local midnight.
+Reported usage is checked between jobs, so the last job can overshoot a limit. Missing costs pause the agent.
+An action opens a preparation card in the agent chat. A separate approval is required for delivery.
 
 - Layouts are a closed set drawn natively: `cards`, `table`, `tracker`, `checklist`, `report`, `map`. Any other type
   is drawn as a plain list of each item's title and fields, so an older app never breaks on a newer agent.
@@ -2072,6 +2100,10 @@ pipeline, every action is one its permissions allow).
   done directly: the agent prepares it and the owner approves a Send/Approve card in the Inbox first.
 
 ## Widgets
+
+The optional `media` array uses the same gallery as interactive cards. It travels with the message
+metadata for the native app. The HTML document and the read-only Telegram page stay isolated
+from the gallery. The document cannot read the media links or load resources from the network.
 
 The bot can attach a mini-app to a reply: one self-contained HTML document that the app runs under the bubble (a game,
 calculator, chart, form that computes). It decides that itself, with the `suslik_widget` tool of the `suslik-cards`

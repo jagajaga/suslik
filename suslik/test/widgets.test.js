@@ -243,7 +243,7 @@ test('the plugin offers the tool and posts it to the listener', () => {
   assert.match(src, /name: 'suslik_widget'/);
   assert.match(src, /post\('\/internal\/widgets'/);
   const manifest = JSON.parse(fs.readFileSync(new URL('../openclaw-plugin/suslik-cards/openclaw.plugin.json', import.meta.url), 'utf8'));
-  assert.deepEqual(manifest.contracts.tools, ['suslik_card', 'suslik_card_close', 'suslik_widget', 'suslik_new_chat']);
+  assert.deepEqual(manifest.contracts.tools, ['suslik_card', 'suslik_card_close', 'suslik_widget', 'suslik_new_chat', 'suslik_agent_draft', 'suslik_agent_results', 'suslik_agent_report']);
 });
 
 test('HTTP: the API needs a session, the link does not and comes with the sandbox headers', async () => {
@@ -289,4 +289,17 @@ test('HTTP: the API needs a session, the link does not and comes with the sandbo
   assert.equal(sent.statusCode, 200, sent.body);
   assert.equal(sent.json().message.text, 'Done');
   await app.close();
+});
+
+test('gallery travels as native metadata and stays out of the web sandbox and public link', async () => {
+  const env = setup();
+  const media = [{ type: 'video', url: 'https://media.example.com/movie.mp4', preview: 'https://media.example.com/poster.jpg' }];
+  const { chat, made } = await run(env, sessionKey => env.widgets.create({ sessionKey, widget: { ...SPEC, media } }));
+  const row = env.widgets.row(made.id);
+  const message = env.store.message(chat.id, row.message_id);
+  assert.deepEqual(messageJson(message).widget.media, media);
+  assert.equal(env.widgets.document(chat.id, made.id, 1).html, DOC);
+  assert.doesNotMatch(env.widgets.linked(row.id, row.link_token).html, /media\.example\.com/);
+  assert.throws(() => normalizeWidget({ ...SPEC, media: [{ type: 'image', url: 'file:///local' }] }));
+  assert.throws(() => normalizeWidget({ ...SPEC, media, html: '<video src="https://media.example.com/movie.mp4"></video>' }));
 });

@@ -4,6 +4,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { loadConfig } from './config.js';
+import { PersonalAgents } from './personal-agents.js';
+import { AgentRunner } from './agent-runner.js';
 import { openDb, Store } from './db.js';
 import { Auth, OWNER_ID } from './auth.js';
 import { Pairing } from './pairing.js';
@@ -170,6 +172,7 @@ const liveMemory = new LiveMemory({ graphs, vault, meetingsApi: msCall, dossiers
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, memory: liveMemory, log });
 // The owner's current time zone (src/owner-zone.js): the apps report and set it, the bot reads it.
 const ownerZone = new OwnerZone({ dir: config.ownerZoneDir, fallback: config.timeZone || 'UTC' });
+bridge.personalAgents = new PersonalAgents({ db, bridge, cards, zone: () => ownerZone.json().zone });
 const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, ownerZone, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
@@ -194,6 +197,10 @@ if (config.ai.backfill) {
 }
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
+bridge.agentRunner = new AgentRunner(bridge.personalAgents, oc, notify, log);
+const agentTimer = setInterval(() => bridge.agentRunner.tick().catch(e => log(e.message)), 15000);
+agentTimer.unref();
+
 const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, memoryGate, ownerZone, log });
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
@@ -223,6 +230,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {
     oc.stop();
     await internal.close();
+    clearInterval(agentTimer);
     await app.close();
     db.close();
     process.exit(0);

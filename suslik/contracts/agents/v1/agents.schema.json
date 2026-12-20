@@ -205,6 +205,18 @@
       ]
     },
 
+    "Media": {
+      "type": "array", "maxItems": 20,
+      "items": {
+        "type": "object", "required": ["type", "url"], "additionalProperties": false,
+        "properties": {
+          "type": { "enum": ["image", "video"] },
+          "url": { "type": "string", "pattern": "^https://", "maxLength": 2000 },
+          "preview": { "type": "string", "pattern": "^https://", "maxLength": 2000 },
+          "caption": { "type": "string", "maxLength": 300 }
+        }
+      }
+    },
     "ResultItem": {
       "type": "object",
       "required": ["id", "agentId", "key", "fields", "status", "firstSeen", "lastChanged", "history", "actions"],
@@ -213,6 +225,7 @@
         "id": { "$ref": "#/$defs/Id" },
         "agentId": { "$ref": "#/$defs/Id" },
         "key": { "type": "string", "minLength": 1, "maxLength": 300, "description": "The agent's stable key for the thing (its id or URL): the same key is the same item." },
+        "media": { "$ref": "#/$defs/Media" },
         "layout": { "type": ["string", "null"], "description": "The layout id it belongs to; null: every layout." },
         "fields": { "type": "object", "propertyNames": { "$ref": "#/$defs/Key" }, "additionalProperties": { "$ref": "#/$defs/Value" } },
         "status": { "$ref": "#/$defs/Key" },

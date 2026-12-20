@@ -64,6 +64,10 @@
   "items": [
     {
       "id": "it_c1", "agentId": "ag_cards1", "key": "https://listings-a.example.com/l/1001", "layout": null,
+      "media": [
+        { "type": "image", "url": "https://media.example.com/l/1001/1.jpg", "preview": "https://media.example.com/l/1001/thumb.jpg", "caption": "Living room" },
+        { "type": "video", "url": "https://media.example.com/l/1001/tour.mp4", "preview": "https://media.example.com/l/1001/tour.jpg", "caption": "Walkthrough" }
+      ],
       "fields": {
         "title": { "type": "text", "value": "Bright two-room flat" },
         "price": { "type": "money", "amount": 1450, "currency": "EUR", "period": "month" },
