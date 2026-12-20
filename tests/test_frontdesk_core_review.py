@@ -2637,6 +2637,11 @@ def test_the_card_and_digest_words_read_as_agreed():
         "Тогда и назовите его. Не отправляйте его сообщением: прислать число может любой, у кого есть ваша ссылка."]
     for lang, word in (("en", r"\bcodes?\b"), ("ru", r"\bкод")):
         assert not {k: v for k, v in core[lang].items() if k.startswith("asker.") and re.search(word, v, re.I)}, lang
+    # the signing sheet's line for sending a phone its number, and the device row after it; the sheet shows the
+    # person beside it, so neither names them
+    assert [core[lang][k] for lang in ("en", "ru") for k in ("sendNumber", "line.device.nonce_sent")] == [
+        "Send a number to their phone", "Number sent to their phone",
+        "Отправить число на их телефон", "Число отправлено на их телефон"]
     # the approving devices' rows (GET /v1/approvers `state`); {date} is the app's, from provisional_until and the
     # pending revocation's effective_at
     assert [core[lang][k] for lang in ("en", "ru") for k in ("line.approver.provisional",
