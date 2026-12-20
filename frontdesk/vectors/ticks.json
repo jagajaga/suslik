@@ -1,7 +1,80 @@
 {
- "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are choices, each capped to what the server enforces (`effective`), and the bodies they sign (policy.set, then one auto_switch.set per automatic intent, in this order); `refusals` are choices that make no body; `readback` is records read back into a choice, `form` \"old\" where the app shows the circle as saved in the old form, to check and save again; `templates` are the ready-made circles per preset, for invented parts by kind (a Work circle of its own per job where the preset makes one). A part's id starts with \"ct_\": it is one of the owner's contours. `set2` is policy.set2: a choice (null: a body built by hand), the body it signs and what every reader derives from it with the contours (each with its `kind`) as they are now. `blocks`: whether a circle's policy record shares nothing (`nothing`, ticks.shares_nothing): its list then blocks, and anyone on it gets nothing from any circle. `proposals` are the circles Suslik proposes from invented parts (ticks.proposals: one per part of a kind the registry's `proposals` lists, never for a part of no kind, never shared, deleted, already on in a circle (`taken`) or deleted as a proposal (`dismissed`)), each with the policy.set2 body its ticks sign.",
+ "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are choices, each capped to what the server enforces (`effective`), and the bodies they sign (policy.set, then one auto_switch.set per automatic intent, in this order); `refusals` are choices that make no body; `readback` is records read back into a choice, `form` \"old\" where the app shows the circle as saved in the old form, to check and save again; `templates` are the ready-made circles per preset, for invented parts by kind (a Work circle of its own per job where the preset makes one). A part's id starts with \"ct_\": it is one of the owner's contours. `set2` is policy.set2: a choice (null: a body built by hand), the body it signs and what every reader derives from it with the contours (each with its `kind`) as they are now. `blocks`: whether a circle's newest policy record makes its list a block (`blocks`, ticks.blocks): a policy.set2 carrying the signed marker `blocked` (desk-core takes only `blocked: true` with every kind at ask, off or never and no part, `readable`), or an old-form policy.set that shares nothing; anyone on such a list gets nothing from any circle. A policy.set2 with no `blocked` key never blocks, even when it shares nothing. `blocked_refusals` are choices that sign no policy.set2: the marker with anything on, or not true. The ready-made Blocked circle's choices carry `blocked: true` (`templates`). `proposals` are the circles Suslik proposes from invented parts (ticks.proposals: one per part of a kind the registry's `proposals` lists, never for a part of no kind, never shared, deleted, already on in a circle (`taken`) or deleted as a proposal (`dismissed`)), each with the policy.set2 body its ticks sign.",
+ "blocked_refusals": [
+  {
+   "choice": {
+    "blocked": true,
+    "levels": {
+     "availability": 1
+    },
+    "parts": {}
+   },
+   "contours": {
+    "ct_family": {
+     "kind": "personal_life"
+    },
+    "ct_job1": {
+     "kind": "work"
+    },
+    "ct_job2": {
+     "kind": "work"
+    },
+    "ct_rowing": {
+     "kind": "interests"
+    }
+   },
+   "why": "the marker with a kind ticked"
+  },
+  {
+   "choice": {
+    "blocked": true,
+    "levels": {},
+    "parts": {
+     "ct_job1": 1
+    }
+   },
+   "contours": {
+    "ct_family": {
+     "kind": "personal_life"
+    },
+    "ct_job1": {
+     "kind": "work"
+    },
+    "ct_job2": {
+     "kind": "work"
+    },
+    "ct_rowing": {
+     "kind": "interests"
+    }
+   },
+   "why": "the marker with a part on"
+  },
+  {
+   "choice": {
+    "blocked": false,
+    "levels": {},
+    "parts": {}
+   },
+   "contours": {
+    "ct_family": {
+     "kind": "personal_life"
+    },
+    "ct_job1": {
+     "kind": "work"
+    },
+    "ct_job2": {
+     "kind": "work"
+    },
+    "ct_rowing": {
+     "kind": "interests"
+    }
+   },
+   "why": "the marker false: left out instead"
+  }
+ ],
  "blocks": [
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -17,11 +90,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made inner, private"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -43,11 +117,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made inner, private, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -63,11 +138,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made inner, balanced"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -89,11 +165,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made inner, balanced, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -109,11 +186,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made inner, open"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -135,11 +213,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made inner, open, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -155,11 +234,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made family_friends, private"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -181,11 +261,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made family_friends, private, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -201,11 +282,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made family_friends, balanced"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -227,11 +309,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made family_friends, balanced, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -247,11 +330,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made family_friends, open"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -273,11 +357,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made family_friends, open, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -288,11 +373,12 @@
     "parts": {},
     "registry": 3
    },
-   "nothing": true,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made work, private"
   },
   {
+   "blocks": true,
    "body": {
     "circle": "tc_x",
     "contours": [],
@@ -309,11 +395,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": true,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made work, private, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -328,11 +415,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made work, balanced"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -353,11 +441,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made work, balanced, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -372,11 +461,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made work, open"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -397,11 +487,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made work, open, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -412,11 +503,12 @@
     "parts": {},
     "registry": 3
    },
-   "nothing": true,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made known, private"
   },
   {
+   "blocks": true,
    "body": {
     "circle": "tc_x",
     "contours": [],
@@ -433,11 +525,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": true,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made known, private, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -453,11 +546,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made known, balanced"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -479,11 +573,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made known, balanced, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -499,11 +594,12 @@
     },
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made known, open"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "contours": [
@@ -525,12 +621,14 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": false,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made known, open, the old form"
   },
   {
+   "blocks": true,
    "body": {
+    "blocked": true,
     "circle": "tc_x",
     "kinds": {
      "availability": "ask",
@@ -540,11 +638,12 @@
     "parts": {},
     "registry": 3
    },
-   "nothing": true,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made blocked, private"
   },
   {
+   "blocks": true,
    "body": {
     "circle": "tc_x",
     "contours": [],
@@ -561,12 +660,14 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": true,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made blocked, private, the old form"
   },
   {
+   "blocks": true,
    "body": {
+    "blocked": true,
     "circle": "tc_x",
     "kinds": {
      "availability": "ask",
@@ -576,11 +677,12 @@
     "parts": {},
     "registry": 3
    },
-   "nothing": true,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made blocked, balanced"
   },
   {
+   "blocks": true,
    "body": {
     "circle": "tc_x",
     "contours": [],
@@ -597,12 +699,14 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": true,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made blocked, balanced, the old form"
   },
   {
+   "blocks": true,
    "body": {
+    "blocked": true,
     "circle": "tc_x",
     "kinds": {
      "availability": "ask",
@@ -612,11 +716,12 @@
     "parts": {},
     "registry": 3
    },
-   "nothing": true,
    "op": "policy.set2",
+   "readable": true,
    "why": "ready-made blocked, open"
   },
   {
+   "blocks": true,
    "body": {
     "circle": "tc_x",
     "contours": [],
@@ -633,11 +738,12 @@
     "registry": 3,
     "trip_lead_days": 3
    },
-   "nothing": true,
    "op": "policy.set",
+   "readable": null,
    "why": "ready-made blocked, open, the old form"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": {
@@ -648,11 +754,12 @@
     "parts": {},
     "registry": 3
    },
-   "nothing": true,
    "op": "policy.set2",
-   "why": "every kind at a cell that releases nothing"
+   "readable": true,
+   "why": "every kind at a cell that releases nothing, no marker: no block"
   },
   {
+   "blocks": false,
    "body": {
     "circle": "tc_x",
     "kinds": [
@@ -663,9 +770,83 @@
     "parts": {},
     "registry": 3
    },
-   "nothing": false,
    "op": "policy.set2",
-   "why": "not of its shape: no block (it releases nothing anyway)"
+   "readable": false,
+   "why": "not of its shape, no marker: no block"
+  },
+  {
+   "blocks": true,
+   "body": {
+    "blocked": true,
+    "circle": "tc_x",
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "op": "policy.set2",
+   "readable": true,
+   "why": "the marker, nothing ticked: a block"
+  },
+  {
+   "blocks": true,
+   "body": {
+    "blocked": false,
+    "circle": "tc_x",
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "op": "policy.set2",
+   "readable": false,
+   "why": "the marker false: desk-core refuses it; signed anyway, it blocks (fail closed)"
+  },
+  {
+   "blocks": true,
+   "body": {
+    "blocked": true,
+    "circle": "tc_x",
+    "kinds": {
+     "availability": 1,
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "registry": 3
+   },
+   "op": "policy.set2",
+   "readable": false,
+   "why": "the marker with a kind ticked: desk-core refuses it; signed anyway, it blocks and releases nothing"
+  },
+  {
+   "blocks": true,
+   "body": {
+    "blocked": false,
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "op": "policy.set",
+   "readable": null,
+   "why": "the old form, sharing nothing: its marker is not read, it blocks"
   }
  ],
  "makes": [
@@ -2015,6 +2196,160 @@
     "parts": {}
    },
    "why": "a switch with no policy"
+  },
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "old",
+   "policy": {
+    "circle": "tc_x",
+    "contours": [],
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "quotes_auto": false,
+    "registry": 3,
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": false,
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
+   },
+   "why": "the old form sharing nothing: it blocks until he saves it again, as Blocked or as sharing nothing"
+  },
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "ticks",
+   "policy": {
+    "contours": [],
+    "form": 2,
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "quotes_auto": false,
+    "registry": 3,
+    "set2": {
+     "blocked": true,
+     "circle": "tc_x",
+     "kinds": {
+      "availability": "ask",
+      "contact": "ask",
+      "whereabouts": "ask"
+     },
+     "parts": {},
+     "registry": 3
+    },
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": false,
+    "blocked": true,
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
+   },
+   "why": "policy.set2 with the Blocked marker"
+  },
+  {
+   "auto": {},
+   "contours": {
+    "ct_a": {},
+    "ct_b": {},
+    "ct_gone": {
+     "deleted": true
+    },
+    "ct_never": {
+     "never_out": true
+    }
+   },
+   "form": "ticks",
+   "policy": {
+    "contours": [],
+    "form": 2,
+    "intents": {
+     "availability": "none",
+     "meeting_request": "none",
+     "plans": "none",
+     "preference": "none",
+     "recommendation": "none",
+     "status": "none",
+     "whereabouts": "none"
+    },
+    "kinds": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {},
+    "quotes_auto": false,
+    "registry": 3,
+    "set2": {
+     "circle": "tc_x",
+     "kinds": {
+      "availability": "ask",
+      "contact": "ask",
+      "whereabouts": "ask"
+     },
+     "parts": {},
+     "registry": 3
+    },
+    "trip_lead_days": 3
+   },
+   "ticks": {
+    "automatic": false,
+    "levels": {
+     "availability": "ask",
+     "contact": "ask",
+     "whereabouts": "ask"
+    },
+    "parts": {}
+   },
+   "why": "policy.set2 sharing nothing, no marker: no block"
   }
  ],
  "refusals": [
@@ -2603,7 +2938,7 @@
   }
  ],
  "table": {
-  "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (answers drafted from that part, each sent only with his approval; such a level is worded by its `facts` tier, level.marked for 0 and level.facts1-3 above, never as a detail the server does not check). A part level's `facts` is the finest tier of his facts in that part (1 general, 2 specific, 3 detailed, of `fact_tiers`; 0 none) the drafter may read for a circle signed with policy.set2: desk-export signs a part row only for such a fact and the drafter's proxy checks it again; facts he marked \"may be quoted\" go at any level, as before; a circle signed with policy.set gets none of them, only what he marked. A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind (`kind` on its contours.set entry); a part of no kind gets no unmarked facts and no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter, `by` what finds it: the labeller's categories, a part he marked never shared, or the people check. `proposals`: the circles Suslik proposes when he first opens Circles, one for each of his parts of a kind listed here (each job, each hobby, each family group): that part on at `own`, every other part off, and these `levels`; their words name the part and say why (`proposal.<kind>`, `proposal.<kind>.why`), from nothing but the part's own name and the kind he gave it. Circles are independent sets: none contains another, and a person in several gets the union of what each allows.",
+  "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (answers drafted from that part, each sent only with his approval; such a level is worded by its `facts` tier, level.marked for 0 and level.facts1-3 above, never as a detail the server does not check). A part level's `facts` is the finest tier of his facts in that part (1 general, 2 specific, 3 detailed, of `fact_tiers`; 0 none) the drafter may read for a circle signed with policy.set2: desk-export signs a part row only for such a fact and the drafter's proxy checks it again; facts he marked \"may be quoted\" go at any level, as before; a circle signed with policy.set gets none of them, only what he marked. A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind (`kind` on its contours.set entry); a part of no kind gets no unmarked facts and no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter, `by` what finds it: the labeller's categories, a part he marked never shared, or the people check. `proposals`: the circles Suslik proposes when he first opens Circles, one for each of his parts of a kind listed here (each job, each hobby, each family group): that part on at `own`, every other part off, and these `levels`; their words name the part and say why (`proposal.<kind>`, `proposal.<kind>.why`), from nothing but the part's own name and the kind he gave it; the short lines under a proposal's name are `proposal.shares` and `proposal.asksFirst` ({what}: the app's list of the registry's kind and part words) and `proposal.people` ({people}: the people it suggests). The ready-made `blocked` circle signs policy.set2 with `blocked: true` (ticks.blocks): anyone on its list gets nothing from any circle; any other circle that shares nothing simply shares nothing. Circles are independent sets: none contains another, and a person in several gets the union of what each allows.",
   "automatic": [
    "availability",
    "whereabouts",
@@ -3031,14 +3366,17 @@
     "preset.private": "Private",
     "preset.private.line": "Everyone but your inner circle gets one level less",
     "proposal.accept": "Add this circle",
+    "proposal.asksFirst": "Asks you first: {what}",
     "proposal.delete": "Delete",
     "proposal.interests": "{part}",
     "proposal.interests.why": "{part} is a hobby in your parts of data. This circle shares {part}, and whether you're free or busy each day across your whole calendar, with no details. Nothing from your other parts; for where you are and your contacts, it asks you first.",
     "proposal.none": "Suslik found no jobs, hobbies or family in your data yet. Make a circle yourself.",
+    "proposal.people": "Suggested people: {people}",
     "proposal.people.why": "Named in your facts in {part}",
     "proposal.personal_life": "{part}",
     "proposal.personal_life.why": "{part} is part of your personal life in your parts of data. This circle shares {part}, and when you're free or busy (morning, afternoon, evening, with their clock times) across your whole calendar, with no details; your country on days you're home; and your trips with their city, except trips of your other parts, whose days show as busy. Nothing else from your other parts; for your contacts, it asks you first.",
     "proposal.rename": "Rename",
+    "proposal.shares": "Shares: {what}",
     "proposal.title": "Circles Suslik found in your data",
     "proposal.work": "{part}",
     "proposal.work.why": "{part} is a job in your parts of data. This circle shares {part}, and when you're free or busy (morning, afternoon, evening) across your whole calendar, with no details; a day you travel shows as busy. Nothing from your other parts; for where you are and your contacts, it asks you first.",
@@ -3108,14 +3446,17 @@
     "preset.private": "\u0417\u0430\u043a\u0440\u044b\u0442\u043e",
     "preset.private.line": "\u0412\u0441\u0435, \u043a\u0440\u043e\u043c\u0435 \u0441\u0430\u043c\u044b\u0445 \u0431\u043b\u0438\u0437\u043a\u0438\u0445, \u043f\u043e\u043b\u0443\u0447\u0430\u044e\u0442 \u043d\u0430 \u0443\u0440\u043e\u0432\u0435\u043d\u044c \u043c\u0435\u043d\u044c\u0448\u0435",
     "proposal.accept": "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u043a\u0440\u0443\u0433",
+    "proposal.asksFirst": "\u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0441\u043f\u0440\u043e\u0441\u0438\u0442 \u0432\u0430\u0441: {what}",
     "proposal.delete": "\u0423\u0434\u0430\u043b\u0438\u0442\u044c",
     "proposal.interests": "{part}",
     "proposal.interests.why": "\u00ab{part}\u00bb \u2014 \u0443\u0432\u043b\u0435\u0447\u0435\u043d\u0438\u0435 \u0432 \u0432\u0430\u0448\u0438\u0445 \u0447\u0430\u0441\u0442\u044f\u0445 \u0434\u0430\u043d\u043d\u044b\u0445. \u042d\u0442\u043e\u0442 \u043a\u0440\u0443\u0433 \u0432\u0438\u0434\u0438\u0442 \u00ab{part}\u00bb \u0438 \u0442\u043e, \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u044b \u0432\u044b \u0438\u043b\u0438 \u0437\u0430\u043d\u044f\u0442\u044b \u0432 \u043a\u0430\u0436\u0434\u044b\u0439 \u0434\u0435\u043d\u044c, \u043f\u043e \u0432\u0441\u0435\u043c\u0443 \u043a\u0430\u043b\u0435\u043d\u0434\u0430\u0440\u044e, \u0431\u0435\u0437 \u043f\u043e\u0434\u0440\u043e\u0431\u043d\u043e\u0441\u0442\u0435\u0439. \u041d\u0438\u0447\u0435\u0433\u043e \u0438\u0437 \u0434\u0440\u0443\u0433\u0438\u0445 \u0447\u0430\u0441\u0442\u0435\u0439; \u0433\u0434\u0435 \u0432\u044b \u0438 \u0432\u0430\u0448\u0438 \u043a\u043e\u043d\u0442\u0430\u043a\u0442\u044b \u2014 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u0441\u043f\u0440\u043e\u0441\u0438\u0442 \u0432\u0430\u0441.",
     "proposal.none": "Suslik \u043f\u043e\u043a\u0430 \u043d\u0435 \u043d\u0430\u0448\u0451\u043b \u0432 \u0432\u0430\u0448\u0438\u0445 \u0434\u0430\u043d\u043d\u044b\u0445 \u043d\u0438 \u0440\u0430\u0431\u043e\u0442, \u043d\u0438 \u0443\u0432\u043b\u0435\u0447\u0435\u043d\u0438\u0439, \u043d\u0438 \u0441\u0435\u043c\u044c\u0438. \u0421\u043e\u0437\u0434\u0430\u0439\u0442\u0435 \u043a\u0440\u0443\u0433 \u0441\u0430\u043c\u0438.",
+    "proposal.people": "\u041f\u0440\u0435\u0434\u043b\u043e\u0436\u0435\u043d\u043d\u044b\u0435 \u043b\u044e\u0434\u0438: {people}",
     "proposal.people.why": "\u0423\u043f\u043e\u043c\u0438\u043d\u0430\u044e\u0442\u0441\u044f \u0432 \u0432\u0430\u0448\u0438\u0445 \u0444\u0430\u043a\u0442\u0430\u0445 \u0438\u0437 \u00ab{part}\u00bb",
     "proposal.personal_life": "{part}",
     "proposal.personal_life.why": "\u00ab{part}\u00bb \u2014 \u043b\u0438\u0447\u043d\u0430\u044f \u0436\u0438\u0437\u043d\u044c \u0432 \u0432\u0430\u0448\u0438\u0445 \u0447\u0430\u0441\u0442\u044f\u0445 \u0434\u0430\u043d\u043d\u044b\u0445. \u042d\u0442\u043e\u0442 \u043a\u0440\u0443\u0433 \u0432\u0438\u0434\u0438\u0442 \u00ab{part}\u00bb \u0438 \u0442\u043e, \u043a\u043e\u0433\u0434\u0430 \u0432\u044b \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u044b \u0438\u043b\u0438 \u0437\u0430\u043d\u044f\u0442\u044b (\u0443\u0442\u0440\u043e, \u0434\u0435\u043d\u044c, \u0432\u0435\u0447\u0435\u0440, \u0441 \u0442\u043e\u0447\u043d\u044b\u043c \u0432\u0440\u0435\u043c\u0435\u043d\u0435\u043c), \u043f\u043e \u0432\u0441\u0435\u043c\u0443 \u043a\u0430\u043b\u0435\u043d\u0434\u0430\u0440\u044e, \u0431\u0435\u0437 \u043f\u043e\u0434\u0440\u043e\u0431\u043d\u043e\u0441\u0442\u0435\u0439; \u0432\u0430\u0448\u0443 \u0441\u0442\u0440\u0430\u043d\u0443 \u0432 \u0434\u043d\u0438, \u043a\u043e\u0433\u0434\u0430 \u0432\u044b \u0434\u043e\u043c\u0430; \u0438 \u0432\u0430\u0448\u0438 \u043f\u043e\u0435\u0437\u0434\u043a\u0438 \u0441 \u0433\u043e\u0440\u043e\u0434\u043e\u043c, \u043a\u0440\u043e\u043c\u0435 \u043f\u043e\u0435\u0437\u0434\u043e\u043a \u0434\u0440\u0443\u0433\u0438\u0445 \u0447\u0430\u0441\u0442\u0435\u0439: \u0438\u0445 \u0434\u043d\u0438 \u0432\u0438\u0434\u043d\u044b \u043a\u0430\u043a \u0437\u0430\u043d\u044f\u0442\u044b\u0435. \u0411\u043e\u043b\u044c\u0448\u0435 \u043d\u0438\u0447\u0435\u0433\u043e \u0438\u0437 \u0434\u0440\u0443\u0433\u0438\u0445 \u0447\u0430\u0441\u0442\u0435\u0439; \u0432\u0430\u0448\u0438 \u043a\u043e\u043d\u0442\u0430\u043a\u0442\u044b \u2014 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u0441\u043f\u0440\u043e\u0441\u0438\u0442 \u0432\u0430\u0441.",
     "proposal.rename": "\u041f\u0435\u0440\u0435\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u0442\u044c",
+    "proposal.shares": "\u0412\u0438\u0434\u0438\u0442: {what}",
     "proposal.title": "\u041a\u0440\u0443\u0433\u0438, \u043a\u043e\u0442\u043e\u0440\u044b\u0435 Suslik \u043d\u0430\u0448\u0451\u043b \u0432 \u0432\u0430\u0448\u0438\u0445 \u0434\u0430\u043d\u043d\u044b\u0445",
     "proposal.work": "{part}",
     "proposal.work.why": "\u00ab{part}\u00bb \u2014 \u0440\u0430\u0431\u043e\u0442\u0430 \u0432 \u0432\u0430\u0448\u0438\u0445 \u0447\u0430\u0441\u0442\u044f\u0445 \u0434\u0430\u043d\u043d\u044b\u0445. \u042d\u0442\u043e\u0442 \u043a\u0440\u0443\u0433 \u0432\u0438\u0434\u0438\u0442 \u00ab{part}\u00bb \u0438 \u0442\u043e, \u043a\u043e\u0433\u0434\u0430 \u0432\u044b \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u044b \u0438\u043b\u0438 \u0437\u0430\u043d\u044f\u0442\u044b (\u0443\u0442\u0440\u043e, \u0434\u0435\u043d\u044c, \u0432\u0435\u0447\u0435\u0440), \u043f\u043e \u0432\u0441\u0435\u043c\u0443 \u043a\u0430\u043b\u0435\u043d\u0434\u0430\u0440\u044e, \u0431\u0435\u0437 \u043f\u043e\u0434\u0440\u043e\u0431\u043d\u043e\u0441\u0442\u0435\u0439; \u0434\u0435\u043d\u044c \u0432 \u043f\u043e\u0435\u0437\u0434\u043a\u0435 \u0432\u0438\u0434\u0435\u043d \u043a\u0430\u043a \u0437\u0430\u043d\u044f\u0442\u044b\u0439. \u041d\u0438\u0447\u0435\u0433\u043e \u0438\u0437 \u0434\u0440\u0443\u0433\u0438\u0445 \u0447\u0430\u0441\u0442\u0435\u0439; \u0433\u0434\u0435 \u0432\u044b \u0438 \u0432\u0430\u0448\u0438 \u043a\u043e\u043d\u0442\u0430\u043a\u0442\u044b \u2014 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u0441\u043f\u0440\u043e\u0441\u0438\u0442 \u0432\u0430\u0441.",
@@ -3609,6 +3950,7 @@
    "choices": [
     {
      "choice": {
+      "blocked": true,
       "levels": {
        "availability": "ask",
        "contact": "ask",
@@ -3643,6 +3985,7 @@
    "choices": [
     {
      "choice": {
+      "blocked": true,
       "levels": {
        "availability": "ask",
        "contact": "ask",
@@ -3677,6 +4020,7 @@
    "choices": [
     {
      "choice": {
+      "blocked": true,
       "levels": {
        "availability": "ask",
        "contact": "ask",

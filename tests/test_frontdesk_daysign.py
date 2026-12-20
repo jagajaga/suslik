@@ -1897,12 +1897,13 @@ def test_clock_hours_need_the_segments_and_the_city_from_one_circle(cal):
     assert all(r["times"] and r["local"] for r in out["people"]["pe_ivy"]["days"] if r["segs"])
 
 
-@pytest.mark.parametrize("form", ["old", "set2"])
+@pytest.mark.parametrize("form", ["old", "set2", "empty"])
 def test_someone_on_blocked_and_in_another_circle_gets_no_rows(cal, form):
-    """A list that shares nothing blocks (sender.blocked_by): Dana is in Friends, which shares her days and country,
-    and on Blocked's list (an old move that never re-signed the list it left). The day signer signs her nothing: no
-    day, no trip, no manifest, as for someone in no circle. Eve, in a circle of her own, is untouched; off Blocked's
-    list, Dana's rows come back."""
+    """A list that blocks (sender.blocked_by): Dana is in Friends, which shares her days and country, and on Blocked's
+    list (an old move that never re-signed the list it left), signed with the marker `blocked: true` or an old-form
+    record that shares nothing. The day signer signs her nothing: no day, no trip, no manifest, as for someone in no
+    circle. Eve, in a circle of her own, is untouched; off Blocked's list, Dana's rows come back. A policy.set2 with
+    nothing ticked and no marker (`empty`) is no block: her rows come as Friends allows."""
     import ticks as TK
     cal.ready()
     _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_open",))
@@ -1911,10 +1912,13 @@ def test_someone_on_blocked_and_in_another_circle_gets_no_rows(cal, form):
         cal.w.commit("release", "policy.set", "policy:tc_blocked", {
             "circle": "tc_blocked", "intents": {}, "contours": [], "trip_lead_days": 3})
     else:
-        [(_, choice)] = TK.template("blocked")
+        [(_, choice)] = TK.template("blocked") if form == "set2" else [(None, {"levels": {}, "parts": {}})]
         cal.w.commit("release", "policy.set2", "policy:tc_blocked", TK.set2_body("tc_blocked", choice, {}))
     cal.w.commit("release", "circle.members", "members:tc_blocked", {"circle": "tc_blocked", "people": [PERSON]})
     out = cal.compute()
+    if form == "empty":
+        assert out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
+        return
     assert PERSON not in out["people"] and OTHER in out["people"]
     cal.w.commit("release", "circle.members", "members:tc_blocked", {"circle": "tc_blocked", "people": []})
     out = cal.compute()

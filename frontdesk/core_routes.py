@@ -426,7 +426,7 @@ def owner_router(desk: Desk) -> Router:
             auto = {i: on for (tc, i), on in v.auto.items() if tc == cid}
             members = c.get("members") or []
             out.append({"id": cid, "members": members, "policy": c.get("policy"),
-                        # `blocked`: those of its people on a list that shares nothing (sender.blocked_by), who get
+                        # `blocked`: those of its people on a list that blocks (sender.blocked_by), who get
                         # nothing from this circle either, its automatic answers included: the app shows each with
                         # `circle.member.blocked` ({circle}: the blocking lists' names) instead of as a member
                         "blocked": _blocked_members(rel, members, cid),
@@ -441,7 +441,7 @@ def owner_router(desk: Desk) -> Router:
             "circles": out, "contours": named,
             # `several`: everyone in more than one circle (each gets what every circle of theirs allows), for the app
             # to show the owner under `circle.several`, so a person placed twice by older records is never missed.
-            # `blocked`: those of their circles that share nothing (sender.blocked_by, the check every reader runs):
+            # `blocked`: those of their circles that block (sender.blocked_by, the check every reader runs):
             # such a list blocks, so they get nothing from any circle, and the app says so once (circle.several.blocked)
             "several": [{"person": p, "circles": cs, "blocked": rel.blocked_by(p)} for p in sorted(v.person_circles)
                         if len(cs := v.circles_of(p)) > 1],
@@ -452,8 +452,8 @@ def owner_router(desk: Desk) -> Router:
     add("GET", "/v1/trust-circles", circles)
 
     def _blocked_members(rel, people, circle: str | None = None) -> list:
-        """[{person, by: [circle]}] for each of `people` on a list that shares nothing other than `circle` (one that
-        shares nothing says so itself): they get nothing from any circle, only the polite no (sender.blocked_by)."""
+        """[{person, by: [circle]}] for each of `people` on a list that blocks other than `circle` (a list
+        that blocks says so itself): they get nothing from any circle, only the polite no (sender.blocked_by)."""
         out = []
         for p in sorted(set(people)):
             by = [c for c in rel.blocked_by(p) if c != circle]
@@ -496,7 +496,8 @@ def owner_router(desk: Desk) -> Router:
         # a policy.set2 every reader reads as signed, or none: one it cannot read would release nothing
         set2 = [i["leaf"]["body"] for i in checked["changes"] if i["leaf"]["op"] == "policy.set2"]
         if set2 and not all(TK.readable(b2, desk.view().contours) for b2 in set2):
-            raise HttpError(422, "bad_policy", "a policy.set2 body is {circle, kinds, parts, registry} of levels")
+            raise HttpError(422, "bad_policy", "a policy.set2 body is {circle, kinds, parts, registry} of levels, "
+                            "with `blocked: true` only when every kind is ask, off or never and no part is on")
         out = desk.apply(b, checked)
         last = {i["leaf"]["obj"]: i for i in checked["changes"] if i["leaf"]["op"] == "auto_switch.set"}
         # a switch off goes on the direct path too; a switch off, then on again, is on
@@ -604,7 +605,7 @@ def owner_router(desk: Desk) -> Router:
         set2 = [i["leaf"]["body"] for i in checked["changes"] if i["leaf"]["op"] == "policy.set2"]
         if set2 != [TK.set2_body(cid, pr["ticks"], v.contours)]:
             raise HttpError(409, "proposal_changed", "sign the proposal's ticks as they are offered now")
-        # someone on a list that shares nothing would get nothing in the new circle either, while its reason says
+        # someone on a list that blocks would get nothing in the new circle either, while its reason says
         # what it shares: refused, nothing appended, and the app shows who and why (circle.member.blocked)
         people = [p for i in checked["changes"] if i["leaf"]["op"] == "circle.members"
                   for p in (i["leaf"]["body"].get("people") or []) if isinstance(p, str)]
