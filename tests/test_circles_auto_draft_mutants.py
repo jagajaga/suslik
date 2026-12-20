@@ -133,7 +133,7 @@ MUTANTS = [
      VECTORS, REPLAY),
     ("the senders take a his-days statement for another ask", "sender.py",
      'his.get("person") == person and his.get("ask_sha256") == ask_hash,', 'his.get("person") == person,',
-     VECTORS, REPLAY),
+     TESTS, CHECKERS),
     ("a trip's own days are left out of the budget", "sender.py",
      '        if o["k"] == "trip":\n            a, b = R._date', '        if False:\n            a, b = R._date',
      VECTORS, REPLAY),

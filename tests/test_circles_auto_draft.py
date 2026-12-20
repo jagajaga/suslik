@@ -323,7 +323,8 @@ def _cosign_entry(kit):
 
 @pytest.mark.parametrize("what, code", [
     ("holding", "auto_draft"), ("other_ask", "auto_draft"), ("dropped", "auto_draft"), ("row_gone", "auto_context"),
-    ("verdict_held", "held"), ("verdict_other", "verdict_mismatch"), ("no_verdict", "signed_shape")])
+    ("verdict_held", "held"), ("verdict_other", "verdict_mismatch"), ("no_verdict", "signed_shape"),
+    ("his_other", "wrong_statement")])
 def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(kit, what, code):
     a, entry = _cosign_entry(kit)
     item = json.loads(json.dumps(entry["item"]))
@@ -337,6 +338,14 @@ def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(ki
         item["draft"] = compkey.sign_obj(key, "desk-llm-proxy", "draft", {**d, "dropped": 1})
     elif what == "row_gone":
         item["rows"] = item["rows"][1:]
+    elif what == "his_other":                                      # a his-days statement for another question,
+        import draft_schema as DSC                                 # the draft written from it
+        his = {**item["hisdays"]["obj"], "ask_sha256": "ab" * 32}
+        item["hisdays"] = compkey.sign_obj(kit.owner.comp_keys["day-signer"], "day-signer", "hisdays", his)
+        rel = SND.release_state(kit.owner.state())
+        pol = SND._auto_policy(item, rel, kit.person, item["parse"]["obj"])[2]
+        item["draft"] = compkey.sign_obj(key, "desk-llm-proxy", "draft", {
+            **d, "context_sha256": DSC.context_sha256([r["obj"] for r in item["rows"]], his, DSC.not_ticked(pol))})
     else:
         v = {"v": 1, "k": "verdict", "body_sha256": P.dhash({"text": d["text"] if what == "verdict_held" else "x"}),
              "class": "held" if what == "verdict_held" else "proceed", "detail": "", "at": kit.clock()}
@@ -385,8 +394,12 @@ def _kinds(rows):
 def test_an_automatic_circles_draft_is_written_without_his_own_words_and_parts(kit):
     """policy.set2 never lets quotes go by themselves (quotes_auto): a circle that answers by itself gets a draft
     written from his days and trips alone, so no quote or part of his can ride in what goes without him."""
-    kit.quote(SWIM)
     first, a = first_then_another(kit)
+    pol = SND.release_state(kit.owner.state()).policies[kit.circle]
+    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {      # his likes are the circle's to hear
+        "circle": kit.circle, "contours": pol["contours"], "intents": {**pol["intents"], "preference": "quotable"},
+        "trip_lead_days": pol["trip_lead_days"], "quotes_auto": False})
+    kit.quote(SWIM)
     kit.release_run()
     r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
     o = kit.desk.read_open(a)
@@ -423,7 +436,10 @@ def test_an_answer_he_took_back_never_goes_by_itself(kit):
 def test_a_reading_he_picked_waits_for_him(kit):
     first, a = first_then_another(kit)
     auto_on(kit)
-    kit.owner.commit("release", "parse.substitute", f"parse:{a}", {"ask": a})
+    card = kit.card(a)[0]
+    kit.owner.commit("release", "parse.substitute", f"parse:{a}", {
+        "ask": a, "ask_sha256": card["question"]["ask_sha256"], "parse": {**card["parse"]["obj"]["parse"],
+                                                                          "about": "owner"}})
     assert S.auto_release(kit.desk, RELEASE) == []
     assert is_open(kit, a) and fell(kit) == ["substitute"]
 
@@ -443,7 +459,10 @@ def test_between_a_digest_and_its_release_the_app_is_told_that_release(kit, monk
     asks in between (not at the next digest's)."""
     first, a = first_then_another(kit)
     auto_on(kit)
+    import core_decide as CD
     monkeypatch.setattr(S, "auto_item", lambda *x, **k: (None, {}))   # every check passes: the moment alone
-    kit.clock.t = MOMENT + 60_000
+    today = kit.desk.today(kit.desk.home_tz())
+    m = min(m for m in CD.digest_moments(kit.desk, today, kit.desk.view()) if m >= kit.clock())
+    kit.clock.t = m + 60_000                                        # a minute after the digest he had it at
     it, _ = card_item(kit, a)
-    assert it["auto"] == {"goes": True, "release_at": RELEASE, "why": None}
+    assert it["auto"] == {"goes": True, "release_at": m + S.RELEASE_DELAY_MS, "why": None}
