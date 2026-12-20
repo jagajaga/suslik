@@ -1493,7 +1493,9 @@ GoogleSetup = {
   client_secret, redirect_uris}}`).
 - **Link account** with `via: "server"`: Google sends the browser to this server's callback, which hands `state` and
   `code` to the connector (the PKCE verifier never leaves it) and shows a page with a button back to the app; the app
-  polls `GET …/google/login` as before. `parts` (default all three) and `actions` / `triage` choose the scopes as
+  polls `GET …/google/login` as before. A new label with no permission fields requests all services,
+  including full Drive, drafts, events and mail management. Any explicit selection overrides that default.
+  `drive: true` requests full Drive and omission preserves existing Drive access. `parts` (default all three) and `actions` / `triage` choose the scopes as
   docs/modules/google.md says; Google's page may still let him untick some, and `accounts[].parts` says what was
   granted. `via: "server"` needs `via == "server"` in the setup (else 400 `no_callback`): this server has a public
   https name (`SUSLIK_PUBLIC_ORIGIN`). Otherwise link with the device's loopback address as in Connections.
@@ -1501,7 +1503,7 @@ GoogleSetup = {
   (`messagesTotal`), the calendar list, the contacts (`totalPeople`). A disabled API is `disabled` with `fixUrl`; a
   token Google ended (access removed, the 7-day Testing limit) is `token.ok: false`. Linking an account again asks exactly what is sent, so the
   Google page adds an access (Calendar, Contacts, Gmail read, drafts and events) by linking again with it ticked and
-  removes one by linking again without it. An account with full Drive keeps it unless `drive: false`; Drive itself is
+  removes one by linking again without it. An account with full Drive keeps it unless `drive: false`; Drive can also be
   added with the Google Drive row's Allow with Google and removed with its account's Remove
   (`DELETE /api/v1/connect/ext/google-drive/accounts/:label`).
 
