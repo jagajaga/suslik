@@ -375,7 +375,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install -q --require-hashes -r frontdesk/requirements.txt
       - name: node --test tests/asker-page
         if: matrix.suite == 'asker-page'
-        timeout-minutes: 5
+        # about 4.5 minutes with every screen pictured at four widths in two schemes (looks.test.mjs): room for a busy box
+        timeout-minutes: 8
         env:
           ASKER_SHOTS: ${{ runner.temp }}/asker-shots
         # In the Playwright image with no network but its own loopback: on the box itself Chromium dropped requests
