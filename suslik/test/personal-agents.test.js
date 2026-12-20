@@ -186,3 +186,31 @@ test('date and reported condition finish the agent and block run now', async () 
     assert.throws(() => agents.command(id, 'run'));
   }
 });
+
+test('stream connects while idle, resumes at the next step and ends when device access is removed', async t => {
+  const { default: Fastify } = await import('fastify');
+  const { registerPersonalAgents } = await import('../src/personal-agents.js');
+  const { agents, runner } = setup();
+  const report = await running({ agents, runner });
+  agents.db.exec('CREATE TABLE devices (id INTEGER PRIMARY KEY, revoked_at INTEGER); INSERT INTO devices VALUES(7,NULL)');
+  const app = Fastify();
+  app.addHook('preHandler', async req => { req.device = { id: 7, user_id: req.headers.owner ? 1 : 2 }; });
+  registerPersonalAgents(app, agents);
+  const base = await app.listen({ host: '127.0.0.1', port: 0 });
+  const url = base + '/api/v1/agents/' + report.agentId + '/stream';
+  const signal = AbortSignal.timeout(5000);
+  t.after(() => { app.server.closeAllConnections(); return app.close(); });
+  assert.equal((await fetch(url, { signal })).status, 403);
+  const emit = text => runner.report({ ...report, step: { kind: 'info', text } });
+  emit('earlier');
+  const res = await fetch(url, { signal, headers: { owner: 'yes', 'last-event-id': '1' } });
+  assert.match(res.headers.get('content-type'), /text\/event-stream/);
+  emit('next');
+  agents.db.exec('UPDATE devices SET revoked_at=1');
+  emit('private');
+  const text = await res.text();
+  assert.match(text, /id: 2\nevent: step/);
+  assert.match(text, /next/);
+  assert.doesNotMatch(text, /earlier|private/);
+  assert.equal(agents.events.listenerCount(report.agentId), 0);
+});

@@ -220,10 +220,13 @@ export function registerPersonalAgents (api, agents) {
     reply.hijack();
     const res = reply.raw;
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    res.write(': connected\n\n');
     const active = agents.db.prepare('SELECT 1 FROM devices WHERE id=? AND revoked_at IS NULL');
     const send = ({ type, data }) => {
       if (res.writableEnded) return;
       if (!active.get(req.device.id)) return res.end();
+      // Steps have their own resumable events. Avoid replaying the full history on each run update.
+      if (type === 'run') data = { ...data, steps: undefined };
       const prefix = type === 'step' ? 'id: ' + data.id + '\n' : '';
       if (!res.write(prefix + 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n')) res.end();
     };
