@@ -344,6 +344,8 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None, enrol: s
     bundle, blob = body.get("bundle"), body.get("blob")
     now_ms = int(now * 1000)
     st = _state(d, origin, now, enrol)
+    if st["state"] == "done":                              # set up since the check above: its number, as then
+        raise _anchored_refusal(d)
     if st["path"] == "app":
         if st["state"] != "waiting":
             raise GenesisError(409, "not_ready", "the front desk has not published its keys yet")
