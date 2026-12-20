@@ -164,6 +164,15 @@ def test_a_phone_from_before_a_whole_revoke_stays_cut_off_after_a_re_invite(kit)
     assert [r["cred_sha256"] for r in asks_page(kit)["to_confirm"]] == [AS.cred_sha256(pub)]     # a new one is
 
 
+def test_no_phone_to_confirm_after_a_whole_revoke_signed_on_a_clock_behind_desk_core(kit):
+    kit.setup_person()
+    another_device(kit)                                                      # registered at desk-core's now
+    s, out = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker})], ts=kit.clock() - 5_000))
+    assert s == 200, out
+    assert asks_page(kit)["to_confirm"] == []                                # the asker is revoked: none of its phones
+
+
 def test_a_held_count_is_exactly_its_four_fields_and_a_device_desk_core_knows(kit):
     kit.setup_person()
     sha, _ = another_device(kit)
@@ -296,7 +305,10 @@ def test_the_ready_made_circles_are_his_circles_named_so_and_only_one_of_each(ki
 
 def test_the_closed_list_has_no_to_dos(kit):
     unplaced(kit)
+    another_device(kit)
     kit.ask()
     kit.desk.process_pending()
+    page = asks_page(kit)
+    assert len(page["to_confirm"]) == 1 and len(page["first_asks"]) == 1    # on the open list
     s, out = kit.call("GET", "/v1/asks", query={"state": "closed"})
     assert s == 200 and (out["to_confirm"], out["first_asks"], out["registry_circles"]) == ([], [], {})
