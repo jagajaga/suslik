@@ -6,6 +6,28 @@ import { agentsSchema } from './agents-contract.js';
 import { BridgeError } from './bridge.js';
 import { localDay, nextRun } from './agent-schedule.js';
 
+// Widget links are bearer capabilities. Keep them on the owner's card, out
+// of search context, feedback examples and errors from the scheduling RPC.
+function publicText (value) {
+  if (typeof value !== 'string' || !/\/widget\//i.test(value)) return value;
+  return value.replace(/\S+/g, word => /\/widget\//i.test(word) ? '[private widget]' : word);
+}
+
+function sourceField (agent, fields) {
+  const open = agent.actions?.find(a => a.kind === 'look' && a.payload?.open)?.payload.open;
+  const usable = key => fields[key]?.type === 'link' && !/\/widget\//i.test(fields[key].url);
+  return open && usable(open) ? open : Object.keys(fields).find(usable);
+}
+
+// Only stored policy can require evidence. Check after merging so a price
+// change need not resend a complete gallery or a previously verified link.
+function missingEvidence (policy, fields) {
+  return policy.required.filter(key => {
+    const field = fields[key];
+    return !field || (typeof field.value === 'string' && !field.value.trim());
+  });
+}
+
 function jobSpec (s, now) {
   const { agent, rules, items, runs } = s.bundle;
   const memory = rules.filter(r => r.active).map(r => ({
@@ -16,9 +38,11 @@ function jobSpec (s, now) {
   const seen = [];
   let remaining = 12000;
   for (const item of items.slice(0, 100)) {
-    const link = Object.values(item.fields).find(f => f.type === 'link')?.url;
+    const source = sourceField(agent, item.fields);
+    const link = source && item.fields[source].url;
     const entry = { key: item.key, status: item.status, url: link, primary: item.fields[agent.layouts?.[0]?.primaryField] };
     if (!['money', 'number'].includes(entry.primary?.type)) delete entry.primary;
+    if (s.evidence) entry.missing = missingEvidence(s.evidence, item.fields);
     remaining -= JSON.stringify(entry).length;
     if (remaining < 0) break;
     seen.push(entry);
@@ -33,8 +57,15 @@ function jobSpec (s, now) {
     'Use match:true only when all hard requirements are supported. If the owner allows incomplete leads, mark them match:false. Omit unknown values. Keep titles concise. Put uncertainty and evidence in separate fields or steps.',
     'Use only declared field keys and types. Follow requiredKeysByType for each field. Omit a field entirely if the value is unknown.',
     'Put original direct public HTTPS images in the image field urls array, or use item media with type, url and optional preview. Never invent images, use unrelated images, or claim visual checks without inspecting them.',
+    'For every result, pursue requested photos, plans and other evidence beyond previews. Follow original sources and matching alternate listings. Verify identity before using media. Exclude stock and example images.',
+    'Use the declared fields for the evidence and its source. For each missing or blocked part, say why in a descriptive field or a step naming the item. Clearly label any requested reconstruction as approximate and state what supports it. Never invent measurements.',
+    'Updates merge by key. Use a new key for a different entity. Omitted fields and media stay, except when changing the primary source URL. Send null for a field to remove it or an empty media array to remove item media. Restate any item actions and match.',
+    ...(s.evidence ? [
+      'For each result supply every field in evidence.required. When a source lacks evidence, keep the result unverified with match:false and explain each gap in the text field named by evidence.reason. Never substitute placeholder data.',
+      'Recheck missing evidence in seen records and report new evidence even if the primary value did not change. Remove the obsolete explanation when the evidence arrives.',
+    ] : []),
     'Send items and summary (max 300 characters) together or wait for each batch to return ok:true before summarizing. Retry rejected batches with corrected fields. Never count rejected items as saved. Finish even when nothing changed.',
-    JSON.stringify({ agent, memory, seen, runId: runs[0].id, requiredKeysByType: required }),
+    JSON.stringify({ agent, memory, seen, evidence: s.evidence, runId: runs[0].id, requiredKeysByType: required }, (_, value) => publicText(value)),
   ].join('\n');
   return {
     name: runs[0].id, sessionTarget: 'isolated', wakeMode: 'now', deleteAfterRun: true,
@@ -56,10 +87,29 @@ function canonicalFields (fields) {
   return fields;
 }
 
-function upsert (s, input, ts) {
+function upsert (s, input, ts, reject) {
   const { agent, items, runs: [run] } = s.bundle;
   const old = items.find(i => i.key === input.key);
-  const data = { fields: canonicalFields(structuredClone(input.fields)), media: input.media ?? [], layout: input.layout ?? null, match: input.match === true, actions: input.actions ?? [] };
+  const patch = canonicalFields(structuredClone(input.fields));
+  const source = old && sourceField(agent, old.fields);
+  // A reused key pointing to another record must not inherit evidence.
+  const prior = source && patch[source] && patch[source].url !== old.fields[source].url ? null : old;
+  const fields = { ...prior?.fields, ...patch };
+  // Clear only declared fields. Unknown keys still fail bundle validation.
+  for (const def of agent.fields) {
+    if (fields[def.key] === null) delete fields[def.key];
+  }
+  if (s.evidence) {
+    const missing = missingEvidence(s.evidence, fields);
+    const reason = fields[s.evidence.reason];
+    if (missing.length && (input.match === true || reason?.type !== 'text' || typeof reason.value !== 'string' || !reason.value.trim())) {
+      reject(`Missing ${missing.join(', ')}. Add the evidence or explain it in ${s.evidence.reason} and set match to false`);
+    }
+  }
+  // Approval and match decisions always belong to this particular report.
+  const data = { fields, media: Object.hasOwn(input, 'media') ? input.media : prior?.media ?? [],
+    layout: Object.hasOwn(input, 'layout') ? input.layout : prior?.layout ?? null,
+    match: input.match === true, actions: input.actions ?? [] };
   if (old && Object.keys(data).every(k => isDeepStrictEqual(data[k], old[k]))) return null;
   const item = old || { id: 'it_' + randomUUID(), agentId: agent.id, key: input.key,
     firstSeen: ts, history: [], status: input.status ?? agent.pipeline?.[0]?.id ?? 'new', points: {} };
@@ -115,7 +165,7 @@ export class AgentRunner {
     const ts = this.agents.now();
     for (const input of items) {
       run.counts.found++;
-      const item = upsert(s, input, ts);
+      const item = upsert(s, input, ts, reject);
       if (item) changes.push(['item', item]);
     }
     if (step) {
@@ -143,7 +193,7 @@ export class AgentRunner {
     await Promise.all(rows.map(async ({ id }) => {
       if (this.busy.has(id)) return;
       this.busy.add(id);
-      try { await this.advance(id); } catch (e) { this.log('Personal agent: ' + e.message); }
+      try { await this.advance(id); } catch (e) { this.log('Personal agent: ' + publicText(e.message)); }
       finally { this.busy.delete(id); }
     }));
   }
