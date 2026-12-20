@@ -827,9 +827,10 @@ test('claude sign-in happens before the command, and goes to the server at its f
   for (const r of m.log) if (r !== signin[0]) expect(r.body).not.toContain('Code_123');
 });
 
-test('claude sign-in the server could not use: asked again on the progress card', async ({ page, mocks }) => {
+for (const width of [390, 1440]) test(`claude sign-in the server could not use at ${width}px`, async ({ page, mocks }) => {
+  await page.setViewportSize({ width, height: 900 });
   const count = (log) => log.filter((r) => r.method === 'POST' && r.url.endsWith('/setup/signin')).length;
-  const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
+  const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=0123456789abcdef', user_code: null, needs_code: true, expires: 1795001800 };
   const m = await mocks({
     ip: '203.0.113.10',
     statuses: (log) => (count(log) === 0 ? status(['done', 'done', 'done', 'running'])
@@ -840,12 +841,16 @@ test('claude sign-in the server could not use: asked again on the progress card'
   await subscriptionToCommand(page);
   await pasteAddress(page, 'https://k7m2qx-203-0-113-10.sslip.io');
   await expect(page.getByTestId('signin-url')).toHaveAttribute('href', signIn.url, { timeout: 30_000 });
-  await page.getByTestId('signin-paste').fill('example#Code_456');
+  await page.getByTestId('signin-paste').fill('Code_456#fedcba9876543210');
+  await page.getByTestId('signin-send').click();
+  await expect(page.getByTestId('signin-feedback')).toContainText('another sign-in');
+  expect(m.requests('POST', '/setup/signin')).toHaveLength(1);
+  await page.getByTestId('signin-paste').fill('Code_456#0123456789abcdef');
   await page.getByTestId('signin-send').click();
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
   const signin = m.requests('POST', '/setup/signin');
   expect(signin).toHaveLength(2);
-  expect(JSON.parse(signin[1].body)).toEqual({ code: 'example#Code_456' });
+  expect(JSON.parse(signin[1].body)).toEqual({ code: 'Code_456#0123456789abcdef' });
 });
 
 test('other provider shows a cloud-init text with the answers', async ({ page, mocks }) => {

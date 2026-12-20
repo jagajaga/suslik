@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Live progress of a setup (contract §3): a pure model fed by status answers, and its view.
 import { backupProgress } from './backups.js';
+import { signinProblem } from './signin.js';
+import { field } from './ui.js';
 
 const PROGRESS_MIN = 60000;
 const PROGRESS_UNANSWERED_MS = 20 * PROGRESS_MIN;
@@ -136,6 +138,10 @@ export function progressInputFromNote(note) {
       try { body = JSON.parse(new TextDecoder().decode(note.body)); } catch (e) { body = null; }
     }
     return { type: 'status', http: note.status, body };
+  }
+  if (note.kind === 'posted' && (note.op === 'signinCode' || note.op === 10)) return { type: 'signinPost', http: note.status };
+  if ((note.kind === 'invalid' && note.what === 'sign-in code') || (note.kind === 'ignored' && note.why === 'server not shown')) {
+    return { type: 'signinPost', http: 0 };
   }
   if (note.kind === 'serverKnown') return { type: 'server', id: note.id, name: note.name, host: note.host };
   if (note.kind === 'deleted') return { type: 'deleted' };
@@ -385,7 +391,10 @@ function progressRows(m, now) {
       : m.failure && m.failure.answers && m.failure.step === id ? PROGRESS_TEXT.stoppedForAnswers : PROGRESS_TEXT.stopped;
     // Backups the owner chose not to have are skipped, not done: no tick beside "First backup".
     const shown = id === 'backups' && state === 'done' && m.backup && m.backup.state === 'off' ? 'skipped' : state;
-    rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state: shown, elapsed: note ? null : elapsed, note });
+    const waiting = id === 'assistant' && state === 'running' && m.action?.kind === 'sign-in';
+    const label = waiting ? (m.action.provider === 'claude-subscription' ? 'Waiting for Claude sign-in' : 'Waiting for sign-in')
+      : PROGRESS_LABELS[id] || String(id);
+    rows.push({ id: s.id, label, state: shown, elapsed: note ? null : elapsed, note });
   }
   return rows;
 }
@@ -507,7 +516,6 @@ function progressTag(doc, tag) {
     case 'ul': return doc.createElement('ul');
     case 'li': return doc.createElement('li');
     case 'label': return doc.createElement('label');
-    case 'textarea': return doc.createElement('textarea');
     case 'ol': return doc.createElement('ol');
     case 'details': return doc.createElement('details');
     case 'summary': return doc.createElement('summary');
@@ -569,12 +577,18 @@ export function renderProgress(model, deps) {
   let answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
   let keysNextAt = 0;
   let earlySent = false;
+  let signinPost = null;
+  let signinTimer = null;
 
   // Whether a server's `answers` action is the page's to answer.
   const asksPage = () => m.mode === 'linux' || cloudResend;
 
   function feed(input) {
     if (disposed || !input) return;
+    if (input.type === 'signinPost') {
+      if (signinPost) signinPost(input.http);
+      return;
+    }
     m = progressModel(m, input, now());
     // A failed upload is sent again: a refused one only once the answers change (main.js then
     // starts a fresh gate, which announces the server again), any other after a backoff.
@@ -744,6 +758,8 @@ export function renderProgress(model, deps) {
     const sig = a ? JSON.stringify(a) : '';
     if (slots.action.sig === sig) return;
     slots.action.sig = sig;
+    signinPost = null;
+    clearTimeout(signinTimer);
     const kids = [];
     if (a && a.kind === 'sign-in') {
       // Its own box with a heading, and what happens in plain words, step by step: the setup waits here.
@@ -765,12 +781,43 @@ export function renderProgress(model, deps) {
         box.append(deps.ui.button('Copy code', () => { if (globalThis.navigator && navigator.clipboard) navigator.clipboard.writeText(a.user_code); }));
       }
       if (a.needs_code) {
-        const label = progressEl(doc, 'label', 'Paste the code Claude shows', null, 'field');
-        const field = progressEl(doc, 'textarea', null, 'signin-paste');
-        label.append(field);
-        const send = deps.ui.button('Send', () => { const v = field.value.trim(); if (v) deps.api.sendSigninCode(v); });
+        const label = field({ label: 'Paste the code Claude shows', testid: 'signin-paste', secret: true }, doc);
+        const codeInput = label.lastElementChild;
+        const feedback = progressEl(doc, 'div', null, 'signin-feedback');
+        feedback.setAttribute('role', 'status');
+        const state = safe && new URL(safe).searchParams.get('state');
+        const send = deps.ui.button('Send', () => {
+          if (send.disabled) return;
+          const code = codeInput.value.trim();
+          const problem = signinProblem(code, { state });
+          if (problem) { show(problem); return; }
+          codeInput.value = '';
+          show('Sending your code…', true);
+          deps.api.sendSigninCode(code);
+        });
         send.setAttribute('data-testid', 'signin-send');
-        box.append(label, send);
+        function show(text, pending = false) {
+          clearTimeout(signinTimer);
+          if (pending) signinTimer = setTimeout(() => {
+            show('Sign-in is still unconfirmed. Open the link above for a fresh code and try again.');
+          }, 30000);
+          codeInput.disabled = send.disabled = pending;
+          feedback.hidden = false;
+          feedback.replaceChildren(progressEl(doc, 'p', text, null, pending ? 'message info' : 'message error'));
+        }
+        // A 204 acknowledges delivery only. The server removes the action once Claude accepts.
+        // Never repeat a pasted code or arbitrary server text in feedback.
+        feedback.hidden = true;
+        if (a.error) show(String(a.error).includes('another sign-in')
+          ? 'That code is from another sign-in. Open the sign-in page again from here.'
+          : 'Claude refused that code. Open the sign-in page above and get a new code.');
+        signinPost = (http) => {
+          if (!send.disabled) return; // the earlier automatic submission has its own status
+          if (http === 204) show('Your server received the code. Checking with Claude…', true);
+          else if (http === 409) show('The sign-in request changed. Wait for the page to update, then use the current link.');
+          else show('Delivery wasn’t confirmed. Check your connection and send the code again.');
+        };
+        box.append(label, send, feedback);
       }
       kids.push(box);
     }
@@ -920,6 +967,7 @@ export function renderProgress(model, deps) {
     },
     dispose() {
       disposed = true;
+      clearTimeout(signinTimer);
       if (timer !== null) clearTimeout(timer);
       if (typeof unsubscribe === 'function') unsubscribe();
     },
