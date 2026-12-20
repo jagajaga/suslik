@@ -76,9 +76,11 @@ def test_each_guard_can_fail(tmp_path, name, old, new):
     assert text.count(old) == 1, name
     copy = tmp_path / "calendar-export.py"
     copy.write_text(text.replace(old, new, 1), encoding="utf-8")
-    env = {**os.environ, "CALENDAR_EXPORT_UNDER_TEST": str(copy), "SUSLIK_MUTANT_SCOPE": ""}
+    # not CI's PYTEST_ADDOPTS, which names the mutant files themselves: the copy runs the roles tests alone
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    env.update(CALENDAR_EXPORT_UNDER_TEST=str(copy), SUSLIK_MUTANT_SCOPE="")
     run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                          os.path.join(ROOT, TESTS)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
+                          os.path.join(ROOT, TESTS)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
     out = run.stdout + run.stderr
     assert run.returncode == 1 and "AssertionError" in out and " error" not in out.splitlines()[-1], \
         f"mutant survived or broke the run ({name}):\n{out[-3000:]}"
