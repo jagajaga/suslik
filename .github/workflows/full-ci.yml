@@ -1,0 +1,19 @@
+# GitHub evaluates the newest suite per workflow on a commit. Even a skipped
+# label event in test.yml would hide the required CI verdict from the push.
+name: Optional full CI
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    if: github.repository_owner == 'jagajaga' && github.event.pull_request.head.repo.full_name == github.repository && github.event.label.name == 'full-ci'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+    uses: ./.github/workflows/test.yml
