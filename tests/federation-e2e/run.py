@@ -11,7 +11,8 @@ interfaces only:
   1. genesis (with draft-check enrolled), root.pin of the root fed-signer made, and heads.accept once both readers
      have looked (before that, nothing is released). An invite that leads dana's federation to her own server, by the
      name her desk-egress refuses or by another name of the same address, goes nowhere;
-  2. pairing: alex invites, dana accepts, each owner binds the other Suslik to a person (asker.peer);
+  2. pairing: alex invites, dana accepts, each owner binds the other Suslik to a person (asker.peer), and alex puts
+     dana in a circle (circle.members: someone in no circle waits until he places them, and is never a card);
   3. the same safety number on both sides, then each owner verifies;
   4. dana asks, alex receives it, dana receives federation's holding reply (ask.held);
   5. alex's owner answers (an owner decision plus draft-check's verdict) and dana receives the answer;
@@ -409,6 +410,8 @@ def scenario(stack: Stack) -> None:
         "code": inv["code"]})
     check(acc.get("peer") == alex.fp, "dana: joined alex's group over the network")
     alex.owner.commit("askers", "asker.peer", "as_dana", {"person": "pr_dana", "root": dana.fp}, ts=now_ms())
+    alex.owner.commit("release", "circle.members", "members:tc_ALEXDANA", {"circle": "tc_ALEXDANA", "people": ["pr_dana"]},
+                      ts=now_ms())       # in a circle, so her asks reach his desk-core as cards (desk_todo.py)
     dana.owner.commit("askers", "asker.peer", "as_alex", {"person": "pr_alex", "root": alex.fp}, ts=now_ms())
     peers = {s.name: s.local.call("GET", "/v1/peers")["peers"] for s in (alex, dana)}
     check([p["fp"] for p in peers["alex"]] == [dana.fp] and [p["fp"] for p in peers["dana"]] == [alex.fp],

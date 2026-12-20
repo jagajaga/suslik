@@ -437,6 +437,25 @@ def test_whoever_sets_it_up_first_the_others_hear_that_number_and_not_their_own(
     assert (e.value.code, e.value.extra["fingerprint"]) == ("anchored", fa)
     with open(os.path.join(d2, "anchor", "recovery-blob.cbor"), "rb") as f:
         assert f.read() == P.unb64u(a_blob)
+    # and when the faster one lands after the slower one's first look but before it reads the state
+    d3 = str(tmp_path / "race-state")
+    publish_all(d3)
+    st3, secret3 = _app_enrol(d3)
+    a, a_blob = bundle_for(st3["components"], secret3)
+    b, b_blob = bundle_for(st3["components"], secret3)
+    real_state = G._state
+
+    def state_after(dd, *args, **kw):
+        real(dd, P.dcbor(a), P.unb64u(a_blob), G.agree_rows(dd, a, agree_pubs(a)))
+        return real_state(dd, *args, **kw)
+    G._state = state_after
+    try:
+        with pytest.raises(G.GenesisError) as e:
+            G.app_post(d3, "linux", {"bundle": b, "blob": b_blob, "agree_pubs": agree_pubs(b)}, enrol="app")
+    finally:
+        G._state = real_state
+    fa = P.fingerprint(P.dcbor(a))
+    assert (e.value.status, e.value.code, e.value.extra.get("fingerprint")) == (409, "anchored", fa)
 
 
 def test_a_login_in_the_terminal_is_answered_before_the_app_path(tmp_path):
