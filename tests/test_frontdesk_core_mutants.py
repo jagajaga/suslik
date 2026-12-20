@@ -381,6 +381,12 @@ MUTANTS = [
     ("the set-up number's note is missing in Russian", "vectors/words.json",
      '   "setupNumber.note": "Ваш сервер показывает для кругов тот же номер. Другой номер значит, что круги первым '
      'настроил кто-то другой.",\n', "", REVIEW, "as_agreed"),
+    ("the questions intro says nothing goes without Send again", "core_words.json",
+     "Nothing goes out until you tap Send, except in circles you set to answer automatically: there it goes at the time "
+     "shown unless you answer first.", "Nothing goes out until you tap Send.", REVIEW, "as_agreed"),
+    ("the ru phone to confirm is theirs again", "core_words.json",
+     "подтвердите, что приглашение открыто с телефона этого человека.",
+     "подтвердите, что телефон, открывший приглашение, — их.", REVIEW, "as_agreed"),
     ("the clipboard toast is the server's word", "core_words.json", '  "members.takeOut": "Убрать из этого круга",\n',
      '  "members.takeOut": "Убрать из этого круга",\n  "copied": "Скопировано",\n', REVIEW, "as_agreed"),
     ("GET /v1/approvers never shows a provisional device", "core_routes.py",

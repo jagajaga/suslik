@@ -2804,8 +2804,17 @@ def test_the_apps_pending_words_read_as_agreed():
                 assert "\u00a0{n}" in v and " {n}" not in v, f"{lang} {k}: {v}"
     # the circle's name after в stays as it is, in quotes after круг: «состоит в Работа» can't be declined
     assert "в круге «{circles}»" in core["ru"]["person.blocked"] and "в {circles}" not in core["ru"]["person.blocked"]
+    assert pin(core, "confirm.line.none") == [
+        "Confirm that the phone that opened {person}'s invite is {person}'s.",
+        "{person}: подтвердите, что приглашение открыто с телефона этого человека."]
+    # the Questions tab's intro: nothing goes without Send, but a circle set to answer automatically sends by itself
+    assert pin(core, "asks.intro") == [
+        "Suslik wrote an answer to each question. Nothing goes out until you tap Send, except in circles you set to "
+        "answer automatically: there it goes at the time shown unless you answer first.",
+        "Суслик написал ответ на каждый вопрос. Ничего не уйдёт, пока вы не нажмёте «Отправить», кроме кругов с "
+        "автоответами: там ответ уйдёт в указанное время, если вы не ответите раньше."]
     # nor "их" or a plural verb for one person whose gender it doesn't know
-    for k in ("confirm.foot", "confirm.removed.note"):
+    for k in ("confirm.foot", "confirm.removed.note", "confirm.line.none"):
         assert not re.search(r"(?i)\b(их|могли)\b", core["ru"][k]), f"ru {k}: {core['ru'][k]}"
 
 
