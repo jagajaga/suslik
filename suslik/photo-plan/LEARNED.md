@@ -62,7 +62,7 @@ boolean `mask`. The `confidence` map contains raw model scores. `poses` holds
 ## Enable the offline service
 
 On the builder, copy only the verified `model/`, `torch/hub/facebookresearch_dinov2_main/`,
-`src/mapanything/`, licence files and `.venv/lib/python3.12/site-packages/`
+the MapAnything package under the extracted source tree, licence files and `.venv/lib/python3.12/site-packages/`
 into a new private directory with the same structure. Exclude editable install
 hooks, caches and local install metadata. Ensure uid 1000 can read it. Load
 the base worker image as described in the README. Set `PHOTO_MODEL` to the
