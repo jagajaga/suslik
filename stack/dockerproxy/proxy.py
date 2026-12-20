@@ -12,8 +12,9 @@ proxy holds the socket instead and lets through only:
     shares no host namespace, adds no capability, and bind-mounts only paths under the
     installation's own directories (PROXY_BIND_ROOTS) or this project's named volumes;
   * start/stop/kill/restart/wait/attach/resize/rename/remove/exec, for containers of this project;
-  * image pull, and tagging an image pulled by digest with its own repository's name; attaching this project's containers to this project's networks; creating
-    this project's plain local volumes;
+  * image pull and tagging a digest in its own repository, or restoring the exact service tag
+    of a release image pulled from its stable package (tag_ok)
+  * attaching this project's containers to this project's networks and creating this project's plain local volumes
   * creating this project's networks: plain local bridges whose every address range lies inside the stack's
     own (PROXY_SUBNETS, the installation's STACK_NET), so a module switched on from the apps can bring the
     network it is the first to use, and no network can take an address the host routes elsewhere;
@@ -618,7 +619,7 @@ class Policy:
                 return "" if query.get("fromImage") and not query.get("fromSrc") else "only pulls"
             m = re.fullmatch(r"/images/(.+)/tag", path)
             if m:
-                return tag_ok(m.group(1), query)
+                return tag_ok(m.group(1), query, self.roots[0] if self.roots else "")
             if path == "/networks/create":
                 return self.network_ok(body)
             m = re.fullmatch(r"/networks/([^/]+)/(connect|disconnect)", path)
@@ -649,14 +650,35 @@ class Policy:
 DIGEST_REF = re.compile(r"^([a-z0-9][a-z0-9._/:-]*)@sha256:[0-9a-f]{64}$")
 
 
-def tag_ok(source: str, query: dict) -> str:
-    """'' when an image pulled by digest is given a tag of its own repository (scripts/images_lock.py:
-    `<repo>@sha256:...` becomes `<repo>:<tag>`, how a release's pinned images get the names the stack
-    runs), else the reason. Never another repository's name, so no image can pass for another."""
-    m = DIGEST_REF.match(source)
+def stable_tag(root: str, source: str, repo: str, tag: str) -> bool:
+    """The first bind root is the checkout. Read its release pins as data on each request
+    so an update or rollback immediately changes which digest can take a service's name."""
+    service = re.fullmatch(r"ghcr\.io/jagajaga/suslik/([a-z0-9][a-z0-9._-]*)", repo)
+    if not root or not service or not source.startswith("ghcr.io/jagajaga/suslik-stable@"):
+        return False
+    try:
+        with open(os.path.join(root, "VERSION"), encoding="utf-8") as f:
+            version = f.read().strip()
+        if not re.fullmatch(r"[0-9][0-9A-Za-z.+_-]*", version) or tag != "v" + version:
+            return False
+        expected = f"{service[1]} {repo}@{source.split('@')[1]}"
+        with open(os.path.join(root, "images.lock"), encoding="utf-8") as f:
+            entries = [line.partition("#")[0].strip() for line in f]
+        return [line for line in entries if line.split()[:1] == [service[1]]] == [expected]
+    except (OSError, ValueError):
+        return False
+
+
+def tag_ok(source: str, query: dict, root: str = "") -> str:
+    """A digest can take a tag in its own repository. The only other mapping is pinned
+    by both images.lock and VERSION for a service enabled through the apps."""
+    m = DIGEST_REF.fullmatch(source)
     if not m:
         return "only an image pulled by digest can be tagged"
-    if query.get("repo") != m.group(1) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", query.get("tag") or ""):
+    repo, tag = query.get("repo") or "", query.get("tag") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
+        return "invalid image tag"
+    if repo != m.group(1) and not stable_tag(root, source, repo, tag):
         return "a tag of another repository"
     return ""
 
@@ -670,7 +692,12 @@ def split_target(target: str) -> tuple[str, dict] | None:
     path = re.sub(r"^/v\d+\.\d+(?=/)", "", path)
     if not path.startswith("/") or ".." in path.split("/"):
         return None
-    return path.rstrip("/") or "/", {k: v[-1] for k, v in urllib.parse.parse_qs(qs).items()}
+    path = path.rstrip("/") or "/"
+    tagging = path.startswith("/images/") and path.endswith("/tag")
+    query = urllib.parse.parse_qs(qs, keep_blank_values=tagging)
+    if tagging and any(len(query.get(k, [])) != 1 for k in ("repo", "tag")):
+        return None  # the proxy and daemon must see the same destination
+    return path, {k: v[-1] for k, v in query.items()}
 
 
 # ----------------------------------------------------------------------------- transport
