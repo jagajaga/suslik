@@ -87,6 +87,16 @@ def anchored(d: str) -> bool:
     return os.path.exists(os.path.join(d, "anchor", "genesis.cbor"))
 
 
+def _tofu(d: str) -> str:
+    """The app path's first-use secret (enrol-app/): it lives only while circles is not set up."""
+    return os.path.join(d, "enrol-app", "tofu.json")
+
+
+def _drop_tofu(d: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(_tofu(d))
+
+
 def unfinished_reset(d: str) -> str | None:
     try:
         with open(os.path.join(d, "anchor", RESETTING), encoding="ascii") as f:
@@ -226,6 +236,9 @@ def write_anchor(d: str, genesis: bytes, blob: bytes, agree: list) -> str:
             raise GenesisError(409, "anchored", "circles is already set up on this server") from e
     finally:
         os.unlink(tmp)
+    # set up, by either path: the first-use secret is of no more use and goes before any answer says so (one that a
+    # racing request writes after this removes itself: _state)
+    _drop_tofu(d)
     CH.write_atomic(os.path.join(a, "recovery-blob.cbor"), blob)
     return P.fingerprint(genesis)
 
@@ -310,15 +323,19 @@ def _state(d: str, origin: str, now: float | None = None, enrol: str = "") -> di
         comps = published(d, make=False)
         if any(not v for v in comps.values()):
             return base                                    # the front desk has not started yet
-        p = os.path.join(d, "enrol-app", "tofu.json")
         try:
-            with open(p, encoding="utf-8") as f:
+            with open(_tofu(d), encoding="utf-8") as f:
                 t = json.load(f)
             if t["expires_at"] <= now:
                 raise ValueError
         except (OSError, ValueError, KeyError):
             t = {"secret": P.b64u(os.urandom(16)), "expires_at": int(now) + SESSION_TTL_S}
-            CH.write_atomic(p, json.dumps(t).encode(), mode=0o600)
+            CH.write_atomic(_tofu(d), json.dumps(t).encode(), mode=0o600)
+            # another request may have written anchor/ and removed the secret since the look above (its removal is
+            # why this one found none): a fresh one now would outlive the set-up, so it goes again, unread
+            if anchored(d):
+                _drop_tofu(d)
+                return {**base, **_done(d)}
         return {**base, "state": "waiting", "components": comps, "tofu_secret": t["secret"],
                 "expires_at": t["expires_at"]}
     s = session
@@ -356,10 +373,6 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None, enrol: s
             if e.code == "anchored":                       # another bundle was faster: its number, not this one's
                 raise _anchored_refusal(d) from None
             raise
-        try:
-            os.unlink(os.path.join(d, "enrol-app", "tofu.json"))
-        except FileNotFoundError:
-            pass
         return _page({**st, "state": "done", "tofu_secret": None, "fingerprint": fp,
                       "short_fingerprint": P.short_fingerprint(fp)})
     if st["state"] != "waiting" or body.get("session") != st["session"]:
