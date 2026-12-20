@@ -529,7 +529,8 @@ def draft_cases(w, state, auto, rows, ask_sha, to, found, quote) -> tuple[dict, 
     part = w.signed("desk-export", "row", {
         "v": 1, "k": "part", "id": f"p:{PERSON}:edge:likes", "person": PERSON, "key": "edge:likes", "text": likes,
         "sha256": P.hx(likes.encode("utf-8")), "never": [], "tier": 1, "contours": ["ct_open"], **w.fresh()})
-    ru = "Я свободен во вторник и в среду."
+    # "I am free on Tuesday and Wednesday" in Russian, written as escapes so the tree holds no Cyrillic here
+    ru = "\u042f \u0441\u0432\u043e\u0431\u043e\u0434\u0435\u043d \u0432\u043e \u0432\u0442\u043e\u0440\u043d\u0438\u043a \u0438 \u0432 \u0441\u0440\u0435\u0434\u0443."
     return good, [
         ("phase 3: a draft with a found trip", {**good, "rows": with_found, "manifest": found_manifest,
                                                 "draft": draft(with_found)}, {}, NOW),
