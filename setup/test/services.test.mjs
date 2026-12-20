@@ -170,6 +170,9 @@ test('the Google redirect address and the server\'s one-time link are made only 
   for (const bad of [null, '', 'x', 'https://a.b/c', 'a.b:8443', 'user@a.b', 'a..b']) assert.equal(googleRedirectUri(bad), null, String(bad));
   const link = 'https://k7m2qx-203-0-113-7.sslip.io/api/v1/connect/google/from-setup?t=' + 'A'.repeat(43);
   assert.equal(googleSigninLink(link, ['calendar', 'gmail', 'drive']), link + '&parts=gmail,calendar');
+  assert.equal(googleSigninLink(link, ['drive', 'calendar', 'contacts', 'gmail']), link);
+  assert.equal(googleSigninLink(link, ['gmail', 'calendar', 'contacts']), link + '&parts=gmail,calendar,contacts');
+  assert.equal(googleSigninLink(link, []), null);
   assert.equal(googleSigninLink(link, ['drive']), null, 'Drive is allowed in the app, after a link');
   for (const bad of [undefined, link + 'x', link.replace('https', 'http'), 'https://evil.example/?u=' + link, link.replace('from-setup', 'setup')]) {
     assert.equal(googleSigninLink(bad, ['gmail']), null, String(bad));
