@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const sessionKey = 'agent:main:cron:job:run:1';
+const job = { agentId: 'ag_one', runId: 'run_one' };
+const page = 'https://listings.example/item/1';
+const photo = 'https://images.example/one.jpg';
+
+// Load the installed plugin entry, using a local SDK double for the guarded
+// network and image workers. No unit test depends on a live listing or host.
+async function setup (t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-media-'));
+  const sdk = path.join(dir, 'node_modules/openclaw');
+  const parser = path.join(sdk, 'node_modules/linkedom');
+  fs.mkdirSync(parser, { recursive: true });
+  const put = (file, body) => fs.writeFileSync(path.join(sdk, file), body);
+  put('package.json', JSON.stringify({ name: 'openclaw', type: 'module', exports: { './plugin-sdk/*': './*.js' } }));
+  put('plugin-entry.js', 'export const definePluginEntry = e => e;');
+  put('ssrf-runtime.js', `
+    export const fetchWithSsrFGuard = async opts => {
+      const probe = globalThis.mediaProbe;
+      probe.fetches.push(opts);
+      if (opts.url.includes('refused')) throw Error('internal diagnostic');
+      const response = new Response('123', { headers: { 'content-type': probe.type }, status: probe.status });
+      return { response, release: () => probe.releases++ };
+    };
+    export const isBlockedHostnameOrIp = host => host === 'site.local';
+  `);
+  put('media-runtime.js', `
+    export const readResponseWithLimit = async (res, max, options) => {
+      const probe = globalThis.mediaProbe;
+      probe.bounds.push([max, options.timeoutMs]);
+      if (probe.overflow) throw Error('large');
+      return Buffer.from('123');
+    };
+    export const detectMime = async ({ buffer }) => globalThis.mediaProbe.mime;
+    export const getImageMetadata = async () => ({width: globalThis.mediaProbe.width, height: 1000});
+    export const resizeToJpeg = async opts => {
+      globalThis.mediaProbe.resizes.push(opts);
+      return Buffer.alloc(globalThis.mediaProbe.output);
+    };
+  `);
+  put('node_modules/linkedom/index.js', 'exports.parseHTML = () => ({document:globalThis.mediaProbe.document});');
+  const env = { SUSLIK_NOTIFY_TOKEN_FILE: process.env.SUSLIK_NOTIFY_TOKEN_FILE, SUSLIK_CARDS_URL: process.env.SUSLIK_CARDS_URL };
+  const oldFetch = globalThis.fetch;
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    globalThis.fetch = oldFetch;
+    delete globalThis.mediaProbe;
+    for (const [k, v] of Object.entries(env)) {
+      if (v == null) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  fs.copyFileSync(new URL('../openclaw-plugin/suslik-cards/index.js', import.meta.url), path.join(dir, 'index.js'));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
+  process.env.SUSLIK_NOTIFY_TOKEN_FILE = path.join(dir, 'token');
+  fs.writeFileSync(process.env.SUSLIK_NOTIFY_TOKEN_FILE, 'fixture');
+  process.env.SUSLIK_CARDS_URL = 'http://bot.test';
+  const probe = globalThis.mediaProbe = {
+    requests: [], fetches: [], resizes: [], bounds: [], releases: 0,
+    type: 'image/jpeg', mime: 'image/jpeg', width: 1000, output: 100, status: 200, allow: true,
+  };
+  globalThis.fetch = async (url, opts) => {
+    probe.requests.push([url, JSON.parse(opts.body)]);
+    return Response.json({ ok: probe.allow && !(probe.refuseSecond && probe.requests.length === 2) });
+  };
+  const plugin = (await import(path.join(dir, 'index.js'))).default;
+  let factory;
+  plugin.register({
+    registerTool (fn, { name }) { if (name === 'suslik_agent_media') factory = fn; },
+    registerInteractiveHandler () {}, on () {},
+  });
+  const run = (input) => factory({ sessionKey }).execute('id', { ...job, ...input });
+  return { probe, factory, run };
+}
+
+test('only scheduled runs may ask and a refused job cannot read any public bytes', async t => {
+  const { factory, run, probe } = await setup(t);
+  for (const key of [undefined, 'agent:main:suslik:1', 'agent:main:subagent:child']) assert.equal(factory({ sessionKey: key }), null);
+  for (const input of [{}, { page, images: [photo] }, { page, offset: -1 }, { images: [] },
+    { images: Array(5).fill(photo) }, { page: 'http://site.example' }, { images: ['file:///private'] },
+    { images: ['data:image/jpeg;base64,abc'] }, { page: 'https://127.0.0.1/a' },
+    { page: 'https://user@site.example/a' }, { page: 'https://site.example:8443' },
+    { page: 'https://[::1]/' }, { page: 'https://site.example/' + 'a'.repeat(2000) }]) {
+    assert.equal((await run(input)).details.ok, false);
+  }
+  assert.equal(probe.requests.length, 0);
+  probe.allow = false;
+  assert.equal((await run({ page })).details.ok, false);
+  assert.deepEqual(probe.requests, [['http://bot.test/internal/agents/media', { ...job, sessionKey, urls: [page] }]]);
+  assert.equal(probe.fetches.length, 0);
+});
+
+test('each image stays bound to its URL and only successfully reduced images receive credit', async t => {
+  const { run, probe } = await setup(t);
+  const blocked = 'https://images.example/refused.jpg';
+  const images = [photo, blocked, photo];
+  const r = await run({ images });
+  assert.deepEqual(probe.requests.map(pair => pair[1]), [
+    { ...job, sessionKey, urls: images }, { ...job, sessionKey, inspected: [photo] },
+  ]);
+  assert.equal(probe.fetches.length, 2);
+  assert.equal(probe.releases, 1);
+  assert.deepEqual(probe.bounds, [[5 * 1024 * 1024, 5000]]);
+  for (const request of probe.fetches) {
+    assert.equal(request.requireHttps, true);
+    assert.equal(request.pinDns, true);
+    assert.equal(request.maxRedirects, 0);
+    assert.equal(request.capture, false);
+    assert.equal(request.timeoutMs, 8000);
+    assert.equal(request.init, undefined);
+    assert.equal(request.policy, undefined);
+  }
+  assert.equal(probe.resizes[0].maxSide, 768);
+  assert.equal(probe.resizes[0].withoutEnlargement, true);
+  assert.deepEqual(r.details.inspected, [photo]);
+  assert.deepEqual(r.details.blocked, [blocked]);
+  assert.equal(r.details.media.outbound, false);
+  assert.equal(r.content[1].mimeType, 'image/jpeg');
+  assert.equal(r.content.length, 2);
+  assert.doesNotMatch(JSON.stringify(r), /internal diagnostic|fixture/);
+});
+
+test('rejects large, mislabeled and inaccessible media and releases the guarded connection', async t => {
+  const { run, probe } = await setup(t);
+  for (const [key, value] of [['width', 90000], ['overflow', true], ['status', 403], ['type', 'text/html'],
+    ['mime', 'image/svg+xml'], ['output', 320000]]) {
+    const old = probe[key];
+    probe[key] = value;
+    const r = await run({ images: [photo] });
+    assert.equal(r.content.length, 1);
+    assert.deepEqual(r.details.inspected, []);
+    assert.deepEqual(r.details.blocked, [photo]);
+    probe[key] = old;
+  }
+  assert.equal(probe.requests.length, 6);
+  assert.equal(probe.releases, 6);
+});
+
+test('end of run during a fetch suppresses the returned bytes', async t => {
+  const { run, probe } = await setup(t);
+  probe.refuseSecond = true;
+  const r = await run({ images: [photo] });
+  assert.equal(probe.requests.length, 2);
+  assert.equal(r.content.length, 1);
+  assert.equal(r.details.ok, false);
+});
+
+test('gallery extraction resolves relative sources, filters unsafe URLs and pages without inspecting', async t => {
+  const { run, probe } = await setup(t);
+  probe.type = 'text/html; charset=utf-8';
+  const el = attrs => ({ getAttribute: key => attrs[key] });
+  const src = [el({ src: '/plan.jpg' }), el({ src: '/plan.jpg' }), el({ src: 'file:///local' }),
+    el({ src: 'https://site.local/other' }), el({ srcset: 'tiny.jpg 120w, room.jpg 1024w' }),
+    el({ 'data-src': '//images.example/one.jpg' })];
+  let ld = 'broken';
+  probe.document = {
+    querySelector: () => null,
+    querySelectorAll: selector => selector.startsWith('meta') ? [el({ content: photo })]
+      : selector.startsWith('script') ? [{ textContent: ld }] : src,
+  };
+  const r = await run({ page });
+  assert.deepEqual(r.details.candidates, [photo, 'https://listings.example/plan.jpg', 'https://listings.example/item/room.jpg']);
+  assert.deepEqual(r.details.inspected, []);
+  assert.deepEqual(probe.bounds, [[2 * 1024 * 1024, 5000]]);
+  ld = JSON.stringify({ '@graph': [{ image: Array.from({ length: 22 }, (_, i) => ({ contentUrl: '/' + i })) }] });
+  assert.equal((await run({ page })).details.nextOffset, 20);
+  assert.deepEqual((await run({ page, offset: 20 })).details.candidates, ['https://listings.example/20', 'https://listings.example/21']);
+  assert.equal(probe.releases, 3);
+  assert.equal(probe.requests.length, 3);
+  assert.equal(probe.resizes.length, 0);
+});
