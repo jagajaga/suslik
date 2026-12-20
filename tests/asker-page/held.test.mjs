@@ -17,7 +17,7 @@ import { WIDTHS, chromium, eachMutant, findings, found, mutantPage, pageWithAuth
          startStand } from "./kit.mjs";
 
 const HELD = "Saved. It goes to Alex when the check starts.";
-const WITH = "With Alex. No answer can reach you until the code is checked.";
+const WITH = "With Alex. No answer can reach you until the number is checked.";
 const WAITING = "No answer yet. If none comes, it closes";
 const FAILED = "This didn't reach Alex. Nothing is waiting for an answer.";
 const Q = "Are you free for a call on Tuesday afternoon?";
@@ -103,7 +103,8 @@ const MUTANTS = [
   ["\"No answer yet\" before the confirmation", '  } else if (session?.device !== "confirmed") {',
    "  } else if (false) {"],
   ["a refused question read as pending", '  } else if (item.state === "failed") {', "  } else if (false) {"],
-  ["the code only after a reload", "  if (r.doc.device !== session.device || r.doc.nonce !== session.nonce) {",
+  ["the code only after a reload",
+   "  if (r.doc.device !== session.device || r.doc.nonce !== session.nonce || r.doc.nonce_id !== session.nonce_id) {",
    "  if (false) {"],
 ];
 

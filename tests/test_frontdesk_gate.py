@@ -526,7 +526,7 @@ def test_the_confirmation_nonce_reaches_only_its_own_device(w):
     assert got["leaf"]["body"]["nonce"] == nonce and "env" not in got
     assert P.verify_page_leaf(got["C"], got["heads_approvers"], got["op"], got["leaf"], got["index"], got["path"],
                               got["sig"], P.pub_of(w.owner.phone))
-    assert len(w.push.sent) == 1                                    # "your code is ready"
+    assert len(w.push.sent) == 1                                    # "your number is ready"
     other = W.SoftAuthenticator(RP, ORIGIN)
     tok = w.invite()
     _, sess2, _ = w.register(auth=other, token=tok)

@@ -12,8 +12,8 @@
 <script src="/boot.js" integrity="sha256-yRzuoBBSc1qntwY1Hn9GI+DA0SR2YhGElmgeyyNCuPU="></script>
 <link rel="stylesheet" href="/style.css" integrity="sha256-VCt/dj7Efj2bCIzSvx5Q6aNeZgncJpGYof/0PO+HPhA=">
 <script type="module" src="/lib.js" integrity="sha256-GFUATdGc5F6QlhW2upqzP31R0qhJEst7HuYbM9ssG2A="></script>
-<script type="module" src="/words.js" integrity="sha256-lQeWhKF9QwUqwMlact36s4cpmAF2f9yKA6oegwG+tKU="></script>
-<script type="module" src="/app.js" integrity="sha256-QkvgysaBJ61qob3jaCBNUuA07oOndtXo3mQVZZXrCes="></script>
+<script type="module" src="/words.js" integrity="sha256-W3npQXu0PygAz3DV9vxeYYjLsF39TERGaECxnGw2ngw="></script>
+<script type="module" src="/app.js" integrity="sha256-J4CPjwRPjDsjf/n/s/bzbhU/f/o+c0uGanjPObblm34="></script>
 </head>
 <body>
 <main>
@@ -83,8 +83,8 @@
         <button id="notify-code" class="quiet" type="button" data-w="notify_code" hidden></button>
         <p id="notify-code-state" class="state" hidden></p></li>
       <li id="step-code"><b></b><span></span>
-        <div id="code-row" class="code-row" hidden><span id="code" class="code"></span>
-          <button id="copy-code" type="button" data-w="copy"></button></div></li>
+        <!-- no Copy: the owner asks for the number by call or in person, never by message -->
+        <div id="code-row" class="code-row" hidden><span id="code" class="code"></span></div></li>
     </ol>
   </section>
   <section id="confirmed" class="card" hidden><p class="state ok" data-w="confirmed"></p></section>
