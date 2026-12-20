@@ -1,5 +1,5 @@
 {
- "about": "The app-local words of docs/CIRCLES.md §15.2: the only words the apps keep themselves. Codes come from the server (intent and precision ids, reason, ready and risk codes, component names); the apps show these words for them. Placeholders: {person}, {intent}, {precision}, {was}, {contour}, {component} (the component.<name> word), {from} and {to} (the first and last of a risk line's dates, formatted by the app), {n} (a count), {date}, {days} (the asked dates a part's reason is about, from its range, formatted by the app) and {reason} (that reason's word, in reason.onDays). A word with {n} has no bare key, only \"<key>#<form>\" for each CLDR plural form of its language (en one, other; ru one, few, many, other): the app picks the form for n by the cases in frontdesk/plural_vectors.json. Each language's map names its language in \"lang\" (not a word). calendar.title is the title of the event \"Add to calendar\" makes for an accepted slot: only {person}, the asker's signed display name; the slot is the event's own time. A reason or ready code with no entry shows reason.other; a risk code with no entry shows no line. result.not_sent is shown in place of the server's result.changed line when the decision the app sent added the owner's own words: those words were not sent either. Never invent words for a code. Kotlin and Swift copy this file into their resources with a test that fails when the copy differs.",
+ "about": "The app-local words of docs/CIRCLES.md §15.2: the only words the apps keep themselves. Codes come from the server (intent and precision ids, reason, ready and risk codes, component names); the apps show these words for them. Placeholders: {person}, {intent}, {precision}, {was}, {contour}, {component} (the component.<name> word), {from} and {to} (the first and last of a risk line's dates, formatted by the app), {n} (a count), {date}, {days} (the asked dates a part's reason is about, from its range, formatted by the app) and {reason} (that reason's word, in reason.onDays). A word with {n} has no bare key, only \"<key>#<form>\" for each CLDR plural form of its language (en one, other; ru one, few, many, other): the app picks the form for n by the cases in frontdesk/plural_vectors.json. Each language's map names its language in \"lang\" (not a word). calendar.title is the title of the event \"Add to calendar\" makes for an accepted slot: only {person}, the asker's signed display name; the slot is the event's own time. A reason or ready code with no entry shows reason.other; a risk code with no entry shows no line. result.not_sent is shown in place of the server's result.changed line when the decision the app sent added the owner's own words: those words were not sent either. Never invent words for a code. genesis.compare, genesis.mismatch, setupNumber and setupNumber.note are the checks of the server's set-up number: words about whether to trust the server, so never the server's own. Kotlin and Swift copy this file into their resources with a test that fails when the copy differs.",
  "langs": {
   "en": {
    "banner.no_genesis": "Set up circles first: enrol this device.",
@@ -117,6 +117,8 @@
    "risk.translations_differ": "The two machine translations disagree",
    "risk.unconfirmed_device": "Unconfirmed device",
    "risk.union": "{person} would know you are away {from}–{to}",
+   "setupNumber": "Set-up number",
+   "setupNumber.note": "Your server shows the same number for circles. A different number means someone else set circles up first.",
    "tofu.continue": "Trust and continue",
    "tofu.terminal": "Use the terminal instead",
    "tofu.text": "There is no terminal here, so this device takes the server's keys as they are. If the server were already taken over right now, it could slip its own keys in. Your recovery code and this device's keys are still made here and never leave it. Using the terminal is safer.",
@@ -243,6 +245,8 @@
    "risk.translations_differ": "Два машинных перевода расходятся",
    "risk.unconfirmed_device": "Устройство не подтверждено",
    "risk.union": "{person} узнает, что вас не будет {from}–{to}",
+   "setupNumber": "Номер настройки",
+   "setupNumber.note": "Ваш сервер показывает для кругов тот же номер. Другой номер значит, что круги первым настроил кто-то другой.",
    "tofu.continue": "Доверять и продолжить",
    "tofu.terminal": "Лучше через терминал",
    "tofu.text": "Терминала здесь нет, поэтому устройство берёт ключи сервера как есть. Если сервер уже захвачен прямо сейчас, он может подсунуть свои ключи. Код восстановления и ключи этого устройства всё равно создаются здесь и никуда не уходят. Через терминал надёжнее.",
