@@ -81,11 +81,11 @@ export class PersonalAgents {
 
   answer (card, answer) {
     const row = this.db.prepare('SELECT id FROM personal_agents WHERE card=?').get(card);
-    if (!row) return false;
+    if (!row || answer.option === 'edit') return false;
     if (this.get(row.id).bundle.agent.state === 'draft') {
       this.command(row.id, answer.option === 'start' ? 'start' : 'stop');
     }
-    return answer.option !== 'edit';
+    return true;
   }
 
   refresh (s) {
@@ -122,10 +122,13 @@ export class PersonalAgents {
     const s = this.get(row.id);
     const item = s.bundle.items.find(i => i.history.some(h => h.cardId === cardId));
     if (!item) return null;
-    const request = item.history.find(h => h.cardId === cardId);
-    const prepare = answer.option === 'prepare' && !closed(s.bundle.agent);
+    const index = item.history.findIndex(h => h.cardId === cardId);
+    const request = item.history[index];
+    // A later report may replace the fields or change what this action id means.
+    const changed = item.history.slice(index + 1).some(h => h.kind === 'changed');
+    const prepare = answer.option === 'prepare' && !changed && !closed(s.bundle.agent);
     item.history.push({ ts: this.now(), kind: 'action', actionId: request.actionId,
-      text: prepare ? 'Preparing draft for approval' : 'Cancelled' });
+      text: prepare ? 'Preparing draft for approval' : changed ? 'Result changed. Request a new draft.' : 'Cancelled' });
     this.save(s, [['item', item]]);
     if (!prepare) return false;
     const action = [...(s.bundle.agent.actions || []), ...item.actions].find(a => a.id === request.actionId);
@@ -179,9 +182,8 @@ export class PersonalAgents {
       for (const k of editable) if (Object.hasOwn(body, k)) a[k] = body[k];
       for (const k of ['perDay', 'total']) if (body.budget?.[k] != null) a.budget[k] = body.budget[k];
       validate(s.bundle);
-      if (s.card) {
-        this.cards.close(s.card, { as: 'replaced' });
-        s.card = null;
+      if (this.bridge.store && (body.title != null || body.goal != null)) {
+        this.bridge.store.updateChat(a.chatId, { title: a.title, meeting_context: 'Personal agent: ' + a.title + '\nGoal: ' + a.goal });
       }
     } else {
       if (!allowed[op]?.includes(a.state) || (s.job && ['resume', 'run'].includes(op))) fail(409, 'Agent is busy or unavailable');
@@ -191,7 +193,21 @@ export class PersonalAgents {
         : nextRun(a.schedule, a.schedule.timeZone ?? this.zone(), this.now() - a.schedule.everyMinutes * 60);
       this.refresh(s);
     }
-    return this.save(s, changes);
+    if (s.card && ['start', 'stop', 'edit'].includes(op)) {
+      // A lifecycle command from the Agents screen supersedes the chat buttons.
+      this.cards.close(s.card, { as: op === 'edit' ? 'replaced' : 'done' });
+      s.card = null;
+    }
+    const result = this.save(s, changes);
+    const store = this.bridge.store;
+    if (op === 'start' && store && !store.lastMessage(a.chatId)) {
+      // Both apps need a listed chat for Ask and Prepare, even before the first run.
+      const intro = store.addMessage(a.chatId, { role: 'assistant', text: a.goal });
+      const chat = store.updateChat(a.chatId, { last_read_id: intro.id, updated_at: this.now() });
+      this.bridge.emitChat(chat);
+      this.bridge.emitMessage(intro);
+    }
+    return result;
   }
 }
 

@@ -10,7 +10,7 @@ const sec = str => Date.parse(str) / 1000;
 const start = sec('2026-03-08T12:00Z');
 function setup () {
   const calls = [];
-  const cards = { create (input) { calls.push(input); return { id: 'card' + calls.length }; } };
+  const cards = { close () {}, create (input) { calls.push(input); return { id: 'card' + calls.length }; } };
   const db = new DatabaseSync(':memory:');
   const bridge = { createChat: async () => ({ id: 8 }) };
   const agents = new PersonalAgents({ db, bridge, cards, zone: () => 'UTC', now: () => start });
@@ -29,6 +29,8 @@ test('every template creates an inert draft and only the bound start answer acti
   await runner.tick();
   assert.equal(calls.length, templates.length);
   assert.equal(agents.answer('other', { option: 'start' }), false);
+  assert.ok(agents.list().every(a => a.state === 'draft'));
+  assert.equal(agents.answer('card2', { option: 'edit' }), false);
   assert.ok(agents.list().every(a => a.state === 'draft'));
   agents.answer('card1', { option: 'start' });
   assert.equal(agents.list().filter(a => a.state === 'running').length, 1);
@@ -85,6 +87,21 @@ test('isolated job, validated reports, dedup, feedback and approval, budget roll
   assert.equal(agents.get(id).bundle.agent.state, 'running');
 });
 
+test('a later report cannot change the action behind an open draft request', async () => {
+  const env = setup();
+  const report = await running(env);
+  const item = { key: 'first', fields: { title: { type: 'text', value: 'A' } } };
+  env.runner.report({ ...report, items: [item] });
+  const { agent, items } = env.agents.get(report.agentId).bundle;
+  const action = agent.actions.find(x => x.kind === 'act').id;
+  const request = env.agents.command(agent.id, 'action', { item: items[0].id, action });
+  const card = request.items[0].history.at(-1).cardId;
+  item.fields.title.value = 'Changed';
+  env.runner.report({ ...report, items: [item] });
+  assert.equal(env.agents.preparation(card, agent.chatId, { option: 'prepare' }), false);
+  assert.match(env.agents.get(agent.id).bundle.items[0].history.at(-1).text, /changed/);
+});
+
 test('unknown cost pauses instead of making an unmetered retry', async () => {
   const env = setup();
   const { agentId, runId } = await running(env);
@@ -123,10 +140,46 @@ test('owner chat drafts via the plugin API, then a real app card starts only its
   cards.attachPending(chat.id, null);
   const card = bridge.personalAgents.get(id).card;
   const answer = { method: 'POST', url: '/api/v1/chats/' + chat.id + '/cards/' + card + '/answer', headers,
-    payload: { action: 'option', option: 'start' } };
+    payload: { action: 'option', option: 'start', clientId: 'start-from-phone' } };
   const res = await app.inject(answer);
   assert.equal(res.statusCode, 200, res.body);
-  assert.equal((await app.inject(answer)).statusCode, 409);
+  assert.equal(res.json().message.role, 'user');
+  assert.equal(res.json().message.text, 'Start');
+  assert.deepEqual((await app.inject(answer)).json().message, res.json().message);
+  assert.equal((await app.inject({ ...answer, payload: { ...answer.payload, clientId: 'another' } })).statusCode, 409);
+  const started = (await app.inject({ url, headers })).json().agent;
+  assert.ok(bridge.listChats(1).some(c => c.id === started.chatId));
+  const other = await bridge.personalAgents.draft({ template: 'rental' }, chat.id);
+  cards.attachPending(chat.id, null);
+  const otherCard = bridge.personalAgents.get(other.agent.id).card;
+  const start = await app.inject({ method: 'POST', url: '/api/v1/agents/' + other.agent.id + '/start', headers, payload: {} });
+  assert.equal(start.statusCode, 200, start.body);
+  assert.equal(cards.row(otherCard).state, 'done');
+  const state = bridge.personalAgents.get(other.agent.id);
+  const media = [{ type: 'image', url: 'https://media.example.com/a.jpg' }];
+  state.bundle.items.push({ id: 'it_result', agentId: other.agent.id, key: 'result',
+    fields: { title: { type: 'text', value: 'Example' } }, status: 'new', firstSeen: 1,
+    lastChanged: 1, history: [], actions: [], media });
+  bridge.personalAgents.save(state);
+  const act = async (action, text) => {
+    const response = await app.inject({ method: 'POST', url: '/api/v1/agents/' + other.agent.id + '/action',
+      headers, payload: { item: 'it_result', action, text } });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  const taught = await act('like', 'Near park');
+  assert.equal(taught.items[0].status, 'shortlisted');
+  assert.deepEqual(taught.items[0].media, media);
+  assert.match(taught.rules[0].text, /Near park/);
+  assert.equal(taught.rules[0].active, true);
+  const proposed = await act(other.agent.actions.find(a => a.kind === 'act').id);
+  const cardId = proposed.items[0].history.at(-1).cardId;
+  const cancel = await app.inject({ method: 'POST', headers,
+    url: '/api/v1/chats/' + other.agent.chatId + '/cards/' + cardId + '/answer',
+    payload: { action: 'option', option: 'cancel', clientId: 'cancel-from-phone' } });
+  assert.equal(cancel.statusCode, 200, cancel.body);
+  assert.equal(cancel.json().message.role, 'user');
+  assert.equal(cancel.json().message.text, 'Cancel');
   assert.equal((await app.inject({ url, headers })).json().agent.state, 'running');
 });
 
@@ -135,6 +188,8 @@ test('only changed media counts as a new revision and invalid galleries roll bac
   const report = await running(env);
   const item = { key: 'group', fields: {}, media: [{ type: 'video', url: 'https://media.example.com/one.mp4' }] };
   const submit = () => env.runner.report({ ...report, items: [item] });
+  const action = env.agents.get(report.agentId).bundle.agent.actions[0];
+  assert.throws(() => env.runner.report({ ...report, items: [{ ...item, actions: [action] }] }), /action id appears twice/);
   submit();
   submit();
   item.media[0].caption = 'Watch';

@@ -561,9 +561,17 @@ export class Cards {
     if (!won) return this.settle(this.row(c.id), body, { via, clientId });
     this.refresh(c.id);
     this.bridge.mirror?.cardChanged?.(c.chat_id, c.id);
-    if (this.bridge.personalAgents?.answer(c.id, a)) return this.result(c.id);
-    const preparation = this.bridge.personalAgents?.preparation(c.id, c.chat_id, a);
-    if (preparation === false) return this.result(c.id);
+    const handled = this.bridge.personalAgents?.answer(c.id, a);
+    const preparation = handled ? false : this.bridge.personalAgents?.preparation(c.id, c.chat_id, a);
+    if (preparation === false) {
+      // The app expects an answer bubble even when no bot turn should follow.
+      // Keep it out of the outbox so Start and Cancel cannot trigger another action.
+      const m = this.store.addMessage(c.chat_id, { role: 'user', text: a.summary });
+      this.db.prepare('UPDATE cards SET answer_message_id = ? WHERE id = ?').run(m.id, c.id);
+      this.bridge.emitMessage(m);
+      this.bridge.emitChat(this.store.chatById(c.chat_id));
+      return this.result(c.id);
+    }
     // One answer message per card, whatever is retried: its client id is the card's.
     const message = await this.bridge.sendText(c.chat_id, { clientId: `card-${c.id}`, text: a.summary, prompt: preparation ?? answerPrompt(c.id, card, a) }, c.user_id);
     this.db.prepare('UPDATE cards SET answer_message_id = ? WHERE id = ?').run(message.id, c.id);
