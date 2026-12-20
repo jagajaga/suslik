@@ -719,7 +719,13 @@ reader): `status`, `episodes`, `oldest`, `newest`, `memory.schedule`, `backup.sc
 
 Settings, written to `settings.json` for the host's jobs (only what the source offers; anything else 400):
 
+When the host supports per-account Gmail backups, `backup.accountChoices` lists each linked
+account with `label`, `email` and `enabled`. Each update sets one label. The main backup switch
+pauses all accounts without clearing their choices. Excluding an account skips future sync and
+backfill. It preserves saved mail, memory and Google access. Older hosts expose only `backup.accounts`.
+
 ```json
+PUT /api/v1/memory/sources/gmail {"backupAccount":{"label":"work","enabled":false}} → Source
 PUT /api/v1/memory/sources/:id {"memory": false} | {"since": "2018-01-01" | null} | {"priority": "low"} | {"backup": false} → Source | {"id"}
 ```
 `{"id"}` alone: the setting was written but the source could not be read back just then; read it again. It is a 200
