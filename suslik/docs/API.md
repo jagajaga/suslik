@@ -976,8 +976,8 @@ reads come from the cache).
   is missing. The only words the apps keep themselves are the app-local words of spec §15.2, in
   `frontdesk/vectors/words.json` (intent and precision ids, risk and reason codes, the approver-state banner, "this card
   failed verification", "your change has not reached {component}", the head-behind alarm, the trust-on-first-use
-  warning, "Update the app to decide this card", and "Add to calendar" with the accepted slot's event title,
-  `calendar.add` and `calendar.title`), whose ids appear in answers as codes. Dates inside cards are
+  warning, the set-up number's check (`setupNumber`, `setupNumber.note`), "Update the app to decide this card", and
+  "Add to calendar" with the accepted slot's event title, `calendar.add` and `calendar.title`), whose ids appear in answers as codes. Dates inside cards are
   `YYYY-MM-DD` (the ask's own days) or epoch fields (`at`, `*_at`: milliseconds in cards and records, seconds elsewhere,
   as named below); the app formats them in the device's zone.
 - **Names** (people, circles, contours) are never taken from an answer: the app reads them from the verified `changes`
@@ -1086,6 +1086,16 @@ reads come from the cache).
   sight with `queue.discard`, the button that drops it; `queue.expired` is the line for a decision not sent within its
   24 hours, and `queue.taken_back` the one for a decision he took back while it was still in the app's queue, whose
   sending may have got through all the same.
+  The apps' own circles screens take their words from here too, each group under its prefix: start, setup, genesis
+  and recovery for setting up; confirm for confirming a phone by its number (`confirm.call`, `confirm.call.note`: the
+  number is said on a call or in person, never sent in a message); hub, card, found, own, held, days and ago for the
+  Questions tab (`ago.now`, and the counted `ago.min`, `ago.h` and `ago.d`); settings, quiet, summary, you and travel
+  for Settings; contour.name for confirming the names of parts. A circle's block: `circle.blocks.old` (a circle saved
+  in the old form that shares nothing: it blocks until he changes it), `circle.blockedPeople.line`,
+  `first.choose.blocked`, `proposal.leftOut`, and `circle.unblocked` with `circle.unblocked.nobody` and the counted
+  `circle.unblocked.line` and `circle.unblocked.waits` ({n} being how many people {people} names). `members.takeOut`
+  is the signing sheet's line beside someone a change of a circle's members takes out of it (`removePerson` removes the
+  person). Only the apps' clipboard words stay in the apps.
   Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
   `date.weekday_day` (the cards' form) and `date.range` (with its own dash and spacing), the same names and forms
