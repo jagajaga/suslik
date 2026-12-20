@@ -166,7 +166,7 @@ export function renderServicesStep(deps = {}) {
       all.disabled = selected;
       all.textContent = selected ? 'All four selected' : 'Connect all Google services';
     });
-    const el = block('service-group', [title, para(g.blurb, 'service-group-blurb'), all ? block('service-actions', [all]) : null, shared ? shared.element : null, ...g.services.map((s) => rowFor(s, g))]);
+    const el = block('service-group', [title, para(g.blurb, 'service-group-blurb'), all ? block('actions', [all]) : null, shared ? shared.element : null, ...g.services.map((s) => rowFor(s, g))]);
     el.setAttribute('data-testid', 'service-group-' + g.id);
     return el;
   });
