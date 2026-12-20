@@ -114,9 +114,21 @@ def test_an_image_already_here_is_not_pulled_again():
     assert not [c for c in run.calls if c[:2] == ["docker", "pull"] and "/openclaw@" in c[-1]]
 
 
+@pytest.mark.parametrize("prefix", [
+    "ghcr.io/another/suslik", "ghcr.io/jagajaga/suslik/private", "ghcr.io/jagajaga/suslik-dev",
+    "registry.example/jagajaga/suslik", "ghcr.io:5000/jagajaga/suslik",
+])
+def test_custom_images_are_never_requested_from_the_public_package(prefix):
+    lock, run = il.parse(lock_text(prefix=prefix), "v1.2.3"), Run(("graph-tools",))
+    run.fail_pull = {"graph-tools"}
+    with pytest.raises(RuntimeError, match="denied"):
+        il.fetch(lock, ROOT, STACK, run, lambda t: None, build=False)
+    assert [c[-1] for c in run.calls if c[:2] == ["docker", "pull"]] == [lock.ref("graph-tools")]
+
+
 def test_a_failed_pull_builds_that_image_only_and_says_so():
     lock, run, log = il.parse(lock_text(), "v1.2.3"), Run(), []
-    run.fail_pull = {"graph-tools"}
+    run.fail_pull = {"graph-tools", "suslik-stable"}
     assert il.fetch(lock, ROOT, STACK, run, log.append) == ["graph-tools"]
     builds = [c for c in run.calls if c[1:2] == ["build"]]
     assert builds == [[STACK, "build", "graph-tools"]]
@@ -134,7 +146,7 @@ def test_an_image_the_lock_does_not_name_is_built():
 
 def test_a_build_that_fails_after_a_failed_pull_fails_the_fetch():
     lock, run = il.parse(lock_text(), "v1.2.3"), Run()
-    run.fail_pull, run.build_rc = {"openclaw"}, 1
+    run.fail_pull, run.build_rc = {"openclaw", "suslik-stable"}, 1
     with pytest.raises(RuntimeError, match="openclaw") as e:
         il.fetch(lock, ROOT, STACK, run, lambda t: None)
     # the registry's reason comes first: the apps show this message (v1.0.0-rc2: ghcr said "unauthorized")
@@ -176,7 +188,7 @@ def test_make_turns_the_digest_files_into_a_checked_lock(tmp_path):
 def test_without_build_a_failed_pull_raises_and_builds_nothing():
     # an update (scripts/update_release.py) never builds on the server: it stops with what failed
     lock, run, log = il.parse(lock_text([n for n in NAMES if n != "scheduler"]), "v1.2.3"), Run(), []
-    run.fail_pull = {"graph-tools"}
+    run.fail_pull = {"graph-tools", "suslik-stable"}
     with pytest.raises(RuntimeError) as e:
         il.fetch(lock, ROOT, STACK, run, log.append, build=False)
     assert str(e.value) == "could not download graph-tools, scheduler (denied)"

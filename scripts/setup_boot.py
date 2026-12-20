@@ -721,7 +721,7 @@ class Boot:
             def pull(ref=ref, done=done) -> None:
                 try:
                     started = self.clock()
-                    rc, out = self.run(["docker", "pull", "-q", ref])
+                    ref, rc, out = images_lock.pull(ref, self.run)
                     self._log_to("prefetch", f"$ docker pull -q {ref}\n{(out or '').strip()}\nexit {rc} after {int(self.clock() - started)} s")
                 except Exception as e:      # a background pull never stops setup
                     self._log_to("prefetch", f"docker pull {ref}: {type(e).__name__}")

@@ -11,7 +11,8 @@ sha256 setup.sh carries), so a server pulls exactly the bytes the release built 
 On a server whose checkout has a lock, setup (scripts/setup_boot.py) chooses IMAGE_SOURCE=pull
 with the lock's registry and namespace; scripts/stack names the images <prefix>/<name>:v<VERSION>.
 fetch() pulls each image by digest and tags it with that name, so nothing is pulled by a tag that
-could move. An image whose pull fails is built from the checkout instead, and the log says so. A
+could move. If the official repository is private, try the stable package with the same digest.
+An image whose pulls fail is built from the checkout instead, and the log says so. A
 checkout without a lock (a pre-release, a private build, a git clone) builds as it always did.
 
   images_lock.py check FILE [--root DIR]   the file is a valid lock for every image DIR builds
@@ -122,6 +123,16 @@ def own_images(root: str) -> dict[str, str]:
 Run = Callable[[list[str]], tuple[int, str]]
 
 
+def pull(ref: str, run: Run) -> tuple[str, int, str]:
+    """Return the repository actually tried last, exit code and output. Only official release
+    images have a second source. Never send a custom registry's digests to the public package."""
+    rc, out = run(["docker", "pull", "-q", ref])
+    if rc and re.fullmatch(r"ghcr\.io/jagajaga/suslik/[a-z0-9][a-z0-9._-]*@sha256:[0-9a-f]{64}", ref):
+        ref = "ghcr.io/jagajaga/suslik-stable@" + ref.split("@")[1]
+        rc, out = run(["docker", "pull", "-q", ref])
+    return ref, rc, out
+
+
 def fetch(lock: Lock, root: str, stack: str, run: Run, log: Callable[[str], None],
           services: tuple[str, ...] = (), clock: Callable[[], float] = time.time, build: bool = True) -> list[str]:
     """Get the images of `services` (default: every service the stack runs, `stack config
@@ -148,12 +159,14 @@ def fetch(lock: Lock, root: str, stack: str, run: Run, log: Callable[[str], None
             log(f"images: {name} is already here ({local})")
             continue
         started = clock()
-        rc, out = run(["docker", "pull", "-q", lock.ref(name)])
+        ref, rc, out = pull(lock.ref(name), run)
+        if ref != lock.ref(name):
+            log(f"images: could not pull {lock.ref(name)}, tried {ref}")
         if rc == 0:
-            rc, out = run(["docker", "tag", lock.ref(name), local])
+            rc, out = run(["docker", "tag", ref, local])
         took = int(clock() - started)
         if rc == 0:
-            log(f"images: pulled {lock.ref(name)} in {took} s")
+            log(f"images: pulled {ref} in {took} s")
         else:
             tail = (out or "").strip().splitlines()[-1:] or [""]
             failed[name] = f"the pull of {lock.ref(name)} failed (exit {rc} after {took} s): {tail[0][:300]}"

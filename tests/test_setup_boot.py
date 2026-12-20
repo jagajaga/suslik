@@ -1290,10 +1290,33 @@ def test_a_release_with_images_lock_pulls_its_images_by_digest_and_builds_nothin
     assert "FALLBACK" not in log
 
 
+def test_private_image_is_prefetched_and_installed_from_stable_by_digest(tmp_path):
+    w, root = _release_world(tmp_path)
+    lock = sb.read_lock(str(root))
+    primary = lock.ref("openclaw")
+    stable = "ghcr.io/jagajaga/suslik-stable@" + lock.images["openclaw"]
+    w.fake.rules.insert(0, (lambda a: a == ["docker", "pull", "-q", primary], (1, "denied")))
+    w.boot.prefetch()
+    assert ["docker", "pull", "-q", stable] in w.fake.calls
+    w.fake.calls.clear()
+    w.boot.install()
+    pulls = [c[-1] for c in w.fake.calls if c[:2] == ["docker", "pull"]]
+    assert pulls[pulls.index(primary) + 1] == stable
+    assert ["docker", "tag", stable, lock.local("openclaw")] in w.fake.calls
+    assert not [c for c in w.fake.calls if c[1:2] == ["build"]]
+    log = (w.private / "logs" / "install.log").read_text()
+    assert "images: pulled " + stable in log and "FALLBACK" not in log
+
+
+def _deny_image(w, name):
+    digest = sb.read_lock(w.boot.root).images[name]
+    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and a[-1].endswith("@" + digest),
+                            (1, "Error response from daemon: unauthorized")))
+
+
 def test_a_pull_that_fails_builds_that_image_and_the_install_log_says_so(tmp_path, capsys):
     w, root = _release_world(tmp_path)
-    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/graph-tools@" in a[-1],
-                            (1, "Error response from daemon: unauthorized")))
+    _deny_image(w, "graph-tools")
     w.boot.install()
     builds = [c for c in w.fake.calls if c[1:2] == ["build"]]
     assert builds == [[str(root / "scripts" / "stack"), "build", "graph-tools"]]
@@ -1306,7 +1329,7 @@ def test_a_pull_that_fails_builds_that_image_and_the_install_log_says_so(tmp_pat
 
 def test_a_build_after_a_failed_pull_that_fails_too_fails_the_step_with_the_fallback_in_its_tail(tmp_path):
     w, root = _release_world(tmp_path)
-    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/openclaw@" in a[-1], (1, "denied")))
+    _deny_image(w, "openclaw")
     w.fake.rules.insert(0, (lambda a: a[1:2] == ["build"], (1, "no space left on device")))
     w.boot.run_from("install")
     failed = w.setup.status(0)
@@ -1354,8 +1377,7 @@ def test_without_images_lock_the_page_is_told_before_the_build_that_it_takes_lon
 
 def test_a_pull_that_falls_back_to_building_tells_the_page_before_the_build(tmp_path):
     w, root = _release_world(tmp_path)
-    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/graph-tools@" in a[-1],
-                            (1, "Error response from daemon: unauthorized")))
+    _deny_image(w, "graph-tools")
     seen = _notice_at(w, lambda a: a[0].endswith("scripts/stack") and "build" in a)
     w.boot.install()
     assert seen == [sb.NOTICE_FALLBACK]
