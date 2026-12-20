@@ -16,6 +16,8 @@ definitions.
     resolve(items)                   what the gateway needs to record an answer: is this still the text he saw, the
                                      item's labels, whether it may be quoted
     check(text)                      whether a text names someone in his people list (statements, quotable marks)
+    part_people(parts)               for each of his parts, the people its facts name: registry ids linked on the
+                                     facts' ends, never a name guessed (the circles Suslik proposes)
 """
 from __future__ import annotations
 
@@ -29,6 +31,8 @@ from pathlib import Path
 import contours as C
 
 REVIEW_LIMIT = 40
+PART_PEOPLE_MAX = 20               # people per part, most facts first
+PARTS_MAX = 50
 SEARCH_LIMIT = 40
 TEXT_MAX = 600                     # an episode is shown by its start; the label covers all of it
 _WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*", re.UNICODE)
@@ -61,6 +65,16 @@ class Texts:
                     out[("episode", r["key"])] = {"text": r["text"] or "", "g": r["g"]}
         return out
 
+    def ends(self, keys: list[str]) -> dict:
+        """Fact key -> the person_ids on its two Entity ends (only ends the linker tied to a registry person)."""
+        out = {}
+        with self.driver.session() as s:
+            for i in range(0, len(keys), 1000):
+                for r in s.run("UNWIND $keys AS k MATCH (a:Entity)-[r:RELATES_TO {uuid: k}]->(b:Entity) "
+                               "RETURN r.uuid AS key, a.person_id AS a, b.person_id AS b", keys=keys[i:i + 1000]):
+                    out.setdefault(r["key"], set()).update(p for p in (r["a"], r["b"]) if isinstance(p, str) and p)
+        return out
+
 
 class People:
     """The person check (§5.6, draft-check's): does a text name anyone in his people list other than him? Names are
@@ -71,12 +85,28 @@ class People:
         self._names, self._key, self._at = None, None, 0.0
         self._lock = threading.Lock()
 
-    def _load(self):
+    def _link(self):
         if self.link is None:
             import people_link as PL
             self.link = PL.from_env()
         if self.link is None:
             raise CirclesError(503, "the people list cannot be read")
+        return self.link
+
+    def linked(self, pids) -> dict:
+        """Person ids as the graph holds them -> the registry's active person each is now (merges followed); the
+        owner, and records he marked as not a person or that are gone, are left out."""
+        link = self._link()
+        owner = link.owner()
+        out = {}
+        for pid in pids:
+            p = link.person(pid)
+            if p is not None and not p.owner and (owner is None or p.id != owner.id):
+                out[pid] = p.id
+        return out
+
+    def _load(self):
+        self._link()
         import people_link as PL
         idx = PL.LinkIndex.from_db(self.link.reg.db, self.link.N, self.link.reg.resolve)
         owner = self.link.owner()
@@ -251,6 +281,32 @@ class CirclesApi:
 
     def check(self, text: str) -> dict:
         return {"names_someone": self.people.names_someone(text)}
+
+    def part_people(self, parts: list) -> dict:
+        """For each of his parts, the people its facts name, for the circles Suslik proposes: the registry person on
+        either end of each fact surely sorted into that part (its own labels, as the release reads them), the owner left
+        out, with how many of the part's facts name them; most first, at most PART_PEOPLE_MAX. Only people the
+        linker tied to a fact: a name in a text is never guessed into a person. {"people": {part: [{person_id,
+        facts}]}}; a part that is not one of his gives nothing."""
+        defs, rows = self.defs(), self.rows()
+        want = {c for c in parts[:PARTS_MAX] if isinstance(c, str) and defs.resolve(c) == c}
+        keys = {c: [] for c in want}
+        for (kind, key), (row, _) in rows.items():
+            eff = C.own(row, defs) if kind == "edge" else None
+            if eff is not None and not eff.unsorted:            # sorted, and sure of it: as the release reads it
+                for c in eff.contours & want:
+                    keys[c].append(key)
+        ends = self.texts.ends(sorted({k for ks in keys.values() for k in ks})) if want else {}
+        who = self.people.linked({p for e in ends.values() for p in e})
+        out = {}
+        for c, ks in sorted(keys.items()):
+            n = {}
+            for k in ks:
+                for p in {who[x] for x in ends.get(k, ()) if x in who}:
+                    n[p] = n.get(p, 0) + 1
+            out[c] = [{"person_id": p, "facts": f} for p, f in sorted(n.items(), key=lambda x: (-x[1], x[0]))
+                      ][:PART_PEOPLE_MAX]
+        return {"people": out}
 
 
 def bearer() -> str:

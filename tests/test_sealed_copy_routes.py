@@ -127,6 +127,7 @@ ROUTES = {
                                                                  for (k, key), t in TEXT.items()]}, False)],
     "/circles/check": [("POST", "/circles/check", {"text": "Owner had the zanthrix test"}, False)],
     "/circles/contact": [("POST", "/circles/contact", {"ids": ["p_owner", "p_harbour"]}, False)],
+    "/circles/part-people": [("POST", "/circles/part-people", {"parts": [OPEN, LOCK]}, False)],
 }
 # Every MCP tool (the /mcp route), with arguments that would reach both items.
 TOOLS = {

@@ -51,6 +51,11 @@ export const CIRCLES_ROUTES = [
   ['put', '/api/v1/trust-circles/:id/policy'],
   ['get', '/api/v1/trust-circles/:id/auto'],
   ['put', '/api/v1/trust-circles/:id/auto'],
+  // proposed circles, one per job, hobby and family group (GET: with the people each part's facts name, below)
+  ['get', '/api/v1/trust-circles/proposals'],
+  ['post', '/api/v1/trust-circles/proposals/:id/accept'],
+  ['post', '/api/v1/trust-circles/proposals/:id/rename'],
+  ['post', '/api/v1/trust-circles/proposals/:id/delete'],
   ['post', '/api/v1/circles/people'],
   ['post', '/api/v1/circles/people/:id/place'],
   ['get', '/api/v1/askers'],
@@ -156,9 +161,41 @@ export async function suggestCircles (body, contact, log = () => {}) {
   return body;
 }
 
+const PROPOSALS = '/api/v1/trust-circles/proposals';
+
+/** desk-core's proposed circles, each with `people`: who the facts sorted into its part name, where the server can see
+ *  who they are. graph-tools gives the registry people linked on those facts (/circles/part-people, never a name
+ *  guessed); each one desk-core already has as a person with that registry id is suggested, most facts first, with the
+ *  reason `proposal.people.why`. Nobody else: a registry person desk-core has no person for is left out. Without
+ *  graph-tools (or the people list), `people` is empty and `people_known` false. */
+export async function withPeople (body, desk, contours) {
+  const list = Array.isArray(body?.proposals) ? body.proposals : null;
+  if (!list) return body;
+  let byPart = null;
+  if (contours?.url && list.length) {
+    try {
+      const got = await contours.tools('POST', '/circles/part-people', { parts: list.map((p) => p.part) });
+      const r = await desk.call('GET', '/v1/askers');
+      if (r.status !== 200) throw new Error(`desk-core ${r.status}`);
+      const pe = new Map();
+      for (const p of r.body.people || []) if (typeof p.registry_id === 'string' && p.registry_id) pe.set(p.registry_id, p.id);
+      byPart = {};
+      for (const [part, people] of Object.entries(got.people || {})) {
+        byPart[part] = (Array.isArray(people) ? people : []).filter((x) => pe.has(x.person_id))
+          .map((x) => ({ id: pe.get(x.person_id), facts: Number(x.facts) || 0, why: { key: 'proposal.people.why', part } }));
+      }
+    } catch (e) {
+      desk.log(`circles: proposals: the people could not be read: ${e.name}`);
+      byPart = null;
+    }
+  }
+  return { ...body, people_known: byPart != null, proposals: list.map((p) => ({ ...p, people: byPart?.[p.part] || [] })) };
+}
+
 /** The owner's circles routes on the signed-in `api` scope. `contact`: graph-tools' read of how often he writes to
- *  people (src/contours.js), for the suggested circle of a first-time asker; none, no suggestion. */
-export function registerCircles (api, desk, { contact = null } = {}) {
+ *  people (src/contours.js), for the suggested circle of a first-time asker; none, no suggestion. `contours`: the
+ *  contours routes' graph-tools client, for the people of the proposed circles (withPeople); none, no people. */
+export function registerCircles (api, desk, { contact = null, contours = null } = {}) {
   const handler = (method, route) => async (req, reply) => {
     if (!desk?.enabled) return reply.code(404).send({ error: 'Not found' });
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Circles are only available to the owner' });
@@ -179,6 +216,7 @@ export function registerCircles (api, desk, { contact = null } = {}) {
       return reply.code(503).send(DESK_DOWN);
     }
     if (method === 'get' && route === '/api/v1/asks' && r.status === 200) await suggestCircles(r.body, contact, desk.log);
+    if (route === PROPOSALS && r.status === 200) return reply.send(await withPeople(r.body, desk, contours));
     return reply.code(r.status).send(r.body);
   };
   for (const [method, route, limit] of CIRCLES_ROUTES) {
