@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Promote to stable (docs/UPDATES.md "Channels"): the one action that changes the stable channel. It takes an upstream
 # build that is already published (a pre-release made by test.yml through release-draft.yml) and makes it a full
-# release and "latest". Nothing is built or uploaded: the bytes that ran upstream become stable. The public links
+# release and "latest". Copy its locked digests to the public stable package before switching the channel. The public links
 # (releases/latest, setup.sh, the setup page, the landing page), new installs and every stable server's update follow.
 #
 #   gh workflow run promote.yml -R jagajaga/suslik                  # the newest upstream build
@@ -28,16 +28,20 @@ jobs:
   promote:
     name: promote to stable
     runs-on: [self-hosted, suslik-linux]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 10
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.repository == 'jagajaga/suslik' && github.ref == 'refs/heads/main'
+    timeout-minutes: 30
     permissions:
+      packages: write   # copy the selected digests to suslik-stable
       contents: write   # edit the release: pre-release off, latest on
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.tag }}
     steps:
-      - name: Make the upstream build stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select a published upstream release
         run: |
           set -euo pipefail
           if [ -z "$TAG" ]; then
@@ -47,7 +51,25 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not an upstream build's tag: $TAG" >&2; exit 1; }
           read -r draft pre < <(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
           [ "$draft" = false ] || { echo "$TAG is a draft, not a published upstream build" >&2; exit 1; }
-          [ "$pre" = true ] || echo "::notice::$TAG is already a full release; making it latest"
+          [ "$pre" = true ] || { echo "$TAG is already a full release" >&2; exit 1; }
+          gh release download "$TAG" -p images.lock -p SHA256SUMS -D "$RUNNER_TEMP/lock"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/home/.docker"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/home/.docker" >> "$GITHUB_ENV"
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the selected images and verify anonymous pulls
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          python3 scripts/promote_images.py "$TAG" "$latest" "$RUNNER_TEMP/lock"
+      - name: Make the upstream build stable
+        run: |
+          set -euo pipefail
           gh release edit "$TAG" --prerelease=false --latest
           latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
           [ "$latest" = "$TAG" ] || { echo "latest is $latest, not $TAG" >&2; exit 1; }

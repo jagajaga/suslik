@@ -117,8 +117,8 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                        "full-ci.yml": {"full": {"contents", "actions", "pull-requests", "issues",
                                                  "packages", "id-token", "attestations"}},
                        "release.yml": {"release": {"contents"}},
-                       # contents: write only to turn an upstream pre-release into the stable (latest) release
-                       "promote.yml": {"promote": {"contents"}},
+                       # publish the locked images before changing the release to stable
+                       "promote.yml": {"promote": {"contents", "packages"}},
                        # the upstream build of a green main: what release-draft.yml, which it calls, needs
                        "test.yml": {"upstream": {"contents", "packages", "id-token", "attestations"},
                                     # a push to a pull request takes its label full-ci off (the full tier's trigger)
@@ -300,12 +300,13 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
     for name in NAMES:
         if name != "images.yml":
             text = _text(name)
-            assert "login-action" not in text and "docker push" not in text and "imagetools" not in text, name
+            assert ("login-action" in text) == (name == "promote.yml"), name
+            assert "docker push" not in text and "imagetools" not in text, name
             # release-draft.yml grants it only to the job that calls images.yml; test.yml only to the job that
             # calls release-draft.yml (the upstream build of a green main)
             jobs = {j for j, spec in _load(name)["jobs"].items() if "packages" in spec.get("permissions", {})}
             assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"}, "full-ci.yml": {"full"},
-                            "experimental.yml": {"images"}}.get(name, set()), name
+                            "experimental.yml": {"images"}, "promote.yml": {"promote"}}.get(name, set()), name
     assert _load("test.yml")["jobs"]["upstream"]["uses"] == "./.github/workflows/release-draft.yml"
     exp = _load("experimental.yml")["jobs"]["images"]
     assert exp["uses"] == "./.github/workflows/images.yml" and exp["with"]["release"] == "exp-${{ github.run_number }}"
@@ -1758,3 +1759,20 @@ def test_labels_cannot_supersede_the_required_check_suite():
     for job_id in ("nightly-experimental", "nightly-alarm", "upstream"):
         assert "github.event_name == 'schedule'" in jobs[job_id]["if"]
     assert "inputs.nightly" not in jobs["upstream"]["if"]
+
+def test_only_manual_main_promotions_publish_the_selected_release_before_latest():
+    workflow = _load("promote.yml")
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    job = workflow["jobs"]["promote"]
+    assert job["if"] == GUARD + " && github.repository == 'jagajaga/suslik' && github.ref == 'refs/heads/main'"
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    checks = [
+        '[ "$pre" = true ] || { echo "$TAG is already a full release" >&2; exit 1; }',
+        'gh release download "$TAG" -p images.lock -p SHA256SUMS -D "$RUNNER_TEMP/lock"',
+        'echo "TAG=$TAG" >> "$GITHUB_ENV"',
+        'latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"',
+        'python3 scripts/promote_images.py "$TAG" "$latest" "$RUNNER_TEMP/lock"',
+        'gh release edit "$TAG" --prerelease=false --latest',
+    ]
+    positions = [commands.index(check) for check in checks]
+    assert positions == sorted(positions)
