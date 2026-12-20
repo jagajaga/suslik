@@ -163,10 +163,9 @@ export function renderServicesStep(deps = {}) {
     }, { testid: 'service-google-all' }) : null;
     if (all) groupParts.push((m) => {
       const selected = GOOGLE_SIGNIN_PARTS.every((id) => m.services.some((s) => s.id === id && s.decision === 'connect'));
-      all.disabled = selected;
-      all.textContent = selected ? 'All four selected' : 'Connect all Google services';
+      all.hidden = selected;
     });
-    const el = block('service-group', [title, para(g.blurb, 'service-group-blurb'), all ? block('actions', [all]) : null, shared ? shared.element : null, ...g.services.map((s) => rowFor(s, g))]);
+    const el = block('service-group', [title, para(g.blurb, 'service-group-blurb'), all ? block('actions google-actions', [all]) : null, shared ? shared.element : null, ...g.services.map((s) => rowFor(s, g))]);
     el.setAttribute('data-testid', 'service-group-' + g.id);
     return el;
   });

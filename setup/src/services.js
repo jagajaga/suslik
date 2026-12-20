@@ -33,9 +33,6 @@ export const SERVICE_STATES = ['todo', 'connected', 'skipped', 'in-app'];
 // The keys the gate can check live with the provider (api.checkKey); the rest are checked by their shape only.
 export const CHECKED_KEYS = ['ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'FIREFLIES_API_KEY'];
 export const GOOGLE_CLIENT_KEYS = ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'];
-// The parts of one Google sign-in (connect.js GOOGLE_PARTS) the "Sign in with Google" link may ask for.
-export const GOOGLE_SIGNIN_PARTS = ['gmail', 'calendar', 'contacts', 'drive'];
-
 const SERVICES_APP_CONNECTIONS = menu('Settings', 'Connections');
 // Where each `guide` service's guide is (setup-notices.js says the same; a test keeps them equal).
 const SERVICES_DOCS = 'https://github.com/jagajaga/suslik/blob/main/docs/';
@@ -162,6 +159,8 @@ export const SERVICE_GROUPS = [
 ];
 
 export const SERVICES = SERVICE_GROUPS.flatMap((g) => g.services.map((s) => ({ ...s, group: g.id })));
+// The entries sharing the Google OAuth client can be selected in one go.
+export const GOOGLE_SIGNIN_PARTS = SERVICES.filter((s) => s.group === 'google' && s.keys === GOOGLE_CLIENT_KEYS).map((s) => s.id);
 const SERVICE_BY_ID = Object.fromEntries(SERVICES.map((s) => [s.id, s]));
 // The ids CONNECT_IN_APP may carry: every service the app finishes (the server's own list, setup-notices.js).
 export const IN_APP = SERVICES.filter((s) => s.how !== 'key').map((s) => s.id);
