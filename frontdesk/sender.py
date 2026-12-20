@@ -1247,7 +1247,8 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
       holding reply or a polite no), written from every row it was given (`dropped: 0`), its text canonical;
     - `rows`: each passes the senders' own row check now under that policy (check_draft_row: signer, person,
       freshness, precision, parts, receivers), a day row within the manifest after today, a trip row listed in it
-      and never a found one; and together with `hisdays` and the parts not shared they say exactly what the draft
+      and never a found one, a quote or part row only where the circle lets quotes go by themselves (`quotes_auto`,
+      which policy.set2 never sets: `auto_quote`); and together with `hisdays` and the parts not shared they say exactly what the draft
       was written from (its `context_sha256`), so not one fact changed, left or came since;
     - `verdict`: draft-check's verdict over exactly this text, `proceed` (held is never sent without the owner);
     - the day signer's flag statement, `flag: false` and `auto: true`, over every day it may tell (the parts' and
@@ -1256,6 +1257,7 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
     Returns (body, released days, parts)."""
     import draft_schema as DS
     owner, p, pol = _auto_policy(item, rel, person, parse)
+    quotes_auto = rel.policies[rel.circle_of(person)].get("quotes_auto") is True
     manifest = _day_manifest(item, rel, person, head_days, now, chains)
     parts = resolve_parts(p, None, pol, {}, manifest["from"])
     for part in parts:
@@ -1272,6 +1274,10 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
     _need(isinstance(rows, list) and len(rows) <= 1000, "malformed")
     objs, ids = [], set()
     for s in rows:
+        # his own words and parts never go by themselves unless the circle says so (refused on the kind it claims,
+        # before anything else is read of it)
+        _need(quotes_auto or not (isinstance(s, dict) and isinstance(s.get("obj"), dict)
+                                  and s["obj"].get("k") in ("quote", "part")), "auto_quote")
         obj = check_draft_row(s, person, pol, rel, head_days, head_rel, now, chains,
                               manifest={"trips": [], "from": manifest["from"]})
         _need(obj["id"] not in ids, "duplicate_row")

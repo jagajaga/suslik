@@ -193,6 +193,10 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
     intents = [p["intent"] for p in card["parts"]]
     if channel_of(r) != "link" or not circle or not intents or not all(v.auto.get((circle, i)) for i in intents):
         return "off", None
+    st = desk.state()
+    rel = SND.release_state(st)
+    if r["id"] in rel.undone:
+        return "undone", None                         # he took its answer back: never again without him
     why = desk.held_now(r) or _auto_blocker(card, v, circle)
     if why:
         return why, None
@@ -215,8 +219,6 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
     if moment is not None and (r["received_at"] > moment or not isinstance(sug.get("ready_at"), int)
                                or sug["ready_at"] > moment):
         return "later", None
-    st = desk.state()
-    rel = SND.release_state(st)
     switches = sorted({(rel.auto_on(circle, i) or {}).get("hash") for i in intents} - {None})
     if len(switches) != len(set(intents)):
         return "auto_off", None
@@ -260,7 +262,9 @@ def auto_view(desk: Desk, r, card: dict) -> dict | None:
     if why is not None:
         return {"goes": False, "release_at": None, "why": why}
     ready_at = (o.get("suggestion") or {}).get("ready_at")
-    after = max(r["received_at"], ready_at if isinstance(ready_at, int) else desk.clock())
+    if not isinstance(ready_at, int):              # a draft from before ready_at was kept: it waits for the next one
+        return {"goes": False, "release_at": None, "why": "later"}
+    after = max(r["received_at"], ready_at)
     v, today = desk.view(), desk.today(desk.home_tz())
     for day in (today, today + dt.timedelta(days=1), today + dt.timedelta(days=2)):
         for m in D.digest_moments(desk, day, v):

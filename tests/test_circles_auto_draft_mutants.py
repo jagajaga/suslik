@@ -15,7 +15,9 @@ import mutant_scope
 COPIED = ("frontdesk/",)       # what it breaks, for the planner (scripts/ci-changes.py MUTANT_TARGETS)
 TESTS = "test_circles_auto_draft.py"
 VECTORS = "test_frontdesk_render.py"         # replays frontdesk/vectors/sender-checks.json, drafts among them
-KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "test_frontdesk_core.py", "test_frontdesk_core_review.py")
+GATE = "test_frontdesk_gate_auto.py"         # desk-gate's side: what reaches the asker page
+KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "test_frontdesk_core.py", "test_frontdesk_core_review.py",
+        "gate_kit.py")
 WHAT = "test_what_goes_by_itself_is_suslik_s_draft_and_every_checker_takes_it"
 HOLDING = "test_a_holding_reply_or_a_polite_no_never_goes_by_itself"
 HELD = "test_a_draft_draft_check_held_or_could_not_check_waits_for_him"
@@ -30,6 +32,12 @@ DRAFTED = "test_draft_check_takes_only_a_proxy_signed_answer_over_exactly_its_te
 CHECKERS = "test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed"
 REISSUE = "test_a_refused_draft_goes_again_only_while_what_it_was_written_from_holds"
 REPLAY = "test_sender_check_vectors"
+PARTS = "test_an_automatic_circles_draft_is_written_without_his_own_words_and_parts"
+UNDONE = "test_an_answer_he_took_back_never_goes_by_itself"
+SUBSTITUTE = "test_a_reading_he_picked_waits_for_him"
+NO_APPROVAL = "test_without_an_answer_he_sent_this_person_nothing_goes"
+BETWEEN = "test_between_a_digest_and_its_release_the_app_is_told_that_release"
+PAGE = "test_suslik_s_written_answer_reaches_the_page_as_text_without_a_row"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
 MUTANTS = [
@@ -99,12 +107,45 @@ MUTANTS = [
      VECTORS, REPLAY),
     ("the senders take a draft by any signer", "sender.py",
      'd = _signed(item.get("draft"), "draft", rel, "desk-llm-proxy")', 'd = item["draft"]["obj"]', VECTORS, REPLAY),
+    # the review of #270: what reaches the page, his own parts, a taken-back answer, every rule of auto_draft
+    ("the page gets the rows a draft was written from", "gate.py",
+     '"rows": [] if item.get("draft") is not None else [', '"rows": [', GATE, PAGE),
+    ("an automatic circle's draft reads his own parts", "core_desk.py",
+     "        if not self.auto_without_parts(r, parse):\n", "        if True:\n", TESTS, PARTS),
+    ("quotes_auto is read as on", "core_desk.py",
+     '        return not ((v.circles.get(circle) or {}).get("policy") or {}).get("quotes_auto")',
+     "        return False", TESTS, PARTS),
+    ("an answer he took back goes by itself", "core_sched.py",
+     '    if r["id"] in rel.undone:\n        return "undone", None', "    pass", TESTS, UNDONE),
+    ("a reading he picked goes by itself", "core_sched.py",
+     '    if v.substitutes.get(r["id"]) is not None:\n        return "substitute", None\n', "", TESTS, SUBSTITUTE),
+    ("desk-core binds without an answer he sent", "core_sched.py",
+     '    if approved is None:\n        return "no_approval", None\n', "", TESTS, NO_APPROVAL),
+    ("the app is told the next digest between a digest and its release", "core_sched.py",
+     'after = max(r["received_at"], ready_at)', "after = desk.clock()",
+     TESTS, BETWEEN),
+    ("the senders take a quote by itself", "sender.py", "        _need(quotes_auto or not (",
+     "        _need(True or not (", VECTORS, REPLAY),
+    ("the senders take a found trip by itself", "sender.py",
+     '            _need(obj.get("detected") is None, "auto_found_trip")', "            pass", VECTORS, REPLAY),
+    ("the senders take a trip the manifest does not list", "sender.py",
+     '            _need(obj["id"] in (manifest.get("trips") or []), "outside_manifest")', "            pass",
+     VECTORS, REPLAY),
+    ("the senders take a his-days statement for another ask", "sender.py",
+     'his.get("person") == person and his.get("ask_sha256") == ask_hash,', 'his.get("person") == person,',
+     VECTORS, REPLAY),
+    ("a trip's own days are left out of the budget", "sender.py",
+     '        if o["k"] == "trip":\n            a, b = R._date', '        if False:\n            a, b = R._date',
+     VECTORS, REPLAY),
+    ("the senders take a draft not in canonical form", "sender.py",
+     '    _canonical(text, lang, owner, {"ask": {"lang": ask_lang}})\n    rows = item.get("rows")',
+     '    rows = item.get("rows")', VECTORS, REPLAY),
     # desk-core's reissue of a refused draft
     ("a refused draft is reissued though a fact changed", "core_decide.py",
      "        SND.auto_draft(new, SND.release_state(st),", "        0 and SND.auto_draft(new, SND.release_state(st),",
      TESTS, REISSUE),
 ]
-NODES = {t: sorted({m[5] for m in MUTANTS if m[4] == t}) for t in (TESTS, VECTORS)}
+NODES = {t: sorted({m[5] for m in MUTANTS if m[4] == t}) for t in (TESTS, VECTORS, GATE)}
 CHUNK = 6
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
 
@@ -133,7 +174,7 @@ def test_mutant_names_are_unique():
     assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
 
 
-@pytest.mark.parametrize("tests", [TESTS, VECTORS])
+@pytest.mark.parametrize("tests", [TESTS, VECTORS, GATE])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     """Every test a mutant names exists and passes on the copy."""
     nodes = NODES[tests]

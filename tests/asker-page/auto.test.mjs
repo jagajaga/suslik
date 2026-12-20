@@ -105,6 +105,7 @@ async function expectations(Lib) {
     "the draft by desk-core": [(a) => (a.draft.by = "desk-core"), "draft"],
     "the draft's text changed": [(a) => (a.draft.obj.text = "Busy all week."), "draft"],
     "the draft null": [(a) => (a.draft = null), "draft"],
+    "a row beside the draft": [(a) => a.rows.push(clone(good.answer.rows[0])), "rows"],
   })) {
     const a = clone(drafted.answer);
     tamper(a);
@@ -160,6 +161,7 @@ const MUTANTS = [
   ["a draft for another ask", "draft.ask_sha256 !== askSha256 ||", ""],
   ["a draft for another asker", "\n        draft.asker !== asker || ", "\n        "],
   ["a draft of another text", " || draft.text !== ans.body.text", ""],
+  ["a row beside a draft", " || (draft && ans.rows.length)", ""],
 ];
 
 test("every guard of verifyAuto can fail: each mutant of lib.js is caught", async () => {

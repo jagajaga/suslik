@@ -371,3 +371,79 @@ def test_a_refused_draft_goes_again_only_while_what_it_was_written_from_holds(ki
     kit.days(kit.person, "2027-01-22", 1, state="free")
     s, out = kit.notice("refused", a, code="older_than_head")
     assert out["state"] == "changed" and is_open(kit, a), out
+
+
+# ------------------------------------------------------------------------------------------------ the review of #270
+
+SWIM = "I swim at the Northside pool every Sunday at seven."
+
+
+def _kinds(rows):
+    return sorted({r["obj"]["k"] for r in rows})
+
+
+def test_an_automatic_circles_draft_is_written_without_his_own_words_and_parts(kit):
+    """policy.set2 never lets quotes go by themselves (quotes_auto): a circle that answers by itself gets a draft
+    written from his days and trips alone, so no quote or part of his can ride in what goes without him."""
+    kit.quote(SWIM)
+    first, a = first_then_another(kit)
+    kit.release_run()
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    o = kit.desk.read_open(a)
+    assert "quote" in _kinds(kit.desk.context_rows(r, o, kit.desk._parse_of_open(r, o))["rows"])    # his to be told
+    auto_on(kit)
+    assert "quote" not in _kinds(kit.desk.context_rows(r, o, kit.desk._parse_of_open(r, o))["rows"])
+    (sent,) = S.auto_release(kit.desk, RELEASE)
+    with open(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"), encoding="utf-8") as f:
+        handed = json.load(f)
+    assert set(_kinds(handed["item"]["rows"])) <= {"day", "trip"}
+    assert SWIM not in json.dumps(handed, ensure_ascii=False)
+    kit.cosign()
+    (it,) = autos(kit)                                             # what reaches desk-gate
+    assert set(_kinds(it["rows"])) <= {"day", "trip"} and SWIM not in json.dumps(it, ensure_ascii=False)
+
+
+def test_an_answer_he_took_back_never_goes_by_itself(kit):
+    """He answered, then took it back: the ask is open again, but its answer is never sent without him (the day
+    signer and the senders refuse it as a replay), so desk-core neither binds it nor tells the app it goes."""
+    from test_frontdesk_core_review import _gate_says, _undo
+    first, a = first_then_another(kit)
+    kit.decide(kit.decision_leaves(a))
+    s, out = _undo(kit, a)
+    assert s == 200, out
+    assert _gate_says(kit, a, type="undone") == "undone" and is_open(kit, a)
+    auto_on(kit)
+    it, _ = card_item(kit, a)
+    assert it["auto"] == {"goes": False, "release_at": None, "why": "undone"}
+    assert S.auto_release(kit.desk, RELEASE) == []
+    assert is_open(kit, a) and fell(kit) == ["undone"]
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] != "cosign"
+
+
+def test_a_reading_he_picked_waits_for_him(kit):
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    kit.owner.commit("release", "parse.substitute", f"parse:{a}", {"ask": a})
+    assert S.auto_release(kit.desk, RELEASE) == []
+    assert is_open(kit, a) and fell(kit) == ["substitute"]
+
+
+def test_without_an_answer_he_sent_this_person_nothing_goes(kit):
+    """desk-core keeps the newest answer he sent the person (`approved`); without it, it binds nothing."""
+    import core_decide as CD
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    os.remove(CD._approval_path(kit.desk, kit.person))
+    assert S.auto_release(kit.desk, RELEASE) == []
+    assert is_open(kit, a) and fell(kit) == ["no_approval"]
+
+
+def test_between_a_digest_and_its_release_the_app_is_told_that_release(kit, monkeypatch):
+    """The draft was there at the digest's moment: it goes at that digest's release, 45 minutes on, even when the app
+    asks in between (not at the next digest's)."""
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    monkeypatch.setattr(S, "auto_item", lambda *x, **k: (None, {}))   # every check passes: the moment alone
+    kit.clock.t = MOMENT + 60_000
+    it, _ = card_item(kit, a)
+    assert it["auto"] == {"goes": True, "release_at": RELEASE, "why": None}

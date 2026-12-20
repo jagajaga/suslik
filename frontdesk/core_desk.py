@@ -1310,7 +1310,8 @@ class Desk:
         rows = [x for x in (store.day(person, d.isoformat()) for d in days) if x is not None]
         if days:
             rows += store.trips(person, {"from": days[0].isoformat(), "to": days[-1].isoformat()})[:4]
-        rows += self.own_part_rows(store, person, parse, o)
+        if not self.auto_without_parts(r, parse):
+            rows += self.own_part_rows(store, person, parse, o)
         # the signers' word for this person is there now: at his midnight every day row and the manifest end
         # together and are signed again minutes later, and a draft written in between would be written from nothing
         days_out = "calendar" not in unticked or "travel" not in unticked
@@ -1330,6 +1331,19 @@ class Desk:
                 "checked": checked,
                 "window": [days[0].isoformat(), days[-1].isoformat()] if days else None,
                 "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
+
+    def auto_without_parts(self, r, parse: dict | None) -> bool:
+        """An ask its person's circle answers by itself (every intent asked switched on): its draft may go without
+        him, so it is written without his own words and parts unless the circle lets quotes go by themselves
+        (`quotes_auto`, which policy.set2 never sets). The senders refuse such rows in it (sender.auto_draft)."""
+        if channel_of(r) != "link":
+            return False
+        v = self.view()
+        circle = v.circle_of(r["person"])
+        intents = [a.get("intent") for a in (parse or {}).get("asks") or []]
+        if not circle or not intents or not all(v.auto.get((circle, i)) for i in intents):
+            return False
+        return not ((v.circles.get(circle) or {}).get("policy") or {}).get("quotes_auto")
 
     def own_part_rows(self, store, person: str, parse: dict | None, o: dict) -> list:
         """The owner's own parts the writer may read: the statements he wrote and the facts he marked "may be quoted",

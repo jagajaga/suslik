@@ -1467,8 +1467,8 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   ready draft came, so he has had the draft in front of him for at least those 45 minutes. `goes: false`: nothing goes
   by itself, the question waits for him, and `why` says why (app words are not needed; the card's own lines say what
   he must do): `unavailable`, `hold`, `suspended`, `over_budget`, `check_held` (the draft check held a text of his),
-  `writing` (he sent the draft check another text), `first_ask` and `no_approval` (a first answer to a person always
-  waits for him), `no_draft`, `not_an_answer` (a holding reply or a polite no), `checking` (draft-check has not
+  `writing` (he sent the draft check another text), `undone` (he took its answer back), `first_ask` and
+  `no_approval` (a first answer to a person always waits for him), `no_draft`, `not_an_answer` (a holding reply or a polite no), `checking` (draft-check has not
   looked at the draft yet), `later`, `substitute`, any `ready_reason` of an automatic answer (`unconfirmed`, `quote`,
   `today`, `blocking`, `auto_blocked`, `policy_precision`), or a code of the senders' check of the draft
   (`auto_context`: what it was written from changed; `held`, `policy_contour`, `row_precision`, …; PROTOCOL.md §10).
