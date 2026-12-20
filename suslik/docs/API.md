@@ -2092,7 +2092,9 @@ pipeline, every action is one its permissions allow).
 | `GET /api/v1/agents/:id` | Bundle with results, rules and the last 100 runs, newest first. |
 | `GET /api/v1/agents/:id/items` | Filter by `status`, sort by `firstSeen` or `lastChanged`, page by `offset` and `limit` (maximum 100). |
 | `GET /api/v1/agents/:id/stream` | SSE with named events, JSON data, step ids and Last-Event-ID replay. Fetch the bundle after reconnecting. |
-| `POST /api/v1/agents/:id/:op` | Owner commands return a Bundle. Use `start`, `pause`, `resume`, `stop` or `run` with an empty object. Use `edit` with changed fields while draft or paused, `read` with optional item id, `action` with `{item,action,text?}`, or `undo` with `{rule}`. |
+| `POST /api/v1/agents/:id/:op` | Owner commands except deletion return a Bundle. Use `start`, `pause`, `resume`, `stop` or `run` with an empty object. Use `edit` with changed fields while draft or paused, `read` with optional item id, `action` with `{item,action,text?}`, or `undo` with `{rule}`. |
+| `POST /api/v1/agents/:id/edit` | Send `{goal,expectedGoal}` to edit the task in place, even during a run. Use the previous text as expectedGoal. A stale edit returns 409. The next run uses the new task (1–4000 characters). |
+| `POST /api/v1/agents/:id/delete` | Send `{"confirm":true}` to stop scheduling and remove an agent, its revisions, pending proposals, results and history. The chat remains. Returns `{"ok":true}` and closes the stream with a `deleted` event. |
 
 The list omits superseded versions. On the detail URL, `?revisions=1` returns `{currentId, revisions: Agent[]}`
 with earlier versions newest first. Their original IDs still open their read-only results. With

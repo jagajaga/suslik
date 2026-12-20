@@ -41,7 +41,7 @@ export class PersonalAgents {
     this.toolApprovals = new Map();
     db.exec(`CREATE TABLE IF NOT EXISTS personal_agents (
       id TEXT PRIMARY KEY, card TEXT UNIQUE, state TEXT NOT NULL, due INTEGER, data TEXT NOT NULL
-    )`);
+    ); CREATE TABLE IF NOT EXISTS retired_agent_jobs (id TEXT PRIMARY KEY)`);
   }
 
   get (id) {
@@ -304,12 +304,61 @@ export class PersonalAgents {
     ].join('\n');
   }
 
+  retireJob (job) {
+    // Keep only the opaque cron id so a late tool call cannot fall through
+    // to the policy for unrelated, ordinary scheduled tasks.
+    this.db.prepare('INSERT OR IGNORE INTO retired_agent_jobs VALUES (?)').run(job);
+  }
+
+  remove (id) {
+    // Walk backward through revisions and forward into pending replacements.
+    // Deleting an unapproved proposal must leave its live parent alone.
+    const rows = this.db.prepare(`WITH RECURSIVE family(id) AS (
+      SELECT ? UNION SELECT p.id FROM personal_agents p JOIN family f
+        ON json_extract(p.data,'$.supersededBy')=f.id
+        OR (p.state='draft' AND json_extract(p.data,'$.replaces')=f.id)
+    ) SELECT data FROM personal_agents JOIN family USING(id)`).all(id).map(row => JSON.parse(row.data));
+    const jobs = new Set();
+    this.db.exec('SAVEPOINT delete_agent');
+    try {
+      for (const s of rows) {
+        const a = s.bundle.agent;
+        if (s.lastJobId) this.retireJob(s.lastJobId);
+        if (s.job?.id) {
+          this.retireJob(s.job.id);
+          jobs.add(s.job.id);
+        }
+        this.db.prepare('DELETE FROM personal_agents WHERE id=?').run(a.id);
+        const store = this.bridge.store;
+        if (store?.chatById(a.chatId)?.meeting_context === 'Personal agent: ' + a.title + '\nGoal: ' + a.goal) {
+          store.updateChat(a.chatId, { meeting_context: '' });
+        }
+        const cards = [s.card, ...s.bundle.items.flatMap(item => item.history.map(event => event.cardId))];
+        for (const card of cards) {
+          if (card && (!this.cards.row || this.cards.row(card))) this.cards.close(card, { as: 'replaced', note: 'Agent deleted' });
+        }
+      }
+      this.db.exec('RELEASE delete_agent');
+    } catch (e) {
+      this.db.exec('ROLLBACK TO delete_agent; RELEASE delete_agent');
+      throw e;
+    }
+    for (const pending of this.toolApprovals.values()) if (jobs.has(pending.job)) pending.resolve(false);
+    for (const job of jobs) this.cancelJob?.(job);
+    for (const s of rows) this.events.emit(s.bundle.agent.id, { type: 'deleted', data: { id: s.bundle.agent.id } });
+    return { ok: true };
+  }
+
   command (id, op, body = {}) {
     const s = this.get(id);
     const { agent: a, items, rules } = s.bundle;
     const changes = [];
     if (s.supersededBy) fail(409, 'Earlier versions are read-only');
     let previous = [];
+    if (op === 'delete') {
+      if (body.confirm !== true) fail(400, 'Confirm agent deletion');
+      return this.remove(id);
+    }
     if (op === 'reconcile') {
       if (!['running', 'paused'].includes(a.state)) fail(409, 'Choose the approved agent to keep');
       previous = this.predecessors(s, body.previousIds);
@@ -355,12 +404,17 @@ export class PersonalAgents {
     } else if (op === 'read') {
       for (const i of items) if (!body.item || i.id === body.item) i.unread = false;
     } else if (op === 'edit') {
-      if (closed(a) || s.job || a.state === 'running') fail(409, 'Pause the agent first');
+      const goalOnly = Object.hasOwn(body, 'goal') && Object.keys(body).every(k => k === 'goal' || k === 'expectedGoal');
+      if (closed(a) || (!goalOnly && (s.job || a.state === 'running'))) fail(409, 'Pause the agent first');
+      if (Object.hasOwn(body, 'expectedGoal') && body.expectedGoal !== a.goal) fail(409, 'Task changed. Reload before saving.');
+      if (Object.hasOwn(body, 'goal') && (typeof body.goal !== 'string' || !body.goal.trim() || [...body.goal].length > 4000)) {
+        fail(400, 'Enter a task of up to 4000 characters');
+      }
       for (const k of editable) if (Object.hasOwn(body, k)) a[k] = body[k];
       for (const k of ['perDay', 'total']) if (body.budget?.[k] != null) a.budget[k] = body.budget[k];
       validate(s.bundle);
       if (this.bridge.store && (body.title != null || body.goal != null)) {
-        this.bridge.store.updateChat(a.chatId, { title: a.title, meeting_context: 'Personal agent: ' + a.title + '\nGoal: ' + a.goal });
+        this.bridge.store.updateChat(a.chatId, { ...(body.title != null && { title: a.title }), meeting_context: 'Personal agent: ' + a.title + '\nGoal: ' + a.goal });
       }
     } else {
       if (!allowed[op]?.includes(a.state) || (s.job && ['resume', 'run'].includes(op))) fail(409, 'Agent is busy or unavailable');
@@ -442,7 +496,7 @@ export function registerPersonalAgents (api, agents) {
       // Steps have their own resumable events. Avoid replaying the full history on each run update.
       if (type === 'run') data = { ...data, steps: undefined };
       const prefix = type === 'step' ? 'id: ' + data.id + '\n' : '';
-      if (!res.write(prefix + 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n')) res.end();
+      if (!res.write(prefix + 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n') || type === 'deleted') res.end();
     };
     const heartbeat = setInterval(() => {
       if (!active.get(req.device.id)) res.end();

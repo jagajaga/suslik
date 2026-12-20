@@ -189,6 +189,8 @@ export class AgentRunner {
   constructor (agents, oc, notify, log = () => {}) {
     Object.assign(this, { agents, oc, notify, log });
     this.busy = new Set();
+    agents.cancelJob = id => this.oc.request('cron.remove', { id })
+      .catch(() => this.log('Unable to cancel retired one-shot job'));
   }
 
   workerChanged (chatId, userId) {
@@ -208,8 +210,8 @@ export class AgentRunner {
     if (!job) throw new BridgeError(400, 'Expected a scheduled session');
     const store = this.agents;
     const row = store.db.prepare("SELECT id FROM personal_agents WHERE json_extract(data, '$.job.id')=? OR json_extract(data, '$.lastJobId')=?").get(job, job);
-    if (!row) return { personal: false };
     const denied = { personal: true, allowed: false };
+    if (!row) return store.db.prepare('SELECT 1 FROM retired_agent_jobs WHERE id=?').get(job) ? denied : { personal: false };
     if (send) return { ...denied, reason: 'Prepare an act action for the owner to approve in the agent chat.' };
     const s = store.get(row.id);
     const chat = store.bridge.store?.chatById(s.bundle.agent.chatId);
@@ -247,6 +249,7 @@ export class AgentRunner {
     store.toolApprovals.get(id).cleanup();
     store.toolApprovals.delete(id);
     if (!allowed) store.cards.close(id, { as: 'replaced', note: 'Not approved' });
+    if (!allowed || store.db.prepare('SELECT 1 FROM retired_agent_jobs WHERE id=?').get(job)) return denied;
     const fresh = store.get(row.id);
     const currentChat = store.bridge.store.chatById(chat.id);
     return { personal: true, allowed: Boolean(allowed && !signal?.aborted && fresh.job?.id === job &&
@@ -435,6 +438,10 @@ export class AgentRunner {
     s.job = { id: null, matches: 0 };
     store.save(s, [['run', run]]);
     const job = await this.oc.request('cron.add', jobSpec(s, now));
+    if (!store.db.prepare('SELECT 1 FROM personal_agents WHERE id=?').get(id)) {
+      store.retireJob(job.id);
+      return store.cancelJob(job.id);
+    }
     const fresh = store.get(id);
     fresh.job.id = job.id;
     fresh.lastJobId = job.id;
