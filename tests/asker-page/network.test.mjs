@@ -72,10 +72,12 @@ async function life(env = {}, lang = "en", shoot = false) {
     if ((await again.textContent()) !== W.try_now) bad.push(`Try now reads ${await again.textContent()}`);
     if (await page.locator("#ask").isVisible()) bad.push("the form shown under the line");
     if (shoot) await shots(page, `network-${lang}-down`);
+    // Try again is back once its four tries are over: 3.2 s of the page's own pauses, and four requests through this
+    // process, which a busy CI box made take over 8 s (20 Dec). 15 s, as the page's loads get elsewhere
     const gets = await count("GET /v1/session", async () => {
       await again.click();
       if (!(await again.isDisabled())) bad.push("Try again can be pressed while it tries");
-      await page.waitForFunction(() => !document.getElementById("try-again").disabled, null, { timeout: 8000 });
+      await page.waitForFunction(() => !document.getElementById("try-again").disabled, null, { timeout: 15000 });
     });
     if (gets !== 4) bad.push(`a lost GET sent ${gets} times, not 4`);
     if (!(await page.locator(DOWN).isVisible()) || !(await again.isVisible())) bad.push("the line gone while nothing answers");
@@ -94,7 +96,7 @@ async function life(env = {}, lang = "en", shoot = false) {
     if (asked !== 1) bad.push(`a 503 asked for ${asked} times`);
     if (await count("GET /v1/session", async () => {
       await again.click();
-      await page.waitForFunction(() => !document.getElementById("try-again").disabled, null, { timeout: 8000 });
+      await page.waitForFunction(() => !document.getElementById("try-again").disabled, null, { timeout: 15000 });
     }) !== 1 || !(await page.locator(DOWN).isVisible())) bad.push("a 503 to Try again ends the line");
   } catch (e) {
     if (e.name === "TimeoutError") return [...bad, `stuck: ${e.message.split("\n")[0]}`];
