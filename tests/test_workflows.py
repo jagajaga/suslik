@@ -829,7 +829,7 @@ def test_the_asker_pages_browser_tests_run_with_no_network_but_their_own():
         'ASKER_PYTHON="$RUNNER_TEMP/venv/bin/python" scripts/ci-offline-browser.sh '
         '"asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \\\n'
         "  node --test --test-concurrency=8 tests/asker-page/*.test.mjs\n")
-    assert runs[0]["env"] == {"ASKER_SHOTS": "${{ runner.temp }}/asker-shots"} and runs[0]["timeout-minutes"] == 5
+    assert runs[0]["env"] == {"ASKER_SHOTS": "${{ runner.temp }}/asker-shots"} and runs[0]["timeout-minutes"] == 8
 
 
 def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():

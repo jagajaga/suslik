@@ -87,8 +87,9 @@ export async function evenCards(page, name) {
     if (!card.getClientRects().length) return [];
     const box = card.getBoundingClientRect();
     const cs = getComputedStyle(card);
-    const shown = [...card.querySelectorAll("*")].map((e) => e.getBoundingClientRect())
-      .filter((r) => r.width > 0 && r.height > 0);
+    // what is painted: a closed <details>'s content has a box but is not shown (checkVisibility)
+    const shown = [...card.querySelectorAll("*")].filter((e) => e.checkVisibility())
+      .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
     if (!shown.length) return [];
     const above = Math.min(...shown.map((r) => r.top)) - box.top - parseFloat(cs.borderTopWidth);
     const below = box.bottom - parseFloat(cs.borderBottomWidth) - Math.max(...shown.map((r) => r.bottom));

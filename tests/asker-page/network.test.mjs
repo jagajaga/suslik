@@ -55,10 +55,10 @@ async function life(env = {}, lang = "en", shoot = false) {
     await lose("/v1/approvers", 1);
     await page.reload();
     await want("the chain lost once", "#question");
-    await want("the chain lost once", "#code:not([hidden])");
+    await want("the chain lost once", "#code-row:not([hidden])");
     await lose("/v1/nonce", 1);
     await page.reload();
-    await want("the nonce lost once", "#code:not([hidden])");
+    await want("the nonce lost once", "#code-row:not([hidden])");
 
     // the network gone while asking: the one POST, the page's line, and what was typed still there afterwards
     await page.locator("#question").fill(QUESTION);
@@ -69,7 +69,7 @@ async function life(env = {}, lang = "en", shoot = false) {
     });
     if (posts !== 1) bad.push(`a POST sent ${posts} times`);
     if (!(await again.isVisible())) return [...bad, "no Try again when the front desk can't be reached"];
-    if ((await again.textContent()) !== W.try_again) bad.push(`Try again reads ${await again.textContent()}`);
+    if ((await again.textContent()) !== W.try_now) bad.push(`Try now reads ${await again.textContent()}`);
     if (await page.locator("#ask").isVisible()) bad.push("the form shown under the line");
     if (shoot) await shots(page, `network-${lang}-down`);
     const gets = await count("GET /v1/session", async () => {
@@ -116,8 +116,8 @@ const MUTANTS = [
   ["the chain asked for once", 'await getOnLoad("/v1/approvers")', 'await api("GET", "/v1/approvers")'],
   ["the nonce asked for once", 'await getOnLoad("/v1/nonce")', 'await api("GET", "/v1/nonce")'],
   ["any bad answer asked for again", "    if (r.status !== 0) break;", "    if (r.status !== 0 && r.status < 500) break;"],
-  ["no way to try again", '    $("again").hidden = key !== "down";\n', ""],
-  ["Try again left up", '"intro-note", "again", "signin"', '"intro-note", "signin"'],
+  ["no way to try again", '      $("again").hidden = false;\n      retryLater();', "      retryLater();"],
+  ["Try again left up", '"signin", "again", "other"', '"signin", "other"'],
   ["Try again pressed while it tries", "  b.disabled = true;\n", ""],
   ["Try again starts over with nothing reached", "  if (status !== 0 && status < 500) await start();", "  $(\"again\").hidden = true;\n  await start();"],
   ["Try again reloads the page", "  if (status !== 0 && status < 500) await start();", "  location.reload();"],

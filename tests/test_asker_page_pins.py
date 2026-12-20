@@ -138,7 +138,7 @@ def test_words_that_drift_from_core_words_are_caught(tmp_path, change):
     if change.startswith("sw.js"):
         text = _sw_text(root)
         if change == "sw.js edited title":
-            text["ru"][0] = text["en"][0]
+            text["ru"][0] = text["ru"][0] + "!"
             _set_sw_text(root, text)
         elif change == "sw.js dropped language":
             text.pop("ru")

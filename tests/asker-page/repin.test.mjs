@@ -27,7 +27,7 @@ after(async () => browser?.close());
 
 const asker = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("suslik-asker-v1") || "{}").asker);
 
-const OTHER = "This device is signed in to another invite. Sign out first to use this link.";
+const OTHER = "This browser already holds another invite";
 
 /** The whole rule on a fresh stand: returns what went wrong, [] when nothing did. `shoot`: the screenshots too. */
 async function life(env = {}, shoot = false) {
@@ -48,7 +48,7 @@ async function life(env = {}, shoot = false) {
     await open(stand.fragment);
     if ((await asker(page)) !== "as_dana") bad.push(`the first link pinned ${await asker(page)}`);
     await create.click();
-    await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+    await page.getByText("Waiting for Alex to start the check").waitFor();
 
     // Dana's own, used token under another asker id: nothing changes, and nothing is offered
     await open(stand.fragment.replace("i=as_dana", "i=as_mallory"));
@@ -59,12 +59,12 @@ async function life(env = {}, shoot = false) {
     const invite = await stand.control("invite", { asker: "as_eli", person: "pe_eli" });
     const fragment = `${invite.fragment}&n=${Buffer.from("Alex Lee").toString("base64url")}`;
     await open(fragment);
-    if (!(await shows(page.locator("#other").getByText(OTHER)))) bad.push("signed in: no line about the other invite");
+    if (!(await shows(page.locator("h1", { hasText: OTHER })))) bad.push("signed in: no line about the other invite");
     if ((await asker(page)) !== "as_dana") bad.push(`signed in: a fresh invite re-pinned ${await asker(page)}`);
     if (await create.isVisible()) bad.push("signed in: a passkey offered for the other invite");
     if (registered() !== 1) bad.push(`signed in: ${registered()} registrations`);
     // only the heading and that line: nothing to ask, send or turn on in the signed-in asker's name
-    const ofSession = { form: "#question", send: "#send", status: "#device", notify: "#notify", history: "#history" };
+    const ofSession = { form: "#question", send: "#send", status: "#device", notify: "#notify-code", history: "#history" };
     const shown = async () => (await Promise.all(Object.entries(ofSession).map(async ([what, sel]) =>
       ((await page.locator(sel).isVisible()) ? [what] : [])))).flat();
     await page.waitForLoadState("networkidle");     // whatever start() fetched to show more has come and gone
@@ -79,7 +79,7 @@ async function life(env = {}, shoot = false) {
 
     // the link again: the line, and Sign out
     await open(fragment);
-    if (!(await shows(page.locator("#other").getByText(OTHER)))) bad.push("the link again: no line");
+    if (!(await shows(page.locator("h1", { hasText: OTHER })))) bad.push("the link again: no line");
 
     // Sign out: the gate ends the session; the sign-in screen offers the new invite's passkey
     if (await shows(page.getByRole("button", { name: "Sign out" }))) {
@@ -89,7 +89,7 @@ async function life(env = {}, shoot = false) {
       // the session's signed name goes with it, and the new link's own word shows, as on a fresh load
       if ((await page.locator("h1").textContent()).includes("Alex"))
         bad.push("signed out: the signed name still shown");
-      if ((await page.locator("#link-name").textContent()) !== "Invited by Alex Lee (as written in the link)")
+      if ((await page.locator("#link-name").textContent()) !== "The link says it's from Alex Lee.")
         bad.push(`signed out: link name ${JSON.stringify(await page.locator("#link-name").textContent())}`);
       const { status } = await page.evaluate(() => fetch("/v1/session").then((r) => ({ status: r.status })));
       if (status !== 404) bad.push(`signed out: the session answers ${status}`);
@@ -102,7 +102,7 @@ async function life(env = {}, shoot = false) {
     if ((await asker(page)) !== "as_dana") bad.push(`a fresh token re-pinned ${await asker(page)} before registering`);
     if (await shows(create)) {
       await create.click();
-      await page.getByText("This link no longer works", { exact: true }).waitFor();
+      await page.getByText("This link doesn't work any more", { exact: true }).waitFor();
     } else bad.push("signed out: a fresh token offered no passkey");
     if ((await asker(page)) !== "as_dana") bad.push(`a refused registration re-pinned ${await asker(page)}`);
 
@@ -110,7 +110,7 @@ async function life(env = {}, shoot = false) {
     await open(fragment);
     if (await shows(create)) {
       await create.click();
-      await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+      await page.getByText("Waiting for Alex to start the check").waitFor();
     } else bad.push("signed out: the real invite offered no passkey");
     if ((await asker(page)) !== "as_eli") bad.push(`a registered invite left ${await asker(page)} pinned`);
   } catch (e) {
@@ -145,11 +145,11 @@ test("in Russian, the notice and the signed-out card fit at both widths", { skip
   try {
     await page.goto(`${stand.base}/${stand.fragment}`);
     await page.locator("#create").click();
-    await page.locator("#device p").first().waitFor();
+    await page.locator("#check-title").waitFor();
     const invite = await stand.control("invite", { asker: "as_eli", person: "pe_eli" });
     await page.goto("about:blank");
     await page.goto(`${stand.base}/${invite.fragment}&n=${Buffer.from("Алекс Ли").toString("base64url")}`);
-    await page.locator("#other").getByText(ru.other_signed_in).waitFor();
+    await page.locator("h1", { hasText: ru.other_signed_in }).waitFor();
     assert.equal(await page.locator("#sign-out").textContent(), ru.sign_out);
     for (const width of WIDTHS) {
       await page.setViewportSize({ width, height: 900 });
@@ -161,7 +161,7 @@ test("in Russian, the notice and the signed-out card fit at both widths", { skip
     await page.locator("#create").waitFor();
     for (const width of WIDTHS) {
       await page.setViewportSize({ width, height: 900 });
-      assert.deepEqual(await inside("signin"), [], `the signed-out card at ${width}`);
+      assert.deepEqual(await inside("invite"), [], `the signed-out card at ${width}`);
     }
     await shots(page, "repin-ru-signed-out");
   } finally {
@@ -177,7 +177,8 @@ const MUTANTS = [
   ["a fresh link re-pins before it registers", "    if (inv.asker !== store.asker) store.inviteAsker = inv.asker;",
    "    if (inv.asker !== store.asker) store.asker = inv.asker;"],
   ["a registered link never re-pins", "    store.asker = store.inviteAsker;", "    void 0;"],
-  ["no line about the other invite", '    $("other").hidden = false;\n', ""],
+  ["no line about the other invite", '    heading("other_signed_in");\n', ""],
+  ["no Sign out under the line", '    $("other").hidden = false;\n', ""],
   ["the session's page still shown under the line", '    $("other").hidden = false;\n    return;\n',
    '    $("other").hidden = false;\n'],
   ["the line on every load while an invite waits", "  return otherLink && !!store.inviteAsker;",

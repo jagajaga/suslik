@@ -27,7 +27,7 @@ after(async () => {
   stand?.p.kill();
 });
 
-test("invite, passkey, code, ask, holding reply, a verified answer", { skip }, async () => {
+test("invite, passkey, code, ask, a verified answer", { skip }, async () => {
   const { ctx, page } = await pageWithAuthenticator(WIDTHS[0]);
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
@@ -37,7 +37,7 @@ test("invite, passkey, code, ask, holding reply, a verified answer", { skip }, a
   assert.equal(new URL(page.url()).hash, "", "the fragment leaves the address bar");
   await shot(page, "1-invite");
   await page.getByRole("button", { name: "Create a passkey" }).click();
-  await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+  await page.getByText("Waiting for Alex to start the check").waitFor();
   const cookies = await ctx.cookies();
   const c = cookies.find((x) => x.name === "__Host-desk");
   assert.ok(c && c.httpOnly && c.secure && c.sameSite === "Strict" && c.path === "/");
@@ -45,26 +45,32 @@ test("invite, passkey, code, ask, holding reply, a verified answer", { skip }, a
   // commit before reveal: the owner records the device, then the nonce; the page shows the code it computes
   const { code } = await control("pending");
   await page.reload();
-  await page.getByText("Send this code to Alex:").waitFor();
-  assert.equal((await page.locator("#code").textContent()).replace(" ", ""), code);
+  await page.getByText("Send this code to Alex", { exact: true }).waitFor();
+  assert.equal((await page.locator("#code").textContent()).replace(/\s/g, ""), code);
   await shot(page, "2-code");
   await control("confirm");
   await page.reload();
   await page.locator("#question").waitFor();
   assert.ok(await page.locator("#device").isHidden());
 
+  // a word that counts, in its plural form (lib.js plural, words.js "counter#<form>"), shown only near the limit
+  await page.locator("#question").fill("x".repeat(899));
+  assert.equal(await page.locator("#counter").isVisible(), false, "no counter far from the limit");
+  await page.locator("#question").fill("x".repeat(1001));
+  assert.equal(await page.locator("#counter").textContent(), "1001 of 1000");
+  assert.equal(await page.locator("#counter.warn").count(), 1, "past the limit, the counter says so");
   await page.locator("#question").fill("Are you free on Friday evening?");
-  // a word that counts, in its plural form (lib.js plural, words.js "counter#<form>")
-  assert.equal(await page.locator("#counter").textContent(), `${"Are you free on Friday evening?".length} of 1000`);
+  assert.equal(await page.locator("#counter").isVisible(), false);
   const t0 = Date.now();
-  await page.getByRole("button", { name: "Send" }).click();
-  await page.locator("#holding").getByText("I'll check with Alex.").waitFor();
-  assert.ok(Date.now() - t0 >= 2000, "the holding reply comes after two seconds");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator("#asks .card", { hasText: "Are you free on Friday evening?" }).getByText("No answer yet.",
+                                                                                              { exact: false }).waitFor();
+  assert.ok(Date.now() - t0 >= 2000, "the gate answers the ask after two seconds");
   await shot(page, "3-sent");
 
   await control("advance", { seconds: 300 });
   await page.reload();
-  await page.getByText("Waiting for Alex.").waitFor();
+  await page.getByText("No answer yet. If none comes, it closes", { exact: false }).waitFor();
   await control("answer", { text: "Mostly free on Friday evening." });
   await page.reload();
   await page.getByText("Mostly free on Friday evening.").waitFor();
@@ -78,11 +84,11 @@ test("invite, passkey, code, ask, holding reply, a verified answer", { skip }, a
   // a gate stand-in rewords the owner's next answer: the page refuses to show it as his
   await page.setViewportSize({ width: WIDTHS[0], height: 900 });
   await page.locator("#question").fill("And on Saturday?");
-  await page.getByRole("button", { name: "Send" }).click();
-  await page.locator("#holding").getByText("I'll check with Alex.").waitFor();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator("#asks .card", { hasText: "And on Saturday?" }).waitFor();
   await control("answer", { text: "Busy on Saturday.", forge: "body" });
   await page.reload();
-  await page.getByText("An answer arrived that this page could not check, so it is not shown.").waitFor();
+  await page.getByText("An answer came, but this page couldn't check it came from Alex, so it's hidden.").waitFor();
   assert.equal(await page.getByText("Free all week, come over.").count(), 0);
   await shot(page, "5-unchecked");
   // the session's 404 before sign-in is the gate's answer to a stranger, not a page error
@@ -98,7 +104,9 @@ test("a used invite in another browser gets the dead-link words", { skip }, asyn
     page.getByRole("button", { name: "Create a passkey" })).first().waitFor();
   // this context has no passkey: the invite is used, so creating one fails with the same words as a dead link
   await page.getByRole("button", { name: "Create a passkey" }).click();
-  await page.getByText("This link no longer works", { exact: true }).waitFor();
+  await page.getByText("This link doesn't work any more", { exact: true }).waitFor();
+  // a passkey made with it before still signs in
+  assert.equal(await page.getByRole("button", { name: "Sign in with your passkey" }).isVisible(), true);
   await shot(page, "6-link-dead");
   await ctx.close();
 });
@@ -110,7 +118,8 @@ test("a link with another fingerprint never replaces the pin silently", { skip }
   const other = fragment.replace(/f=[0-9a-f]{64}/, `f=${"ab".repeat(32)}`);
   await page.goto(`${base}/${other}`);
   await page.reload();
-  await page.getByText("This Suslik was reset; confirm with").waitFor();
+  await page.getByText("This page was set up again", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Make a new passkey" }).waitFor();
   await shot(page, "7-reset");
   await ctx.close();
 });
@@ -118,7 +127,9 @@ test("a link with another fingerprint never replaces the pin silently", { skip }
 test("a browser that never saw the invite labels nothing as the owner's", { skip }, async () => {
   const { ctx, page } = await pageWithAuthenticator(WIDTHS[1]);
   await page.goto(`${base}/`);
-  await page.getByText("Open your invite link on this device to see answers.").waitFor();
+  await page.getByText("Welcome back", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Sign in with your passkey" }).waitFor();
+  assert.ok(!(await page.locator("body").innerText()).includes("Alex"), "no name without the pin");
   await shot(page, "8-new-device");
   await ctx.close();
 });

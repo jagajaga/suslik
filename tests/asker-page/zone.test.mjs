@@ -45,14 +45,14 @@ async function zoneLife(stand, W = EN, shoot = "") {
     await page.reload();
     await page.locator("#question").waitFor();
   };
-  const message = page.locator("#message");
+  const message = page.locator("#form-message");          // why the question in the form was not sent
   const form = () => page.locator("#ask").innerText();            // what is shown, not what is hidden
   const send = async () => {
     await page.locator("#question").fill(TEXT);
     // a line still shown from the try before is no outcome of this one: wait for a fresh one
-    await page.evaluate(() => { document.getElementById("message").hidden = true; });
+    await page.evaluate(() => { document.getElementById("form-message").hidden = true; });
     await page.locator("#send").click();
-    await page.locator("#message:not([hidden]), #asks > *").filter({ hasText: /\S/ }).first()
+    await page.locator("#form-message:not([hidden]), #asks > *").filter({ hasText: /\S/ }).first()
       .waitFor({ timeout: 10000 });
   };
   const refused = async (what, prompts) => {
@@ -112,8 +112,7 @@ for (const [lang, W] of [["en", EN], ["ru", RU]]) {
 const MUTANTS = [
   ["no zone sent as UTC", 'resolvedOptions().timeZone || ""', 'resolvedOptions().timeZone || "UTC"'],
   ["no zone told only after the passkey", '  if (!tz) return fail("tz");\n', ""],
-  ["the form silent about it", '!tz && e.dataset.w === "tz_note" ? "tz" : e.dataset.w', "e.dataset.w"],
-  ["the sentence twice once it is the message", '\n  document.querySelector("[data-w=tz_note]").hidden = key === "tz";', ""],
+  ["the form silent about it", '  if (!tz) formLine("tz");\n', ""],
   ["a refused zone sent again with a passkey", 'if (error === "tz") {', "if (false) {"],
   ["the gate's refusal a generic error", '["too_long", "tz", "busy"]', '["too_long", "busy"]'],
 ];
