@@ -2729,7 +2729,7 @@ def test_a_person_whose_only_sends_carry_owner_words_gets_no_automatic_answer(ki
     for lang in ("en", "ru"):                                           # one line, the same wherever it is read
         line = core[lang]["reason.no_approval"]
         assert "{person}" not in line and apps[lang]["ready.no_approval"] == apps[lang]["reason.no_approval"] == line
-    assert core["en"]["reason.no_approval"] == "Automatic answers start after you send one standard answer."
+    assert core["en"]["reason.no_approval"] == "Automatic answers start after you answer them once."
     third = another_day(kit, day="2027-01-21", text="And on the 21st?")  # one standard answer, and it is ready
     (s, out), _ = kit.decide(kit.decision_leaves(third))
     assert out["results"][0]["state"] == "queued", out
