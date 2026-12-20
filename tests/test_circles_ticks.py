@@ -116,9 +116,11 @@ def test_a_choice_makes_the_body_and_reads_back_to_itself():
             auto = {b["intent"]: b["on"] for b in TK.auto_bodies(CIRCLE, choice, automatic)}
             eff = TK.effective(choice)
             want = automatic and any(v != "ask" for v in eff["levels"].values())     # a part goes by itself never
-            assert TK.ticks_of(body, auto) == {**eff, "automatic": want}
-            # the old form sharing nothing blocks until saved again as policy.set2: "old" (the owner rule's migration)
-            assert TK.form_of(body, auto, contours) == ("old" if choice == {"levels": {}, "parts": {}} else "ticks")
+            # the old form sharing nothing blocks until saved again as policy.set2: "old", and it reads back as a
+            # block (the owner rule's migration)
+            nothing = choice == {"levels": {}, "parts": {}}
+            assert TK.ticks_of(body, auto) == {**eff, "automatic": want, **({"blocked": True} if nothing else {})}
+            assert TK.form_of(body, auto, contours) == ("old" if nothing else "ticks")
     for choice in ({"levels": {}, "parts": {"ct_never": 1}}, {"levels": {}, "parts": {"ct_gone": 1}},
                    {"levels": {}, "parts": {"ct_b2": 1}}, {"levels": {}, "parts": {"x": 1}},
                    {"levels": {"nowhere": 1}, "parts": {}}, {"levels": {"availability": 9}, "parts": {}}):
@@ -387,23 +389,61 @@ def test_the_blocked_marker_is_signed_alone_and_refused_beside_anything_ticked(k
 
 def test_an_old_form_circle_that_shares_nothing_blocks_until_he_saves_it_again(kit):
     """An old-form policy.set that shares nothing still blocks (no marker to read: fail closed), and reads back
-    `form: "old"`, so the app asks him once whether it blocks or simply shares nothing. Saved again as policy.set2,
-    the marker alone decides; the old form that shares something reads as before."""
+    `form: "old"` with `blocked: true` (the review of #295, the read-back medium), so the app asks him once whether it
+    blocks or simply shares nothing, and a choice signed back as it reads keeps the block. Only unticking Blocked
+    (a policy.set2 with no marker) ends it; the old form that shares something reads as before."""
+    import sender as SND
     nothing = {"circle": CIRCLE, "contours": [], "trip_lead_days": 3, "quotes_auto": False,
                "intents": {i: "none" for i in TK.POLICY_INTENTS}, "registry": TK.table()["version"]}
     assert TK.blocks("policy.set", nothing) and TK.form_of(nothing, {}, {}) == "old"
-    assert TK.form_of(TK.policy_body(CIRCLE, {"levels": {"availability": 1}, "parts": {}}, {}), {}, {}) == "ticks"
+    assert TK.ticks_of(nothing, {}) == {"levels": {k: "ask" for k in TK.kinds("kind")}, "parts": {},
+                                        "automatic": False, "blocked": True}
+    some = TK.policy_body(CIRCLE, {"levels": {"availability": 1}, "parts": {}}, {})
+    assert TK.form_of(some, {}, {}) == "ticks" and "blocked" not in TK.ticks_of(some, {})
     kit.setup_person()
-    s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
-        ("release", "policy.set", f"policy:{CIRCLE}", nothing)]))
-    assert s == 200, out
-    _, c = _circle(kit, CIRCLE)
-    assert c["form"] == "old" and "blocked" not in c["ticks"]
-    s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
-        ("release", "policy.set2", f"policy:{CIRCLE}", TK.set2_body(CIRCLE, {"levels": {}, "parts": {}}, {}))]))
-    assert s == 200, out
-    _, c = _circle(kit, CIRCLE)
-    assert c["form"] == "ticks" and "blocked" not in c["ticks"]
+
+    def save(op, body):
+        s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
+            ("release", op, f"policy:{CIRCLE}", body)]))
+        assert s == 200, out
+        _, c = _circle(kit, CIRCLE)
+        return c, SND.release_state(kit.desk.state()).blocked_by(kit.person)
+    c, by = save("policy.set", nothing)
+    assert (c["form"], c["ticks"].get("blocked"), by) == ("old", True, [CIRCLE])
+    # the app signs back the choice it reads: still a block, now with the marker
+    c, by = save("policy.set2", TK.set2_body(CIRCLE, c["ticks"], {}))
+    assert (c["form"], c["ticks"].get("blocked"), by) == ("ticks", True, [CIRCLE])
+    c, by = save("policy.set2", TK.set2_body(CIRCLE, {"levels": {}, "parts": {}}, {}))       # Blocked unticked
+    assert (c["form"], "blocked" in c["ticks"], by) == ("ticks", False, [])
+
+
+def test_an_old_form_policy_never_carries_the_marker_and_one_signed_with_it_blocks(kit):
+    """The review of #295, the old-form low: the old form has no marker. desk-core refuses a policy.set carrying
+    `blocked` (422 `bad_policy`, nothing appended), alone or with a level and an Answers switch on, as it refuses a
+    policy.set2 marker beside a tick. One appended anyway (an older desk-core) blocks, whatever it turns on (fail
+    closed), and reads back as a block."""
+    import sender as SND
+    kit.setup_person()
+    body = {"circle": OTHER, "intents": {"plans": "free_busy_day"}, "contours": [], "trip_lead_days": 3,
+            "quotes_auto": False, "blocked": True}
+    h, row = CH.content_row("Blocked")
+    before = kit.desk.state().versions
+    for b, switch in ((body, True), ({**body, "intents": {}}, False), ({**body, "blocked": False}, False)):
+        leaves = [("changes", "circle.name", f"circle:{OTHER}", {"circle": OTHER, "name_sha": h, "urgent": False}),
+                  ("release", "policy.set", f"policy:{OTHER}", b),
+                  ("release", "circle.members", f"members:{OTHER}", {"circle": OTHER, "people": [kit.person]})]
+        if switch:
+            leaves.append(("release", "auto_switch.set", f"auto:{OTHER}:plans",
+                           {"circle": OTHER, "intent": "plans", "on": True}))
+        s, out = kit.call("POST", "/v1/trust-circles", kit.signed(leaves, content={h: P.dcbor_decode(row)}))
+        assert (s, out["code"]) == (422, "bad_policy"), out
+    assert kit.desk.state().versions == before
+    kit.owner.commit("release", "policy.set", f"policy:{OTHER}", body)
+    kit.owner.commit("release", "circle.members", f"members:{OTHER}", {"circle": OTHER, "people": [kit.person]})
+    rel = SND.release_state(kit.desk.state())
+    assert rel.blocked_by(kit.person) == [OTHER] and rel.policy_for(kit.person)["intents"] == {}
+    _, c = _circle(kit, OTHER)
+    assert (c["form"], c["ticks"]["blocked"], c["ticks"]["levels"]["availability"]) == ("old", True, "ask")
 
 
 def test_a_part_never_shared_or_deleted_since_is_off_and_a_level_not_enforced_reads_no_facts(monkeypatch):

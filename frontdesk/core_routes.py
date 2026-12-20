@@ -498,6 +498,9 @@ def owner_router(desk: Desk) -> Router:
         if set2 and not all(TK.readable(b2, desk.view().contours) for b2 in set2):
             raise HttpError(422, "bad_policy", "a policy.set2 body is {circle, kinds, parts, registry} of levels, "
                             "with `blocked: true` only when every kind is ask, off or never and no part is on")
+        # the old form has no marker: a policy.set carrying `blocked` is refused, as a marker beside a tick is
+        if any(i["leaf"]["op"] == "policy.set" and "blocked" in (i["leaf"]["body"] or {}) for i in checked["changes"]):
+            raise HttpError(422, "bad_policy", "a policy.set never carries `blocked`: Blocked is a policy.set2")
         out = desk.apply(b, checked)
         last = {i["leaf"]["obj"]: i for i in checked["changes"] if i["leaf"]["op"] == "auto_switch.set"}
         # a switch off goes on the direct path too; a switch off, then on again, is on
