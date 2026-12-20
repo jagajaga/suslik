@@ -273,6 +273,7 @@ Every workflow, generated from its header comment and triggers:
 | `cla.yml` | issue_comment | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
 | `experimental.yml` | workflow_run, schedule, workflow_dispatch | The experimental channel (docs/CHANNELS.md): the branch `experimental` is main plus the features under trial. |
+| `full-ci.yml` | pull_request | Run the optional full suite when someone adds the full-ci label to a pull request. |
 | `images.yml` | push, schedule, workflow_dispatch, workflow_call | Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only for a full release — publish it. |
 | `install.yml` | workflow_call, push, workflow_dispatch | The from-scratch install test (scripts/e2e-install-test.sh): a nested Docker daemon with nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and the model, … |
 | `janitor.yml` | schedule, workflow_dispatch | The build server's janitor (scripts/ci-janitor.sh): what this repository's CI left on the box's shared Docker daemon, by its label suslik.ci, older than 6 hours; and a red run when the daemon's disk … |
@@ -283,7 +284,7 @@ Every workflow, generated from its header comment and triggers:
 | `setup-e2e.yml` | schedule, workflow_dispatch | The real end-to-end run of the setup page: creates servers in the dedicated test project, runs the whole flow headless, and deletes everything, however the run ends (the last step runs … |
 | `setup.yml` | workflow_call, workflow_dispatch | The setup page (setup/) and its gate (setup/gate/): the gate's Lean proofs are re-checked, its WebAssembly module is built, and the page is built and tested on every change under setup/. |
 | `suslik.yml` | workflow_call, workflow_dispatch | The Suslik server (suslik/): the gateway's tests and image build, and the meetings service's suite. |
-| `test.yml` | push, pull_request, workflow_dispatch, schedule | Every pull request and push to main: one run, one verdict (the job "CI verdict", the 3-minute gate, which is the only check a merge needs to wait for; the full tier's verdict is "full verdict"). |
+| `test.yml` | push, pull_request, workflow_call, workflow_dispatch, schedule | Every pull request and push to main: one run, one verdict (the job "CI verdict", the 3-minute gate, which is the only check a merge needs to wait for; the full tier's verdict is "full verdict"). |
 <!-- /generated:workflows -->
 
 Commands, pins and the jobs of each workflow: [DEVELOPMENT.md](DEVELOPMENT.md).

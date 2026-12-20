@@ -73,7 +73,7 @@ def _steps(workflow):
 
 
 def test_the_fifteen_workflows_exist():
-    assert NAMES == ["cancel-closed-full.yml", "cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "experimental.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+    assert NAMES == ["cancel-closed-full.yml", "cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "experimental.yml", "full-ci.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
@@ -113,6 +113,9 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
     assert writers == {"images.yml": {"build": {"packages", "id-token", "attestations"},
                                       # only names the release's pushed digests vX.Y.Z and latest
                                       "tags": {"packages"}},
+                       # Reusable call only. The ceiling must match test.yml including skipped jobs.
+                       "full-ci.yml": {"full": {"contents", "actions", "pull-requests", "issues",
+                                                 "packages", "id-token", "attestations"}},
                        "release.yml": {"release": {"contents"}},
                        # contents: write only to turn an upstream pre-release into the stable (latest) release
                        "promote.yml": {"promote": {"contents"}},
@@ -301,7 +304,7 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
             # release-draft.yml grants it only to the job that calls images.yml; test.yml only to the job that
             # calls release-draft.yml (the upstream build of a green main)
             jobs = {j for j, spec in _load(name)["jobs"].items() if "packages" in spec.get("permissions", {})}
-            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"},
+            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"}, "full-ci.yml": {"full"},
                             "experimental.yml": {"images"}}.get(name, set()), name
     assert _load("test.yml")["jobs"]["upstream"]["uses"] == "./.github/workflows/release-draft.yml"
     exp = _load("experimental.yml")["jobs"]["images"]
@@ -1497,7 +1500,7 @@ def test_the_page_jobs_harness_runs_in_the_browsers_slice():
 # run the full tier ("full verdict"). A push takes full-ci off again.
 def test_every_push_runs_the_gate_and_a_merge_waits_for_its_verdict():
     wf = _load("test.yml")
-    assert wf["on"]["pull_request"]["types"] == ["opened", "synchronize", "reopened", "ready_for_review", "labeled"]
+    assert wf["on"]["pull_request"]["types"] == ["opened", "synchronize", "reopened", "ready_for_review"]
     jobs = wf["jobs"]
     tier = next(s for s in jobs["changes"]["steps"] if s.get("id") == "tier")
     assert jobs["changes"]["outputs"]["tier"] == "${{ steps.tier.outputs.tier }}"
@@ -1554,8 +1557,8 @@ def test_every_push_runs_the_gate_and_a_merge_waits_for_its_verdict():
     # a push cancels the runs of the heads before it, in both tiers' groups, and nothing else
     tier_of("pull_request", "synchronize")
     calls = (STUB / "calls").read_text().splitlines()
-    assert [c for c in calls if c.startswith("run cancel")] == ["run cancel -R o/r 11", "run cancel -R o/r 12"]
-    assert any(c.startswith("run list -R o/r --workflow test.yml --event pull_request --branch topic ") for c in calls)
+    assert [c for c in calls if c.startswith("run cancel")] == ["run cancel -R o/r 11", "run cancel -R o/r 12", "run cancel -R o/r 14"]
+    assert any(c.startswith("run list -R o/r --event pull_request --branch topic ") for c in calls)
     tier_of("pull_request", "opened")
     assert not (STUB / "calls").exists() or not [c for c in (STUB / "calls").read_text().splitlines() if c.startswith("run ")]
     # one verdict job named for its tier: no job of a fast run, skipped or not, is named "CI verdict" (a skipped required
@@ -1578,7 +1581,7 @@ case "$*" in
   *"-X DELETE"*) ;;
   *"/labels --jq"*) [ -z "$STUB_FAIL" ] || exit 1; for l in $STUB_LABELS; do echo "$l"; done ;;
   *"/events"*) [ -z "$STUB_ADDED" ] || echo "$STUB_ADDED" ;;
-  "run list"*) printf '%s\n' "11 old in_progress" "12 old queued" "13 old completed" "14 new in_progress" ;;
+  "run list"*) printf '%s\n' "11 old in_progress" "12 old queued" "13 old completed" "14 old in_progress" "15 new in_progress" ;;
 esac
 ''')
 (STUB / "gh").chmod(0o755)
@@ -1732,3 +1735,26 @@ def test_a_push_of_a_tree_the_gate_passed_runs_nothing_again():
     when = "needs.changes.outputs.tier == 'fast' && (github.event_name == 'pull_request' || inputs.base != '')"
     assert tree["if"] == save["if"] == when and verdict.index(hold) < verdict.index(tree) < verdict.index(save)
     assert "git rev-parse 'HEAD^{tree}'" in tree["run"]
+
+
+def test_labels_cannot_supersede_the_required_check_suite():
+    gate = _load("test.yml")["on"]
+    assert "labeled" not in gate["pull_request"]["types"]
+    assert "workflow_call" in gate
+    labels = _load("full-ci.yml")
+    assert labels["on"] == {"pull_request": {"types": ["labeled"]}}
+    job = labels["jobs"]["full"]
+    assert job["uses"] == "./.github/workflows/test.yml"
+    for name in (labels["name"], _load("test.yml")["name"]):
+        assert f'.workflowName == "{name}"' in _text("test.yml")
+    assert job["if"] == ("github.repository_owner == 'jagajaga' && "
+                         "github.event.pull_request.head.repo.full_name == github.repository && "
+                         "github.event.label.name == 'full-ci'")
+    assert set(job) == {"if", "permissions", "uses"}
+    assert set(labels["jobs"]) == {"full"}
+    jobs = _load("test.yml")["jobs"]
+    assert job["permissions"] == {scope: "write" for spec in jobs.values()
+                                  for scope, level in spec.get("permissions", {}).items() if level == "write"}
+    for job_id in ("nightly-experimental", "nightly-alarm", "upstream"):
+        assert "github.event_name == 'schedule'" in jobs[job_id]["if"]
+    assert "inputs.nightly" not in jobs["upstream"]["if"]
