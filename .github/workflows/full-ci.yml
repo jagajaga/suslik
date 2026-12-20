@@ -11,9 +11,15 @@ permissions:
 jobs:
   full:
     if: github.repository_owner == 'jagajaga' && github.event.pull_request.head.repo.full_name == github.repository && github.event.label.name == 'full-ci'
+    # GitHub validates every job in test.yml, including skipped jobs, against
+    # this ceiling. The caller has no steps. test.yml defaults to contents: read
+    # and scopes its own jobs. Publishing and the nightly alarm skip PR events.
     permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-      issues: read
+      contents: write
+      actions: write
+      pull-requests: write
+      issues: write
+      packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/test.yml

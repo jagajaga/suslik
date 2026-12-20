@@ -113,6 +113,9 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
     assert writers == {"images.yml": {"build": {"packages", "id-token", "attestations"},
                                       # only names the release's pushed digests vX.Y.Z and latest
                                       "tags": {"packages"}},
+                       # Reusable call only. The ceiling must match test.yml including skipped jobs.
+                       "full-ci.yml": {"full": {"contents", "actions", "pull-requests", "issues",
+                                                 "packages", "id-token", "attestations"}},
                        "release.yml": {"release": {"contents"}},
                        # contents: write only to turn an upstream pre-release into the stable (latest) release
                        "promote.yml": {"promote": {"contents"}},
@@ -301,7 +304,7 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
             # release-draft.yml grants it only to the job that calls images.yml; test.yml only to the job that
             # calls release-draft.yml (the upstream build of a green main)
             jobs = {j for j, spec in _load(name)["jobs"].items() if "packages" in spec.get("permissions", {})}
-            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"},
+            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"}, "full-ci.yml": {"full"},
                             "experimental.yml": {"images"}}.get(name, set()), name
     assert _load("test.yml")["jobs"]["upstream"]["uses"] == "./.github/workflows/release-draft.yml"
     exp = _load("experimental.yml")["jobs"]["images"]
@@ -1747,4 +1750,11 @@ def test_labels_cannot_supersede_the_required_check_suite():
     assert job["if"] == ("github.repository_owner == 'jagajaga' && "
                          "github.event.pull_request.head.repo.full_name == github.repository && "
                          "github.event.label.name == 'full-ci'")
-    assert set(job["permissions"].values()) == {"read"}
+    assert set(job) == {"if", "permissions", "uses"}
+    assert set(labels["jobs"]) == {"full"}
+    jobs = _load("test.yml")["jobs"]
+    assert job["permissions"] == {scope: "write" for spec in jobs.values()
+                                  for scope, level in spec.get("permissions", {}).items() if level == "write"}
+    for job_id in ("nightly-experimental", "nightly-alarm", "upstream"):
+        assert "github.event_name == 'schedule'" in jobs[job_id]["if"]
+    assert "inputs.nightly" not in jobs["upstream"]["if"]
