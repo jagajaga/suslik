@@ -445,6 +445,14 @@ test('history and redacted workers are owner-only and workers use only the agent
   assert.equal((await app.inject({ url: earlier, headers })).json().agent.goal, old.goal);
   assert.deepEqual((await app.inject({ url: earlier + '?revisions=1', headers })).json(),
     { currentId: current.id, revisions: expanded.revisions });
+  const edit = { method: 'POST', url: url + '/edit', payload: { goal: 'New task', expectedGoal: current.goal } };
+  const remove = { method: 'POST', url: url + '/delete', payload: { confirm: true } };
+  assert.equal((await app.inject(edit)).statusCode, 403);
+  assert.equal((await app.inject(remove)).statusCode, 403);
+  assert.equal((await app.inject({ ...edit, headers })).json().agent.goal, 'New task');
+  assert.equal((await app.inject({ ...edit, headers })).statusCode, 409);
+  assert.deepEqual((await app.inject({ ...remove, headers })).json(), { ok: true });
+  assert.equal((await app.inject({ url, headers })).statusCode, 404);
 });
 
 test('a failed reconciliation rolls back, and paused agents stay under owner control', async () => {
@@ -763,7 +771,7 @@ test('an optional evidence policy stays on the server and follows revisions', as
   assert.deepEqual(agents.get(revised.agent.id).evidence, evidence);
 });
 
-for (const end of ['pause', 'finish']) test('only an app tap can release the waiting tool call before ' + end, async t => {
+for (const end of ['pause', 'finish', 'delete']) test('only an app tap can release the waiting tool call before ' + end, async t => {
   const { openDb, Store } = await import('../src/db.js');
   const { Bridge } = await import('../src/bridge.js');
   const { Cards } = await import('../src/cards.js');
@@ -821,7 +829,11 @@ for (const end of ['pause', 'finish']) test('only an app tap can release the wai
   assert.equal((await disconnected).allowed, false);
   const stale = runner.toolPolicy(payload);
   if (end === 'pause') agents.command(agentId, 'pause');
-  else await runner.finish(agentId, runId, 0.1, 'ok');
+  else if (end === 'delete') {
+    agents.command(agentId, 'delete', { confirm: true });
+    assert.equal(store.chatById(chatId).meeting_context, '');
+    assert.ok(!store.chatById(chatId).deleted);
+  } else await runner.finish(agentId, runId, 0.1, 'ok');
   assert.equal((await stale).allowed, false);
   assert.equal(agents.toolApprovals.size, 0);
   assert.equal((await runner.toolPolicy(payload)).allowed, false);
@@ -927,4 +939,72 @@ test('photo projections bind to requested views on the same saved gallery', asyn
   assert.deepEqual(result().groups[0].walls[0].views, [1, 2, 3]);
   submit({ photos: { ...photos, urls: urls.slice(1) } }, diagram);
   assert.equal(result().groups, undefined);
+});
+
+test('edit only the task while running, preserving the job and rejecting lost updates', async () => {
+  const env = setup();
+  const { agents, runner } = env;
+  const { agentId: id } = await running(env);
+  const before = agents.get(id);
+  const expectedGoal = before.bundle.agent.goal;
+  const goal = 'Required\nOnly direct trips';
+  const chat = { title: 'Custom' };
+  agents.bridge.store = { chatById: () => null, updateChat: (_, fields) => Object.assign(chat, fields) };
+  for (const bad of [false, '  ', 'a'.repeat(4001)]) assert.throws(() => agents.command(id, 'edit', { goal: bad }), /4000/);
+  assert.throws(() => agents.command(id, 'edit', { goal, budget: { perDay: 30 } }), /Pause/);
+  const pending = runner.advance(id);
+  agents.command(id, 'edit', { goal, expectedGoal });
+  before.bundle.agent.goal = goal;
+  assert.deepEqual(agents.get(id), before);
+  assert.equal(chat.title, 'Custom');
+  assert.ok(chat.meeting_context.endsWith(goal));
+  assert.throws(() => agents.command(id, 'edit', { goal: 'Overwritten', expectedGoal }), /Reload/);
+  await pending;
+  assert.equal(agents.get(id).bundle.agent.goal, goal);
+  assert.equal(agents.get(id).bundle.runs.length, 1);
+});
+
+test('confirmed deletion removes the revision family and pending proposals only', async () => {
+  const { agents } = setup();
+  const remove = id => agents.command(id, 'delete', { confirm: true });
+  const unrelated = (await agents.draft({ template: 'fares' }, 5)).agent.id;
+  const base = (await agents.draft({ template: 'research' }, 5)).agent.id;
+  agents.command(base, 'start');
+  const draft = goal => agents.draft({ reviseId: base, goal }, 5).then(b => b.agent.id);
+  remove(await draft('discard'));
+  assert.equal(agents.get(base).bundle.agent.state, 'running');
+  const id = await draft('update');
+  agents.command(id, 'start');
+  const next = (await agents.draft({ reviseId: id, goal: 'another proposal' }, 5)).agent.id;
+  const card = agents.get(next).card;
+  const closed = [];
+  agents.cards.close = c => closed.push(c);
+  assert.throws(() => remove(base), /read-only/);
+  assert.throws(() => agents.command(id, 'delete', { confirm: 'true' }), /Confirm/);
+  assert.deepEqual(remove(id), { ok: true });
+  for (const gone of [base, next, id]) assert.throws(() => agents.get(gone), /Unknown/);
+  assert.deepEqual(agents.list().map(a => a.id), [unrelated]);
+  assert.ok(closed.includes(card));
+  assert.equal(agents.answer(card, { option: 'start' }), false);
+});
+
+test('deletion retires even an in-flight cron.add and denies late requests', async () => {
+  for (const inFlight of [true, false]) {
+    const { agents, runner, calls } = setup();
+    const { agent: { id } } = await agents.draft({ template: 'fares' });
+    agents.command(id, 'start');
+    agents.command(id, 'run');
+    const adding = runner.advance(id);
+    if (!inFlight) await adding;
+    let ended;
+    agents.events.on(id, event => { ended = event.type; });
+    agents.command(id, 'delete', { confirm: true });
+    await adding;
+    assert.equal(ended, 'deleted');
+    assert.equal(calls.at(-1).method, 'cron.remove');
+    assert.equal(calls.at(-1).spec.id, 'job1');
+    assert.deepEqual(await runner.toolPolicy({ sessionKey: 'agent:main:cron:job1' }), { personal: true, allowed: false });
+    await runner.tick();
+    assert.deepEqual(agents.list(), []);
+  }
 });
