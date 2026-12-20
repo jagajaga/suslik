@@ -2,6 +2,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { CONTRACT, CONTRACT_DIR, checkBundle } from './agents-contract.js';
 import { localDay, nextMidnight, nextRun } from './agent-schedule.js';
@@ -21,12 +22,21 @@ function validate (bundle) {
   try { localDay(0, bundle.agent.schedule.timeZone ?? 'UTC'); } catch { fail(400, 'Unknown time zone'); }
 }
 
+// Only owner-editable configuration identifies an exact retry. Never infer a
+// replacement from a shared title, template or similar wording.
+function plan (a) {
+  const keys = [...editable, 'template', 'permissions', 'fields', 'pipeline', 'actions', 'layouts'];
+  const { perDay, total } = a.budget;
+  return { ...Object.fromEntries(keys.filter(k => Object.hasOwn(a, k)).map(k => [k, a[k]])), budget: { perDay, total } };
+}
+
 // One atomic snapshot per agent. Internal job ids and card bindings never go
 // into the public bundle. Only synchronous mutations may write a snapshot.
 export class PersonalAgents {
   constructor ({ db, bridge, cards, zone, now = () => Math.floor(Date.now() / 1000) }) {
     Object.assign(this, { db, bridge, cards, zone, now });
     this.events = new EventEmitter();
+    this.drafting = new Map();
     db.exec(`CREATE TABLE IF NOT EXISTS personal_agents (
       id TEXT PRIMARY KEY, card TEXT UNIQUE, state TEXT NOT NULL, due INTEGER, data TEXT NOT NULL
     )`);
@@ -39,11 +49,30 @@ export class PersonalAgents {
   }
 
   list () {
-    return this.db.prepare("SELECT json_extract(data,'$.bundle.agent') AS agent FROM personal_agents ORDER BY rowid DESC")
+    return this.db.prepare("SELECT json_extract(data,'$.bundle.agent') AS agent FROM personal_agents WHERE json_extract(data,'$.supersededBy') IS NULL ORDER BY rowid DESC")
       .all().map(row => JSON.parse(row.agent));
   }
 
-  save (s, changes = []) {
+  workers (chatId) {
+    if (!chatId) return [];
+    return (this.bridge.background?.forChat(chatId) || [])
+      .filter(w => w.chatId === chatId)
+      .map(({ id, parentId, title, status, stepCount, startedAt, endedAt, step }) => ({
+        id, parentId, title, status, stepCount, startedAt, endedAt,
+        step: typeof step?.label === 'string' ? { label: step.label } : null,
+      }));
+  }
+
+  history (id) {
+    let current = this.get(id);
+    while (current.supersededBy) current = this.get(current.supersededBy);
+    const revisions = this.db.prepare(`SELECT json_extract(data, '$.bundle.agent') AS agent FROM personal_agents
+      WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC`)
+      .all(JSON.stringify(current.previousIds || [])).map(row => JSON.parse(row.agent));
+    return { currentId: current.bundle.agent.id, revisions };
+  }
+
+  persist (s) {
     const { agent: a, items } = s.bundle;
     a.updatedAt = this.now();
     a.counts = { items: items.length, new: items.filter(i => i.unread).length, runs: s.runCount };
@@ -52,40 +81,167 @@ export class PersonalAgents {
     this.db.prepare(`INSERT INTO personal_agents VALUES (?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET card=excluded.card,state=excluded.state,due=excluded.due,data=excluded.data`)
       .run(a.id, s.card, a.state, a.nextRunAt, JSON.stringify(s));
+  }
+
+  save (s, changes = [], previous = []) {
+    const { agent: a } = s.bundle;
+    if (!previous.length) this.persist(s);
+    else {
+      // Retire schedules and publish the successor in one commit. No observer
+      // or scheduler may see two runnable versions, even after a crash.
+      this.db.exec('SAVEPOINT agent_revision');
+      try {
+        s.previousIds = [...new Set([...(s.previousIds || []), ...previous.flatMap(p => [p.bundle.agent.id, ...(p.previousIds || [])])])];
+        for (const p of previous) {
+          p.supersededBy = a.id;
+          p.priorState = p.bundle.agent.state;
+          p.bundle.agent.state = 'stopped';
+          p.bundle.agent.pauseReason = null;
+          this.persist(p);
+        }
+        this.persist(s);
+        this.db.exec('RELEASE agent_revision');
+      } catch (e) {
+        this.db.exec('ROLLBACK TO agent_revision; RELEASE agent_revision');
+        throw e;
+      }
+      for (const p of previous) {
+        if (p.card && (!this.cards.row || this.cards.row(p.card))) this.cards.close(p.card, { as: 'replaced', replacedBy: s.card });
+        this.events.emit(p.bundle.agent.id, { type: 'agent', data: p.bundle.agent });
+      }
+    }
     for (const [type, data] of [...changes, ['agent', a]]) this.events.emit(a.id, { type, data });
     return s.bundle;
   }
 
   async draft (input, createdFrom = null) {
-    const base = templates.find(t => t.id === input?.template);
-    const a = { ...base, ...input, id: uid('ag'), state: 'draft', pauseReason: null, chatId: null,
+    // Creating a chat yields. Serialize just this source chat so simultaneous
+    // retries cannot both observe an empty list.
+    if (!createdFrom) return this.propose(input, createdFrom);
+    const next = (this.drafting.get(createdFrom) || Promise.resolve()).then(() => this.propose(input, createdFrom));
+    const tail = next.catch(() => {});
+    this.drafting.set(createdFrom, tail);
+    try { return await next; } finally {
+      if (this.drafting.get(createdFrom) === tail) this.drafting.delete(createdFrom);
+    }
+  }
+
+  async propose (input, createdFrom) {
+    const { reviseId, separate = false, ...settings } = input ?? {};
+    if (typeof separate !== 'boolean' || (reviseId != null && (!createdFrom || typeof reviseId !== 'string' || !reviseId || separate))) {
+      fail(400, 'Choose one revision in this chat or a separate agent');
+    }
+    const peers = createdFrom && !separate ? this.db.prepare(`SELECT
+      json_extract(data, '$.bundle.agent') AS agent, json_extract(data, '$.editUntil') AS editUntil,
+      json_extract(data, '$.replaces') AS replaces, json_extract(data, '$.previousIds') AS previousIds
+      FROM personal_agents WHERE state IN ('draft','running','paused') AND json_extract(data, '$.bundle.agent.createdFrom')=?
+      ORDER BY rowid DESC`).all(createdFrom).map(row => ({
+      bundle: { agent: JSON.parse(row.agent) }, editUntil: row.editUntil, replaces: row.replaces, previousIds: JSON.parse(row.previousIds),
+    })) : [];
+    const editing = peers.filter(({ bundle: { agent }, editUntil }) => agent.state === 'draft' && editUntil > this.now() &&
+      (!settings.template || settings.template === agent.template));
+    if (!reviseId && editing.length > 1) fail(409, 'Choose the draft to edit with reviseId');
+    let parent = reviseId ? peers.find(p => p.bundle.agent.id === reviseId) : editing[0];
+    const stale = reviseId && !parent;
+    if (stale) {
+      // A retry can still name the draft that was just replaced.
+      parent = peers.find(p => p.previousIds?.includes(reviseId));
+      if (!parent) fail(409, 'Choose a current agent from this chat');
+    }
+    if (parent) {
+      // Revisions of the same approved agent replace its pending proposal.
+      parent = peers.find(p => p.bundle.agent.state === 'draft' && p.replaces === parent.bundle.agent.id) || parent;
+    }
+    const prior = parent?.bundle.agent;
+    const base = prior && (settings.template ?? prior.template) === prior.template
+      ? plan(prior) : templates.find(t => t.id === settings.template);
+    const a = { ...base, ...settings, id: uid('ag'), state: 'draft', pauseReason: null, chatId: null,
       createdFrom, createdAt: this.now(), updatedAt: this.now(), lastRunAt: null, nextRunAt: null };
-    const { perDay, total } = input?.budget ?? base?.budget ?? {};
+    const { perDay, total } = settings.budget ?? base?.budget ?? {};
     a.budget = { currency: 'USD', perDay, total, spentToday: 0, spentTotal: 0 };
     const bundle = { schema: CONTRACT, agent: a, items: [], runs: [], rules: [] };
     validate(bundle);
+    const same = (parent ? [parent] : peers).find(p => isDeepStrictEqual(plan(p.bundle.agent), plan(a)));
+    if (same && !same.editUntil) return this.get(same.bundle.agent.id).bundle;
+    if (stale) fail(409, 'Choose a current agent from this chat');
+    const conflicts = peers.filter(p => p.bundle.agent.title === a.title);
+    if (!parent && conflicts.length) {
+      fail(409, 'Same title in this chat. For a revision set agent.reviseId to ' +
+        conflicts.map(p => p.bundle.agent.id).join(' or ') + '. For an independent agent set agent.separate=true.');
+    }
     const chat = await this.bridge.createChat(a.title, 1);
+    a.chatId = chat.id;
+    const s = { bundle, step: 0, runCount: 0, card: null, day: localDay(this.now(), a.schedule.timeZone ?? this.zone()) };
+    const previous = [];
+    if (prior) {
+      const fresh = this.get(prior.id);
+      if (fresh.supersededBy || !isDeepStrictEqual(fresh.bundle.agent, prior)) fail(409, 'Agent changed. Review the current plan.');
+      if (prior.state === 'draft') {
+        previous.push(fresh);
+        s.replaces = fresh.replaces;
+      } else s.replaces = prior.id;
+    }
     if (this.bridge.store) {
       this.bridge.store.updateChat(chat.id, { meeting_context: 'Personal agent: ' + a.title + '\nGoal: ' + a.goal });
     }
-    a.chatId = chat.id;
-    const s = { bundle, step: 0, runCount: 0, card: null, day: localDay(this.now(), a.schedule.timeZone ?? this.zone()) };
     if (createdFrom) {
-      const text = [`Every ${a.schedule.everyMinutes} minutes · $${perDay}/day · $${total} total`,
+      const replacing = s.replaces && this.get(s.replaces).bundle.agent;
+      const text = [replacing && 'Replaces ' + replacing.title + ' when started. Previous spending counts.',
+        `Every ${a.schedule.everyMinutes} minutes · $${perDay}/day · $${total} total`,
         a.ends?.date, a.permissions.join(', '), a.goal].filter(Boolean).join('\n').slice(0, 600);
-      s.card = this.cards.create({ chatId: createdFrom, card: { kind: 'buttons', title: 'New agent · ' + a.title, text,
-        options: [{ id: 'start', label: 'Start' }, { id: 'edit', label: 'Edit' }, { id: 'stop', label: 'Not now' }] } }).id;
+      s.card = this.cards.create({ chatId: createdFrom, card: { kind: 'buttons',
+        title: (replacing ? 'Replace agent · ' : 'New agent · ') + a.title, text,
+        options: [{ id: 'start', label: replacing ? 'Replace and start' : 'Start' }, { id: 'edit', label: 'Edit' }, { id: 'stop', label: 'Not now' }] } }).id;
     }
-    return this.save(s);
+    return this.save(s, [], previous);
+  }
+
+  beforeAnswer (card, answer) {
+    if (answer.option !== 'start') return;
+    const row = this.db.prepare('SELECT id FROM personal_agents WHERE card=?').get(card);
+    if (!row) return;
+    const s = this.get(row.id);
+    if (s.supersededBy) fail(409, 'This draft was replaced');
+    if (s.replaces) this.predecessors(s, [s.replaces]);
   }
 
   answer (card, answer) {
     const row = this.db.prepare('SELECT id FROM personal_agents WHERE card=?').get(card);
-    if (!row || answer.option === 'edit') return false;
-    if (this.get(row.id).bundle.agent.state === 'draft') {
+    if (!row) return false;
+    const s = this.get(row.id);
+    if (s.bundle.agent.state === 'draft') {
+      if (answer.option === 'edit') {
+        s.editUntil = this.now() + 15 * 60;
+        this.save(s);
+        return false;
+      }
       this.command(row.id, answer.option === 'start' ? 'start' : 'stop');
     }
     return true;
+  }
+
+  predecessors (s, ids) {
+    const a = s.bundle.agent;
+    if (!a.createdFrom || !Array.isArray(ids) || !ids.length || ids.length > 100 || ids.some(id => typeof id !== 'string' || id === a.id) ||
+        new Set(ids).size !== ids.length) fail(400, 'Choose the earlier versions explicitly');
+    if (s.job) fail(409, 'Wait for the current run to finish');
+    return ids.map(id => {
+      const old = this.get(id);
+      const b = old.bundle.agent;
+      if (b.createdFrom !== a.createdFrom || b.createdAt > a.createdAt || old.job || old.supersededBy || closed(b)) {
+        fail(409, 'Earlier agent is busy, unavailable or from another chat');
+      }
+      return old;
+    }).sort((l, r) => r.bundle.agent.createdAt - l.bundle.agent.createdAt);
+  }
+
+  carrySpend (s, previous) {
+    const budget = s.bundle.agent.budget;
+    for (const p of previous) {
+      const a = p.bundle.agent;
+      budget.spentTotal += a.budget.spentTotal;
+      if (p.day >= localDay(this.now(), a.schedule.timeZone ?? this.zone())) budget.spentToday += a.budget.spentToday;
+    }
   }
 
   refresh (s) {
@@ -120,6 +276,7 @@ export class PersonalAgents {
     const row = this.db.prepare("SELECT id FROM personal_agents WHERE json_extract(data,'$.bundle.agent.chatId')=?").get(chatId);
     if (!row) return null;
     const s = this.get(row.id);
+    if (s.supersededBy) return false;
     const item = s.bundle.items.find(i => i.history.some(h => h.cardId === cardId));
     if (!item) return null;
     const index = item.history.findIndex(h => h.cardId === cardId);
@@ -143,7 +300,19 @@ export class PersonalAgents {
     const s = this.get(id);
     const { agent: a, items, rules } = s.bundle;
     const changes = [];
-    if (op === 'action') {
+    if (s.supersededBy) fail(409, 'Earlier versions are read-only');
+    let previous = [];
+    if (op === 'reconcile') {
+      if (!['running', 'paused'].includes(a.state)) fail(409, 'Choose the approved agent to keep');
+      previous = this.predecessors(s, body.previousIds);
+      const day = localDay(this.now(), a.schedule.timeZone ?? this.zone());
+      if (day > s.day) {
+        s.day = day;
+        a.budget.spentToday = 0;
+      }
+      this.carrySpend(s, previous);
+      this.refresh(s);
+    } else if (op === 'action') {
       const item = items.find(i => i.id === body.item);
       if (!item) fail(404, 'Unknown item');
       const action = [...(a.actions || []), ...item.actions].find(x => x.id === body.action);
@@ -187,10 +356,21 @@ export class PersonalAgents {
       }
     } else {
       if (!allowed[op]?.includes(a.state) || (s.job && ['resume', 'run'].includes(op))) fail(409, 'Agent is busy or unavailable');
+      if (op === 'start' && s.replaces) {
+        previous = this.predecessors(s, [s.replaces]);
+        s.day = localDay(this.now(), a.schedule.timeZone ?? this.zone());
+        this.carrySpend(s, previous);
+        delete s.replaces;
+      }
       a.state = op === 'stop' ? 'stopped' : op === 'pause' ? 'paused' : 'running';
       a.pauseReason = op === 'pause' ? 'user' : null;
       if (a.state === 'running') a.nextRunAt = op === 'run' ? this.now()
         : nextRun(a.schedule, a.schedule.timeZone ?? this.zone(), this.now() - a.schedule.everyMinutes * 60);
+      const prior = previous[0]?.bundle.agent;
+      if (prior?.nextRunAt > this.now() && isDeepStrictEqual(a.schedule, prior.schedule)) {
+        // An approved revision in the same slot must not pay for that slot twice.
+        a.nextRunAt = prior.nextRunAt;
+      }
       this.refresh(s);
     }
     if (s.card && ['start', 'stop', 'edit'].includes(op)) {
@@ -198,7 +378,7 @@ export class PersonalAgents {
       this.cards.close(s.card, { as: op === 'edit' ? 'replaced' : 'done' });
       s.card = null;
     }
-    const result = this.save(s, changes);
+    const result = this.save(s, changes, previous);
     const store = this.bridge.store;
     if (op === 'start' && store && !store.lastMessage(a.chatId)) {
       // Both apps need a listed chat for Ask and Prepare, even before the first run.
@@ -219,7 +399,14 @@ export function registerPersonalAgents (api, agents) {
   api.get('/api/v1/agents', async req => ({ agents: owner(req).list() }));
   api.get('/api/v1/agents/templates', async req => { owner(req); return { templates }; });
   api.post('/api/v1/agents', async req => owner(req).draft(req.body));
-  api.get('/api/v1/agents/:id', async req => owner(req).get(req.params.id).bundle);
+  api.get('/api/v1/agents/:id', async req => {
+    const store = owner(req);
+    const { id } = req.params;
+    if (req.query.revisions === '1') return store.history(id);
+    const { bundle } = store.get(id);
+    if (req.query.includeRevisions !== '1') return bundle;
+    return { ...bundle, ...store.history(id), workers: store.workers(bundle.agent.chatId) };
+  });
   api.post('/api/v1/agents/:id/:op', async req => owner(req).command(req.params.id, req.params.op, req.body ?? {}));
   api.get('/api/v1/agents/:id/items', async req => {
     const { items } = owner(req).get(req.params.id).bundle;

@@ -553,6 +553,7 @@ export class Cards {
       throw Object.assign(new CardError(409, closed ? 'This card is closed' : 'Already answered'), { card: cardView(c) });
     }
     const a = validateAnswer(card, body);
+    this.bridge.personalAgents?.beforeAnswer?.(c.id, a);
     a.summary = answerSummary(card, a);
     a.at = nowSec();
     a.via = via;
