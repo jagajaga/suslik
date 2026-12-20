@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { normalizeCard } from './cards.js';
 import { attachDiagram } from './agent-diagram.js';
 import { mediaURL } from './interactive-media.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -178,9 +179,51 @@ export class AgentRunner {
     }
   }
 
-  ownsJob (sessionKey) {
+  // The promise belongs to this one HTTP request. No token, reusable grant,
+  // saved user message or subsequent job can replay the owner's decision.
+  async toolPolicy ({ sessionKey, name, send, detail }, signal) {
     const job = /(?:^|:)cron:([^:]+)/.exec(sessionKey)?.[1];
-    return Boolean(job && this.agents.db.prepare("SELECT 1 FROM personal_agents WHERE json_extract(data, '$.job.id')=? OR json_extract(data, '$.lastJobId')=?").get(job, job));
+    if (!job) throw new BridgeError(400, 'Expected a scheduled session');
+    const store = this.agents;
+    const row = store.db.prepare("SELECT id FROM personal_agents WHERE json_extract(data, '$.job.id')=? OR json_extract(data, '$.lastJobId')=?").get(job, job);
+    if (!row) return { personal: false };
+    const denied = { personal: true, allowed: false };
+    if (send) return { ...denied, reason: 'Prepare an act action for the owner to approve in the agent chat.' };
+    const s = store.get(row.id);
+    const chat = store.bridge.store?.chatById(s.bundle.agent.chatId);
+    if (!chat || chat.deleted || chat.user_id !== 1 || signal?.aborted || s.job?.id !== job || s.job.reported ||
+        s.bundle.agent.state !== 'running') return denied;
+    if (typeof name !== 'string' || !/^[a-z0-9_.:-]{1,90}$/.test(name) ||
+        typeof detail !== 'string' || !detail || detail.length > 600 || /password|authorization|\/widget\//i.test(detail) ||
+        /access_token|api_key|[\u202a-\u202e\u2066-\u2069]/i.test(detail)) {
+      return { ...denied, reason: 'Prepare a separate action in the agent chat for sensitive or long operations.' };
+    }
+    const card = normalizeCard({ kind: 'buttons', danger: true, title: 'Allow once · ' + name, text: detail,
+      options: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] });
+    const message = store.bridge.store.addMessage(chat.id, { role: 'assistant', text: 'This run needs your approval.' });
+    const id = store.cards.attachToMessage(chat, message.id, card, 'agent-tool-' + randomUUID());
+    store.bridge.emitChat(store.bridge.store.chatById(chat.id));
+    if (![...store.toolApprovals.values()].some(p => p.job === job)) {
+      this.notify(1, { title: s.bundle.agent.title, body: 'Review a tool request in the agent chat.',
+        target: 'suslik://chat/' + chat.id }).catch(() => this.log('Unable to notify the owner about a tool request'));
+    }
+    const allowed = await new Promise(resolve => {
+      const cancel = () => resolve(false);
+      const timer = setTimeout(cancel, 90_000);
+      timer.unref?.();
+      signal?.addEventListener('abort', cancel, { once: true });
+      store.toolApprovals.set(id, { job, resolve, cleanup () {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+      } });
+    });
+    store.toolApprovals.get(id).cleanup();
+    store.toolApprovals.delete(id);
+    if (!allowed) store.cards.close(id, { as: 'replaced', note: 'Not approved' });
+    const fresh = store.get(row.id);
+    const currentChat = store.bridge.store.chatById(chat.id);
+    return { personal: true, allowed: Boolean(allowed && !signal?.aborted && fresh.job?.id === job &&
+      !fresh.job.reported && fresh.bundle.agent.state === 'running' && currentChat?.user_id === 1 && !currentChat.deleted) };
   }
 
   active ({ sessionKey, runId, agentId }) {
@@ -331,6 +374,7 @@ export class AgentRunner {
     const { agent: a, runs: [run] } = s.bundle;
     if (!s.job || run.id !== runId) return;
     const job = s.job;
+    for (const pending of store.toolApprovals.values()) if (pending.job === job.id) pending.resolve(false);
     s.job = null;
     const b = a.budget;
     const known = Number.isFinite(cost) && cost >= 0;

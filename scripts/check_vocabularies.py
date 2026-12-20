@@ -394,6 +394,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/openclaw-plugin/suslik-cards/index.js", "EXECUTION_TOOLS"): "OpenClaw tool and action identifiers in the scheduled approval policy",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "AGENT_TOOLS"): "JSON schemas and descriptions of personal agent tools",
     ("suslik/src/agent-schedule.js", "days"): "agents/v1 Schedule.days enum indexed by UTC weekday",
+    ("suslik/src/agent-runner.js", "card.options"): "button ids and labels for a single scheduled tool call",
     ("suslik/src/personal-agents.js", "allowed"): "agent lifecycle transitions by API operation and state",
     ("suslik/src/personal-agents.js", "editable"): "agents/v1 fields editable by the owner",
     ("suslik/src/personal-agents.js", "s.card.card.options"): "button ids and labels for a draft agent",

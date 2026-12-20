@@ -1195,7 +1195,13 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     const { agent } = await bridge.personalAgents.draft(req.body.agent, chat.id);
     return { ok: true, id: agent.id };
   });
-  app.post('/internal/agents/tool-policy', async req => ({ personal: bridge.agentRunner.ownsJob(req.body.sessionKey) }));
+  app.post('/internal/agents/tool-policy', async (req, reply) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try { return await bridge.agentRunner.toolPolicy(req.body, controller.signal); }
+    finally { reply.raw.off('close', cancel); }
+  });
   app.post('/internal/agents/media', async req => bridge.agentRunner.media(req.body));
   app.post('/internal/agents/report', async req => bridge.agentRunner.report(req.body));
   app.post('/internal/cards', async (req) => {

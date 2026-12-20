@@ -2109,8 +2109,9 @@ takes `agent.reviseId` from that chat. Edit also binds the next proposal for 15 
 an earlier draft, but replacing an approved schedule requires a new owner approval. For independent agents
 with the same title, pass `agent.separate=true` explicitly. Scheduled work runs
 as an isolated one-shot OpenClaw job under the bot’s current tool policy. Each new job receives active rules.
-The cards plugin checks scheduled direct messages and asks OpenClaw for single-use approval for
-shell commands, browser interactions and MCP calls. Tool visibility still depends on the installation,
+The cards plugin checks scheduled direct messages and asks for single-use approval in the
+agent’s Suslik chat for shell commands, browser interactions and MCP calls. Approval applies to
+one waiting call, expires after 90 seconds and can only be given from the owner’s app. Tool visibility still depends on the installation,
 connected accounts and host policies. This hook covers supported tool calls and is not a sandbox.
 Install the matching plugin before enabling these jobs.
 

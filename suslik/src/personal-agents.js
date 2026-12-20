@@ -38,6 +38,7 @@ export class PersonalAgents {
     Object.assign(this, { db, bridge, cards, zone, now });
     this.events = new EventEmitter();
     this.drafting = new Map();
+    this.toolApprovals = new Map();
     db.exec(`CREATE TABLE IF NOT EXISTS personal_agents (
       id TEXT PRIMARY KEY, card TEXT UNIQUE, state TEXT NOT NULL, due INTEGER, data TEXT NOT NULL
     )`);
@@ -386,6 +387,9 @@ export class PersonalAgents {
       s.card = null;
     }
     const result = this.save(s, changes, previous);
+    if (s.job && a.state !== 'running') {
+      for (const pending of this.toolApprovals.values()) if (pending.job === s.job.id) pending.resolve(false);
+    }
     const store = this.bridge.store;
     if (op === 'start' && store && !store.lastMessage(a.chatId)) {
       // Both apps need a listed chat for Ask and Prepare, even before the first run.

@@ -26,7 +26,7 @@ async function setup (t) {
       probe.fetches.push(opts);
       if (opts.url.includes('refused')) throw Error('internal diagnostic');
       const response = new Response('123', { headers: { 'content-type': probe.type }, status: probe.status });
-      return { response, release: () => probe.releases++ };
+      return { response, finalUrl: probe.finalUrl, release: () => probe.releases++ };
     };
     export const isBlockedHostnameOrIp = host => host === 'site.local';
   `);
@@ -111,7 +111,7 @@ test('each image stays bound to its URL and only successfully reduced images rec
   for (const request of probe.fetches) {
     assert.equal(request.requireHttps, true);
     assert.equal(request.pinDns, true);
-    assert.equal(request.maxRedirects, 0);
+    assert.equal(request.maxRedirects, 3);
     assert.equal(request.capture, false);
     assert.equal(request.timeoutMs, 8000);
     assert.equal(request.init, undefined);
@@ -172,8 +172,10 @@ test('gallery extraction resolves relative sources, filters unsafe URLs and page
   ld = JSON.stringify({ '@graph': [{ image: Array.from({ length: 22 }, (_, i) => ({ contentUrl: '/' + i })) }] });
   assert.equal((await run({ page })).details.nextOffset, 20);
   assert.deepEqual((await run({ page, offset: 20 })).details.candidates, ['https://listings.example/20', 'https://listings.example/21']);
-  assert.equal(probe.releases, 3);
-  assert.equal(probe.requests.length, 3);
+  probe.finalUrl = 'https://cdn.example/listing';
+  assert.equal((await run({ page })).details.candidates[0], 'https://cdn.example/0');
+  assert.equal(probe.releases, 4);
+  assert.equal(probe.requests.length, 4);
   assert.equal(probe.resizes.length, 0);
 });
 
@@ -183,12 +185,18 @@ test('personal runs and their workers prepare sends and ask once for shell comma
   globalThis.fetch = async () => Response.json({ personal: true });
   assert.equal(await check('browser', 'agent:main:chat'), undefined);
   assert.equal(await check('search'), undefined);
-  assert.ok((await check('tracker__list_issues')).requireApproval);
+  assert.ok((await check('tracker__list_issues')).block);
   assert.equal((await check('message')).block, true);
-  assert.deepEqual((await check('exec')).requireApproval.allowedDecisions, ['allow-once', 'deny']);
+  assert.equal((await check('conversations_send')).block, true);
+  assert.equal((await check('computer')).block, true);
+  assert.equal((await check('terminal')).block, true);
+  assert.equal((await check('exec')).block, true);
+  globalThis.fetch = async () => Response.json({ personal: true, allowed: true });
+  assert.deepEqual(await check('exec'), { params: {} });
+  globalThis.fetch = async () => Response.json({ personal: true });
   const child = 'agent:main:subagent:1';
   await hooks.subagent_spawned({ childSessionKey: child }, { requesterSessionKey: sessionKey });
-  assert.ok((await check('mail__send_message', child)).requireApproval);
+  assert.ok((await check('mail__send_message', child)).block);
   assert.equal((await check('message', child)).block, true);
   hooks.subagent_ended({ targetSessionKey: child });
   assert.equal(await check('message', child), undefined);
