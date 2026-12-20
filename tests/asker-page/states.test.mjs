@@ -37,70 +37,67 @@ test("every state of the asker page, at a phone's and a desktop's width", { skip
   await shots(page, "states-01-invite");
 
   await page.getByRole("button", { name: "Create a passkey" }).click();
-  await visible("Waiting for Alex to confirm this device.");
+  await visible("Waiting for Alex to start the check");
   await shots(page, "states-02-registered");
 
   // the owner records the device first (pending), and only then signs a nonce: the page waits, then shows the code
   await control("pending", { nonce: false });
   await page.reload();
-  await visible("Waiting for Alex to confirm this device.");
+  await visible("Waiting for Alex to start the check");
   assert.equal(await page.locator("#code").isVisible(), false, "no code before the owner's signed nonce");
   await shots(page, "states-03-awaiting-confirmation");
   const { code } = await control("nonce");
   await page.reload();
-  await visible("Send this code to Alex:");
-  assert.equal((await page.locator("#code").textContent()).replace(" ", ""), code);
+  await page.getByText("Send this code to Alex", { exact: true }).waitFor();
+  assert.equal((await page.locator("#code").textContent()).replace(/\s/g, ""), code);
   await shots(page, "states-04-code");
 
   await control("confirm");
   await page.reload();
   await page.locator("#question").fill("Are you free on Friday evening?");
-  await page.getByRole("button", { name: "Send" }).click();
-  await page.locator("#holding").getByText("I'll check with Alex.").waitFor();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await visible("No answer yet. If none comes, it closes");
   await shots(page, "states-05-sent");
 
   await control("advance", { seconds: 300 });
   await page.reload();
-  await visible("Waiting for Alex.");
-  await visible("No answer by");
+  await visible("No answer yet. If none comes, it closes");
   await shots(page, "states-06-waiting");
 
   await control("answer", { text: "Mostly free on Friday evening, after seven." });
   await page.reload();
   await visible("Mostly free on Friday evening, after seven.");
   await visible("From Alex");
-  await visible("visible until");
   await shots(page, "states-07-answered");
 
   // phase 3: a question the owner's switch covers, answered automatically at a release moment, and labelled so
   await page.locator("#question").fill("Are you free next Tuesday?");
-  await page.getByRole("button", { name: "Send" }).click();
-  await page.locator("#holding").getByText("I'll check with Alex.").waitFor();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator("#asks .card", { hasText: "Are you free next Tuesday?" }).waitFor();
   await control("auto", { text: "Free next Tuesday." });
   await page.reload();
   await visible("Free next Tuesday.");
-  await visible("Automatic answer from Alex");
-  await visible("Alex has questions like this answered automatically.");
+  await visible("Automatic answer, as Alex set up");
   assert.equal(await page.getByText("From Alex", { exact: true }).count(), 1, "the approved answer keeps its label");
   await shots(page, "states-07b-automatic");
 
   // a second question nobody answers: past the ask's time to live it is closed, in the same words for every reason
   await page.locator("#question").fill("Could you lend me the long ladder next week?");
-  await page.getByRole("button", { name: "Send" }).click();
-  await page.locator("#holding").getByText("I'll check with Alex.").waitFor();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator("#asks .card", { hasText: "Could you lend me the long ladder next week?" }).waitFor();
   await control("advance", { seconds: 8 * 86400 });
   await page.reload();
-  await visible("No answer.");
+  await visible("without an answer.");
   await shots(page, "states-08-closed");
 
   // the front desk down behind a live edge: the edge's 503, and the page says so without the owner's name
   await control("down", { on: true });
   try {
     await page.reload();
-    await visible("This Suslik can't be reached");
-    await visible("Try again later.");
+    await visible("Can't connect right now");
+    await visible("Nothing you typed is lost.");
     assert.ok(!(await page.locator("body").innerText()).includes("Alex"), "no owner name while the front desk is down");
-    assert.equal(await page.locator("h1").textContent(), "This Suslik can't be reached");     // its own heading
+    assert.equal(await page.locator("h1").textContent(), "Can't connect right now");     // its own heading
     await shots(page, "states-10-down");
   } finally {
     await control("down", { on: false });
@@ -112,8 +109,8 @@ test("every state of the asker page, at a phone's and a desktop's width", { skip
   const other = await pageWithAuthenticator(browser, WIDTHS[0]);
   await other.page.goto(`${base}/${fragment}`);
   await other.page.getByRole("button", { name: "Create a passkey" }).click();
-  await other.page.getByText("This link no longer works", { exact: true }).waitFor();
-  await other.page.getByText("Ask for a new one.").waitFor();
+  await other.page.getByText("This link doesn't work any more", { exact: true }).waitFor();
+  await other.page.getByText("If not, ask the person who sent it for a new link.").waitFor();
   assert.ok(!(await other.page.locator("body").innerText()).includes("Alex"), "a dead link names nobody");
   assert.equal(await other.page.getByRole("button", { name: "Create a passkey" }).isVisible(), false);
   await shots(other.page, "states-09-link-dead");

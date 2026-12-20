@@ -5,19 +5,21 @@
 // own words, and opens the page. It caches nothing and fetches nothing.
 const TEXT = {
   "en": [
-    "Suslik",
-    "There is news for you: an answer, or a code to send."
+    "{host}",
+    "An answer came, or your code is ready."
   ],
   "ru": [
-    "Суслик",
-    "Для вас что-то есть: ответ или код, который нужно отправить."
+    "{host}",
+    "Пришёл ответ, или готов ваш код."
   ]
 };
 
 self.addEventListener("push", (event) => {
   const lang = (self.navigator.language || "en").toLowerCase().split("-")[0];
   const [title, body] = TEXT[lang] || TEXT.en;
-  event.waitUntil(self.registration.showNotification(title, { body, tag: "suslik-asker" }));
+  // the title names the page's own address ({host}), never a brand the asker was not told of
+  event.waitUntil(self.registration.showNotification(title.replace("{host}", self.location.host),
+                                                     { body, tag: "suslik-asker" }));
 });
 
 self.addEventListener("notificationclick", (event) => {

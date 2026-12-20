@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The asker page's one heading is the state's own: "Ask Alex a question" stands only over the form that takes one, the
-// invite and the sign-in have theirs, and a dead link and the front desk down theirs; each with the line its words pair
-// with it (`<key>_note`) under it, when they have one. Every state the page can be in, in English and in Russian: the
+// The asker page's one heading is the state's own: "Ask Alex" stands only over the form that takes one, and every other
+// state has its own; each with the line its words pair with it (`<key>_note`) under it, when they have one. Every state the page can be in, in English and in Russian: the
 // invite, the passkey made (the form), the session on a load without a link, the front desk lost while asking on that
 // load, another asker's fresh invite while signed in, signed out from it, signed out with no invite, a link with
 // another fingerprint (reset), a browser that never saw the invite, no passkeys, a dead link and the front desk down.
-// Another invite, a reset and no passkeys have no heading: their card alone. Screenshots of each at both widths go to
+// Screenshots of each at both widths go to
 // ASKER_SHOTS, named heading-<lang>-<state>. Then mutants of app.js, each re-pinned in its own copy of the page, after
 // a green baseline: each must make a check fail.
 import assert from "node:assert/strict";
@@ -71,9 +70,9 @@ async function walk(env = {}, lang = "en", shoot = false) {
     await open(page, `${stand.base}/${stand.fragment}`);
     await state(page, "01-invite", "#create", "heading_invite");
     await page.locator("#create").click();
-    await state(page, "02-registered", "#device > p:first-child", "intro");
+    await state(page, "02-registered", "#check-title", "intro");
     await open(page, `${stand.base}/`);
-    await state(page, "03-session", "#device > p:first-child", "intro");
+    await state(page, "03-session", "#check-title", "intro");
     // the front desk lost while asking, on the same load: the page ends with its line alone
     await page.route("**/v1/**", (r) => r.abort());
     await page.locator("#question").fill("Are you free on Friday evening?");
@@ -84,7 +83,7 @@ async function walk(env = {}, lang = "en", shoot = false) {
     // another asker's fresh invite while signed in, then Sign out on the same load
     const invite = await stand.control("invite", { asker: "as_eli", person: "pe_eli" });
     await open(page, `${stand.base}/${invite.fragment}`);
-    await state(page, "04-other-signed-in", "#sign-out", null);
+    await state(page, "04-other-signed-in", "#sign-out", "other_signed_in");
     if (await page.locator("#sign-out").isVisible()) {
       await page.locator("#sign-out").click();
       await state(page, "05-signed-out", "#create", "heading_invite");
@@ -92,24 +91,24 @@ async function walk(env = {}, lang = "en", shoot = false) {
 
     // the new invite's passkey, then signed out with no invite left: only Sign in
     await page.locator("#create").click();
-    await page.locator("#device > p:first-child").waitFor();
+    await page.locator("#check-title").waitFor();
     await page.evaluate(() => fetch("/v1/session", { method: "DELETE" }));
     await open(page, `${stand.base}/`);
     await state(page, "06-sign-in", "#login", "heading_signin");
 
     // a link with another fingerprint: the pin is not replaced silently
     await open(page, `${stand.base}/${stand.fragment.replace(/f=[0-9a-f]{64}/, `f=${"ab".repeat(32)}`)}`);
-    await state(page, "07-reset", "#reset-go", null);
+    await state(page, "07-reset", "#reset-go", "reset");
 
     // a browser that never saw the invite
     const bare = await fresh();
     await open(bare, `${stand.base}/`);
-    await state(bare, "08-new-device", "#newdevice", "heading_signin");
+    await state(bare, "08-new-device", "#login", "heading_signin");
 
     // a browser without passkeys
     const old = await fresh(() => delete window.PublicKeyCredential);
     await open(old, `${stand.base}/${stand.fragment}`);
-    await state(old, "09-no-passkeys", "#nopasskey", null);
+    await state(old, "09-no-passkeys", "#copy-link", "no_passkeys");
 
     // the used invite in a browser without its passkey: a dead link
     const other = await fresh();
@@ -135,18 +134,15 @@ for (const lang of ["en", "ru"])
     assert.deepEqual(await walk({}, lang, true), []);
   });
 
-// [what, text in app.js (exactly once), replacement]. No mutant leaves the heading out of PANELS: every state that
-// follows another on one load (the passkey made, signed out, a dead link, the front desk lost) sets its own heading,
-// and the ones with none (another invite, a reset, no passkeys) come only on a load of their own
+// [what, text in app.js (exactly once), replacement]. Every state sets its own heading, so a mutant that puts the
+// form's heading over every state first changes nothing on screen: it is not here
 const MUTANTS = [
-  ["the form's heading never shown", '  $("ask").hidden = false;\n  heading("intro");\n', '  $("ask").hidden = false;\n'],
-  ["the form's heading over every state", '  for (const id of PANELS) $(id).hidden = true;\n  if (pinState',
-   '  for (const id of PANELS) $(id).hidden = true;\n  heading("intro");\n  if (pinState'],
-  ["the invite and sign-in headings swapped", 'heading(store.invite ? "heading_invite" : "heading_signin");',
-   'heading(store.invite ? "heading_signin" : "heading_invite");'],
+  ["the form's heading never shown", '  heading("intro");\n  $("ask").hidden = false;\n', '  $("ask").hidden = false;\n'],
+  ["the form's heading over the invite", '      heading("heading_invite");\n', '      heading("intro");\n'],
+  ["the invite and sign-in headings swapped", 'heading("heading_invite");\n      linkName',
+   'heading("heading_signin");\n      linkName'],
   ["no note under a heading", '  note.hidden = !(`${key}_note` in W);', "  note.hidden = true;"],
-  ["a dead link's words in a card, with no heading", "    $(\"message\").hidden = true;\n    $(\"again\").hidden = key !== \"down\";\n    return heading(key);",
-   "    return show(\"message\", say(key));"],
+  ["a dead link's words with no heading", "    hideAll();\n    heading(key);\n", "    hideAll();\n"],
 ];
 
 test("each mutant of the heading's rule is caught", { skip }, async () => {

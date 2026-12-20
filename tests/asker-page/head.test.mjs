@@ -12,7 +12,8 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { WIDTHS, chromium, findings, found, mutantPage, pageWithAuthenticator, skip, startStand } from "./kit.mjs";
 
-const UNCHECKED = "An answer arrived that this page could not check, so it is not shown.";
+// the start of the line, which names the owner only when the signed name is verified
+const UNCHECKED = "An answer came, but this page couldn't check it came from";
 const QUESTION = "Are you free on Friday evening?";
 const ANSWER = "Mostly free on Friday evening.";
 
@@ -45,13 +46,13 @@ async function visits(env = {}) {
     // enrolled, confirmed, asked and answered: the answer is kept in this browser's history from here on
     await page.goto(`${stand.base}/${stand.fragment}`);
     await page.getByRole("button", { name: "Create a passkey" }).click();
-    await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+    await page.getByText("Waiting for Alex to start the check").waitFor();
     await control("pending");
     await control("confirm");
     await page.reload();
     await page.locator("#question").fill(QUESTION);
-    await page.getByRole("button", { name: "Send" }).click();
-    await page.locator("#holding").getByText("I'll check with Alex.").waitFor();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator("#asks .card", { hasText: QUESTION }).first().waitFor();
     await control("advance", { seconds: 300 });
     await control("answer", { text: ANSWER });
     await page.reload();

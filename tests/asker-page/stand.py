@@ -5,8 +5,8 @@
 
   python3 tests/asker-page/stand.py --port 0      prints one JSON line {port, fragment}, then serves until killed
 
-Control (POST /__stand/<what>, JSON): pending (the owner records the device, and sends a nonce unless {nonce: false}),
-nonce, confirm, answer {text, forge?}, auto {text} (phase 3: the owner's switch on, and an automatic answer at a
+Control (POST /__stand/<what>, JSON): pending (the owner records the device, and sends a nonce unless {nonce: false};
+the asks desk-gate held for it go), nonce, confirm, fail (desk-core refused the newest ask), answer {text, forge?}, auto {text} (phase 3: the owner's switch on, and an automatic answer at a
 release moment), auto_vector {variant} (an automatic answer the gate passed, for an invented ask, for the page's own
 checks), approvers (the doc GET /v1/approvers gives a signed-in page), advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/ answer is the edge's 503),
 edge_rate {paths} (the edge's rate limit on those /v1/ paths: its 429, read from stack/public/asker-edge.Caddyfile),
@@ -170,6 +170,7 @@ class Stand(G.Handler):
             cred, asker = creds[-1]
             if what == "pending":
                 w.owner.commit("askers", "asker.pending", asker, {"asker": asker, "cred_sha256": cred})
+                w.gate.release_held()                    # as desk-gate's own loop does: what it held goes now
             if body.get("nonce") is False:
                 return self._reply({})
             nonce = P.b64u(os.urandom(8))
@@ -180,6 +181,10 @@ class Stand(G.Handler):
         elif what == "confirm":
             cred, asker = creds[-1]
             w.owner.commit("askers", "asker.confirm", asker, {"asker": asker, "cred_sha256": cred})
+        elif what == "fail":                              # desk-core refused the newest ask (a 4xx at intake)
+            # the stand's clock stands still between asks: the newest is the last row
+            ask_id = w.gate.store.one("SELECT id FROM asks WHERE delivered=0 ORDER BY received DESC, rowid DESC")[0]
+            w.gate.fail(ask_id, "refused")
         elif what == "answer":
             ask_id, ask = w.gate.store.one("SELECT id, ask FROM asks WHERE delivered=0 ORDER BY received DESC")
             item = w.answer(ask_id, json.loads(ask), text=body.get("text", "Mostly free on Friday."))

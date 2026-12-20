@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* The asker page: one column, one card per piece, the system's own fonts. No remote font, no image, no inline style. */
+/* The asker page: one column, one card per piece, the system's own fonts. No remote font, no image, no inline style,
+   no gradient (so nothing can band). Every kind of thing on the page is one component here, shared by every state
+   that shows it (tests/asker-page/looks.test.mjs fails on a class this file does not define, or an inline style). */
 :root {
   --bg: #f4f2ee;
   --card: #ffffff;
   --ink: #1d1c1a;
-  --muted: #6b675f;
+  --muted: #625e57;          /* 5.9:1 on --card, 5.4:1 on --bg */
   --line: #e3dfd7;
   --accent: #2f5d50;
   --accent-ink: #ffffff;
+  --accent-soft: #e6efeb;
   --warn: #8a3b12;
   --radius: 14px;
   color-scheme: light dark;
@@ -17,10 +20,11 @@
     --bg: #161614;
     --card: #21201d;
     --ink: #eceae5;
-    --muted: #a29d93;
+    --muted: #a8a399;
     --line: #34322d;
     --accent: #7fb7a5;
     --accent-ink: #10201b;
+    --accent-soft: #1f3029;
     --warn: #f0a77d;
   }
 }
@@ -32,48 +36,114 @@ body {
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   -webkit-text-size-adjust: 100%;
 }
-main { max-width: 34rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
-h1 { font-size: 1.35rem; line-height: 1.3; margin: 0.5rem 0 1rem; font-weight: 650; letter-spacing: -0.01em; }
+main { max-width: 34rem; margin: 0 auto; padding: 1.5rem 1rem 2.5rem; }
+p { margin: 0 0 0.75rem; }
+b { font-weight: 600; }
+.muted { color: var(--muted); font-size: 0.92rem; }
 /* the line for a page whose scripts never came (boot.js): there from the start, seen after 5 seconds, and hidden by
    app.js with the first state it shows. Without this file it is seen at once */
 #stuck { visibility: hidden; animation: stuck 0s 5s forwards; }
 @keyframes stuck { to { visibility: visible; } }
-/* a heading's note sits under it as one block; the gap below the block is the heading's own */
-h1:has(+ p:not([hidden])) { margin-bottom: 0.25rem; }
-h1 + p { margin-bottom: 1rem; }
-h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 1.75rem 0 0.5rem;
-     font-weight: 600; }
-p { margin: 0 0 0.75rem; }
+
+/* ── the top: who this page asks (the avatar only once the owner's signed name is verified) ── */
+.top { display: flex; align-items: center; gap: 0.85rem; margin: 0.25rem 0 1.25rem; }
+.top > div { min-width: 0; }
+.avatar { flex: none; width: 2.75rem; height: 2.75rem; border-radius: 50%; background: var(--accent-soft);
+          color: var(--accent); font-weight: 650; font-size: 1.2rem; display: grid; place-items: center; }
+h1 { font-size: 1.4rem; line-height: 1.3; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+.top p { margin: 0.15rem 0 0; }
+
+/* ── cards ── */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem;
         margin: 0 0 0.75rem; overflow-wrap: anywhere; }
-.muted { color: var(--muted); font-size: 0.92rem; }
-.link-name { font-weight: 600; }
-.notice { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
-.notice p:last-child, .card p:last-child { margin-bottom: 0; }
-textarea { width: 100%; min-height: 7.5rem; resize: vertical; font: inherit; color: inherit; background: transparent;
-           border: 1px solid var(--line); border-radius: 10px; padding: 0.7rem 0.8rem; }
-textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 0.6rem;
-       flex-wrap: wrap; }
 /* a card's first and last shown children sit on its padding alone, whatever hidden siblings come before or after */
 .card > :not([hidden]):not(:not([hidden]) ~ *) { margin-top: 0; }
 .card > :not([hidden]):not(:has(~ :not([hidden]))) { margin-bottom: 0; }
-label.check { display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer; }
-label.check input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent); margin: 0; }
-button { font: inherit; font-weight: 600; border: 0; border-radius: 999px; padding: 0.6rem 1.25rem; cursor: pointer;
-         background: var(--accent); color: var(--accent-ink); }
-button.quiet { background: transparent; color: var(--accent); border: 1px solid var(--line); }
-button[disabled] { opacity: 0.55; cursor: default; }
-a { color: var(--accent); }
+/* the one card that needs the asker to act now: an accent ring, drawn inside, so nothing moves when it comes */
+.card.now { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+/* something went wrong (never used for waiting: waiting is normal) */
+.card.notice { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.card-title { font-weight: 600; margin: 0 0 0.2rem; }
+.card-title + .muted { margin-bottom: 0.9rem; }
+
+h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600;
+     margin: 1.5rem 0 0.5rem; }
+
+/* ── steps: the invite's three steps, the device check (done, now, next), and the in-app browser's two ── */
+.steps { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+.steps > li { counter-increment: step; position: relative; padding: 0 0 1rem 2.4rem; min-height: 1.75rem; }
+.steps > li:last-child { padding-bottom: 0; }
+/* the marker: a number in a ring, a tick when done */
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 1.6rem; height: 1.6rem;
+                      border-radius: 50%; display: grid; place-items: center; font-size: 0.85rem; font-weight: 650;
+                      line-height: 1; border: 1.5px solid var(--line); color: var(--muted); background: var(--card); }
+/* the rail between markers */
+.steps > li:not(:last-child)::after { content: ""; position: absolute; left: calc(0.8rem - 0.75px); top: 1.85rem;
+                                      bottom: 0.25rem; width: 1.5px; background: var(--line); }
+.steps > li.done::before { content: "✓"; background: var(--accent); border-color: var(--accent);
+                           color: var(--accent-ink); }
+.steps > li.now::before { border-color: var(--accent); color: var(--accent); }
+/* a title that wraps keeps the body line height; its first line sits level with the marker */
+.steps > li > b { display: block; line-height: 1.4; padding-top: 0.15rem; }
+.steps > li.done > b, .steps > li.next > b { font-weight: 500; }
+.steps > li.next > b { color: var(--muted); }
+.steps > li > span { display: block; color: var(--muted); font-size: 0.92rem; margin-top: 0.1rem; }
+.steps > li > .code-row, .steps > li > button, .steps > li > .state { margin-top: 0.6rem; }
+
+/* ── the confirmation code ── */
+.code-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .code { font: 600 2rem/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.12em;
-        margin: 0.4rem 0 0.6rem; }
-.q { margin: 0 0 0.5rem; white-space: pre-wrap; }
-.answer { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
-.a { margin: 0 0 0.4rem; white-space: pre-wrap; }
-.notify { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
-.notify p { margin: 0; flex: 1 1 14rem; }
-.state { font-size: 0.92rem; color: var(--muted); margin: 0; }
-.answer.auto .state + .state { margin-top: 0.4rem; }
-.label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0 0 0.2rem; }
+        font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ── a question and what became of it ── */
+.qa .label { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.2rem; }
+.qa .q { margin: 0 0 0.6rem; white-space: pre-wrap; }
+/* a state line: a dot, then the words; the dot's colour says which kind */
+/* (a block, not a flex row: its words may hold a name in its own run, which must flow as the same text) */
+.state { position: relative; padding-left: calc(1rem + 3px); font-size: 0.92rem; line-height: 1.5; color: var(--muted); margin: 0; }
+.state::before { content: ""; position: absolute; left: 0; top: calc((1.5em - 0.5rem - 3px) / 2); width: 0.5rem;
+                 height: 0.5rem; border-radius: 50%; border: 1.5px solid var(--muted); }
+.state.ok { color: var(--ink); }
+.state.ok::before { background: var(--accent); border-color: var(--accent); }
+.state.bad { color: var(--warn); }
+.state.bad::before { background: var(--warn); border-color: var(--warn); }
+.state.closed::before { border-color: var(--line); background: var(--line); }
+.state + button, .state + .row { margin-top: 0.6rem; }
+.answer { margin-top: 0.75rem; padding: 0.7rem 0.85rem; border-radius: 10px; background: var(--accent-soft); }
+.answer .from { font-weight: 600; font-size: 0.92rem; margin: 0 0 0.15rem; }
+.answer .a { margin: 0 0 0.35rem; white-space: pre-wrap; }
+.answer .when { font-size: 0.85rem; color: var(--muted); margin: 0; }
+
+/* ── the question form ── */
+textarea { display: block; width: 100%; min-height: 6.5rem; resize: vertical; font: inherit; color: inherit;
+           background: transparent; border: 1px solid var(--line); border-radius: 10px; padding: 0.7rem 0.8rem; }
+textarea::placeholder { color: var(--muted); }
+textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+textarea + .state { margin-top: 0.6rem; }
+.counter { text-align: right; font-size: 0.85rem; color: var(--muted); margin: 0.35rem 0 0; }
+.counter.warn { color: var(--warn); font-weight: 600; }
+.check { display: grid; grid-template-columns: 1.1rem 1fr; column-gap: 0.6rem; margin: 0.85rem 0 0; cursor: pointer; }
+.check input { width: 1.1rem; height: 1.1rem; margin: 0.2rem 0 0; accent-color: var(--accent); }
+.check > span { grid-column: 2; }
+.check .muted { display: block; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+       margin-top: 0.9rem; }
+.row > .muted { flex: 1 1 10rem; margin: 0; }
+details.fine { margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px solid var(--line); font-size: 0.92rem;
+               color: var(--muted); }
+details.fine summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+details.fine p { margin: 0.5rem 0 0; }
+
+/* ── buttons: one solid per screen, quiet for the rest, link for a way out ── */
+button { font: inherit; font-weight: 600; border: 0; border-radius: 999px; padding: 0.6rem 1.25rem; cursor: pointer;
+         background: var(--accent); color: var(--accent-ink); min-height: 2.75rem; white-space: nowrap; }
+button.quiet { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+button.link { background: transparent; color: var(--accent); padding: 0.6rem 0; font-weight: 500;
+              text-decoration: underline; text-underline-offset: 0.2em; }
+button[disabled] { opacity: 0.55; cursor: default; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.actions { display: flex; align-items: center; gap: 0.5rem 1rem; flex-wrap: wrap; margin-top: 1.1rem; }
+
+/* ── the line at the bottom: how to come back ── */
+.foot { text-align: center; color: var(--muted); font-size: 0.85rem; margin: 1.5rem 0 0; }
 [hidden] { display: none !important; }

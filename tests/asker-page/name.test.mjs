@@ -20,7 +20,7 @@ const FORGED_SHOWN = `Mallory ${FAMILY} <b>Boss</b>`;
 const LONG = "Bartholomew Fitzwilliam Montgomery-Abernathy, Keeper of the Invented Shire Lighthouse";
 const LONG_SHOWN = [...new Intl.Segmenter("und", { granularity: "grapheme" }).segment(LONG)].slice(0, 64)
   .map((s) => s.segment).join("");
-const LABEL = (name) => `Invited by ${name} (as written in the link)`;
+const LABEL = (name) => `The link says it's from ${name}.`;
 
 let browser;
 before(async () => {
@@ -53,17 +53,17 @@ async function forgedLife(stand, shoot = false) {
     if (new URL(page.url()).hash !== "") bad.push("left in the address bar");
     const p = page.locator("#link-name");
     if ((await p.textContent()) !== LABEL(FORGED_SHOWN)) bad.push(`label: ${await p.textContent()}`);
-    if (await p.locator("b").count()) bad.push("markup rendered");
+    if (await p.locator("bdi *").count()) bad.push("markup rendered");
     if ((await p.locator("bdi").count()) !== 1) bad.push("not isolated");
     if ((await page.locator("h1").textContent()).includes("Mallory")) bad.push("taken for the owner's name");
     if (shoot) for (const w of WIDTHS) await at(page, w, "name-1-link");
     await page.setViewportSize({ width: WIDTHS[0], height: 900 });
     await page.getByRole("button", { name: "Create a passkey" }).click();
-    await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+    await page.getByText("Waiting for Alex to start the check").waitFor();
     if (await page.getByText("Mallory").count()) bad.push("still shown once signed in");
     if (!(await page.locator("h1").textContent()).includes("Alex")) bad.push("no signed name once signed in");
     await page.reload();
-    await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+    await page.getByText("Waiting for Alex to start the check").waitFor();
     if (await page.getByText("Mallory").count()) bad.push("back after a reload");
     if (await page.evaluate(() => Object.values(localStorage).some((v) => v.includes("Mallory"))))
       bad.push("kept in storage");
@@ -103,7 +103,7 @@ test("controls and bidi overrides render inert; a long name is cut at 64 cluster
       assert.equal(await page.locator("#link-name").textContent(), LABEL(LONG_SHOWN));
       // what is painted stays inside its card: no horizontal overflow at either width
       const fits = await page.evaluate(() => {
-        const p = document.getElementById("link-name"), card = p.closest(".card");
+        const p = document.getElementById("link-name"), card = p.closest(".top");
         const a = p.getBoundingClientRect(), c = card.getBoundingClientRect();
         return p.scrollWidth <= p.clientWidth && a.left >= c.left && a.right <= c.right;
       });
@@ -125,21 +125,21 @@ async function signedName(stand, shoot = false) {
   try {
     await page.goto(`${stand.base}/${stand.fragment}`);
     await page.getByRole("button", { name: "Create a passkey" }).click();
-    await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+    await page.getByText("Waiting for Alex to start the check").waitFor();
     for (const [signed, shown] of [["Al\u202eex\u0007 ", "Alex"], [RTL, RTL]]) {
       await stand.control("owner_name", { name: signed });
       await page.reload();
-      await page.locator("#device p", { hasText: "to confirm this device." }).waitFor();     // the chain is in
+      await page.locator("#step-start b", { hasText: "to start the check" }).waitFor();     // the chain is in
       // the heading and the note under it, each name in its own isolated run
-      for (const [sel, want] of [["h1", `Ask ${shown} a question`],
-                                 ["#intro-note", `${shown} sees it and decides what to answer.`]]) {
+      for (const [sel, want] of [["h1", `Ask ${shown}`],
+                                 ["#intro-note", `Answers use only what ${shown} chose to share with you.`]]) {
         const line = page.locator(sel);
         if ((await line.textContent()) !== want) bad.push(`${sel}: ${await line.textContent()}`);
         const runs = await line.locator("bdi").allTextContents();
         if (JSON.stringify(runs) !== JSON.stringify([shown])) bad.push(`${sel} isolated runs: ${JSON.stringify(runs)}`);
       }
-      const line = page.locator("#device p", { hasText: "to confirm this device." });
-      if ((await line.textContent()) !== `Waiting for ${shown} to confirm this device.`)
+      const line = page.locator("#step-start b", { hasText: "to start the check" });
+      if ((await line.textContent()) !== `Waiting for ${shown} to start the check`)
         bad.push(`device line: ${await line.textContent()}`);
       if ((await line.locator("bdi").allTextContents()).join() !== shown) bad.push("device line not isolated");
       if (shoot && shown === RTL) for (const w of WIDTHS) await at(page, w, "name-4-signed-rtl");

@@ -19,8 +19,9 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { SHOTS, WIDTHS, chromium, mutantPage, pageWithAuthenticator, shots, skip, startStand } from "./kit.mjs";
 
-const UNCHECKED = "An answer arrived that this page could not check, so it is not shown.";
-const AUTO = "Automatic answer from Alex";
+// the start of the line, which names the owner only when the signed name is verified
+const UNCHECKED = "An answer came, but this page couldn't check it came from";
+const AUTO = "Automatic answer, as Alex set up";
 const CASES = ["genuine", "cosig_forged", "cosig_dropped", "cosig_reordered", "bind_swapped"];
 
 // [what, the case it must show, text in lib.js (exactly once), replacement]
@@ -62,7 +63,7 @@ async function run(env = {}, strict = false, cases = CASES) {
   try {
     await page.goto(`${base}/${fragment}`);
     await page.getByRole("button", { name: "Create a passkey" }).click();
-    await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+    await page.getByText("Waiting for Alex to start the check").waitFor();
     await control("pending");
     await control("confirm");
     await page.reload();
@@ -70,8 +71,8 @@ async function run(env = {}, strict = false, cases = CASES) {
     for (const [i, c] of cases.entries()) {
       const q = `Question ${i + 1}: are you free that day?`;
       await page.locator("#question").fill(q);
-      await page.getByRole("button", { name: "Send" }).click();
-      await page.locator("#holding").getByText("I'll check with Alex.").waitFor();
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await page.locator("#asks .card", { hasText: q }).first().waitFor();
       await page.reload();
       const card = page.locator("#asks .card", { hasText: q }).first();
       await card.waitFor();

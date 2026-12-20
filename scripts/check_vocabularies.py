@@ -574,9 +574,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("stack/public/asker/lib.js", "GENESIS_COMMITTED"): "field names of the committed genesis (frontdesk/PROTOCOL.md §4), checked against proto.genesis_committed",
     ("stack/public/asker/lib.js", "RECORD_COMMITTED"): "field names of a committed chain record (frontdesk/PROTOCOL.md §4), checked against chains.committed",
     ("stack/public/asker/lib.js", "PAGE_KEYS"): "field names of a decision.page leaf (frontdesk/PROTOCOL.md §3, proto.PAGE_KEYS)",
-    ("stack/public/asker/app.js", "fmtDate"): "Intl.DateTimeFormat's own option names and values",
     ("stack/public/asker/app.js", "PANELS"): "the page's own element ids",
-    ("stack/public/asker/sw.js", "TEXT"): "interface text shown to the user (i18n output): the notice's title and text, generated from frontdesk/core_words.json",
     ("stack/public/asker/words.js", "WORDS"): "interface text shown to the user (i18n output): the asker page's words",
 }
 

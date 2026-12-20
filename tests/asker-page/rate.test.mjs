@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { SHOTS, WIDTHS, chromium, mutantPage, pageWithAuthenticator, shots, skip, startStand } from "./kit.mjs";
 
-const RATE = "Too many tries for now. Try again later.";
+const RATE = "Too many tries. Wait a few minutes, then try again.";
 
 let browser;
 before(async () => {
@@ -26,21 +26,23 @@ async function rateLife(stand, shoot = false) {
   const bad = [];
   const { base, fragment, control } = stand;
   const { ctx, page } = await pageWithAuthenticator(browser, WIDTHS[0]);
-  // the line a request ended on: the message card's, or a dead link's or a lost front desk's heading, which end
-  // the page with no card (app.js fail)
-  const ENDED = "#message:not([hidden]), #intro-note[data-w=link_dead_note], #intro-note[data-w=down_note]";
+  // the line a request ended on: the form's (a question not sent), the message card's, or a dead link's or a lost
+  // front desk's heading, which end the page (app.js fail)
+  const ENDED = "#form-message:not([hidden]), #message:not([hidden]), #intro-note[data-w=link_dead_note], " +
+    "#intro-note[data-w=down_note]";
   const settled = () => page.locator(ENDED).filter({ hasText: /\S/ }).first().waitFor({ timeout: 10000 });
-  const line = async () => (await page.locator("#message").isVisible() ? await page.locator("#message").textContent()
-    : await page.locator("h1").textContent()).trim();
+  const line = async () => (await page.locator("#form-message").isVisible()
+    ? await page.locator("#form-message").textContent() : await page.locator("#message").isVisible()
+      ? await page.locator("#message").textContent() : await page.locator("h1").textContent()).trim();
   const ask = async (text) => {
     await page.locator("#question").fill(text);
-    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
     await settled();
   };
   try {
     await page.goto(`${base}/${fragment}`);
     await page.getByRole("button", { name: "Create a passkey" }).click();
-    await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+    await page.getByText("Waiting for Alex to start the check").waitFor();
     await control("pending");
     await control("confirm");
     await page.reload();
@@ -110,10 +112,10 @@ test("the edge's rate limit and desk-gate's show the same line wherever they lan
 // [what, text in app.js (exactly once), replacement]
 const MUTANTS = [
   ["a 429 read as any failure", 'status === 429 ? "rate" : otherwise', "otherwise"],
-  ["the ask's 429 a generic error", '.includes(error) ? error : why(r.status, "error")',
-   '.includes(error) ? error : r.status === 0 ? "down" : "error"'],
-  ["a sign-in's 429 a dead link", '  const r = await api("POST", "/v1/webauthn/login", { nonce: opt.doc.nonce, ...credJSON(c) });\n  if (r.status !== 200) return fail(why(r.status, "link_dead"));',
-   '  const r = await api("POST", "/v1/webauthn/login", { nonce: opt.doc.nonce, ...credJSON(c) });\n  if (r.status !== 200) return fail(r.status === 0 ? "down" : "link_dead");'],
+  ["the ask's 429 a generic error", '.includes(error) ? error : why(r.status, "send_error")',
+   '.includes(error) ? error : r.status === 0 ? "down" : "send_error"'],
+  ["a sign-in's 429 a failed sign-in", '  const r = await api("POST", "/v1/webauthn/login", { nonce: opt.doc.nonce, ...credJSON(c) });\n  if (r.status !== 200) return fail(why(r.status, "signin_failed"));',
+   '  const r = await api("POST", "/v1/webauthn/login", { nonce: opt.doc.nonce, ...credJSON(c) });\n  if (r.status !== 200) return fail(r.status === 0 ? "down" : "signin_failed");'],
   ["the session's 429 ignored", "s.status >= 500 || s.status === 429", "s.status >= 500"],
 ];
 
