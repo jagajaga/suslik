@@ -46,6 +46,7 @@ READY = "test_a_ready_draft_stays_for_a_later_one_that_failed"
 UNCITED = "test_a_draft_that_tells_more_than_it_cites_is_withdrawn_with_what_it_was_written_from"
 HOLDING = "test_a_holding_reply_that_cites_nothing_is_withdrawn_too"
 UNREADABLE = "test_a_card_is_signed_though_the_drafts_facts_cannot_be_read"
+OFFSWITCH = "test_each_model_is_sent_the_off_switch_it_takes_and_effort_high_or_below"
 WORDS = "test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn"
 UNTICKED = "test_a_ready_draft_whose_days_he_no_longer_shares_is_withdrawn_after_the_third"
 GAP_POLICY = "test_in_his_midnight_gap_a_ready_draft_stays_only_under_the_same_policy"
@@ -76,6 +77,15 @@ MUTANTS = [
     ("the draft is written by the questions' model", "llmproxy.py",
      "DRAFT_MAX_TOKENS,\n                                                              self.draft_model)",
      "DRAFT_MAX_TOKENS)", MODEL),
+    # each model's own off switch (THINKING_OFF): one it refuses is a 400 on every draft
+    ("the draft model is sent disabled", "llmproxy.py", '{"claude-sonnet-5-5": {"type": "between_tools"},',
+     '{"claude-sonnet-5-5": {"type": "disabled"},', WRITTEN),
+    ("every model is sent disabled", "llmproxy.py", "        body[\"thinking\"] = dict(THINKING_OFF[model])",
+     "        body[\"thinking\"] = dict(THINKING_OFF[model])\n    else:\n        body[\"thinking\"] = {\"type\": \"disabled\"}",
+     MODEL),
+    ("between_tools goes out with another thinking field", "llmproxy.py", '{"type": "between_tools"},',
+     '{"type": "between_tools", "display": "omitted"},', OFFSWITCH),
+    ("effort goes above high", "llmproxy.py", 'EFFORT = "low"', 'EFFORT = "xhigh"', OFFSWITCH),
     ("any name passes for the draft model", "llmproxy.py",
      '        if not MODEL_NAME.match(draft_model or ""):', "        if False:", MODEL),
     # desk-llm-proxy: the record
