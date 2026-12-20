@@ -219,10 +219,8 @@ MUTANTS = [
     ("the day signer trusts its own head unverified", "daysign.py",
      '            head = S._signed(json.load(f), "head", rel, NAME)', '            head = json.load(f)["obj"]',
      ["test_the_day_signer_trusts_its_own_head_only_under_its_enrolled_key"]),
-    ('the day signer renders from rows it did not sign', 'sender.py',
-     'all(isinstance(r, dict) and r.get("by") == "day-signer"\n                                                        for r in item["rows"])',
-     'True',
-     ['test_the_day_signer_writes_nothing_for_an_answer_it_refuses']),
+    # (the day signer's own check that every row is the day signer's or desk-export's has no mutant: auto_draft's row
+    # check, which follows it, refuses a row of any other signer with the same code)
     ('the day signer co-signs another body', 'sender.py',
      '    _need(obj["body_sha256"] == CN.body_sha256(body), "auto_bind")\n    slot_at = item.get("slot_at")\n    _need(isinstance(slot_at, int) and obj["at"] <= slot_at',
      '    slot_at = item.get("slot_at")\n    _need(isinstance(slot_at, int) and obj["at"] <= slot_at',

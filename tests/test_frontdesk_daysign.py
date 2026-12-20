@@ -1141,8 +1141,27 @@ def _days(cal, *parts):
         return json.load(f)
 
 
+DRAFT = "Alex is free on Tuesday, Wednesday and Thursday."
+
+
+def _drafted(w, rel, item, text=DRAFT) -> dict:
+    """{draft, verdict}: desk-llm-proxy's draft written from the item's rows and his-days statement, citing its first
+    row, and draft-check's `proceed` over its text."""
+    import draft_schema as DSC
+    own = rel.policies[CIRCLE]
+    pol = {"intents": own["intents"], "where": own["intents"].get("whereabouts", "none"),
+           "contours": {c for c in own["contours"] if rel.contour_ok(c)}}
+    his = (item.get("hisdays") or {}).get("obj")
+    obj = {"v": 1, "k": "draft", "ask_sha256": P.ask_sha256(ASK), "asker": ASKER,
+           "context_sha256": DSC.context_sha256([r["obj"] for r in item["rows"]], his, DSC.not_ticked(pol)),
+           "dropped": 0, "kind": "answer", "why": None, "text": text, "preview": None, "lang": "en",
+           "used": [item["rows"][0]["obj"]["id"]], "missing": [], "model": "stand-in", "at": NOW - HOUR}
+    return {"draft": w.signed("desk-llm-proxy", "draft", obj), "verdict": w.verdict(CN.body_sha256(text))}
+
+
 def _entry(cal, item_over=None, obj_over=None, parse_kw=None, body=None):
-    """desk-core's `check-in/auto/<ask>.json`: the item, built from the day signer's own files, and its bind."""
+    """desk-core's `check-in/auto/<ask>.json`: the item, built from the day signer's own files with Suslik's draft,
+    and its bind over the draft's text (`body` instead: a bind over another text)."""
     w = cal.w
     rel = S.release_state(w.state())
     item = {"type": "auto", "ask": "ak_1",
@@ -1153,10 +1172,14 @@ def _entry(cal, item_over=None, obj_over=None, parse_kw=None, body=None):
             "parse": w.parse(P.ask_sha256(ASK), RANGE, **{"asker": ASKER, "cred_sha256": CRED, "ask_lang": "en",
                                                           "ask_tz": "UTC", **(parse_kw or {})}),
             "slot_at": NOW + HOUR, "approved": w.approved(TO)}
+    head = _days(cal, "head.json")
+    asked = {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR, "received_at": NOW - HOUR, "cred": CRED}
+    item["hisdays"] = w.plain_hisdays(PERSON, "ak_1", P.ask_sha256(ASK), S._asked_at(asked), ASK["tz"], item["parse"],
+                                      item["manifest"]["obj"]["from"], export_seq=head["obj"]["export_seq"],
+                                      heads=head["obj"]["heads"])
+    item.update(_drafted(w, rel, item))                      # Suslik's written answer: the only automatic one
     item.update(item_over or {})
-    if body is None:
-        head = S._signed(_days(cal, "head.json"), "head", rel, "day-signer")
-        body = S.auto_body(item, rel, PERSON, item["parse"]["obj"], "en", "UTC", head, None, S.Ledger(), NOW)[0]
+    body = item["draft"]["obj"]["text"] if body is None else body
     obj = {"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": P.ask_sha256(ASK), "to": TO,
            "body_sha256": CN.body_sha256(body), "at": NOW, **(obj_over or {})}
     return {"item": item, "bind": w.signed("desk-core", "bind", obj)}
@@ -1174,7 +1197,7 @@ def _out(cal, name="ak_1"):
 
 
 def test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take(cal):
-    """PROTOCOL.md §10: the day signer renders the answer itself and signs desk-core's bind obj with kind
+    """PROTOCOL.md §10: the day signer checks Suslik's draft itself and signs desk-core's bind obj with kind
     `bind`; the senders take the item with both signatures. A full run never prunes the co-signature."""
     _auto(cal)
     entry = _entry(cal)
@@ -1284,7 +1307,7 @@ def _refusal(cal, good, case):
         e, code = _entry(cal, item_over={"approved": None}), "first_ask"
     elif case == "row_by_another":
         rows = [dict(r) for r in good["item"]["rows"]]
-        rows[0] = w.signed("desk-export", "row", rows[0]["obj"])
+        rows[0] = w.signed("desk-core", "row", rows[0]["obj"])           # neither the day signer nor desk-export
         e, code = _flip(good, ("item", "rows"), rows), "wrong_signer"
     elif case == "other_body":
         e = _entry(cal, body="Alex is free all week.")

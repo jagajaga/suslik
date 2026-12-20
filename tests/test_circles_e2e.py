@@ -192,6 +192,12 @@ class Front:
         DS.run(self.kit.dir, now, state_dir=os.path.join(self.state, "day-signer"))
         EX.run(self.kit.dir, NoGraph(), now, os.path.join(self.state, "desk-export"))
 
+    def digest_tick(self, release: int) -> None:
+        """desk-core's tick at the digest's own moment (`release` less the delay), as its 30-second loop has it: the
+        digest goes on time, and only an on-time digest's release sends anything by itself."""
+        self.at(release - S.RELEASE_DELAY_MS + 30_000)
+        S.tick(self.desk)
+
     def release_tick(self):
         """The release moment in the three loops: desk-core binds its automatic answers, the day signer co-signs each
         at its next poll, and desk-core's next tick hands them on."""
@@ -498,12 +504,13 @@ def _released_once(front: Front):
 
 
 def _next_release_moment(front: Front) -> int:
-    """The next digest's release moment on desk-core's own reckoning (digest time plus the fixed delay)."""
+    """The next digest's release moment on desk-core's own reckoning (digest time plus the fixed delay), of a digest
+    still to come, so desk-core's tick can send it on time (Front.digest_tick)."""
     import core_decide as D
     today = front.desk.today(front.desk.home_tz())
     moments = D.digest_moments(front.desk, today, front.desk.view()) + \
         D.digest_moments(front.desk, today + dt.timedelta(days=1), front.desk.view())
-    return min(m + S.RELEASE_DELAY_MS for m in moments if m + S.RELEASE_DELAY_MS > front.now_ms + 11 * 60_000)
+    return min(m + S.RELEASE_DELAY_MS for m in moments if m > front.now_ms)
 
 
 def test_an_automatic_answer_leaves_at_the_release_moment_and_the_page_labels_it(front, tmp_path):
@@ -516,6 +523,7 @@ def test_an_automatic_answer_leaves_at_the_release_moment_and_the_page_labels_it
     front.gate_round()
     assert front.kit.auto_ready(ask_id)                    # Suslik's draft, passed by draft-check: what goes
     moment = _next_release_moment(front)
+    front.digest_tick(moment)
     front.at(moment + 30_000)                              # desk-core's clock passes the release moment
     front.release_store()                                  # the day signer's rows, fresh at that hour
     front.release_tick()
@@ -542,6 +550,7 @@ def test_without_the_setting_a_signed_switch_sends_nothing_and_the_ask_stays_a_c
     ask_id, _ = front.ask("Is Alex free on the 22nd?")
     front.gate_round()
     moment = _next_release_moment(front)
+    front.digest_tick(moment)
     front.at(moment + 30_000)
     front.release_store()
     S.tick(front.desk)
@@ -572,6 +581,7 @@ def test_switched_off_on_the_direct_path_the_automatic_answer_is_refused_and_loo
     s, out = front.kit.call("POST", "/v1/asks/dismiss", {"asks": [no_id]})
     assert s == 200, out
     moment = _next_release_moment(front)
+    front.digest_tick(moment)
     front.at(moment + 30_000)
     front.release_store()
     front.release_tick()
