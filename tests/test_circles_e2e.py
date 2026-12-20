@@ -182,7 +182,8 @@ class Front:
         now = self.now_ms
         until = (dt.date.fromisoformat(RANGE["to"]) + dt.timedelta(days=30)).isoformat()
         RD.write_json(os.path.join(self.kit.dir, "calendar", "calendars.json"),     # the scheduler's horizon fetch
-                      {"calendars": [{"account": "personal", "id": CALENDAR, "name": "Mine", "access_role": "owner"}],
+                      {"calendars": [{"account": "personal", "id": CALENDAR, "name": "Mine", "access_role": "owner",
+                                      "primary": True}],                 # his own: no one asks whose it is
                        "fetched_at": now, "until": until})
         CH.write_atomic(os.path.join(self.kit.dir, "calendar", "events.jsonl"),
                         "".join(json.dumps(e) + "\n" for e in self.events).encode())
@@ -200,15 +201,12 @@ class Front:
         S.tick(self.desk)
 
     def calendar_setup(self):
-        """What the day signer needs from the owner before it writes a row: his home zone, a classified calendar,
-        and one "Seen all" (here of an empty calendar: every day free)."""
+        """What the day signer needs from the owner before it writes a row: his home zone (whose each calendar is,
+        it decides itself, and it reads the calendar as it is now)."""
         import chains as CH
         h, row = CH.content_row(json.dumps({"tz": "UTC", "days": {}}))
         CH.write_atomic(os.path.join(self.kit.dir, "log", "content", f"{h}.cbor"), row)
         self.kit.owner.commit("changes", "home.set", "home", {"sha": h})
-        cal = DS.calendar_hash(CALENDAR)
-        self.kit.owner.commit("changes", "calendar.classify", f"calendar:{cal}", {"calendar": cal, "class": "mine"})
-        self.kit.owner.commit("changes", "calendar.seen", "seen", {"items": []})
 
     def switch(self, on: bool, direct=False):
         body = {"circle": CIRCLE, "intent": "availability", "on": on}

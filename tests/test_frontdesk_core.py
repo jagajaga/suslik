@@ -820,11 +820,16 @@ def test_settings_fill_every_line_from_the_words(kit):
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 1)
     s, out = kit.call("GET", "/v1/circles-settings")
+    assert s == 200 and out["calendars"] == [], out          # the day signer decides whose each is: nothing to list
+    import daysign as DS
+    cal = DS.calendar_hash(kit.CAL)
+    kit.owner.commit("changes", "calendar.classify", f"calendar:{cal}", {"calendar": cal, "class": "mine"})  # older app
+    s, out = kit.call("GET", "/v1/circles-settings")
     assert s == 200, out
     w = out["words"]
     assert out["calendars"] and all(c["line"] == w[f"calendar.{c['class']}" if c["class"] else "isThisYourCalendar"]
                                     for c in out["calendars"])
-    assert all(t["line"] == w["line.trip.confirmed"] for t in out["trips"])
+    assert all(t["line"] == w["line.trip.confirmed"] and t["sources"] == [] for t in out["trips"])   # his own word
     assert out["asker_host"]["line"] == w["line.askerHost"].replace("{host}", HOST) and HOST in out["asker_host"]["line"]
     assert w["empty.calendars"] and w["empty.trips"]
     kit.desk.host = None
@@ -847,12 +852,13 @@ def test_settings_list_a_found_trip_until_he_says_it_is_not_right(kit):
         "circle": kit.circle, "contours": ["ct_open"], "intents": intents, "trip_lead_days": 3, "quotes_auto": False})
     RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
         {"id": found, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": "Fredburg", "events": [],
-         "contours": ["ct_open"], "held": False}]})
+         "contours": ["ct_open"], "held": False, "sources": ["notes"]}]})
     kit.days(kit.person, "2027-01-27", 1)
     s, out = kit.call("GET", "/v1/circles-settings")
     assert s == 200, out
     assert out["trips"] == [{"id": found, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None,
-                             "sha": None, "state": "candidate", "line": out["words"]["line.trip.found"]}]
+                             "sha": None, "state": "candidate", "line": out["words"]["line.trip.found"],
+                             "sources": ["notes"]}]                      # where Suslik found it, for his app
     s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
         ("release", "trip.confirm", f"trip:{found}", {"trip": found, "contours": [], "deleted": True})]))
     assert s == 200, out
@@ -860,6 +866,22 @@ def test_settings_list_a_found_trip_until_he_says_it_is_not_right(kit):
     assert out["trips"] == []
     kit.days(kit.person, "2027-01-27", 1)
     assert not os.path.exists(os.path.join(kit.dir, "days", kit.person, "trips", f"{found}.json"))
+
+
+def test_a_found_trip_names_its_sources_or_is_not_listed(monkeypatch):
+    """`sources` is "calendar", "notes" or both, in that order; a signed list that says anything else, or nothing, is
+    not one his app can name a source from: that trip is not listed."""
+    import core_release as CR
+    trip = {"id": "tf_" + "4c" * 16, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None,
+            "held": False}
+    for sources, ok in ((["calendar"], True), (["notes"], True), (["calendar", "notes"], True), ([], False),
+                        (["notes", "calendar"], False), (["notes", "notes"], False), (["mail"], False),
+                        ("notes", False), (None, False)):
+        found = {"obj": {"k": "found", "export_seq": 1, "trips": [{**trip, "sources": sources}]}}
+        monkeypatch.setattr(CR.ReleaseStore, "_signed", lambda self, rel, signer, kind, f=found:
+                            f if kind == "found" else {"obj": {"export_seq": 1}})
+        got = CR.ReleaseStore("/nonexistent", {}, NOW).found_trips()
+        assert got == ([{**trip, "sources": sources}] if ok else []), sources
 
 
 def test_settings_list_a_held_found_trip_and_his_not_right_on_its_days(kit):
@@ -871,13 +893,13 @@ def test_settings_list_a_held_found_trip_and_his_not_right_on_its_days(kit):
     kit.setup_person(intents={"availability": "free_busy_travel_day", "whereabouts": "country"})
     RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
         {"id": held, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None, "events": [],
-         "contours": ["ct_open"], "held": True}]})
+         "contours": ["ct_open"], "held": True, "sources": ["notes"]}]})
     kit.days(kit.person, "2027-01-27", 1)
     s, out = kit.call("GET", "/v1/circles-settings")
     assert s == 200, out
     w = out["words"]
     assert out["trips"] == [{"id": held, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None,
-                             "sha": None, "state": "held", "line": w["line.trip.held"]}]
+                             "sha": None, "state": "held", "line": w["line.trip.held"], "sources": ["notes"]}]
     assert w["line.trip.held"] != w["line.trip.found"]
     path = os.path.join(kit.dir, "days", "found.json")
     with open(path, "rb") as f:
@@ -898,7 +920,7 @@ def test_settings_list_a_held_found_trip_and_his_not_right_on_its_days(kit):
     assert out["trips"] == []
     RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
         {"id": held, "from": "2027-01-25", "to": "2027-01-26", "country": "DE", "city": None, "events": [],
-         "contours": ["ct_open"], "held": True}]})
+         "contours": ["ct_open"], "held": True, "sources": ["notes"]}]})
     kit.days(kit.person, "2027-01-27", 1)
     s, out = kit.call("GET", "/v1/circles-settings")
     assert [t["id"] for t in out["trips"]] == [held]

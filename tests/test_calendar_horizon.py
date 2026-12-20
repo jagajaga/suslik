@@ -38,7 +38,9 @@ def test_horizon_writes_only_its_own_directory_and_keeps_every_copy(tmp_path, mo
     monkeypatch.setattr(cal, "account_timezone", lambda tok: "Europe/Berlin")
     monkeypatch.setattr(cal, "list_calendars", lambda tok: [
         {"id": "cal-1@example.test", "summary": "Mine", "accessRole": "owner", "primary": True},
-        {"id": "x@group.v.calendar.google.com", "summary": "Holidays", "accessRole": "reader"}])
+        {"id": "x@group.v.calendar.google.com", "summary": "Holidays", "accessRole": "reader"},
+        {"id": "f@group.calendar.google.com", "summary": "Family", "accessRole": "writer",
+         "dataOwner": "kim@example.test"}])
     monkeypatch.setattr(cal, "upcoming_events", lambda tok, cid, days, now=None: [EVENT])
     monkeypatch.setattr(cal.time, "sleep", lambda s: None)
     for name in ("OUT_UPCOMING", "OUT_SETTINGS", "OUT_JSONL"):
@@ -48,9 +50,51 @@ def test_horizon_writes_only_its_own_directory_and_keeps_every_copy(tmp_path, mo
     cal.horizon({"personal": "rt"}, {}, 366, str(out), False, now)
     assert not (tmp_path / "must-not-exist").exists()
     meta = json.load(open(out / "calendars.json"))
-    assert [c["generated"] for c in meta["calendars"]] == [False, True]   # the unfiltered list
+    assert [c["generated"] for c in meta["calendars"]] == [False, True, False]   # the unfiltered list
+    # what the day signer decides whose each is from: his primary one, a generated one, and one someone else owns
+    assert [c["data_owner"] for c in meta["calendars"]] == ["", "", "kim@example.test"]
+    assert list(DS.classes(meta["calendars"], {"classes": {}}).values()) == ["mine", "not_mine", "shared"]
     assert meta["until"] == "2028-01-12" and meta["covers_to"] == int((now + dt.timedelta(days=366)).timestamp() * 1000)
     assert meta["fetched_at"] == int(now.timestamp() * 1000)
     cals, events, m = DS.load_calendar(str(out), int(now.timestamp() * 1000))
-    assert len(events) == 2 and {e["calendar_id"] for e in events} == {c["id"] for c in cals}
+    assert len(events) == 3 and {e["calendar_id"] for e in events} == {c["id"] for c in cals}
     assert json.load(open(out / "settings.json"))["time_zones"] == {"personal": "Europe/Berlin"}
+
+
+def test_him_on_each_copy_is_found_by_his_addresses():
+    """Google's self flags are about the calendar a copy is on: on Kim's calendar Kim is "self". The export also names
+    him by his accounts' addresses: the organizer, the creator, and the answer of the attendee with his address."""
+    mine = frozenset({"dana@example.test", "dana@work.example"})
+    kim = {**EVENT, "organizer": {"email": "kim@example.test", "self": True},
+           "creator": {"email": "kim@example.test", "self": True},
+           "attendees": [{"email": "kim@example.test", "self": True, "responseStatus": "accepted"},
+                         {"email": "Dana@Work.example", "responseStatus": "declined"}]}
+    r = cal.horizon_record("personal", "family@example.test", kim, mine)
+    assert (r["organizer_self"], r["self_response"]) == (True, "accepted")          # Kim's, on Kim's calendar
+    assert (r["organizer_me"], r["creator_me"], r["my_response"]) == (False, False, "declined")
+    made = {**kim, "creator": {"email": "dana@example.test"}, "attendees": []}
+    r = cal.horizon_record("personal", "family@example.test", made, mine)
+    assert (r["organizer_me"], r["creator_me"], r["my_response"]) == (False, True, "")
+    r = cal.horizon_record("personal", "family@example.test", kim)                  # no address known: nothing his
+    assert (r["organizer_me"], r["creator_me"], r["my_response"]) == (False, False, "")
+
+
+def test_the_horizon_knows_his_addresses_from_every_account_before_it_reads_an_event(tmp_path, monkeypatch):
+    lists = {"h": [{"id": "dana@example.test", "summary": "Dana", "accessRole": "owner", "primary": True}],
+             "w": [{"id": "f@group.calendar.google.com", "summary": "Family", "accessRole": "writer",
+                    "dataOwner": "kim@example.test"},
+                   {"id": "Dana@Work.example", "summary": "Work", "accessRole": "owner", "primary": True}]}
+    ev = {**EVENT, "organizer": {"email": "kim@example.test", "self": True},
+          "attendees": [{"email": "dana@example.test", "responseStatus": "tentative"},
+                        {"email": "dana@work.example", "responseStatus": "accepted"}]}
+    monkeypatch.setattr(cal, "access_token", lambda sec, rt: rt)
+    monkeypatch.setattr(cal, "account_timezone", lambda tok: "UTC")
+    monkeypatch.setattr(cal, "list_calendars", lambda tok: lists[tok])
+    monkeypatch.setattr(cal, "upcoming_events", lambda tok, cid, days, now=None: [ev])
+    monkeypatch.setattr(cal.time, "sleep", lambda s: None)
+    out = tmp_path / "calendar"
+    cal.horizon({"a": "h", "b": "w"}, {}, 30, str(out), False, dt.datetime(2027, 1, 11, 9, tzinfo=dt.timezone.utc))
+    rows = [json.loads(x) for x in (out / "events.jsonl").read_text().splitlines()]
+    assert {r["calendar_id"]: r["my_response"] for r in rows} == {"dana@example.test": "tentative",
+                                                                  "f@group.calendar.google.com": "tentative",
+                                                                  "Dana@Work.example": "tentative"}

@@ -326,8 +326,9 @@ MUTANT_TARGETS = {
     # circles' scheduled jobs and an experimental instance's inputs: what they break, and the tests each one runs
     "tests/test_circles_jobs_mutants.py": (
         "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "scripts/trip-detect.sh",
-        "config/instance_settings.sh", "config/instance_settings.py", "frontdesk/",
+        "scripts/calendar-export.py", "config/instance_settings.sh", "config/instance_settings.py", "frontdesk/",
         "tests/test_circles_jobs.py", "tests/test_desk_inputs.py", "tests/test_frontdesk_daysign.py",
+        "tests/test_calendar_horizon.py",
         "tests/test_frontdesk_genesis.py", "tests/frontdesk_kit.py"),
     "tests/test_circles_first_start_mutants.py": (
         "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",

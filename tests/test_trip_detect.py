@@ -18,8 +18,8 @@ OPEN, NEVER = "ct_aaaaaaaa", "ct_nnnnnnnn"
 
 def ev(eid, start, end, summary="Invented event", location="", **kw):
     return {"id": eid, "calendar_id": "cal-mine@example.test", "start": start, "end": end, "all_day": len(start) == 10,
-            "status": "confirmed", "self_response": "accepted", "organizer_self": True, "summary": summary,
-            "location": location, "updated": "1", **kw}
+            "status": "confirmed", "self_response": "accepted", "organizer_self": True, "organizer_me": True,
+            "creator_me": True, "my_response": "accepted", "summary": summary, "location": location, "updated": "1", **kw}
 
 
 class FakeGraph:
@@ -125,7 +125,8 @@ def test_a_trip_is_found_from_his_calendar_and_his_notes_with_its_evidence_hash(
     assert out["v"] == 1 and out["at"] == int(NOW.timestamp() * 1000)
     [t] = out["trips"]
     assert t == {"id": T.evidence_id(["e-flight"], ["f-trip"]), "from": "2027-01-25", "to": "2027-01-27",
-                 "country": "DE", "city": "Fredburg", "events": ["e-flight"], "contours": [OPEN], "held": False}
+                 "country": "DE", "city": "Fredburg", "events": ["e-flight"], "contours": [OPEN], "held": False,
+                 "sources": ["calendar", "notes"]}                     # what his app names as where it was found
     assert t["id"].startswith("tf_") and len(t["id"]) == 35
 
 
@@ -202,9 +203,15 @@ def test_only_his_own_events_are_shown(world):
     """An invitation's title and place are someone else's words, an event made from mail is the mail's, and an event
     on a calendar he shares may be someone else's plan: only the events he organised himself are read."""
     world.events += [ev("e-inv", "2027-01-26T10:00:00Z", "2027-01-26T11:00:00Z", "Their party", "Elsewhere",
-                        organizer_self=False),
+                        organizer_self=False, organizer_me=False, creator_me=False),
                      ev("e-mail", "2027-01-27T10:00:00Z", "2027-01-27T11:00:00Z", "Booking", "Fromville",
-                        event_type="fromGmail")]
+                        event_type="fromGmail"),
+                     # Kim's own trip on Kim's calendar: Google says "self" there, about Kim's calendar
+                     ev("e-kim", "2027-01-28T10:00:00Z", "2027-01-28T11:00:00Z", "Kim to Portvale", "Portvale",
+                        calendar_id="cal-family@example.test", organizer_me=False, creator_me=False, my_response=""),
+                     # he declined it, though on Kim's copy her answer reads as "self"
+                     ev("e-no-kim", "2027-01-29T10:00:00Z", "2027-01-29T11:00:00Z", "Dinner", "Norvale",
+                        calendar_id="cal-family@example.test", my_response="declined")]
     world.write()
     world.labels({"f-trip": [[OPEN, 0.9]], "f-other": [[OPEN, 0.9]]})            # every one sorted: still not shown
     job, model = world.job(one_trip())
@@ -273,7 +280,14 @@ def test_from_the_calendar_alone_its_contours_are_the_day_signers_to_add(world):
     job, _ = world.job(one_trip(facts=[]))
     job.run()
     [t] = world.found()["trips"]
-    assert t["contours"] == [] and t["held"] is False and t["events"] == ["e-flight"]
+    assert t["contours"] == [] and t["held"] is False and t["events"] == ["e-flight"] and t["sources"] == ["calendar"]
+
+
+def test_from_his_notes_alone_its_source_is_his_notes(world):
+    job, _ = world.job(one_trip(events=[]))
+    job.run()
+    [t] = world.found()["trips"]
+    assert t["events"] == [] and t["sources"] == ["notes"] and t["contours"] == [OPEN]
 
 
 def test_nothing_changed_asks_nothing_and_still_refreshes_the_file(world):

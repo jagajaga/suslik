@@ -26,6 +26,10 @@ MUTANTS = [
      'RD.write_json(os.path.join(circles_dir, "release-head", "head.json")',
      'RD.write_json(os.path.join(circles_dir, "release", "head.json")',
      ["test_the_head_is_published_where_desk_gate_reads_it"]),
+    ("a lapsed mark is asked about again", "export.py",
+     '    DG.publish(circles_dir, NAME, "export", priv, st, [], state_dir, now)',
+     '    DG.publish(circles_dir, NAME, "export", priv, st, [DG.question("lapsed", "x", "", [])], state_dir, now)',
+     ["test_a_run_signs_rows_the_sender_accepts"]),
     # ---- review of #130: desk-export and draft-check
     ("desk-export runs without the graph", "export.py", '        raise RD.NotReady("the graph is not configured")',
      "        pass", ["test_without_the_graph_nothing_is_exported_or_lapsed"]),
