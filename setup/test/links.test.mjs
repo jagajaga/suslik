@@ -49,8 +49,10 @@ test('anchor makes nothing for an unsafe url', () => {
 test('the new server\'s one-time Google link is allowed on its own path and shape only', () => {
   const ok = 'https://k7m2qx-203-0-113-7.sslip.io/api/v1/connect/google/from-setup?t=' + 'a'.repeat(43) + '&parts=gmail,calendar';
   assert.equal(safeLink(ok), ok);
+  const all = ok.split('&parts=')[0];
+  assert.equal(safeLink(all), all);
   for (const bad of [
-    ok.replace('&parts=gmail,calendar', ''), ok + ',drive', ok.replace('https://', 'http://'), ok.replace('k7m2qx', 'user@k7m2qx'),
+    all + '&parts=', all + '&other=1', all + '#x', ok + ',drive', ok.replace('https://', 'http://'), ok.replace('k7m2qx', 'user@k7m2qx'),
     ok.replace('.sslip.io', '.sslip.io:8443'), ok.replace('from-setup', 'callback'), ok.replace('a'.repeat(43), 'a'.repeat(42)),
     ok + '#x', ok.replace('?t=', '?x=1&t='), 'https://evil.example/?' + ok,
   ]) assert.equal(safeLink(bad), null, bad);

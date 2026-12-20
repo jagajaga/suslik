@@ -152,3 +152,28 @@ test('Google: the client once for the group, the redirect address and "Sign in w
   await expect(signin).toHaveAttribute('target', '_blank');
   await page.screenshot({ path: test.info().outputPath('services-google.png'), fullPage: true });
 });
+
+for (const width of [390, 1440]) {
+  test(`one Google sign-in for all four services at ${width}px`, async ({ page }) => {
+    await open(page, width);
+    const all = page.getByTestId('service-google-all');
+    await all.scrollIntoViewIfNeeded();
+    expect(await all.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })).toBe(true);
+    await all.click();
+    for (const id of ['gmail', 'calendar', 'contacts', 'drive']) {
+      await expect(page.getByTestId('service-' + id + '-connect')).toHaveAttribute('aria-pressed', 'true');
+    }
+    await expect(page.getByTestId('service-maps-connect')).toHaveAttribute('aria-pressed', 'false');
+    await page.getByTestId('more-key-google-oauth-client-id').fill('1234-abcdef.apps.googleusercontent.com');
+    await page.getByTestId('more-key-google-oauth-client-secret').fill('GOCSPX-test');
+    const link = 'https://k7m2qx-203-0-113-7.sslip.io/api/v1/connect/google/from-setup?t=' + 'C'.repeat(43);
+    await page.evaluate((google) => document.dispatchEvent(new CustomEvent('harness-server', { detail: { connectLinks: { google } } })), link);
+    const signin = page.getByTestId('service-google-signin').getByRole('link');
+    await expect(signin).toHaveAttribute('href', link);
+    await page.getByTestId('service-drive-skip').click();
+    await expect(signin).toHaveAttribute('href', link + '&parts=gmail,calendar,contacts');
+  });
+}
