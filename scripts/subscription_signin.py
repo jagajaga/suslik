@@ -104,8 +104,16 @@ def claude_exchange(pasted: str, verifier: str, state: str, post) -> str:
         "expires_in": CLAUDE["expires_in"],
     })
     token = body.get("access_token") if isinstance(body, dict) else None
+    # Never include the response body. The endpoint may return a proxy error page.
+    if status in (403, 451):
+        raise SigninRefused(f"Claude blocked subscription sign-in from this server (HTTP {status}). "
+                            "Change your answers to use an API key or another provider")
+    if not status:
+        raise SigninError("this server could not reach Claude. Open the sign-in page again and send a fresh code")
+    if status == 429 or status >= 500:
+        raise SigninError(f"Claude sign-in is temporarily unavailable (HTTP {status}). Try again later with a fresh code")
     if status != 200 or not isinstance(token, str) or not token:
-        raise SigninError("Claude refused the code; start the sign-in again")
+        raise SigninError("Claude refused the code. Open the sign-in page again and send a fresh code")
     return token
 
 
@@ -140,6 +148,23 @@ class ClaudeSignin:
         self.wanted = False                    # the answers chose a Claude subscription
         self.paused = False                    # another action (answers, keys) is showing
         self.error = ""                        # why the last pasted code was refused (said in the next action)
+        self.refusal = ""                      # a provider denial to hand to the foreground installer
+
+    def _blocked(self, reason: str) -> None:
+        # tick can run on the watch thread or even during the certificate step. A sign-in
+        # refusal must never look like a certificate failure (which powers off the server).
+        self.refusal = reason
+        self.pending = None
+        self.error = ""
+        self.finish()
+
+    def check_allowed(self) -> None:
+        """Only the installer consumes the denial, once, so a change of answers starts fresh."""
+        with self.lock:
+            if self.refusal:
+                reason, self.refusal = self.refusal, ""
+                self.wanted = False
+                raise SigninRefused(reason)
 
     def _got(self, token: str, how: str) -> None:
         self.token = token
@@ -171,7 +196,7 @@ class ClaudeSignin:
 
     def tick(self) -> None:
         with self.lock:
-            if self.token:
+            if self.token or self.refusal:
                 return
             early = self.setup.take_early_signin()
             if early:
@@ -180,6 +205,12 @@ class ClaudeSignin:
                 except SigninError as e:
                     self.setup.note_signin_early("failed")
                     self.log(f"Claude sign-in: the page's early code failed: {e}")
+                    if isinstance(e, SigninRefused):
+                        self._blocked(str(e))
+                        return
+                    self.error = str(e)[:1].upper() + str(e)[1:] + "."
+                    if self.pending is not None and not self.paused:
+                        self.setup.set_action(self._action())
                 else:
                     self.setup.note_signin_early("ok")
                     self._got(token, "the page's early code")
@@ -191,8 +222,11 @@ class ClaudeSignin:
                     try:
                         token = claude_exchange(pasted, p["verifier"], p["state"], self.post)
                     except SigninError as e:
-                        self.error = str(e)[:1].upper() + str(e)[1:] + "."
                         self.log(f"Claude sign-in: {e}")
+                        if isinstance(e, SigninRefused):
+                            self._blocked(str(e))
+                            return
+                        self.error = str(e)[:1].upper() + str(e)[1:] + "."
                         if "another sign-in" not in str(e):
                             self.pending = None          # refused: a new sign-in, with a new link
                         else:
@@ -223,6 +257,7 @@ class ClaudeSignin:
         deadline = self.clock() + timeout_s
         while True:
             self.tick()
+            self.check_allowed()
             if self.token:
                 return self.token
             if self.clock() >= deadline:
