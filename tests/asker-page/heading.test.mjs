@@ -150,7 +150,7 @@ test("each mutant of the heading's rule is caught", { skip }, async () => {
   try {
     for (const [i, [what, text, repl]] of MUTANTS.entries()) {
       const bad = await walk({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
-      assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
+      assert.ok(bad.length > 0, `no check caught the mutant: ${what}`);
       console.log(`mutant caught: ${what}: ${bad.join("; ")}`);
     }
   } finally {

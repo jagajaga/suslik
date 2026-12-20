@@ -111,11 +111,14 @@ export async function shots(page, name) {
 
 // What a run found wrong, in a list. On a mutant's page (`env` names one) the first finding ends the run, for one is
 // enough to catch it, and the steps after it would each wait for something that never comes: end such a run with
-// `catch (e) { return found(e); }`.
+// `catch (e) { return found(e); }`. Assert a mutant caught with `bad.length > 0`: an empty list must stay deep-equal to
+// [] too, so the thrower is a property no comparison sees (an own enumerable `push` made `notDeepEqual(bad, [])` pass
+// for every mutant, caught or not).
 class Found extends Error {}
 export function findings(env) {
   const bad = [];
-  if (env.ASKER_PAGE_DIR) bad.push = (what) => { throw new Found(what); };
+  if (env.ASKER_PAGE_DIR)
+    Object.defineProperty(bad, "push", { value: (what) => { throw new Found(what); }, enumerable: false });
   return bad;
 }
 export function found(e) {
