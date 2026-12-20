@@ -198,6 +198,7 @@ if (config.ai.backfill) {
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
 bridge.agentRunner = new AgentRunner(bridge.personalAgents, oc, notify, log);
+bridge.on('background', (work, userId) => bridge.agentRunner.workerChanged(work.chatId, userId));
 const agentTimer = setInterval(() => bridge.agentRunner.tick().catch(e => log(e.message)), 15000);
 agentTimer.unref();
 

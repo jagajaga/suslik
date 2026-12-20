@@ -269,3 +269,49 @@ test('stream connects while idle, resumes at the next step and ends when device 
   assert.doesNotMatch(text, /earlier|private/);
   assert.equal(agents.events.listenerCount(report.agentId), 0);
 });
+
+test('rejected batches stay open for corrections and never become successful empty reports', async () => {
+  const env = setup();
+  const report = await running(env);
+  const { runner, agents } = env;
+  const title = { type: 'text', value: 'A' };
+  const items = [{ key: 'first', fields: { title } }, { key: 'second', fields: { title, wrong: title } }];
+  assert.throws(() => runner.report({ ...report, items }), /retry/);
+  assert.throws(() => runner.report({ ...report, summary: 'Two results' }), /rejected/);
+  assert.equal(agents.get(report.agentId).bundle.items.length, 0);
+  assert.equal(agents.get(report.agentId).bundle.runs[0].counts.found, 0);
+  delete items[1].fields.wrong;
+  const link = agents.get(report.agentId).bundle.agent.fields.find(f => f.type === 'link').key;
+  items[1].fields[link] = { type: 'link', value: 'https://example.com/product' };
+  const result = runner.report({ ...report, items, summary: 'Two leads' });
+  assert.equal(result.accepted, 2);
+  assert.equal(result.counts.new, 2);
+  const snapshot = agents.get(report.agentId);
+  assert.deepEqual(snapshot.bundle.items[0].fields[link], { type: 'link', url: 'https://example.com/product' });
+  assert.equal(snapshot.bundle.items[0].match, false);
+  assert.equal(snapshot.job.retryItems, undefined);
+  assert.throws(() => runner.report({ ...report, items }), /active run/);
+});
+
+test('missing retry pauses on error and still accounts for usage', async () => {
+  const env = setup();
+  const report = await running(env);
+  assert.throws(() => env.runner.report({ ...report, items: [{ key: 'item', fields: [] }] }), /retry/);
+  await env.runner.finish(report.agentId, report.runId, 0.21, 'ok');
+  const { agent, runs } = env.agents.get(report.agentId).bundle;
+  assert.equal(agent.budget.spentTotal, 0.21);
+  assert.equal(runs[0].status, 'error');
+  assert.match(runs[0].summary, /invalid fields/);
+});
+
+test('worker updates invalidate only the matching agent chat for its owner', async () => {
+  const { runner, agents } = setup();
+  const { agent } = await agents.draft({ template: 'research' }, 99);
+  const messages = [];
+  agents.events.on(agent.id, e => messages.push(e));
+  runner.workerChanged(99, 1);
+  runner.workerChanged(agent.chatId, 2);
+  assert.equal(messages.length, 0);
+  runner.workerChanged(agent.chatId, 1);
+  assert.deepEqual(messages, [{ type: 'agent', data: agent }]);
+});
