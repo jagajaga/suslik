@@ -94,7 +94,7 @@ def test_a_phone_that_opened_the_invite_is_a_to_do_with_what_desk_gate_holds_for
     assert row == {"asker": kit.asker, "person": kit.person, "circle": kit.circle, "circles": [kit.circle],
                    "cred_sha256": sha, "cred_pub": pub,
                    "state": "registered", "opened_at": kit.clock(), "held": 1,
-                   "line": "The phone that opened {person}'s invite asked 1 question. It reaches you once you "
+                   "line": "The phone that opened {person}'s invite asked 1\u00a0question. It reaches you once you "
                            "confirm that phone is {person}'s."}
     assert held(kit, sha, 3)[0] == 200 and asks_page(kit)["to_confirm"][0]["held"] == 3     # the newest count
     assert held(kit, sha, 0)[0] == 200
