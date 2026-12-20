@@ -9,8 +9,13 @@
 ## Where the credentials live
 
 In `secrets.env` on the server, read by the scheduler's export jobs and by one small
-service, `google-actions`. **The assistant's container never holds a Google credential.**
-Its two Google skills call the `google-actions` service instead, which offers:
+service, `google-actions`. The assistant's container holds no Google credentials by default.
+Older installations with `GATEWAY_GOOGLE_ACTIONS=on` keep an extra copy in the assistant's
+environment. The two Google skills use the built-in service even on those installations,
+so adding an account to the running service refreshes access without restarting the assistant.
+Replacing or removing existing credentials still refreshes every service that holds them.
+
+The Google service offers:
 
 | Operation | For | Limits |
 |---|---|---|

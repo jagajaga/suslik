@@ -2017,3 +2017,26 @@ def test_google_add_all_then_limit(host, conn, allowed):
     login = conn.start_login("google", {"label": "new", "redirectUri": CALLBACK, "parts": ["gmail"], "drive": False})
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
     assert set(q["scope"][0].split()) == {"openid", "email", G + "gmail.readonly"}
+
+
+@pytest.mark.parametrize("existing,endpoint,changes,recreate", [
+    (False, True, "", ["google-actions"]),
+    (False, True, "openclaw-gateway", ["openclaw-gateway", "google-actions"]),
+    (False, False, "", ["google-actions", "openclaw-gateway"]),
+    (True, True, "", ["google-actions", "openclaw-gateway"]),
+])
+def test_new_google_account_uses_running_sidecar_without_stopping_bot(host, conn, existing, endpoint, changes, recreate):
+    host._settings.update(MODULES="suslik,gmail,calendar", GATEWAY_GOOGLE_ACTIONS="on")
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": CID, "GOOGLE_OAUTH_CLIENT_SECRET": "client"}
+    if existing:
+        host._secrets["GOOGLE_REFRESH_TOKEN_WORK"] = "old"
+    host.running_extra = ["google-actions"]
+    host.answers["stack-init.py"] = (0, "restart: " + changes)
+    host.answers["inspect"] = (0, "configured" if endpoint else "")
+    conn._gl = FakeGoogle({"refresh_token": "fixture", "id_token": id_token("ann@example.com")})
+    conn._google_finish({"label": "work", "redirect": CALLBACK, "verifier": "sample"}, "fake")
+    assert conn.login("google")["state"] == "done"
+    init = next(a for a in host.ran if "--secrets" in a)
+    assert ("--google-add=work" in init) == (not existing and endpoint)
+    up = next(a for a in host.ran if "--force-recreate" in a)
+    assert up[up.index("--no-deps") + 1:] == recreate
