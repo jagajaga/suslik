@@ -486,7 +486,10 @@ class TelegramSenders:
                     talk["commands"] += 1
             else:
                 talk["other"] += 1
-        mine = {d for d, n in self._DAY_SENDER.findall(text) if self.owner and n.strip() == self.owner}
+        # the notes name who wrote, never an id: a private chat with someone of his own name (its title) cannot tell
+        # his days from theirs, so none are his there
+        same = kind == "private" and alias is not None and alias.group(1).strip() == self.owner
+        mine = {d for d, n in self._DAY_SENDER.findall(text) if self.owner and n.strip() == self.owner and not same}
         return (cid.group(1).lstrip("-"), kind, {n.strip() for n in self._SENDER.findall(text) if n.strip()},
                 set(self._DAY.findall(text)), talk, mine)
 

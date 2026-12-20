@@ -3,7 +3,7 @@
 desk-core: a phone that opened an invite and that he has not confirmed ("Tomas Vell · Opened your invite 10 min ago.
 The phone that opened Tomas's invite asked 1 question. It reaches you once you confirm that phone is Tomas's"), and
 someone in no circle who asked ("Put Nina in Friends and family?"). Until he acts neither question is a card, nothing
-is drafted for it, and no count of the digest holds it. Invented names, ids and keys only."""
+of it reaches a model (no parse, no draft), and no count of the digest holds it. Invented names, ids and keys only."""
 import os
 
 import pytest
@@ -121,6 +121,69 @@ def test_its_questions_wait_out_of_the_cards_and_come_once_he_confirms(kit):
     assert page["to_confirm"] == [] and cards(kit) == [a]
     card = page["cards"][0]["card"]["obj"]
     assert card["device"] == "confirmed" and card["ready_reason"] != "unconfirmed" and card["body"] is not None
+
+
+def drafter_of(kit):
+    """A drafter that writes down the question it was given and drafts nothing (no try left)."""
+    def drafter(ask, sig, rows, manifest, hisdays):
+        drafter.got.append(ask["text"])
+        raise core_desk.NoReading("model", final=True)
+    drafter.got = []
+    kit.desk.drafter = drafter
+    return drafter.got
+
+
+def worker(kit, rounds=3):
+    """What core.py's loop does between requests: a reading due, a draft due, a minute on."""
+    for _ in range(rounds):
+        kit.desk.read_again()
+        kit.desk.suggest_again()
+        kit.clock.t += 60_000
+
+
+def test_no_model_reads_a_question_from_a_phone_he_has_not_confirmed_until_he_does(kit):
+    kit.setup_person(confirm=False)                      # named and its code sent: nonce_sent
+    kit.days(kit.person, "2027-01-20", 3)
+    drafted = drafter_of(kit)
+    kit.llm_calls.clear()
+    kit.ask(text="Free on the 21st?")
+    kit.desk.process_pending()
+    worker(kit)
+    assert kit.llm_calls == [] and drafted == []          # neither the parse nor the drafter: not the question, no row
+    assert kit.desk.read_again() is False                 # and nothing due: the worker does not spin on it
+    confirm(kit)
+    assert [a["text"] for a, _ in kit.llm_calls] == ["Free on the 21st?"]    # read as he confirms
+    worker(kit)
+    assert drafted and set(drafted) == {"Free on the 21st?"}
+
+
+def test_no_model_reads_a_question_from_someone_in_no_circle_until_he_places_them(kit):
+    unplaced(kit)
+    drafted = drafter_of(kit)
+    kit.llm_calls.clear()
+    kit.ask(text="Free on the 21st?")
+    kit.desk.process_pending()
+    worker(kit)
+    assert kit.llm_calls == [] and drafted == []
+    s, out = place(kit, kit.circle, [kit.person])
+    assert s == 200, out
+    assert [a["text"] for a, _ in kit.llm_calls] == ["Free on the 21st?"]    # read as he places them
+    kit.days(kit.person, "2027-01-20", 3)                                    # rows for them from the next run
+    worker(kit)
+    assert drafted and set(drafted) == {"Free on the 21st?"}
+
+
+def test_no_model_drafts_a_question_read_before_its_person_left_every_circle(kit):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    drafted = drafter_of(kit)
+    a, _, _ = kit.ask(text="Free on the 21st?")
+    kit.desk.process_pending()                                               # read while they were in a circle
+    assert kit.desk.read_open(a).get("parse") is not None
+    assert members(kit, kit.circle, [])[0] == 200                            # then in none: it waits on him again
+    worker(kit)
+    assert drafted == []
+    assert [r["asks"] for r in asks_page(kit)["first_asks"]] == [[a]]
 
 
 def test_no_phone_to_confirm_once_confirmed_revoked_or_copied(kit):
@@ -277,6 +340,22 @@ def test_placing_in_several_circles_lists_them_in_each_and_releases_once(kit):
     assert v.circles["tc_FRIENDSAA"]["members"] == ["pe_OTHERAAA", kit.person]
     assert v.circles[kit.circle]["members"] == [kit.person]
     assert asks_page(kit)["first_asks"] == [] and cards(kit) == [a]
+
+
+def test_placing_is_checked_again_as_it_is_applied(kit):
+    unplaced(kit)
+    circle(kit, "tc_FRIENDSAA", "Friends and family")
+    circle(kit, "tc_OTHERAAA", "Climbing friends")
+    real = kit.desk.apply
+
+    def meanwhile(b, checked, **kw):                     # placed elsewhere between the route's checks and its write
+        kit.desk.apply = real
+        assert members(kit, "tc_OTHERAAA", [kit.person])[0] == 200
+        return real(b, checked, **kw)
+    kit.desk.apply = meanwhile
+    s, out = place(kit, "tc_FRIENDSAA", [kit.person])
+    assert (s, out["code"]) == (409, "placed")
+    assert kit.person not in kit.desk.view().circles["tc_FRIENDSAA"]["members"]
 
 
 def test_a_deleted_circle_takes_nobody(kit):

@@ -107,7 +107,8 @@ def test_an_unconfirmed_device_gets_no_drafts(kit):
     ask_id, s, _ = kit.ask()
     kit.desk.process_pending()
     card, _ = kit.card(ask_id)
-    assert card["device"] == "pending" and card["parts"][0]["reason"] == "unconfirmed" and card["body"] is None
+    assert card["device"] == "pending" and card["parts"] == [] and card["body"] is None
+    assert kit.llm_calls == []                             # not even read: nothing of it reaches a model (desk_todo)
 
 
 def test_a_policy_without_the_intent_drafts_nothing_and_offers_remember(kit):

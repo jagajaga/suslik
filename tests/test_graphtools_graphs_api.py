@@ -908,13 +908,13 @@ TODAY = date(2027, 1, 15)
 OWNS = "Alex Example"
 
 
-def _dm(vault, app, cid, msgs):
+def _dm(vault, app, cid, msgs, title="Them"):
     """A 1:1 chat note as the Telegram and WhatsApp exports write it: (day, who wrote) per message."""
     d = vault / app / f"chat{cid}"
     d.mkdir(parents=True, exist_ok=True)
     body = "".join(f"**{day} 10:00 · {who}**  \nHi\n\n" for day, who in msgs)
-    (d / f"chat{cid}.md").write_text(f"---\nchat_id: {cid}\n---\n\n# chat\n\n> {app} · private · {len(msgs)} messages\n\n"
-                                     + body)
+    (d / f"chat{cid}.md").write_text(f'---\naliases: ["{title}"]\nchat_id: {cid}\n---\n\n# chat\n\n'
+                                     f"> {app} · private · {len(msgs)} messages\n\n" + body)
 
 
 def _weekly(who, weeks=4):
@@ -946,16 +946,18 @@ def test_contact_counts_only_the_days_he_wrote_to_them(tmp_path, monkeypatch):
     _dm(tmp_path, "Telegram", 31, _weekly(OWNS) + _weekly("Nina"))
     _dm(tmp_path, "Telegram", 32, _weekly("Oleg"))                               # only they write: he never did
     _dm(tmp_path, "Telegram", 33, [("2025-05-01", OWNS), ("2025-05-02", "Ida")])
+    _dm(tmp_path, "Telegram", 35, _weekly(OWNS), title=OWNS)                     # someone of his name: whose days?
     _dm(tmp_path, "Telegram", 34, _weekly(OWNS))                                 # a group with his name in it
     (tmp_path / "Telegram" / "chat34" / "chat34.md").write_text(
         (tmp_path / "Telegram" / "chat34" / "chat34.md").read_text().replace("· private ·", "· group ·"))
     people = {"p_nina": _P("p_nina", "Nina", tg=["31"]), "p_oleg": _P("p_oleg", "Oleg", tg=["32"]),
               "p_ida": _P("p_ida", "Ida", tg=["-33"]), "p_grp": _P("p_grp", "Group", tg=["34"]),
-              "p_none": _P("p_none", "Nobody")}
+              "p_none": _P("p_none", "Nobody"), "p_twin": _P("p_twin", OWNS, tg=["35"])}
     PEOPLE.update(people)
     try:
         gr = _contact_graphs(tmp_path, monkeypatch)
-        out = gr.contact(["p_nina", "p_oleg", "p_ida", "p_grp", "p_none", "p_unknown", OWNER.id, 5, "../x", "p_nina"])
+        out = gr.contact(["p_nina", "p_oleg", "p_ida", "p_grp", "p_none", "p_twin", "p_unknown", OWNER.id, 5, "../x",
+                          "p_nina"])
         assert out == {"people": {"p_nina": {"circle": "family_friends", "reason": "weekly"},
                                   "p_ida": {"circle": "known", "reason": "messaged"}}}
         # nobody known to sign as him: no day is his, so no reason at all

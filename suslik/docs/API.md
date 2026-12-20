@@ -1429,7 +1429,9 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
 - **`state`**: `open`, `sent`, `closed`, `changed` ("This ask changed": the rows, recipients or the person's state
   changed between signing and sending; decide again).
 - **The to-dos above the cards** (the Questions tab, `frontdesk/desk_todo.py`). An open question that is not a card
-  yet is in neither `cards`, `collapsed` nor any count of the digest:
+  yet is in neither `cards`, `collapsed` nor any count of the digest, and nothing of it reaches a model: desk-core
+  neither reads it (the parse) nor drafts for it until he confirms the phone or places the person. The confirm or
+  the place reads it then and there, and the draft follows as for any new question:
   - **`to_confirm`**, a phone to confirm: every device that opened an invite of a link asker not revoked, that he has
     neither confirmed nor revoked, and whose passkey is not flagged as copied (that one's row on the person says so).
     `held` counts the questions it asked that wait for the confirm: those desk-gate holds while the askers chain does
@@ -1438,8 +1440,8 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
     the number he taps, `POST /api/v1/askers/:id/confirm`); `asker.confirm` redrafts them, and they come as cards. The
     words are `confirm.title`, `confirm.button` and `line` (`{person}` filled by the app).
   - **`first_asks`**, a person to place: everyone in no circle whose question waits (from a confirmed device, or a
-    connected Suslik), the oldest first. There is no default circle: nothing is shared with a person in no circle, and
-    nothing is drafted for them. The question waits until he puts them in one or more circles, `POST
+    connected Suslik), the oldest first. There is no default circle: nothing is shared with a person in no circle.
+    The question waits until he puts them in one or more circles, `POST
     /api/v1/circles/people/:id/place` (below), whose answer lists the questions that became cards. A circle he
     deleted places nobody. `first` is true
     only when nothing was asked before and the person's first invite is inside the window desk-core keeps asks for

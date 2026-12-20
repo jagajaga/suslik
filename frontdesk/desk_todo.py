@@ -17,24 +17,10 @@ import chains as CH
 import plural as PL
 import proto as P
 import ticks as TK
-from core_desk import DAY_MS, Desk, channel_of
+from core_desk import DAY_MS, Desk, in_a_circle, waiting
 from fdhttp import HttpError
 
-
-def waiting(v, r) -> str | None:
-    """Why an open ask is not a question card yet: "device", asked from a phone he has not confirmed; "circle", asked
-    by someone in no circle. None: it is a card."""
-    if channel_of(r) == "link" and v.device_state(r["asker"], r["cred_sha"]) != "confirmed":
-        return "device"
-    if not in_a_circle(v, r["person"]):
-        return "circle"
-    return None
-
-
-def in_a_circle(v, person: str) -> bool:
-    """Whether any circle he has not deleted lists the person: the one test of "in no circle" here, whether a person
-    is in one circle or in several."""
-    return any(person in (c.get("members") or []) for c in v.circles.values() if not c.get("deleted"))
+__all__ = ["first_asks", "in_a_circle", "place", "registry_circles", "to_confirm", "waiting"]
 
 
 def _cut_off_before(st, asker: str) -> int:
@@ -154,7 +140,5 @@ def place(desk: Desk, person: str, b: dict) -> dict:
                 raise HttpError(422, "bad_members", "each circle's people as they are, and this person")
     rules()
     out = desk.apply(b, checked, recheck=rules)
-    v = desk.view()
-    released = [r["id"] for r in desk.db.q("SELECT * FROM asks WHERE person=? AND state='open' ORDER BY received_at, "
-                                           "id", person) if waiting(v, r) is None]
+    released = desk.release_waiting(person)            # read and drafted now: none of it went to a model before
     return {"applied": out, "person": person, "circles": list(dict.fromkeys(circles)), "released": released}

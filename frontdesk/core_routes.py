@@ -595,7 +595,11 @@ def owner_router(desk: Desk) -> Router:
         checked = desk.verify_envelope(b, frozenset({"asker.confirm"}))
         if [i["leaf"]["body"].get("asker") for i in checked["changes"]] != [req["params"]["id"]]:
             raise HttpError(400, "bad_leaf", "the leaf names another asker")
-        return 200, {"applied": desk.apply(b, checked)}
+        out = desk.apply(b, checked)
+        a = desk.view().askers.get(req["params"]["id"])
+        if a is not None:                                  # what the phone asked: read and drafted now (desk_todo)
+            desk.release_waiting(a.person)
+        return 200, {"applied": out}
     add("POST", "/v1/askers/:id/confirm", confirm)
 
     def revoke(req):
