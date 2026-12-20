@@ -87,8 +87,8 @@ const DONE_SECRET_RE = new RegExp('[?&]secret=([^&]+)');
 // `result` is the §3 result object, `nowMs` is Date.now(), `provider` is the cloud provider
 // id ('hetzner', 'digitalocean') or null for a Linux or Mac install.
 export const DONE_GOOGLE_TITLE = 'Sign in with Google';
-export const DONE_GOOGLE_TEXT = 'You chose Google in Connect your services: sign in once, and Suslik can read the parts you picked. '
-  + 'The link works for an hour; after that, the app\'s Inbox has an item that does the same.';
+export const DONE_GOOGLE_TEXT = 'Sign in once and review the permissions Google shows for your account. '
+  + 'The link works for an hour. After that, the app\'s Inbox has an item that does the same.';
 
 export const DONE_SERVICES_TITLE = 'Services not connected yet';
 // The server waits LATE_KEYS_WAIT (20 minutes) for the services step, then finishes without it (result.late_keys).
