@@ -1433,10 +1433,11 @@ def test_a_card_whose_rows_ended_says_that_it_waits_for_the_day_signer(kit):
 
 
 def test_a_permission_taken_away_takes_the_draft_with_it(kit):
-    """The card he had open offered the day; after the change neither the old card nor the new one does."""
+    """The card he had open offered the day; after the change neither the old card nor the new one does. The circle
+    still shares something (his statements): one that shares nothing at all is a block, whose card has no parts."""
     ask_id = _ready(kit)
     old = kit.decision_leaves(ask_id)
-    _change_circle(kit, {"availability": "none"})
+    _change_circle(kit, {"availability": "none", "status": "quotable"})
     for _ in range(2):
         (s, out), _s = kit.decide(old)
         assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card"), out
@@ -3236,7 +3237,7 @@ def test_someone_on_blocked_and_in_another_circle_gets_nothing_from_desk_core_ei
     assert "{circles}" in out["words"]["circle.several.blocked"] and "{blocked}" in out["words"]["circle.several.blocked"]
     kit.desk.redraft(kit.person)
     card = kit.card(a)[0]
-    assert [p["status"] for p in card["parts"]] == ["no_draft"] and card["widen"] is None, card
+    assert (card["parts"], card["ready_reason"], card["widen"]) == ([], "blocked", None), card   # only the no
     rel = SND.release_state(kit.desk.state())
     widen = {"op": "policy.widen", "body": {"person": kit.person, "intent": "availability", "contour": None,
                                             "precision": "segments", "from_ask": a, "once": True, "void": False}}
@@ -3245,6 +3246,31 @@ def test_someone_on_blocked_and_in_another_circle_gets_nothing_from_desk_core_ei
     kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": []})
     s, out = kit.call("GET", "/v1/trust-circles")
     assert out["several"] == []
+
+
+def test_the_owner_s_lists_say_who_a_list_that_shares_nothing_blocks(kit):
+    """The review of #265, round 3 (what could confuse the owner, 4): she is in Friends, under its Automatic switch,
+    and on Blocked's list. Friends' screen and his people list say she is blocked by Blocked and gets nothing
+    (`blocked`, its line circle.member.blocked with {circle}), not only `several`; Blocked's own screen does not say it
+    of itself. Off Blocked's list, nothing is said."""
+    kit.setup_person()
+    auto_on(kit, ready=False)
+    _blocked_circle(kit)
+    kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [kit.person]})
+
+    def lists():
+        s, out = kit.call("GET", "/v1/trust-circles")
+        assert s == 200, out
+        s, people = kit.call("GET", "/v1/askers")
+        assert s == 200, people
+        (me,) = [p for p in people["people"] if p["id"] == kit.person]
+        return {c["id"]: c["blocked"] for c in out["circles"]}, me["blocked"], out["words"]
+    circles, mine, words = lists()
+    assert circles == {kit.circle: [{"person": kit.person, "by": [BLOCKED]}], BLOCKED: []}
+    assert mine == [BLOCKED] and "{circle}" in words["circle.member.blocked"]
+    kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": []})
+    circles, mine, _ = lists()
+    assert circles == {kit.circle: [], BLOCKED: []} and mine == []
 
 
 def test_an_automatic_answer_whose_rows_tell_more_than_its_circle_falls_back_at_once(kit):

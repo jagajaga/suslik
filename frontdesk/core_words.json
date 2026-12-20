@@ -460,6 +460,7 @@
   "suggestion.drafting": "Writing a suggested answer…",
   "suggestion.failed.paused": "No suggested answer yet: your Claude allowance is paused. It is written when it reopens.",
   "suggestion.failed.no_ai": "No suggested answer: the asker asked that no AI reads this question.",
+  "suggestion.failed.blocked": "No suggested answer: this person is on a list that shares nothing, so no AI reads their question and only the polite no goes.",
   "suggestion.failed.unsafe_text": "No suggested answer: the written text had a link or hidden characters, so it was thrown away.",
   "suggestion.failed.model": "No suggested answer for this question.",
  "suggestion.failed.changed": "No suggested answer: what this person may be told has changed since it was written.",
@@ -487,7 +488,9 @@
   "first.yes": "Yes",
   "first.choose": "Choose a circle",
   "circle.several": "In more than one circle: they get everything each of their circles allows. Check each is where you want them.",
-  "circle.several.blocked": "Also in {circles}, but {blocked} shares nothing with them, so they get nothing from any circle."
+  "circle.several.blocked": "Also in {circles}, but {blocked} shares nothing with them, so they get nothing from any circle.",
+  "circle.member.blocked": "Blocked by {circle}: gets nothing",
+  "circle.member.blocked.accept": "Someone you picked is on a list that shares nothing, so they would get nothing in this circle. Leave them out, or take them off that list first."
  },
  "ru": {
   "addDevice": "Добавить устройство",
@@ -982,6 +985,7 @@
   "suggestion.drafting": "Пишется предложенный ответ…",
   "suggestion.failed.paused": "Предложенного ответа пока нет: лимит Claude приостановлен. Ответ напишется, когда лимит откроется.",
   "suggestion.failed.no_ai": "Предложенного ответа нет: спросивший попросил, чтобы вопрос не читал ИИ.",
+  "suggestion.failed.blocked": "Предложенного ответа нет: этот человек в списке, который ничего не открывает, поэтому ИИ не читает его вопрос и уходит только вежливый отказ.",
   "suggestion.failed.unsafe_text": "Предложенного ответа нет: в тексте была ссылка или скрытые символы, поэтому он отброшен.",
   "suggestion.failed.model": "Для этого вопроса предложенного ответа нет.",
  "suggestion.failed.changed": "Предложенного ответа нет: с тех пор, как он был написан, изменилось то, что можно сообщить этому человеку.",
@@ -1011,6 +1015,8 @@
   "first.yes": "Да",
   "first.choose": "Выбрать круг",
   "circle.several": "В нескольких кругах: им доступно всё, что разрешает каждый из их кругов. Проверьте, что каждый там, где нужно.",
-  "circle.several.blocked": "Также в кругах: {circles}. Но «{blocked}» ничего им не открывает, поэтому ни один круг ничего им не открывает."
+  "circle.several.blocked": "Также в кругах: {circles}. Но «{blocked}» ничего им не открывает, поэтому ни один круг ничего им не открывает.",
+  "circle.member.blocked": "В списке «{circle}», который ничего не открывает: ничего не получает",
+  "circle.member.blocked.accept": "Кто-то из выбранных есть в списке, который ничего не открывает, поэтому в этом круге ничего не получит. Не добавляйте этого человека или сначала уберите его из того списка."
  }
 }

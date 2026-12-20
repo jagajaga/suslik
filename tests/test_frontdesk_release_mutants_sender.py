@@ -360,7 +360,8 @@ MUTANTS = [
      '    rows = item.get("rows")',
      ["test_phase3_every_guard_of_an_automatic_answer"]),
     ("phase 3 ignores the budgets", "sender.py",
-     "    days = _within_budget(len(shown), person, rel, ledger, now)\n    return text, days",
+     '    days = _within_budget(len(shown), person, rel, ledger, now, circle=pol["circle"])    # that circle\'s own '
+     'budget\n    return text, days',
      "    days = len(shown)\n    return text, days",
      ["test_phase3_every_guard_of_an_automatic_answer"]),
     ("a substitute parse of another ask counts", "sender.py",
@@ -786,6 +787,29 @@ MUTANTS = [
      '            rs.policies[circle] = {**TK.derive(pol["set2"], rs.contours), "seq": pol["seq"], "set2": pol["set2"],',
      '            rs.policies[circle] = {**TK.derive(pol["set2"], {}), "seq": pol["seq"], "set2": pol["set2"],',
      ["test_policy_set2_signs_levels_the_registry_reads_by_each_parts_kind"]),
+    # review #265 round 3: an automatic answer is one circle's, its grant, its quotes and its budget; a block is any
+    # list's, whatever its id
+    ("only her first list by id can block", "sender.py",
+     '        return [c for c in self.circles_of(person) if (self.policies.get(c) or {}).get("nothing")]',
+     '        return [c for c in self.circles_of(person)[:1] if (self.policies.get(c) or {}).get("nothing")]',
+     ["test_a_list_that_shares_nothing_blocks_whatever_its_id"]),
+    ("an automatic answer is granted by the union", "sender.py",
+     '        _need(R.granted(pol["intents"], a["intent"]), "auto_ungranted")',
+     '        _need(R.granted(rel.policy_for(person)["intents"], a["intent"]), "auto_ungranted")',
+     ["test_an_automatic_answer_is_granted_by_its_own_circle_alone"]),
+    ("an automatic answer's quotes go where any of her circles lets them", "sender.py",
+     '    quotes_auto = rel.policies[pol["circle"]].get("quotes_auto") is True',
+     '    quotes_auto = any(rel.policies[c].get("quotes_auto") is True for c in rel.circles_of(person)'
+     ' if c in rel.policies)',
+     ["test_an_automatic_answer_lets_quotes_go_only_where_its_own_circle_does"]),
+    ("an automatic answer takes the largest budget of her circles", "sender.py",
+     'days = _within_budget(len(shown), person, rel, ledger, now, circle=pol["circle"])',
+     "days = _within_budget(len(shown), person, rel, ledger, now)",
+     ["test_an_automatic_answer_takes_its_own_circles_budget"]),
+    ("one circle's budget is read as all of hers", "sender.py",
+     "        circles = self.circles_of(person) if circle is None else [circle]",
+     "        circles = self.circles_of(person)",
+     ["test_an_automatic_answer_takes_its_own_circles_budget"]),
 ]
 
 test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)

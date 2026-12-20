@@ -424,7 +424,12 @@ def owner_router(desk: Desk) -> Router:
             if c.get("deleted"):
                 continue
             auto = {i: on for (tc, i), on in v.auto.items() if tc == cid}
-            out.append({"id": cid, "members": c.get("members") or [], "policy": c.get("policy"),
+            members = c.get("members") or []
+            out.append({"id": cid, "members": members, "policy": c.get("policy"),
+                        # `blocked`: those of its people on a list that shares nothing (sender.blocked_by), who get
+                        # nothing from this circle either, its automatic answers included: the app shows each with
+                        # `circle.member.blocked` ({circle}: the blocking lists' names) instead of as a member
+                        "blocked": _blocked_members(rel, members, cid),
                         "urgent": bool(c.get("urgent")), "budgets": v.budgets.get(cid),
                         "auto": S.auto_rows(desk, cid), "ticks": TK.ticks_of(c.get("policy"), auto),
                         "form": TK.form_of(c.get("policy"), auto, v.contours)})
@@ -445,6 +450,16 @@ def owner_router(desk: Desk) -> Router:
         out["words"] = {**out["words"], **TK.words(_lang(desk))}       # the registry's own: circles, kinds, levels
         return 200, out
     add("GET", "/v1/trust-circles", circles)
+
+    def _blocked_members(rel, people, circle: str | None = None) -> list:
+        """[{person, by: [circle]}] for each of `people` on a list that shares nothing other than `circle` (one that
+        shares nothing says so itself): they get nothing from any circle, only the polite no (sender.blocked_by)."""
+        out = []
+        for p in sorted(set(people)):
+            by = [c for c in rel.blocked_by(p) if c != circle]
+            if by:
+                out.append({"person": p, "by": by})
+        return out
 
     def _auto_leaves(checked, circles) -> None:
         """The auto_switch.set leaves of a save: each for a circle this save is about, and on only where automatic
@@ -589,6 +604,13 @@ def owner_router(desk: Desk) -> Router:
         set2 = [i["leaf"]["body"] for i in checked["changes"] if i["leaf"]["op"] == "policy.set2"]
         if set2 != [TK.set2_body(cid, pr["ticks"], v.contours)]:
             raise HttpError(409, "proposal_changed", "sign the proposal's ticks as they are offered now")
+        # someone on a list that shares nothing would get nothing in the new circle either, while its reason says
+        # what it shares: refused, nothing appended, and the app shows who and why (circle.member.blocked)
+        people = [p for i in checked["changes"] if i["leaf"]["op"] == "circle.members"
+                  for p in (i["leaf"]["body"].get("people") or []) if isinstance(p, str)]
+        blocked = _blocked_members(SND.release_state(desk.state()), people)
+        if blocked:
+            raise HttpError(409, "blocked_member", words(_lang(desk))["circle.member.blocked.accept"], blocked=blocked)
         out = _apply_with_auto(b, checked)
         _mark_proposal(pid, state="accepted", circle=cid)
         return 200, {"applied": out, "circle": cid}
@@ -621,12 +643,15 @@ def owner_router(desk: Desk) -> Router:
 
     def askers(req):
         v = desk.view()
+        rel = SND.release_state(desk.state())
         now = desk.clock()
         w = words(_lang(desk))
         people = {}
         for pid in set(v.people) | set(v.person_circles) | {a.person for a in v.askers.values()}:
             cs = v.circles_of(pid)          # `circle`: the one, for apps that show one (null in none or several)
-            people[pid] = {"id": pid, "circle": cs[0] if len(cs) == 1 else None, "circles": cs, "registry_id": v.people.get(pid, {}).get(
+            people[pid] = {"id": pid, "circle": cs[0] if len(cs) == 1 else None, "circles": cs,
+                           # the lists that share nothing they are on: they get nothing (circle.member.blocked)
+                           "blocked": rel.blocked_by(pid), "registry_id": v.people.get(pid, {}).get(
                 "registry_id"), "widenings": v.widenings.get(pid, []), "invites": [], "devices": [],
                 "budgets": v.budgets.get(pid), "held": bool(desk.db.one("SELECT 1 FROM holds WHERE person=?", pid))}
             since = now - desk.audit_days * DAY_MS                      # what the released ledger still holds

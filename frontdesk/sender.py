@@ -193,12 +193,13 @@ class ReleaseState:
         return inside and circle in (receivers.get("circles") or []) \
             and self.joined.get((person, circle), 1 << 60) < mark_seq
 
-    def budget(self, person: str) -> dict:
+    def budget(self, person: str, circle: str | None = None) -> dict:
         """Each budget the largest any of the person's circles has (the default where a circle sets none), then the
-        person's own."""
+        person's own. An automatic answer goes through one circle (`circle`, auto_circle's) and takes that circle's
+        own budgets, never a larger one of another circle the person is also in, then the person's own."""
         base = dict(DEFAULT_BUDGET)
         base.update({k: v for k, v in self.budgets.get("default", {}).items() if k in DEFAULT_BUDGET})
-        circles = self.circles_of(person)
+        circles = self.circles_of(person) if circle is None else [circle]
         b = dict(base)
         for i, c in enumerate(circles):
             mine = {**base, **{k: v for k, v in self.budgets.get(c, {}).items() if k in DEFAULT_BUDGET}}
@@ -854,9 +855,11 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
     return _ok(base, body, days, now)
 
 
-def _within_budget(days: int, person: str, rel: ReleaseState, ledger: Ledger, now: int) -> int:
-    """The released days fit `days_ask`, and this channel's share of `days_month` over 30 days in its own ledger."""
-    b = rel.budget(person)
+def _within_budget(days: int, person: str, rel: ReleaseState, ledger: Ledger, now: int,
+                   circle: str | None = None) -> int:
+    """The released days fit `days_ask`, and this channel's share of `days_month` over 30 days in its own ledger: the
+    budgets of the person's circles, or of `circle` alone for an automatic answer (ReleaseState.budget)."""
+    b = rel.budget(person, circle)
     _need(days <= int(b["days_ask"]), "over_budget")
     share = int(b["gate_share"])
     _need(ledger.days_since(person, now - MONTH_MS) + days <= int(b["days_month"]) * share // 100, "over_budget")
@@ -1380,7 +1383,7 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
         if o["k"] == "trip":
             a, b = R._date(o["from"]), R._date(o["to"])
             shown.update((a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1))
-    days = _within_budget(len(shown), person, rel, ledger, now)
+    days = _within_budget(len(shown), person, rel, ledger, now, circle=pol["circle"])    # that circle's own budget
     return text, days, parts
 
 
@@ -1395,6 +1398,19 @@ def auto_policy(rel: ReleaseState, circle: str) -> dict:
             "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days"),
             "registry": own.get("registry"), "circle": circle,
             "parts": {c: n for c, n in (own.get("parts") or {}).items() if rel.contour_ok(c)}}
+
+
+def draft_policy(rel: ReleaseState, person: str, parse: dict | None = None) -> dict:
+    """What Suslik's draft for an ask is written from, read the same way by desk-core (context_rows, the context hash)
+    and desk-llm-proxy (draft): where one of the person's circles answers the ask by itself (auto_circle over the
+    intents of `parse`, the proxy's reading of it), that circle's own policy alone (auto_policy), which is what
+    auto_draft checks the draft against, so a draft for someone in two circles can go by itself; else the union of
+    the person's circles (policy_for), for an answer he approves. Either is narrower than or the same as the union, and
+    someone on a list that shares nothing gets the empty policy either way."""
+    asks = parse.get("asks") if isinstance(parse, dict) else None
+    intents = [a.get("intent") for a in asks if isinstance(a, dict)] if isinstance(asks, list) else []
+    circle = auto_circle(rel, person, intents) if intents else None
+    return auto_policy(rel, circle) if circle is not None else rel.policy_for(person)
 
 
 def auto_circle(rel: ReleaseState, person: str, intents: list, switches=None) -> str | None:

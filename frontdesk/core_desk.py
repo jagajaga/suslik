@@ -758,6 +758,8 @@ class Desk:
             return o
         if waiting(self.view(), r) is not None:                   # nothing of it to a model before he acts
             return o
+        if self.blocked(r["person"]):                              # nor ever for someone who gets only the no
+            return o
         signed, why = self._parse(o, r)                            # up to a minute, so under no lock
         with self.person_lock(r["person"]):
             o = self.read_open(ask_id)
@@ -797,9 +799,11 @@ class Desk:
         writing."""
         due, now = [], self.clock()
         v = self.view() if self.llm is not None else None
+        rel = SND.release_state(self.state()) if self.llm is not None else None
         for r in self.db.q("SELECT * FROM asks WHERE state='open' AND owner_only=0") if self.llm is not None else []:
             o = self.read_open(r["id"])
-            if o is None or o.get("parse") is not None or self.held_now(r) or waiting(v, r) is not None:
+            if o is None or o.get("parse") is not None or self.held_now(r) or waiting(v, r) is not None \
+                    or rel.blocked_by(r["person"]):         # only the polite no: never to a model
                 continue
             at = (o.get("reading") or {"next_at": 0})["next_at"]
             if at is not None and at <= now:
@@ -809,7 +813,11 @@ class Desk:
         return bool(due)
 
     def _unread(self, r, o: dict) -> str | None:
-        """Why a question has no parse: "owner_only" (it was asked so), "unread" (it is tried again) or "unreadable"."""
+        """Why a question has no parse, or has none that counts: "blocked" (its person gets only the polite no, so no
+        model reads it, and a reading from before counts for nothing), "owner_only" (it was asked so), "unread" (it is
+        tried again) or "unreadable"."""
+        if self.blocked(r["person"]):
+            return "blocked"
         if r["owner_only"]:
             return "owner_only"
         if o.get("parse") is not None:
@@ -858,7 +866,15 @@ class Desk:
             return False
         return True
 
+    def blocked(self, person: str) -> bool:
+        """The person is on a list that shares nothing (sender.ReleaseState.blocked_by, as every reader reads the
+        signed chain): they get nothing from any circle, only the polite no. Nothing of their questions goes to a
+        model (no parse, no draft) and none is urgent: there is nothing to answer but no."""
+        return bool(SND.release_state(self.state()).blocked_by(person))
+
     def _is_urgent(self, r, v: F.View, o: dict) -> bool:
+        if self.blocked(r["person"]):
+            return False                         # only the polite no goes: nothing to hurry
         if any(v.circles.get(c, {}).get("urgent") for c in v.circles_of(r["person"])):
             return True
         p = (o.get("parse") or {}).get("obj", {}).get("parse") or {}
@@ -1075,6 +1091,9 @@ class Desk:
         if pending:
             policy, parse = self.with_pending(rel, policy, parse, pending, person, r["id"])
             sub = sub if sub is not None else next((1 for x in pending if x.get("op") == "parse.substitute"), None)
+        blocked = bool(policy.get("blocked"))
+        if blocked:
+            parse = None             # on a list that shares nothing: no part to answer, only the polite no
         manifest = store.day_manifest(person)
         stale = manifest is None or not store.heads_ok()
         first_day = manifest["obj"]["from"] if manifest else self.today(r["tz"]).isoformat()
@@ -1137,7 +1156,7 @@ class Desk:
         chk = None if preview else self.db.one("SELECT verdict FROM checks WHERE ask=?", r["id"])
         check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
         reason = self._ready_reason(parts, body, flag, first, dev, v, circles, stale, rng is not None, held, proof,
-                                    check_held, self._unread(r, o), his == "stale")
+                                    check_held, self._unread(r, o), his == "stale", blocked)
         # someone on a list that shares nothing gets nothing, widenings included (sender.blocked_by): none to offer
         widen = None if policy.get("blocked") else self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
@@ -1244,6 +1263,8 @@ class Desk:
         facts cannot be read now: a card is signed all the same."""
         if preview or self.drafter is None or held in ("hold", "over_budget"):
             return None
+        if self.blocked(r["person"]):
+            return {"state": "failed", "why": "blocked", "signed": None}      # only the polite no: nothing written
         if r["owner_only"]:
             return {"state": "failed", "why": "no_ai", "signed": None}
         sug = o.get("suggestion") or {}
@@ -1284,7 +1305,7 @@ class Desk:
         """An open ask the drafter writes for: not the owner's alone, not held or over budget, and not waiting on him
         (a phone to confirm, a person to place)."""
         return self.drafter is not None and not r["owner_only"] and self.held_now(r) not in ("hold", "over_budget") \
-            and waiting(v if v is not None else self.view(), r) is None
+            and waiting(v if v is not None else self.view(), r) is None and not self.blocked(r["person"])
 
     def context_rows(self, r, o: dict, parse: dict | None = None) -> dict:
         """What the writer may read for this ask (the drafter design §2): {rows, manifest, hisdays}, signed objects
@@ -1300,7 +1321,10 @@ class Desk:
         store = ReleaseStore(self.dir, st.components, self.clock())
         person = r["person"]
         rel = SND.release_state(st)
-        policy = rel.policy_for(person)
+        # the proxy's own reading, where an automatic circle may answer the ask: the draft is then written from that
+        # circle's own policy, as the senders check it, and the proxy picks the same (sender.draft_policy)
+        reading = self._auto_reading(r, o)
+        policy = SND.draft_policy(rel, person, ((reading or {}).get("obj") or {}).get("parse"))
         unticked = DS.not_ticked(policy)
         manifest = store.day_manifest(person)
         first = dt.date.fromisoformat(manifest["obj"]["from"]) if manifest else self.today(r["tz"])
@@ -1342,10 +1366,18 @@ class Desk:
                 checked[obj["id"]] = DS.said_sha256(obj)
             except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
                 continue
-        return {"rows": rows, "manifest": manifest, "hisdays": his, "current": current, "unticked": unticked,
-                "checked": checked,
+        return {"rows": rows, "manifest": manifest, "hisdays": his, "parse": reading, "current": current,
+                "unticked": unticked, "checked": checked,
                 "window": [days[0].isoformat(), days[-1].isoformat()] if days else None,
                 "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
+
+    def _auto_reading(self, r, o: dict) -> dict | None:
+        """The proxy-signed parse an automatic answer is read from (sender.check_auto takes no other), handed to the
+        drafter with the rows: a link ask's, never one he substituted a reading for (that one never goes by itself);
+        else None, and the draft is written from the union of the person's circles."""
+        if channel_of(r) != "link" or self.view().substitutes.get(r["id"]) is not None:
+            return None
+        return o.get("parse")
 
     def auto_without_parts(self, r, parse: dict | None) -> bool:
         """An ask one of its person's circles answers by itself (sender.auto_circle: every intent asked switched on
@@ -1391,10 +1423,11 @@ class Desk:
                 "rest": P.dhash({"his": DS.said_sha256(ctx["hisdays"]["obj"]) if ctx["hisdays"] else None,
                                  "unticked": ctx["unticked"]})}
 
-    def _context_key(self, r, o: dict, ctx: dict) -> str:
-        policy = SND.release_state(self.state()).policy_for(r["person"])
-        return DS.context_sha256([x["obj"] for x in ctx["rows"]], (ctx["hisdays"] or {}).get("obj"),
-                                 DS.not_ticked(policy))
+    @staticmethod
+    def _context_key(ctx: dict) -> str:
+        """The draft's context_sha256 as the proxy will sign it: the rows, the his-days statement, and the parts not
+        shared under the policy the draft is written from (context_rows: sender.draft_policy)."""
+        return DS.context_sha256([x["obj"] for x in ctx["rows"]], (ctx["hisdays"] or {}).get("obj"), ctx["unticked"])
 
     def _parse_of_open(self, r, o: dict) -> dict | None:
         sub = self.view().substitutes.get(r["id"])
@@ -1421,7 +1454,7 @@ class Desk:
                                    "next_at": self.clock() + FACTS_WAIT_MS}
                 self._write_open(ask_id, o)
             return False
-        key, facts = self._context_key(r, o, ctx), self._facts_of(ctx)
+        key, facts = self._context_key(ctx), self._facts_of(ctx)
         if channel_of(r) == "group":
             sig = {"kind": "peer", "asker": r["asker"], "frame": o["frame"], "group": o["group"],
                    "root_pub": o.get("root_pub")}
@@ -1429,7 +1462,7 @@ class Desk:
             sig = {"kind": "assertion", "asker": r["asker"], "assertion": o["assertion"], "cred_pub": o["cred_pub"]}
         got, why = None, None
         try:                                                       # up to a minute or so, so under no lock
-            got = self.drafter(o["ask"], sig, ctx["rows"], ctx["manifest"], ctx["hisdays"])
+            got = self.drafter(o["ask"], sig, ctx["rows"], ctx["manifest"], ctx["hisdays"], ctx["parse"])
         except NoReading as e:
             why = "final" if e.final else "later"
         except Exception:                                          # unreachable, or too slow
@@ -1517,7 +1550,8 @@ class Desk:
 
     def _read_since(self, r, card: dict) -> bool:
         """The card says that its question was not read (or not yet), and that is no longer so."""
-        if card["ready_reason"] not in ("unread", "unreadable", "owner_only") or r["owner_only"] or card["parts"]:
+        if card["ready_reason"] not in ("unread", "unreadable", "owner_only", "blocked") or r["owner_only"] \
+                or card["parts"]:
             return False
         o = self.read_open(r["id"])
         return o is not None and self._unread(r, o) != card["ready_reason"]
@@ -1745,10 +1779,12 @@ class Desk:
 
     @staticmethod
     def _ready_reason(parts, body, flag, first, dev, v, circles, stale, told=False, held=None, proof=True,
-                      check_held=False, unread=None, his_waits=False) -> str:
+                      check_held=False, unread=None, his_waits=False, blocked=False) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
+        if blocked:
+            return "blocked"                     # on a list that shares nothing: only the polite no goes
         if check_held:
             return "check_held"                  # the draft check held the owner's own text: he confirms it again
         if not parts:

@@ -85,6 +85,50 @@ def test_what_goes_by_itself_is_suslik_s_draft_and_every_checker_takes_it(kit):
     assert template.encode() not in json.dumps(it, ensure_ascii=False).encode()
 
 
+OTHER = "tc_BBBBBBBB"          # sorts after the kit's circle, so the kit's circle is the one that answers by itself
+
+
+def test_someone_in_two_circles_gets_the_automatic_circle_s_own_answer(kit):
+    """The review of #265, round 3 (its probe A6b): she is in the circle that answers by itself, and in another that
+    shares his own words. Their union shares more than that circle alone (the parts not shared differ), so a draft
+    written from the union says another context than the one the senders check it against, and it never went.
+    desk-core and the proxy write it from that circle's own policy (sender.draft_policy, from the proxy's reading of
+    the ask), and it goes, through the real day signer and the senders."""
+    import draft_schema as DSC
+    first, a = first_then_another(kit)
+    o = kit.owner
+    if "ct_open" not in SND.release_state(o.state()).contours:
+        o.commit("release", "contours.set", "contours", {"contours": [
+            {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
+             "deleted": False}]})
+    o.commit("release", "policy.set", f"policy:{OTHER}", {"circle": OTHER, "contours": ["ct_open"], "trip_lead_days": 3,
+                                                          "intents": {"status": "quotable"}, "quotes_auto": False})
+    o.commit("release", "circle.members", f"members:{OTHER}", {"circle": OTHER, "people": [kit.person]})
+    kit.release_run()
+    kit.desk.refresh_flags()
+    kit.desk.redraft(kit.person)
+    auto_on(kit)
+    rel = SND.release_state(o.state())
+    own = DSC.not_ticked(SND.auto_policy(rel, kit.circle))
+    assert DSC.not_ticked(rel.policy_for(kit.person)) != own                   # the union shares more
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    opened = kit.desk.read_open(a)
+    ctx = kit.desk.context_rows(r, opened, kit.desk._parse_of_open(r, opened))
+    assert ctx["unticked"] == own and ctx["parse"] == opened["parse"]          # what desk-core hands the proxy
+    d = opened["suggestion"]["signed"]["obj"]
+    assert d["context_sha256"] == DSC.context_sha256([x["obj"] for x in ctx["rows"]],
+                                                     (ctx["hisdays"] or {}).get("obj"), own)
+    assert card_item(kit, a)[0]["auto"]["goes"], card_item(kit, a)[0]["auto"]
+    (sent,) = S.auto_release(kit.desk, RELEASE)
+    assert sent["ask"] == a and sent["body"] == d["text"]
+    got = DS.cosign(kit.dir, kit.clock(), state_dir=kit.ds_state)
+    assert got["signed"] == 1, got
+    S.collect_cosigns(kit.desk, kit.clock())
+    (it,) = autos(kit)
+    res = SND.check_outbound(it, checker(kit, a), SND.Ledger(), kit.clock())
+    assert res.ok and res.auto, res.code
+
+
 def test_with_no_ready_draft_nothing_goes_and_never_the_template(kit):
     """A drafter that wrote nothing, or none at all: the question waits for him, though a template could be rendered."""
     first, a = first_then_another(kit)
