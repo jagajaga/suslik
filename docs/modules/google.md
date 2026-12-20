@@ -40,8 +40,16 @@ draft (`GOOGLE_ACTIONS_SEND`, off) and inviting guests (`GOOGLE_ACTIONS_INVITES`
 `config/instance.env` and recreates only `google-actions` (and, on the older layout, the gateway for sending);
 `PUT /v1/ext/google-assistant {"settings": {"KEY": "true"|"false"}}`.
 
-On the older layout (credentials in the gateway's environment) both skills call Google
-directly, with the same refusals; that path is unchanged.
+The built-in Google service enforces the guest switch even on older installations that
+still have credentials in the gateway. If invitations used to work through a direct
+connection, check **Invite guests to events** after upgrading. The switch applies to
+all linked accounts. Gmail sending has its own switch.
+
+Before proposing an event with guests, the assistant checks `gactions.py can-invite`.
+When disabled, it points to the app setting and keeps the requested guest list.
+When enabled, the assistant asks for approval with the event details and guest addresses.
+The result lists the guests Google returned. Check the existing event if anyone is missing
+to avoid sending duplicate invitations.
 
 ## The guided setup in the apps
 

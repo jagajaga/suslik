@@ -62,11 +62,67 @@ def test_nothing_else_exists(google, method, path):
 
 
 def test_guests_need_the_owner_to_switch_invitations_on(google, monkeypatch):
-    status, out = post("/event", {**EVENT, "attendees": "x@example.org"})
+    event = {**EVENT, "attendees": "x@example.org, y@example.org"}
+    monkeypatch.setenv("GOOGLE_ACTIONS_SEND", "on")  # Gmail permission cannot grant Calendar invitations.
+    status, check = side.handle("GET", "/can-invite", b"")
+    assert status == 200 and check["canInvite"] is False
+    status, out = post("/event", event)
     assert status == 400 and "GOOGLE_ACTIONS_INVITES" in out["error"] and google == []
+    assert out["error"] == check["how"]
+    assert "Never retry without the requested guests" in out["error"]
+    assert "suslik://settings/ext-google-assistant" in out["error"]
+    assert "Create the event without attendees" not in out["error"]
+    with pytest.raises(ga.ActionError) as err:
+        ga.create_event(side.argparse.Namespace(**event))
+    assert err.value.message == out["error"] and google == []
+
+    monkeypatch.setenv("GOOGLE_ACTIONS_SEND", "off")
     monkeypatch.setenv("GOOGLE_ACTIONS_INVITES", "on")
-    assert post("/event", {**EVENT, "attendees": "x@example.org"})[0] == 200
-    assert "?sendUpdates=all" in google[-1][0]
+    status, check = side.handle("GET", "/can-invite", b"")
+    assert status == 200 and check["canInvite"] is True and "approval" in check["how"] and google == []
+    assert post("/event", event)[0] == 200
+    assert len(google) == 1 and "?sendUpdates=all" in google[0][0]
+    assert google[0][1]["attendees"] == [{"email": "x@example.org"}, {"email": "y@example.org"}]
+
+
+def test_event_reports_only_the_guests_calendar_returned(google, monkeypatch):
+    monkeypatch.setenv("GOOGLE_ACTIONS_INVITES", "true")
+    monkeypatch.setattr(ga, "api_post", lambda url, payload, tok: {"attendees": [{"email": "x@example.org"}]})
+    status, out = post("/event", {**EVENT, "attendees": "x@example.org,y@example.org"})
+    assert status == 200 and out["attendees"] == ["x@example.org"]
+    assert out["unconfirmedGuests"] == ["y@example.org"] and "Do not create another" in out["warning"]
+    status, out = post("/event", {**EVENT, "attendees": "X@example.org"})
+    assert status == 200 and "warning" not in out and "unconfirmedGuests" not in out
+
+
+def test_blank_guest_list_cannot_create_a_solo_event(google, monkeypatch):
+    monkeypatch.setenv("GOOGLE_ACTIONS_INVITES", "on")
+    status, out = post("/event", {**EVENT, "attendees": " , "})
+    assert status == 400 and "addresses" in out["error"] and not google
+
+
+def test_can_invite_uses_the_service_setting_when_available(google, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["gactions.py", "can-invite"])
+    ga.main()
+    assert json.loads(capsys.readouterr().out)["canInvite"] is False
+    monkeypatch.setenv("GOOGLE_SIDECAR_URL", "http://google-actions:8000")
+    calls = []
+    monkeypatch.setattr(ga, "sidecar_call", lambda path: calls.append(path) or {"canInvite": True})
+    ga.main()
+    assert calls == ["/can-invite"] and json.loads(capsys.readouterr().out)["canInvite"] is True
+    assert google == []
+
+
+def test_invitation_skill_keeps_guests_and_waits_for_a_send_confirmation():
+    with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as f:
+        text = f.read()
+    assert "gactions.py can-invite" in text
+    flow = text.split("## Calendar invitations", 1)[1].split("## Rules", 1)[0]
+    assert "Never retry without the requested guests" in flow and "suslik://settings/ext-google-assistant" in flow
+    card = json.loads(flow.split("```json", 1)[1].split("```", 1)[0])
+    assert card["kind"] == "confirm" and card["sends"] is True and card["submit"]
+    assert "@" in card["text"] and "suslik_card" in flow
+    assert flow.index("Stop and wait for approval") < flow.index("`--attendees`")
 
 
 @pytest.mark.parametrize("verb,change", [

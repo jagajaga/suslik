@@ -22,6 +22,9 @@ user-invocable: false
 - **Don't** for open questions, chit-chat, a single fact, things he already decided in his message, or
   when there is only one sensible option: just do it or ask in words. One card per reply; no card in a
   turn that only reports results.
+- For `kind: "buttons"`, put the buttons in `options`, each with a `label` and an `id`.
+  For a Calendar invitation use `kind: "confirm"`, `sends: true`, `submit: "Create and invite"`
+  and the full event details and guest addresses in `text`. Wait for the owner's approval.
 - How: call `suslik_card` first, then write your short reply text as usual (the card shows under it;
   don't repeat the options in the text). Then stop and wait: don't act before the answer.
 - **The card carries the question; the text must not ask it again** (otherwise the same question shows
@@ -38,4 +41,6 @@ user-invocable: false
   words and you send), or you show a newer card for it, the old one must not stay live: a new card with the same
   title replaces the older ones by itself, `gactions.py send --card` closes its card, and otherwise call
   `suslik_card_close` (`done` or `replaced`). A tap on a closed card does nothing.
-- If the tool says it can't show the card (not a Suslik chat, invalid card), ask in plain text instead.
+- If validation rejects a card before posting it, correct the fields and retry once.
+  If cards are unavailable, ask in plain text and wait for an explicit answer.
+  A failed card never authorizes an action.

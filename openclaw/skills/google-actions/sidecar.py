@@ -7,6 +7,7 @@ gateway shares with its tool servers. It can do exactly what the skill's command
 
     GET  /accounts    labels of the linked accounts
     GET  /can-send    whether /send is switched on here ({"canSend": …, "how": …})
+    GET  /can-invite  whether Calendar invitations are switched on ({"canInvite": …, "how": …})
     POST /event       create a calendar event   (fields of `gactions.py event`)
     POST /draft       create a mail draft       (fields of `gactions.py draft`); not sent
     POST /draft/delete  delete one draft ({account, draft_id}); the id must be a draft's, never a message's
@@ -84,10 +85,6 @@ GMAIL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 WHEN = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?")
 
 
-def invites_allowed() -> bool:
-    return os.environ.get("GOOGLE_ACTIONS_INVITES", "off").strip().lower() in ("on", "1", "true", "yes")
-
-
 def _on(name: str, default: str) -> bool:
     return os.environ.get(name, default).strip().lower() in ("on", "1", "true", "yes")
 
@@ -108,7 +105,7 @@ def gmail_call(payload):
         gactions.fail("data and params must be JSON objects")
     if any(ch in path for ch in "\r\n\t \\") or ".." in path:
         gactions.fail("bad path")
-    if "/calendar/" in path and method != "GET" and not invites_allowed():
+    if "/calendar/" in path and method != "GET" and not gactions.invites_allowed():
         # A raw calendar write could add guests, and Google would mail them: use /event.
         gactions.fail("calendar changes go through the event operation, not through raw API calls")
     try:
@@ -145,10 +142,6 @@ def to_args(verb: str, payload) -> argparse.Namespace:
                 gactions.fail(f"{key} must be an ISO date or datetime")
         if values["reminders"] and not re.fullmatch(r"\d{1,5}(\s*,\s*\d{1,5})*", values["reminders"]):
             gactions.fail("reminders must be minutes, comma-separated")
-        if values["attendees"] and not invites_allowed():
-            gactions.fail("events with guests are switched off here, because Google would mail them an "
-                          "invitation. Create the event without attendees, or the owner sets "
-                          "GOOGLE_ACTIONS_INVITES=on in config/instance.env")
         if values["meet"] not in ("on", "off"):
             gactions.fail("meet must be on or off")
         values["meet"] = values["meet"] == "on"
@@ -222,6 +215,8 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False, f
             return 200, sorted(gactions.linked_accounts())
         if method == "GET" and path == "/can-send":
             return 200, gactions.can_send()
+        if method == "GET" and path == "/can-invite":
+            return 200, gactions.can_invite()
         if method == "POST" and path in ("/event", "/draft", "/send"):
             verb = path[1:]
             try:
@@ -254,7 +249,7 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False, f
             return 200, gmail_call(payload)
     except gactions.ActionError as e:
         return 400, {"error": e.message}
-    return 404, {"error": "no such operation; there are only /accounts, /can-send, /event, /draft, /draft/delete, /send, "
+    return 404, {"error": "no such operation; there are only /accounts, /can-send, /can-invite, /event, /draft, /draft/delete, /send, "
                           "/drive/find, /drive/export, /drive/write/<op> and /gmail/call"}
 
 
@@ -283,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> int:
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8000"))), Handler)
     print(f"google-actions: {len(gactions.linked_accounts())} account(s) linked, "
-          f"invitations {'on' if invites_allowed() else 'off'}, "
+          f"invitations {'on' if gactions.invites_allowed() else 'off'}, "
           f"sending {'on' if gactions.send_allowed() else 'off'}", flush=True)
     server.serve_forever()
     return 0
