@@ -41,7 +41,9 @@ TEXT = {("edge", F_OPEN): "Owner planned the quorblet trip", ("episode", E_OPEN)
 LOCKED = ("zanthrix test", "Mirvale")       # what no answer may hold once the copy is served
 OPEN_TEXT = "quorblet trip"
 BEARER = "invented-bearer"
-VOLATILE = {"generatedAt", "builtAt", "ms", "copyPass"}  # when, how fast and after which pass, not what it says
+# when, how fast and after which pass, not what it says; a source's age is in tenths of a day since now, so it moves on
+# by itself between the main instance's answer and the copy's
+VOLATILE = {"generatedAt", "builtAt", "ms", "copyPass", "ageDays", "dataAgeDays"}
 TIMING = re.compile(r"_\(ask: [0-9.]+s\)_")
 
 # Entities: Owner is in the open fact and the sealed one (so his summary, which the graph writes from his facts,
