@@ -1031,7 +1031,7 @@ reads come from the cache).
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
   `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
-  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them on a list that shares nothing), `circle.member.blocked` ("Blocked by {circle}: gets nothing", beside each person a circle's or the people list's "blocked" names; {circle} the blocking lists' names), `circle.member.blocked.accept` (an accepted proposal refused because it keeps such a person), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
+  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them on a list that blocks), `circle.member.blocked` ("Blocked by {circle}: gets nothing", beside each person a circle's or the people list's "blocked" names; {circle} the blocking lists' names), `circle.member.blocked.accept` (an accepted proposal refused because it keeps such a person), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
   `answers.approve` and `answers.auto` and its `answers.auto.line`, and `circle.oldForm`, the banner over a circle
   saved in the old form; the circles answer adds the registry's own words for circles, kinds, levels, presets and the
   never list, from frontdesk/circle_parts.json),
@@ -1609,6 +1609,7 @@ Circle = {"id": "tc_…", "members": ["pe_…"], "blocked": [{"person": "pe_…"
           "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
           "ticks": {"levels": {"availability": 2, "whereabouts": 1, "contact": "ask"}, "parts": {"ct_…": 1},
                     "automatic": false}, "form": "ticks" | "old"}
+          // ticks also has "blocked": true for a policy.set2 with the Blocked marker (no key otherwise)
 Policy = {"contours": ["ct_…"], "intents": {"availability": "free_busy_day", "whereabouts": "country"},
           "trip_lead_days": 3, "quotes_auto": false}
 POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set or policy.set2 (release)
@@ -1627,7 +1628,7 @@ GET    /api/v1/trust-circles/proposals    → {"title", "empty", "words": Words,
 POST   /api/v1/trust-circles/proposals/:id/accept  signed: circle.name (changes) + policy.set2 (release), exactly the
                                           proposal's ticks for a new circle [+ circle.members (release)] → {"applied",
                                           "circle"}; 409 `blocked_member` {"blocked": [{"person", "by"}]} when a
-                                          person kept is on a list that shares nothing
+                                          person kept is on a list that blocks
 POST   /api/v1/trust-circles/proposals/:id/rename  {"name"} → {"renamed": id}   (unsigned: nothing is shared)
 POST   /api/v1/trust-circles/proposals/:id/delete  {} → {"deleted": id}          (unsigned: nothing is shared)
 Proposal = {"id": "pp_ct_…", "part": "ct_…", "kind": "work" | "interests" | "personal_life",
@@ -1648,7 +1649,10 @@ and `why` as the registry's words with the part's own name in `{part}`, or his r
 people the facts surely sorted into that part name: graph-tools gives the registry people the linker tied to those
 facts (never a name read from a text; the owner and records that are not people left out), and each one desk-core
 already has as a person with that registry id is suggested, most facts first, with `proposal.people.why`. Without
-graph-tools `people` is empty and `people_known` false. Nothing is signed or shared until he accepts: Accept signs a
+graph-tools `people` is empty and `people_known` false. Under a proposal's name the app may show short lines from the
+registry's words: `proposal.shares` ("Shares: {what}") and `proposal.asksFirst` ("Asks you first: {what}"), with
+`{what}` its own list of the registry's kind and part words for the levels on and those at `ask`, and
+`proposal.people` ("Suggested people: {people}"). Nothing is signed or shared until he accepts: Accept signs a
 new circle with his name for it, exactly the `ticks` offered (`ticks.set2_body`; ticks that differ, for example
 because his parts changed since, are refused as 409 `proposal_changed`, and the app reloads) and the people he keeps,
 all in one envelope; to change the ticks he edits the circle afterwards. Rename and Delete are kept by desk-core and
@@ -1677,9 +1681,11 @@ not, and show `level.notYet` beside it. A circle's choice (`ticks`: `levels` per
 Answers: I approve each or Automatic) is turned by that table into the `policy.set2` body (the levels themselves,
 `ticks.set2_body`; apps that predate it sign the `policy.set` body) and one `auto_switch.set` per automatic intent, signed with the name and the people in one envelope to `PATCH` (or `POST` for a new circle).
 The registry also holds the ready-made circles (Inner circle, Friends and family, one Work circle per job part, People
-I know, and a Blocked list; there is no "Anyone else": a person in no circle gets nothing), the presets Private, Balanced (the default) and Open, and the data never
+I know, and a Blocked list, whose choice carries `blocked: true` and signs the marker; there is no "Anyone else": a person in no circle gets nothing), the presets Private, Balanced (the default) and Open, and the data never
 shared without asking. `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records
-are not exactly what their read-back signs (a circle saved before the registry, or a part since marked never shared):
+are not exactly what their read-back signs (a circle saved before the registry, or a part since marked never shared,
+or an old-form circle that shares nothing, which blocks until he saves it: the app asks him whether it blocks, signing
+`blocked: true` with nothing ticked, or simply shares nothing, signing no `blocked`):
 the app shows `circle.oldForm` with the choice pre-filled, and nothing changes until he saves. The app reads the
 choice back from the verified chain itself; `ticks` and `form` only spare it the work. **Circles are independent sets.** A
 circle is a set of his parts and a set of people; none contains another. A person may be on several circles' lists
@@ -1692,12 +1698,15 @@ voids their widenings (the app lists them first) and redrafts their open asks; s
 together or not at all. Deleting a circle takes its members out of it. A person in no circle gets nothing released:
 their question waits, and nothing is shared until the owner places them. Clock hours on day rows go only where one
 circle tells both the segments and the city, never from one circle's segments and another's city. A list that
-shares nothing blocks: a circle whose policy, as signed, turns nothing on (Blocked as the registry makes it, or any
-circle set to share nothing) gives anyone on it nothing from any circle, however many others they are in: no data,
-no automatic answer, no widening, only the polite no (PROTOCOL.md §4). `several` lists
+blocks gives anyone on it nothing from any circle, however many others they are in: no data, no automatic answer, no
+widening, only the polite no (PROTOCOL.md §4). A circle blocks when its policy.set2, as signed, carries the marker
+`blocked: true` (the registry's Blocked circle), or when its policy is an old-form policy.set that shares nothing
+(until he saves it again: its `form` is `"old"`, and the app asks whether it blocks or simply shares nothing). A
+policy.set2 with nothing ticked and no marker blocks nobody: it simply shares nothing, and its people get what
+their other circles allow. `several` lists
 everyone in more than one circle: records signed before circles were sets may have put someone on two lists (a move
 whose old list was never re-signed), and such a person now gets what both circles allow, so the app shows the list
-under `circle.several` for the owner to check. `blocked` names those of their circles that share nothing: such a
+under `circle.several` for the owner to check. `blocked` names those of their circles that block: such a
 person gets nothing at all, and the app shows them once with `circle.several.blocked` (`{circles}` their other
 circles, `{blocked}` the ones that block) so he can take them off one list. Each circle's own `blocked` lists those of
 its people another list blocks (`by`), and the people list's `blocked` the lists that block each person: the app
@@ -1723,7 +1732,7 @@ GET  /api/v1/askers → {"title", "text", "empty", "words": Words, "host": "<ask
                        "can_invite": true, "invite_refused": null | "<why>", "people": [Person]}
 Person = {"id": "pe_…", "circles": ["tc_…"], "circle": "tc_…" | null, "blocked": ["tc_…"],
   "registry_id": null | "<id>", "names": {"person": "<hint>"},
-  // blocked: the lists that share nothing they are on (they get nothing from any circle; circle.member.blocked)
+  // blocked: the lists that block them (they get nothing from any circle; circle.member.blocked)
   "widenings": [{"intent" | "contour", "precision", "made_from_ask": "ak_…" | null, "seq": 12}],
   "invites": [{"asker": "as_…", "state": "not_opened" | "used" | "awaiting_confirmation" | "expired" | "revoked",
                "expires_at": 1795620000000, "opened_at": 1795620000000 | null, "line": "<one sentence>"}],
@@ -1865,7 +1874,7 @@ otherwise the route named above.
 | askers | `root.pin` | our root fingerprint | `{}` (phase 4) | `/peers/*` |
 | release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted, kind?}]}` (`kind`: `work`, `interests`, `personal_life` or null, the registry kind the part belongs to) | C (after every contour change, and at genesis) |
 | release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto, registry?: int}` (`registry`: saved in the registry's form) | trust-circle routes |
-| release | `policy.set2` | `policy:<circle>` | `{circle, kinds: {kind: level \| "ask" \| "never"}, parts: {ct: level}, registry: int}` (the levels themselves; every reader derives the intents and contours by frontdesk/circle_parts.json and the newest `contours.set`, `ticks.derive`; the newest of it and `policy.set` is the circle's policy) | trust-circle routes |
+| release | `policy.set2` | `policy:<circle>` | `{circle, kinds: {kind: level \| "ask" \| "never"}, parts: {ct: level}, registry: int}`, plus `blocked: true` for a circle that blocks (every kind `ask`/`off`/`never`, `parts: {}`; with anything ticked 422 `bad_policy`; no other circle carries the key) (the levels themselves; every reader derives the intents and contours by frontdesk/circle_parts.json and the newest `contours.set`, `ticks.derive`; the newest of it and `policy.set` is the circle's policy) | trust-circle routes |
 | release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions ("add …?": `once: true` only), C (`void: true` only: removes one remembered before) |
 | release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | trust-circle routes, people, C |
 | release | `circle.delete` | `circle:<circle>` | `{circle}` | `DELETE /trust-circles/:id` |

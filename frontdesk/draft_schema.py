@@ -52,7 +52,7 @@ def not_ticked(policy: dict) -> list:
     part is never called shared where it goes to no one: a quote goes only through one circle with the part and a
     quotable intent. Travel is shared where one circle tells where he is, as for someone in one circle: a trip of a
     part that circle has off is plain busy there, whatever another circle that tells nothing of where he is has on.
-    Someone on a list that shares nothing (policy_for's `blocked`) is told nothing is shared."""
+    Someone on a list that blocks (policy_for's `blocked`) is told nothing is shared."""
     import render as R
     each = policy.get("each") or [policy]
     out = []

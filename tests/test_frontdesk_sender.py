@@ -2483,8 +2483,9 @@ def _blocked(w, form="old"):
 
 @pytest.mark.parametrize("form", ["old", "set2"])
 def test_someone_on_blocked_and_in_another_circle_gets_nothing_from_any_circle(scene, form):
-    """The review's B1: Dana is in Friends, which shares her days and answers automatically, and on Blocked's list.
-    A list that shares nothing blocks: she gets nothing from any circle, as its line says. No data (a template answer
+    """The review's B1: Dana is in Friends, which shares her days and answers automatically, and on Blocked's list
+    (signed with the marker `blocked: true`, or an old-form record that shares nothing). A list that blocks: she gets
+    nothing from any circle, as its line says. No data (a template answer
     of Friends' days is refused), no automatic answer (no circle to go through), no widening, whatever was remembered
     for her before or after; only the polite no. A circle that shares something adds to the union as before, and off
     Blocked's list she gets Friends' again."""
@@ -2515,9 +2516,11 @@ def test_someone_on_blocked_and_in_another_circle_gets_nothing_from_any_circle(s
                                                             "contours": [], "trip_lead_days": 3})
     rel = S.release_state(w.state())
     assert rel.blocked_by(PERSON) == [] and rel.policy_for(PERSON)["intents"]["availability"] == "segments"
-    assert TK.shares_nothing("policy.set2", {"kinds": {"availability": "off", "contact": "never"}, "parts": {}})
-    assert not TK.shares_nothing("policy.set2", {"kinds": {"availability": "ask"}, "parts": {"ct_open": 1}})
-    assert not TK.shares_nothing("policy.set2", {"kinds": [], "parts": {}})       # not of its shape: no block
+    # a policy.set2 blocks by its signed marker alone, never by sharing nothing
+    assert TK.blocks("policy.set2", {"kinds": {"availability": "off"}, "parts": {}, "blocked": True})
+    assert not TK.blocks("policy.set2", {"kinds": {"availability": "off", "contact": "never"}, "parts": {}})
+    assert not TK.blocks("policy.set2", {"kinds": {"availability": "ask"}, "parts": {"ct_open": 1}})
+    assert not TK.blocks("policy.set2", {"kinds": [], "parts": {}})       # not of its shape: no block
     # what he signed decides, never what goes today: a circle whose one part is deleted since shares nothing now,
     # and is still no block
     w.commit("release", "policy.set2", f"policy:{BLOCKED}", {
@@ -2537,6 +2540,72 @@ def test_someone_on_blocked_and_in_another_circle_gets_nothing_from_any_circle(s
     assert S.release_state(w.state()).blocked_by(PERSON) == []
     out = check(scene, scene.item())
     assert out.ok, out.code
+
+
+def _sign_set2(w, circle, blocked=False):
+    """A policy.set2 for `circle` with nothing ticked: with the Blocked marker, or simply sharing nothing."""
+    import ticks as TK
+    choice = {"levels": {}, "parts": {}, **({"blocked": True} if blocked else {})}
+    return w.commit("release", "policy.set2", f"policy:{circle}", TK.set2_body(circle, choice, {}))
+
+
+@pytest.mark.parametrize("record", ["marker", "empty set2", "emptied set2", "old empty"])
+def test_only_the_signed_marker_or_an_old_empty_record_blocks_a_circle_that_shares_nothing_does_not(scene, record):
+    """The reviewer's probes (#265 round 3, the owner's rule): Dana is in Friends, which shares her days and answers
+    automatically, and in one more circle that shares nothing.
+
+    - signed as Blocked (policy.set2 with `blocked: true`): she gets nothing from any circle;
+    - a brand-new circle saved with nothing ticked, or one he emptied (policy.set2, no marker): it simply shares
+      nothing, and she gets Friends' share, its automatic answer included;
+    - an old-form record that shares nothing (policy.set, before the marker): it still blocks until he saves it again.
+    """
+    w = scene.w
+    ledger = auto_scene(scene)
+    friends = S.release_state(w.state()).policy_for(PERSON, "ak_1")       # what a card was drafted from before
+    if record == "emptied set2":                   # it shared her availability before he emptied it
+        w.commit("release", "policy.set", f"policy:{BLOCKED}", {"circle": BLOCKED, "trip_lead_days": 3,
+                                                                "intents": {"availability": "free_busy_day"},
+                                                                "contours": []})
+    if record == "old empty":
+        w.commit("release", "policy.set", f"policy:{BLOCKED}", {"circle": BLOCKED, "intents": {}, "contours": [],
+                                                                "trip_lead_days": 3})
+    else:
+        _sign_set2(w, BLOCKED, blocked=record == "marker")
+    w.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [PERSON]})
+    rel = S.release_state(w.state())
+    assert rel.circles_of(PERSON) == [BLOCKED, CIRCLE]
+    pol = rel.policy_for(PERSON, "ak_1")
+    if record in ("marker", "old empty"):
+        assert rel.blocked_by(PERSON) == [BLOCKED] and (pol["intents"], pol["each"]) == ({}, [])
+        assert S.auto_circle(rel, PERSON, ["availability"]) is None
+        assert check(scene, scene.item(policy=friends)).code == "row_precision"
+        assert check(scene, auto_item(scene), S.Ledger()).code == "auto_off"
+    else:
+        assert rel.blocked_by(PERSON) == [] and pol["blocked"] == []
+        assert pol["intents"]["availability"] == "segments" and [x["circle"] for x in pol["each"]] == [BLOCKED, CIRCLE]
+        assert S.auto_circle(rel, PERSON, ["availability"]) == CIRCLE
+        out = check(scene, scene.item())                         # Friends' days, as a template answer
+        assert out.ok, out.code
+        out = check(scene, auto_item(scene), ledger)             # and Friends' automatic answer
+        assert out.ok, out.code
+    body = "Alex can't answer this one."
+    assert check(scene, scene.item(kind="refusal", body=body, preview=body)).ok      # the polite no always goes
+
+
+def test_a_blocked_marker_of_any_value_blocks_and_releases_nothing(scene):
+    """desk-core takes only `blocked: true` with nothing ticked. A body signed anyway with the marker false, or the
+    marker beside a tick, fails closed: its list still blocks, and the circle itself releases nothing."""
+    import ticks as TK
+    w = scene.w
+    base = TK.set2_body(BLOCKED, {"levels": {}, "parts": {}, "blocked": True}, {})
+    for body in ({**base, "blocked": False}, {**base, "blocked": "no"},
+                 {**base, "kinds": {**base["kinds"], "availability": 2}}):
+        assert not TK.readable(body, {})
+        w.commit("release", "policy.set2", f"policy:{BLOCKED}", body)
+        w.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [PERSON]})
+        rel = S.release_state(w.state())
+        assert rel.blocked_by(PERSON) == [BLOCKED], body
+        assert rel.policies[BLOCKED]["intents"] == {} and rel.policy_for(PERSON)["intents"] == {}, body
 
 
 # ---------------------------------------------------------------------- the review of #265, round 3: one circle each

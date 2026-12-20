@@ -3271,6 +3271,13 @@ def test_the_owner_s_lists_say_who_a_list_that_shares_nothing_blocks(kit):
     kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": []})
     circles, mine, _ = lists()
     assert circles == {kit.circle: [], BLOCKED: []} and mine == []
+    # the same list saved with nothing ticked and no marker simply shares nothing: nobody on it is blocked
+    import ticks as TK
+    kit.owner.commit("release", "policy.set2", f"policy:{BLOCKED}",
+                     TK.set2_body(BLOCKED, {"levels": {}, "parts": {}}, {}))
+    kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [kit.person]})
+    circles, mine, _ = lists()
+    assert circles == {kit.circle: [], BLOCKED: []} and mine == []
 
 
 def test_an_automatic_answer_whose_rows_tell_more_than_its_circle_falls_back_at_once(kit):

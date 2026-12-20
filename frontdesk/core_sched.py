@@ -274,7 +274,7 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
 
 def _off(rel: SND.ReleaseState, r, card: dict) -> bool:
     """auto_item's "off": none of the person's circles answers this question by itself (sender.auto_circle: no circle
-    with every switch on, or the person is on a list that shares nothing, whatever another circle of theirs has on)."""
+    with every switch on, or the person is on a list that blocks, whatever another circle of theirs has on)."""
     intents = [p["intent"] for p in card["parts"]]
     return channel_of(r) != "link" or SND.auto_circle(rel, r["person"], intents) is None
 
@@ -351,7 +351,7 @@ def _same_times(desk: Desk) -> None:
 
 def auto_off(desk: Desk) -> None:
     """After a change he signed (Desk.on_applied): an ask whose circle no longer answers it by itself (the person out
-    of every circle, a switch off, put on a list that shares nothing), or no longer open, loses its card's word at once, not at the next tick. Taken out
+    of every circle, a switch off, put on a list that blocks), or no longer open, loses its card's word at once, not at the next tick. Taken out
     and placed back, or switched off and on, before that tick: the word starts again, never kept across the break."""
     rel = SND.release_state(desk.state())
     for x in desk.db.q("SELECT ask FROM auto_shown"):
