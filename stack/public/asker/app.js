@@ -532,7 +532,8 @@ async function renderAsk(item) {
     if (chain && store.asker && pinState !== "none") {
       if (mine) why = auto ? await L.verifyAuto(item.answer, opts) : await L.verifyAnswer(item.answer, opts);
       // asked on another device: checked against the id and hash the gate lists, which the owner's signature binds;
-      // an automatic answer is checked only where it was asked (its parse needs that browser's key)
+      // an automatic answer is checked only where it was asked (its parse needs that browser's key); here its line says
+      // only that one may have come, for "automatic" is the gate's word, unchecked
       else {
         const ownIds = new Set((store.history || []).map((x) => x.id));
         why = await L.verifyOtherDevice(item, { chain, asker: store.asker, ownIds, seenHead: opts.seenHead, revoked });

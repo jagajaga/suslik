@@ -21,7 +21,7 @@ import { SHOTS, WIDTHS, chromium, mutantPage, pageWithAuthenticator, shot, skip,
 const UNCHECKED = "An answer came, but this page couldn't check it came from";
 // an automatic answer under an id this browser never sent reads as one asked on another device: checked only where it
 // was asked, so never shown here
-const ELSEWHERE_AUTO = "An automatic answer came. It shows on the device you asked from.";
+const ELSEWHERE_AUTO = "An automatic answer may have come. Check the device you asked from.";
 const CASES = ["auto_text", "auto_ask", "auto_ask_sha256", "auto_asker", "auto_id", "owner_ask", "owner_asker",
                "owner_again"];
 

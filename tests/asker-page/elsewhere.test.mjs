@@ -4,7 +4,9 @@
 // authenticators) opens the same invite, signs in and sees each of those asks under "Asked on another device".
 //   the owner's answer                  shown, from the owner, checked against the id and hash the gate lists
 //   an answer the gate reworded         not shown: "couldn't check it"
-//   an automatic answer                 not checked there (its parse needs the asking browser's key): a neutral line
+//   an automatic answer                 not checked there (its parse needs the asking browser's key): a line that
+//                                       says it may have come, for the gate's "automatic" is not checked either
+//   another asker's genuine answer      not shown: "couldn't check it" (the asker is the invite's, not the answer's)
 //   a gate listing every ask twice      each ask shown once
 // Then mutants of app.js, each re-pinned in its own copy of the page: each must make a check fail.
 import assert from "node:assert/strict";
@@ -17,7 +19,7 @@ import { WIDTHS, chromium, eachMutant, findings, found, mutantPage, pageWithAuth
 
 const ELSEWHERE = "Asked on another device · ";
 const UNCHECKED = "An answer came, but this page couldn't check it came from";
-const AUTO_HERE = "An automatic answer came. It shows on the device you asked from.";
+const AUTO_HERE = "An automatic answer may have come. Check the device you asked from.";
 const Q1 = "Are you free for a call on Tuesday afternoon?";
 const A1 = "Tuesday at four works.";
 const Q2 = "Is Saturday lunch still on?";
@@ -82,6 +84,17 @@ async function life(env = {}, pictures = false) {
     if (t3.includes(A3) || t3.includes(UNCHECKED) || !t3.includes(AUTO_HERE)) bad.push(`the automatic answer: ${t3}`);
     if (pictures) await shot(b.page, "elsewhere");
 
+    // the owner's genuine answer to another asker, listed as one more ask of this one: refused
+    const refusedBefore = await b.page.getByText(UNCHECKED).count();
+    const { forged } = await control("gate_forge", { case: "owner_asker_extra" });
+    await b.page.reload();
+    await b.page.waitForFunction(() => document.querySelectorAll("#asks .card").length >= 4, null, { timeout: 15000 })
+      .catch(() => {});
+    if (await b.page.getByText(forged).count()) bad.push(`another asker's answer shown: ${forged}`);
+    const refusedAfter = await b.page.getByText(UNCHECKED).count();
+    if (refusedAfter !== refusedBefore + 1) bad.push(`another asker's answer: ${refusedAfter - refusedBefore} more refused`);
+    await control("gate_forge", { case: "off" });
+
     // a gate listing every ask twice: each still once
     await control("repeat", { on: true });
     await b.page.reload();
@@ -105,13 +118,19 @@ test("an answer to an ask sent from another device shows, checked, on this one",
        assert.deepEqual(await life({}, true), []);
      });
 
-// [what, text in app.js (exactly once), replacement]
+// [what, text in app.js (exactly once), replacement]. Not here, for no page can tell them apart: the seen head
+// dropped from the call (loadChain has already refused a chain without that head, so the chain checked here always
+// holds it; lib.js's own check is caught in other_device.test.mjs), and the own ids emptied (the call is made only
+// for an ask this browser did not send).
 const MUTANTS = [
   ["another device's ask labelled as this browser's", 'say(mine ? "you_asked" : "asked_elsewhere",',
    'say("you_asked",'],
   ["another device's answers not checked", "      if (mine) why = auto ?", "      if (true) why = auto ?"],
   ["another device's automatic answer read as unchecked", '    if (!mine && why === "auto") {',
    "    if (false) {"],
+  ["another asker's answer checked against its own asker",
+   "why = await L.verifyOtherDevice(item, { chain, asker: store.asker,",
+   "why = await L.verifyOtherDevice(item, { chain, asker: item.answer?.leaf?.to?.asker,"],
   ["an ask listed twice shown twice", "(doc.asks || []).filter((a) => !seen.has(a.id) && seen.add(a.id))",
    "(doc.asks || [])"],
 ];
@@ -121,7 +140,7 @@ test("each mutant of the other-device answers is caught", { skip, timeout: 30000
   try {
     await eachMutant(MUTANTS, 2, async ([what, text, repl], i) => {
       const bad = await life({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
-      assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
+      assert.ok(bad.length > 0, `no check caught the mutant: ${what}`);
       console.log(`mutant caught: ${what}: ${bad.join("; ")}`);
     });
   } finally {

@@ -360,6 +360,17 @@ class Stand(G.Handler):
             return {"text": text, "asks": {ask_id: {"state": "waiting", "answer": None}},
                     "extra": [{"id": "ak_" + os.urandom(6).hex(), "ask_sha256": h, "received_at": now,
                                "no_answer_after": now + 86400000, **shown, "answer": ans}]}
+        if case == "owner_asker_extra":
+            # the owner's genuine answer to another asker (Bob), listed as one more ask of hers under its own id and
+            # hash: what another device of hers, holding no ask of its own to match, must still refuse
+            oid, o, oh = other_ask("as_bob", "Are you around on Sunday?")
+            text = "Sunday works, Bob."
+            item = w.answer(oid, o, text=text, to={"channel": "link", "asker": "as_bob", "person": "pe_bob"})
+            d = item["decision"]
+            pf = G.page_form(d["env"], d["page"]["leaf"], d["page"]["index"], d["page"]["path"], d["sig"])
+            return {"text": text, "asks": {oid: None},
+                    "extra": [{"id": oid, "ask_sha256": oh, "received_at": now, "no_answer_after": now + 86400000,
+                               **shown, "answer": {**pf, "body": {"text": text}}}]}
         if case in ("owner_ask", "owner_asker"):
             # the owner's signed answer to another ask: another of hers, or Bob's in her very words (and the session
             # says she is Bob)
