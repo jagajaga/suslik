@@ -1760,7 +1760,8 @@ class Connector:
             had = next((a for a in self._google_accounts() if a["label"] == label), None)
             # A plain Add account asks once for all services. An explicit selection or an
             # existing account must never silently gain extra permissions.
-            all_services = not had and not any(k in body for k in ("parts", "actions", "triage", "drive"))
+            all_services = (not had and "parts" not in body and "actions" not in body
+                            and "triage" not in body and "drive" not in body)
             drive = body.get("drive", all_services or bool(had and had["drive"] == "full"))
             ask = {"parts": [p for p in GOOGLE_SCOPES if p in parts],
                    "actions": body.get("actions", all_services) is True,
