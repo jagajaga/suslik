@@ -1122,3 +1122,28 @@ test('linux: no backups is a choice the person makes, with a warning, and the do
   await expect(page.getByTestId('done-backup')).toHaveText('Backups: off. You chose no backups. Set them up any time in the Suslik app: Settings ▸ Backups.');
   expect(m.requests('POST', '/setup/keys')).toHaveLength(0);
 });
+
+test('cloud checks a replacement Claude code after the old code expires', async ({ page, mocks }) => {
+  await page.clock.install();
+  const m = await mocks({ offAfter: 1, statuses: ['abort'] });
+  await m.open();
+  const id = (name) => page.getByTestId(name);
+  await id('path-cloud').click();
+  await id('ai-choice-claude-subscription').click();
+  await id('step-next').click();
+  await id('owner-name').fill(NAME);
+  await id('step-next').click();
+  await id('provider-hetzner').click();
+  await id('cloud-token').fill(HZ_TOKEN);
+  await checkToken(page);
+  await id('backup-choice-none').click();
+  const code = await signInEarly(page);
+  await id('cloud-create').click();
+  await expect(id('failure-again')).toBeVisible({ timeout: 30000 });
+  await page.clock.fastForward('09:00');
+  await id('failure-again').click();
+  await expect(id('cloud-create')).toBeDisabled();
+  await id('signin-early-code').fill(code.replace('Code_123', 'Code_456'));
+  await expect(id('cloud-create')).toBeEnabled();
+  await expect(id('cloud-answers-hint')).toBeHidden();
+});

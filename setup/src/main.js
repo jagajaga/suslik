@@ -506,7 +506,6 @@ function runPage(gate) {
   function showCloud(remembered) {
     const s = scope();
     const onAnswers = [];
-    let ready = false;
     let steps = null;
     // Where backups go is asked on the server step, once the provider is known (its own storage first).
     let backups = null;
@@ -533,9 +532,8 @@ function runPage(gate) {
       if (steps) steps.refresh();
       if (ai === null) return;
       fillSignin();
-      const now = answersReady(ai, true, backups, signin);
-      if (now === ready) return;
-      ready = now;
+      // A retry can replace the controls after a code expires. Recheck the
+      // current buttons even when the previous form was also ready.
       for (const cb of onAnswers) cb();
     };
     ai = aiStep({ cloud: true }, remembered, () => { recheck(); resend.disabled = !ai.model().ready; });
@@ -586,7 +584,8 @@ function runPage(gate) {
           onDispose: s.own,
           buildInfo: info,
           answersReady: () => answersReady(ai, true, backups, signin),
-          answersWhy: () => (backups !== null && !backups.model().ready ? 'Choose where backups go above, or No backups, and fill in its fields; then this unlocks.'
+          answersWhy: () => (!ai.model().ready ? 'Go back to About you and check your name, time zone and AI settings.'
+            : backups !== null && !backups.model().ready ? 'Choose where backups go above, or No backups, and fill in its fields; then this unlocks.'
             : ai.form().choice === 'claude-subscription' && !(signin && signin.ready()) ? 'Sign in with Claude above; then this unlocks.' : null),
           onAnswersChange: (cb) => onAnswers.push(cb),
           backupStep,
@@ -771,7 +770,9 @@ function runPage(gate) {
   // before it comes back to the step it was on (steps.js wizardMemory, and the keys in vault.js).
   const saved = loadResume();
   const remembered = memory.load();
-  if (saved !== null && (saved.provider === 'hetzner' || saved.provider === 'digitalocean')) choose('cloud');
+  if (saved !== null && (saved.provider === 'hetzner' || saved.provider === 'digitalocean')) {
+    choose('cloud', remembered?.path === 'cloud' ? remembered : null);
+  }
   else if (remembered !== null) choose(remembered.path, remembered);
   else showHero();
 }
