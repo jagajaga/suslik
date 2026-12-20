@@ -95,7 +95,7 @@ def test_calendar_id_cannot_escape_its_path_segment(google):
     assert "/calendars/a%2F..%2F..%2Fusers%2Fme%2Fdrafts%2Fsend/events" in google[-1][0]
 
 
-def test_the_skill_uses_the_service_only_without_local_credentials(monkeypatch, capsys):
+def test_the_skill_uses_the_stack_service_even_with_stale_local_credentials(monkeypatch, capsys):
     for key in [k for k in os.environ if k.startswith("GOOGLE_")]:
         monkeypatch.delenv(key)
     assert not ga.use_sidecar()
@@ -118,7 +118,14 @@ def test_the_skill_uses_the_service_only_without_local_credentials(monkeypatch, 
     # The service gets the text he approved, read from the card here; never the card id to trust instead.
     assert sent[-1] == ("/send", {"account": "personal", "draft_id": "r-1", "approved_text": "Hi Pat"})
     monkeypatch.setenv("GOOGLE_REFRESH_TOKEN_PERSONAL", "t")
-    assert not ga.use_sidecar()                       # credentials here (first host): direct calls
+    assert ga.use_sidecar()
+    monkeypatch.setattr(ga, "sidecar_call", lambda path: ["personal", "new"])
+    monkeypatch.setattr(sys, "argv", ["gactions.py", "accounts"])
+    capsys.readouterr()
+    ga.main()
+    assert json.loads(capsys.readouterr().out) == ["personal", "new"]
+    monkeypatch.setenv("GOOGLE_SIDECAR_URL", "https://other.example")
+    assert not ga.use_sidecar()
 
 
 # ------------------------------------------------------------------- Meet, threads and sending
@@ -392,10 +399,12 @@ def test_mail_access_can_be_switched_off_and_raw_calendar_writes_need_invitation
     assert post("/event", EVENT)[0] == 200                    # events and drafts are unaffected
 
 
-def test_the_gmail_skill_uses_the_service_only_without_local_credentials(monkeypatch):
+def test_the_gmail_skill_uses_the_stack_service_even_with_stale_local_credentials(monkeypatch):
     env = {"GOOGLE_SIDECAR_URL": "http://google-actions:8000/"}
     assert G.sidecar_url(env) == "http://google-actions:8000"
-    assert G.sidecar_url({**env, "GOOGLE_REFRESH_TOKEN_HOME": "r"}) == ""      # first host: direct
+    env["GOOGLE_REFRESH_TOKEN_HOME"] = "r"
+    assert G.sidecar_url(env) == "http://google-actions:8000"
+    assert not G.sidecar_url({**env, "GOOGLE_SIDECAR_URL": "https://other.example"})
     assert G.sidecar_url({}) == ""
     seen = []
 

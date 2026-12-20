@@ -45,11 +45,11 @@ subject in the last 30 days) is refused, so a stale tap or a repeated "send" nev
 sending, an open card is closed as done, so its buttons stop working.
 
 Two ways to run, chosen by the environment:
-  * GOOGLE_SIDECAR_URL set and no Google credentials here (the default on a new install):
+  * The built-in GOOGLE_SIDECAR_URL, or a custom endpoint without local credentials:
     the verbs are sent to the google-actions service (sidecar.py in this directory),
-    which holds the credentials. The assistant's container never sees them.
+    which holds the current credentials and enforces the owner’s settings.
   * GOOGLE_OAUTH_CLIENT_ID/SECRET + GOOGLE_REFRESH_TOKEN_<LABEL> in this process's environment
-    (GATEWAY_GOOGLE_ACTIONS=on, or inside the sidecar): Google is called directly.
+    without the built-in service (including inside the sidecar): Google is called directly.
 Soft-fails with a clear message on any error rather than crashing the agent turn.
 """
 import argparse
@@ -926,7 +926,9 @@ def sidecar_base() -> str:
 
 
 def use_sidecar() -> bool:
-    return bool(sidecar_base()) and not linked_accounts()
+    # A running gateway may still hold the account list from its last start.
+    base = sidecar_base()
+    return base == "http://google-actions:8000" or (bool(base) and not linked_accounts())
 
 
 def sidecar_call(path: str, payload: dict | None = None):

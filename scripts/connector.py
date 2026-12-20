@@ -1422,16 +1422,25 @@ class Connector:
 
     def google_services(self) -> list[str]:
         """The services that hold the Google tokens and Drive gates in their environment (stack-init.py scoped()):
-        google-actions, and the gateway when GATEWAY_GOOGLE_ACTIONS=on (its skill calls Google itself)."""
+        google-actions, and the gateway when GATEWAY_GOOGLE_ACTIONS=on (a legacy copy)."""
         on = self.host.settings().get("GATEWAY_GOOGLE_ACTIONS", "off").strip().lower() in ("on", "1", "true", "yes")
         return ["google-actions", *(["openclaw-gateway"] if on else [])]
 
-    def restart_for_keys(self, also: list[str] | None = None) -> tuple[bool, str]:
+    def restart_for_keys(self, also: list[str] | None = None, *, google_add: str = "") -> tuple[bool, str]:
         """Writes the per-service key files and recreates (never restarts: a restart keeps the old environment) the
         running services whose file changed, and `also` these: the ones a change is known to reach, recreated even
         when stack-init.py's restart line misses them."""
-        rc, out = self.host.run([sys.executable, os.path.join(self.host.root, "scripts", "stack-init.py"), "--secrets"],
-                                timeout=300)
+        argv = [sys.executable, os.path.join(self.host.root, "scripts", "stack-init.py"), "--secrets"]
+        if google_add and "openclaw-gateway" in (also or []) and ASSISTANT_SERVICE in self.running():
+            # Only the built-in endpoint takes precedence over stale local credentials.
+            check = ('{{range .Config.Env}}{{if eq . "GOOGLE_SIDECAR_URL=http://google-actions:8000"}}'
+                     'configured{{end}}{{end}}')
+            rc, result = self.host.run(["docker", "inspect", "--type", "container", "--format", check,
+                                        f"{self._project()}-openclaw-gateway-1"], timeout=15)
+            if rc == 0 and result.strip() == "configured":
+                argv.append("--google-add=" + google_add)
+                also = [ASSISTANT_SERVICE]
+        rc, out = self.host.run(argv, timeout=300)
         if rc != 0:
             self.log(f"stack-init --secrets: exit {rc}")
             return False, "The server could not write the keys where its services read them"
@@ -2031,7 +2040,8 @@ class Connector:
             message=(f"Connected: {address or label}.{testing}" if ok and testing else
                      f"Connected: {address or label}" if ok else message))
         if set(MODULES["google"]) <= set(csv(self.host.settings().get("MODULES", ""))):
-            ok, message = self.restart_for_keys(also=self.google_services())
+            addition = label if not have.get(f"GOOGLE_REFRESH_TOKEN_{label.upper()}") else ""
+            ok, message = self.restart_for_keys(also=self.google_services(), google_add=addition)
             done(ok, message)
         else:
             self._set_login("google", state="waiting", message="Linked. Switching on Gmail and Calendar…")

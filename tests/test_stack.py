@@ -1664,3 +1664,38 @@ def test_a_new_media_store_goes_where_media_store_remote_says_and_an_old_one_is_
     said = init.ensure_media_store(str(disk), "", obscure=lambda v: "OBSCURED")
     assert f"remote = {disk / 'store'}\n" in (disk / "config" / "rclone.conf").read_text()
     assert "on this server's disk" in said
+
+
+def test_only_the_new_google_account_can_skip_gateway_recreation():
+    old = {"GOOGLE_REFRESH_TOKEN_WORK": "GOOGLE_REFRESH_TOKEN_WORK=w", "OPENAI_API_KEY": "OPENAI_API_KEY=fake"}
+    new = {**old, "GOOGLE_REFRESH_TOKEN_HOME": "GOOGLE_REFRESH_TOKEN_HOME=h"}
+    assert init.only_new_google_token(old, new, "home")
+    assert init.only_new_google_token(old, {**new, "GOOGLE_DRIVE_READ_HOME": "GOOGLE_DRIVE_READ_HOME=on"}, "home")
+    assert not init.only_new_google_token(old, {**new, "GOOGLE_DRIVE_READ_WORK": "GOOGLE_DRIVE_READ_WORK=on"}, "home")
+    assert not init.only_new_google_token(old, {**new, "GOOGLE_DRIVE_READ_HOME": "GOOGLE_DRIVE_READ_HOME=off"}, "home")
+    assert not init.only_new_google_token({}, new, "home")
+    assert not init.only_new_google_token(old, new, "other")
+    assert not init.only_new_google_token(old, {**new, "GOOGLE_REFRESH_TOKEN_WORK": "changed"}, "home")
+    assert not init.only_new_google_token(old, {**new, "OPENAI_API_KEY": "changed"}, "home")
+    assert not init.only_new_google_token(new, old, "home")
+
+
+def test_google_add_refreshes_the_sidecar_and_preserves_other_restart_requests(tmp_path, monkeypatch, capsys):
+    state = str(tmp_path / "state")
+    config = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "on", "STATE_DIR": state}
+    monkeypatch.setattr(init.settings, "get", config.get)
+    monkeypatch.setattr(init.settings, "get_list", lambda _: ["gmail", "calendar"])
+    monkeypatch.setattr(init, "ROOT", str(tmp_path))
+    write = init.write_secret_scopes
+    monkeypatch.setattr(init, "write_secret_scopes", lambda *a, **kw: write(*a, root=str(tmp_path), **kw))
+    source = tmp_path / "secrets.env"
+    source.write_text("GOOGLE_REFRESH_TOKEN_WORK=old\nOPENCLAW_GATEWAY_PASSWORD=fixture\n")
+    assert init.main(["--secrets"]) == 0
+    capsys.readouterr()
+    source.write_text(source.read_text() + "GOOGLE_REFRESH_TOKEN_HOME=fresh\nGOOGLE_DRIVE_READ_HOME=on\n")
+    assert init.main(["--secrets", "--google-add=home"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "restart: google-actions"
+    assert "GOOGLE_DRIVE_READ_HOME=on" in (tmp_path / "state/secrets/google.env").read_text()
+    source.write_text(source.read_text().replace("fresh", "rotated"))
+    assert init.main(["--secrets", "--google-add=home"]) == 0
+    assert set(capsys.readouterr().out.splitlines()[-1].split()[1:]) == {"google-actions", "openclaw-gateway"}
