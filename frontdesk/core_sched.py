@@ -211,12 +211,12 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
     if not desk.auto_answers:
         return "unavailable", None
     v = desk.view()
-    if _off(v, r, card):
-        return "off", None
-    circle = v.circle_of(r["person"])
-    intents = [p["intent"] for p in card["parts"]]
     st = desk.state()
     rel = SND.release_state(st)
+    if _off(rel, r, card):
+        return "off", None
+    intents = [p["intent"] for p in card["parts"]]
+    circle = SND.auto_circle(rel, r["person"], intents)     # one circle's own answer, never the union's
     if r["id"] in rel.undone:
         return "undone", None                         # he took its answer back: never again without him
     why = desk.held_now(r) or _auto_blocker(card, v, circle)
@@ -272,11 +272,11 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
     return None, item
 
 
-def _off(v: F.View, r, card: dict) -> bool:
-    """auto_item's "off": the person's circle does not answer this question by itself (no circle, or a switch off)."""
-    circle = v.circle_of(r["person"])
+def _off(rel: SND.ReleaseState, r, card: dict) -> bool:
+    """auto_item's "off": none of the person's circles answers this question by itself (sender.auto_circle: no circle
+    with every switch on, or the person is on a list that shares nothing, whatever another circle of theirs has on)."""
     intents = [p["intent"] for p in card["parts"]]
-    return channel_of(r) != "link" or not circle or not intents or not all(v.auto.get((circle, i)) for i in intents)
+    return channel_of(r) != "link" or SND.auto_circle(rel, r["person"], intents) is None
 
 
 def auto_view(desk: Desk, r, card: dict) -> dict | None:
@@ -351,13 +351,13 @@ def _same_times(desk: Desk) -> None:
 
 def auto_off(desk: Desk) -> None:
     """After a change he signed (Desk.on_applied): an ask whose circle no longer answers it by itself (the person out
-    of every circle, a switch off), or no longer open, loses its card's word at once, not at the next tick. Taken out
+    of every circle, a switch off, put on a list that shares nothing), or no longer open, loses its card's word at once, not at the next tick. Taken out
     and placed back, or switched off and on, before that tick: the word starts again, never kept across the break."""
-    v = desk.view()
+    rel = SND.release_state(desk.state())
     for x in desk.db.q("SELECT ask FROM auto_shown"):
         r = desk.db.one("SELECT * FROM asks WHERE id=?", x["ask"])
         lc = desk.load_card(x["ask"]) if r is not None and r["state"] == "open" else None
-        if lc is None or _off(v, r, lc[0]):
+        if lc is None or _off(rel, r, lc[0]):
             _shown(desk, x["ask"], None)
 
 

@@ -567,9 +567,12 @@ def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(ki
 
 
 def _grant(kit, level):
+    """The circle grants availability at `level`. It still tells his country, so it shares something: a circle that
+    shares nothing at all is a block (sender.ReleaseState.blocked_by), and its people get no word of it either."""
     pol = SND.release_state(kit.owner.state()).policies[kit.circle]
     kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
-        "circle": kit.circle, "contours": pol["contours"], "intents": {**pol["intents"], "availability": level},
+        "circle": kit.circle, "contours": pol["contours"],
+        "intents": {**pol["intents"], "whereabouts": "country", "availability": level},
         "trip_lead_days": 3, "quotes_auto": False})
 
 

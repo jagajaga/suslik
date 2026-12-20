@@ -1,8 +1,9 @@
 # Module `circles`: the front desk
 
 People you invite ask your Suslik through a web page, signed in with a passkey on their own phone or laptop. Your
-Suslik drafts an answer from what you allowed for that person's circle, and an answer leaves only after the rules you
-signed in the app allow it. The wire format, the chains and what each side checks:
+Suslik drafts an answer from what you allowed for that person's circles, and an answer leaves only after the rules
+you signed in the app allow it. A circle is some of your data and some people, and circles are independent: someone in
+two circles gets what each allows, and someone in none gets nothing until you place them. The wire format, the chains and what each side checks:
 [frontdesk/PROTOCOL.md](../../frontdesk/PROTOCOL.md).
 
 Needs module `suslik`, and refuses to start without these:

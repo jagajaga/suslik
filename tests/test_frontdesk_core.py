@@ -112,7 +112,9 @@ def test_an_unconfirmed_device_gets_no_drafts(kit):
 
 
 def test_a_policy_without_the_intent_drafts_nothing_and_offers_remember(kit):
-    kit.setup_person(intents={})
+    """His circle tells where he is but not his days. (A circle that shares nothing at all is a block: its people
+    get no Remember either, see test_someone_on_blocked_and_in_another_circle_gets_nothing_from_desk_core_either.)"""
+    kit.setup_person(intents={"whereabouts": "country"})
     kit.days(kit.person, "2027-01-20", 3)
     ask_id, _, _ = kit.ask()
     kit.desk.process_pending()

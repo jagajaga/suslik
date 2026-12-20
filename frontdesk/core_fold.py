@@ -54,7 +54,7 @@ class Asker:
 @dataclass
 class View:
     circles: dict = field(default_factory=dict)      # tc -> {members, policy, deleted, name_sha, urgent, members_seq}
-    person_circle: dict = field(default_factory=dict)
+    person_circles: dict = field(default_factory=dict)   # pe -> [tc]: every circle whose list names them, sorted
     people: dict = field(default_factory=dict)       # pe -> {name_sha, registry_id, moved_seq}
     widenings: dict = field(default_factory=dict)    # pe -> [widening]
     askers: dict = field(default_factory=dict)       # as -> Asker
@@ -85,32 +85,32 @@ class View:
     def stopped(self) -> bool:
         return any(self.stops.values())
 
-    def circle_of(self, person: str) -> str | None:
-        return self.person_circle.get(person)
+    def circles_of(self, person: str) -> list:
+        """Every circle the person is in: circles are independent sets, and a person in several gets what each
+        allows (the senders' sender.ReleaseState.policy_for is the one that counts)."""
+        return list(self.person_circles.get(person) or [])
 
-    def policy_of(self, person: str) -> dict | None:
-        c = self.circle_of(person)
-        if not c:
-            return None
-        return self.circles[c].get("policy")
+    def policies_of(self, person: str) -> list:
+        return [p for p in (self.circles[c].get("policy") for c in self.circles_of(person)) if p is not None]
 
     def allowed(self, person: str, intent: str) -> str:
-        """The finest precision this person may get for an intent: the circle's, plus widenings (§8.4)."""
-        pol = self.policy_of(person)
-        if pol is None or intent not in PRECISIONS:
+        """The finest precision this person may get for an intent: the finest of their circles', plus widenings
+        (§8.4)."""
+        pols = self.policies_of(person)
+        if not pols or intent not in PRECISIONS:
             return "none"
         prec = "none"
-        intents = pol.get("intents") or {}
-        if isinstance(intents, dict) and isinstance(intents.get(intent), str):
-            prec = finer(intent, prec, intents[intent])
+        for pol in pols:
+            intents = pol.get("intents") or {}
+            if isinstance(intents, dict) and isinstance(intents.get(intent), str):
+                prec = finer(intent, prec, intents[intent])
         for w in self.widenings.get(person, []):
             if w.get("intent") == intent and not w.get("once") and w.get("precision"):
                 prec = finer(intent, prec, w["precision"])
         return prec
 
     def allowed_contours(self, person: str) -> set:
-        pol = self.policy_of(person) or {}
-        out = set(pol.get("contours") or [])
+        out = {c for pol in self.policies_of(person) for c in pol.get("contours") or []}
         for w in self.widenings.get(person, []):
             if w.get("contour") and not w.get("once"):
                 out.add(w["contour"])
@@ -120,9 +120,11 @@ class View:
     def budgets_for(self, person: str) -> dict:
         b = dict(DEFAULT_BUDGETS)
         b.update({k: v for k, v in (self.budgets.get("default") or {}).items() if k in DEFAULT_BUDGETS})
-        c = self.circle_of(person)
-        if c:
-            b.update({k: v for k, v in (self.budgets.get(c) or {}).items() if k in DEFAULT_BUDGETS})
+        base, first = dict(b), True
+        for c in self.circles_of(person):        # each budget the largest of their circles' (none: no limit)
+            mine = {**base, **{k: v for k, v in (self.budgets.get(c) or {}).items() if k in DEFAULT_BUDGETS}}
+            b = mine if first else {k: None if b[k] is None or mine[k] is None else max(b[k], mine[k]) for k in b}
+            first = False
         b.update({k: v for k, v in (self.budgets.get(person) or {}).items() if k in DEFAULT_BUDGETS})
         return b
 
@@ -139,15 +141,12 @@ def fold(st) -> View:
         for rec in st.records[chain]:
             if not rec.in_batch:            # signed in a batch of decisions: on the chain, applied by no reader (§2)
                 apply(v, rec)
-    # one circle per person: a person belongs to the circle whose current list names them and was signed last
-    best: dict = {}
-    for cid, c in v.circles.items():
+    # circles are independent sets: a person is in every circle whose current list names them
+    for cid, c in sorted(v.circles.items()):
         if c.get("deleted"):
             continue
         for p in c.get("members") or []:
-            if p not in best or c["members_seq"] > best[p][1]:
-                best[p] = (cid, c["members_seq"])
-    v.person_circle = {p: cid for p, (cid, _) in best.items()}
+            v.person_circles.setdefault(p, []).append(cid)
     # a policy.set2's levels mean what the registry says, by the parts as the newest contours.set has them
     for c in v.circles.values():
         if "set2" in (c.get("policy") or {}):
@@ -248,9 +247,13 @@ def _release(v: View, rec) -> None:
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         c["policy"] = {"set2": b}
     elif op == "circle.members":
-        c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
+        # the senders' reading (ticks.members_of): one not of the documented shape empties the circle
+        cid, people = TK.members_of(b, rec.leaf["obj"])
+        if cid is None:
+            return
+        c = v.circles.setdefault(cid, {"members": [], "members_seq": 0})
         before = set(c.get("members") or [])
-        c["members"], c["members_seq"] = list(b.get("people") or []), rec.seq
+        c["members"], c["members_seq"] = (list(b["people"]) if people is not None else []), rec.seq
         for p in set(c["members"]) ^ before:
             v.people.setdefault(p, {})["moved_seq"] = rec.seq
     elif op == "circle.delete":

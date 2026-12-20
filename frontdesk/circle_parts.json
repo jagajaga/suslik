@@ -285,19 +285,6 @@
     "interests": 1,
     "personal_life": 1
    }
-  },
-  {
-   "id": "anyone",
-   "levels": {
-    "availability": "ask",
-    "whereabouts": "ask",
-    "contact": "ask"
-   },
-   "parts": {
-    "work": 1,
-    "interests": "off",
-    "personal_life": "never"
-   }
   }
  ],
  "blocked": {
@@ -323,8 +310,7 @@
    "circles": [
     "family_friends",
     "work",
-    "known",
-    "anyone"
+    "known"
    ]
   },
   {
@@ -384,8 +370,6 @@
    "circle.work.line": "Colleagues, clients and collaborators of one job",
    "circle.known": "People I know",
    "circle.known.line": "Everyone else you know",
-   "circle.anyone": "Anyone else",
-   "circle.anyone.line": "People you don't know, or haven't confirmed yet",
    "circle.blocked": "Blocked",
    "circle.blocked.line": "No circle shares anything with them. Their questions still come to you.",
    "type.availability": "Availability",
@@ -451,8 +435,6 @@
    "circle.work.line": "Коллеги, клиенты и партнёры по одной работе",
    "circle.known": "Знакомые",
    "circle.known.line": "Все остальные, кого вы знаете",
-   "circle.anyone": "Все остальные",
-   "circle.anyone.line": "Незнакомые или ещё не подтверждённые",
    "circle.blocked": "Заблокированные",
    "circle.blocked.line": "Ни один круг ничего им не открывает. Их вопросы всё равно приходят вам.",
    "type.availability": "Занятость",

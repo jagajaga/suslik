@@ -485,7 +485,9 @@
   "first.waits": "Their question waits until you choose.",
   "first.waits.more": "Their questions wait until you choose.",
   "first.yes": "Yes",
-  "first.choose": "Choose a circle"
+  "first.choose": "Choose a circle",
+  "circle.several": "In more than one circle: they get everything each of their circles allows. Check each is where you want them.",
+  "circle.several.blocked": "Also in {circles}, but {blocked} shares nothing with them, so they get nothing from any circle."
  },
  "ru": {
   "addDevice": "Добавить устройство",
@@ -1007,6 +1009,8 @@
   "first.waits": "Вопрос ждёт, пока вы не выберете.",
   "first.waits.more": "Вопросы ждут, пока вы не выберете.",
   "first.yes": "Да",
-  "first.choose": "Выбрать круг"
+  "first.choose": "Выбрать круг",
+  "circle.several": "В нескольких кругах: им доступно всё, что разрешает каждый из их кругов. Проверьте, что каждый там, где нужно.",
+  "circle.several.blocked": "Также в кругах: {circles}. Но «{blocked}» ничего им не открывает, поэтому ни один круг ничего им не открывает."
  }
 }

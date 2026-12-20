@@ -28,6 +28,7 @@ import parse_schema as PS
 import proto as P
 import render as R
 import sender as SND
+import ticks as TK
 from core_db import DB, Audit
 from core_release import ReleaseStore
 from fdhttp import HttpError
@@ -401,6 +402,10 @@ class Desk:
         """apply()'s write to the chains, alone: the records, or a refusal with nothing appended. It writes nothing in
         circles.db, so a decision runs it inside its own transaction, as that transaction's last step."""
         recs = []
+        for it in checked["changes"]:
+            if it["leaf"]["op"] == "circle.members" and TK.members_of(it["leaf"]["body"], it["leaf"]["obj"])[1] is None:
+                # every reader would empty the circle (ticks.members_of): never appended
+                raise HttpError(422, "bad_members", "a circle.members body is {circle, people: [each once]}")
         with self._lock:
             for path, raw in checked.get("content") or []:
                 if not os.path.exists(path):
@@ -854,8 +859,7 @@ class Desk:
         return True
 
     def _is_urgent(self, r, v: F.View, o: dict) -> bool:
-        c = v.circle_of(r["person"])
-        if c and v.circles.get(c, {}).get("urgent"):
+        if any(v.circles.get(c, {}).get("urgent") for c in v.circles_of(r["person"])):
             return True
         p = (o.get("parse") or {}).get("obj", {}).get("parse") or {}
         today = self.today(r["tz"])
@@ -1028,18 +1032,24 @@ class Desk:
     def with_pending(rel, policy: dict, parse, pending: list, person: str, ask: str):
         """The policy and parse as they will be once a decision's own change leaves are appended (they are appended
         only if it is queued): a parse.substitute for this ask, a policy.widen for this person (once: for this ask)."""
-        policy = {**policy, "intents": dict(policy["intents"]), "contours": set(policy["contours"])}
+        def copy(x):
+            return {**x, "intents": dict(x["intents"]), "contours": set(x["contours"])}
+        policy = copy(policy)
+        policy["each"] = [copy(one) for one in policy.get("each") or []]
         for leaf in pending or []:
+            if policy.get("blocked") and leaf.get("op") == "policy.widen":
+                continue            # on a list that shares nothing: a widening counts for them nowhere (policy_for)
             b = leaf.get("body") or {}
             if leaf.get("op") == "parse.substitute" and b.get("ask") == ask:
                 parse = b.get("parse")
             elif leaf.get("op") == "policy.widen" and b.get("person") == person and not b.get("void") \
                     and (not b.get("once") or b.get("from_ask") == ask):
                 i, p = b.get("intent"), b.get("precision")
-                if i in R.LADDER and p in R.LADDER[i] and R.rank(i, p) > R.rank(i, policy["intents"].get(i, "none")):
-                    policy["intents"][i] = p
-                if b.get("contour") is not None and rel.contour_ok(b["contour"]):
-                    policy["contours"].add(b["contour"])
+                for one in [policy, *policy["each"]]:     # a widening is the person's: it counts in each circle
+                    if i in R.LADDER and p in R.LADDER[i] and R.rank(i, p) > R.rank(i, one["intents"].get(i, "none")):
+                        one["intents"][i] = p
+                    if b.get("contour") is not None and rel.contour_ok(b["contour"]):
+                        one["contours"].add(b["contour"])
         return policy, parse
 
     def draft(self, r, o: dict, held: str | None = None, preview: bool = False, pending: list | None = None) -> dict:
@@ -1073,7 +1083,7 @@ class Desk:
         # §8.4: ready once the owner has sent this person one standard answer, the proof an automatic one carries
         proof = group or first or self.has_approval(person)
         risk, parts, rows_used, quotes_by_n = [], [], {}, {}
-        circle = v.circle_of(person)
+        circles = v.circles_of(person)
         hisdays, his = None, None
         if not group and not preview and any(SND.day_bound(a.get("intent")) for a in (parse or {}).get("asks") or []):
             # which of HIS days each part is about: only the day signer knows his zone (PROTOCOL.md §9). A reading
@@ -1126,12 +1136,15 @@ class Desk:
                                     his if isinstance(his, dict) else None)
         chk = None if preview else self.db.one("SELECT verdict FROM checks WHERE ask=?", r["id"])
         check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
-        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held, proof,
+        reason = self._ready_reason(parts, body, flag, first, dev, v, circles, stale, rng is not None, held, proof,
                                     check_held, self._unread(r, o), his == "stale")
-        widen = self._widen(parts, v, person)
+        # someone on a list that shares nothing gets nothing, widenings included (sender.blocked_by): none to offer
+        widen = None if policy.get("blocked") else self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
-                "channel": "group" if group else "link", "asker": asker, "person": person, "circle": circle,
+                "channel": "group" if group else "link", "asker": asker, "person": person,
+                # every circle the person is in (`circle`: the one, for apps that show one; null in none or several)
+                "circle": circles[0] if len(circles) == 1 else None, "circles": circles,
                 "question": {"frame": o["frame"], "group": o["group"], "root_pub": o.get("root_pub")} if group else
                 {"ask": o["ask"], "ask_sha256": P.ask_sha256(o["ask"]), "assertion": o.get("assertion") or None},
                 # what a peer may be sent for now: the owner's own words (fed-signer co-signs kind "owner" only)
@@ -1335,15 +1348,16 @@ class Desk:
                 "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
 
     def auto_without_parts(self, r, parse: dict | None) -> bool:
-        """An ask its person's circle answers by itself (every intent asked switched on): its draft may go without
-        him, so it is written without his own words and parts unless the circle lets quotes go by themselves
-        (`quotes_auto`, which policy.set2 never sets). The senders refuse such rows in it (sender.auto_draft)."""
+        """An ask one of its person's circles answers by itself (sender.auto_circle: every intent asked switched on
+        there): its draft may go without him, so it is written without his own words and parts unless that circle
+        lets quotes go by themselves (`quotes_auto`, which policy.set2 never sets). The senders refuse such rows in it
+        (sender.auto_draft)."""
         if channel_of(r) != "link":
             return False
         v = self.view()
-        circle = v.circle_of(r["person"])
         intents = [a.get("intent") for a in (parse or {}).get("asks") or []]
-        if not circle or not intents or not all(v.auto.get((circle, i)) for i in intents):
+        circle = SND.auto_circle(SND.release_state(self.state()), r["person"], intents)   # the one it goes through
+        if not circle:
             return False
         return not ((v.circles.get(circle) or {}).get("policy") or {}).get("quotes_auto")
 
@@ -1669,7 +1683,8 @@ class Desk:
                R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
                                           key=lambda p: R.rank("availability", p))) for d in days):
             return no("policy_precision")
-        if not R.hours_ok(policy["where"]) and any(d["obj"].get("times") is not None for d in days):
+        if not SND.hours_allowed(policy) and any(d["obj"].get("times") is not None or d["obj"].get("local") is not None
+                                                 for d in days):
             return no("stale")         # signed under a wider rule: the senders would refuse it. The next rows are near
         for d in days:
             date, s = d["obj"]["date"], d["obj"]["state"]
@@ -1729,7 +1744,7 @@ class Desk:
         return [q for _, _, q in scored[:3]]
 
     @staticmethod
-    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None, proof=True,
+    def _ready_reason(parts, body, flag, first, dev, v, circles, stale, told=False, held=None, proof=True,
                       check_held=False, unread=None, his_waits=False) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
@@ -1763,8 +1778,8 @@ class Desk:
             return "no_approval"                 # answered before, but never with a standard (template) answer
         if any(p["reason"] == "today" for p in parts):
             return "today"
-        pol = v.circles.get(circle, {}).get("policy") or {}
-        if any(p["intent"] in F.QUOTE_INTENTS for p in parts) and not pol.get("quotes_auto"):
+        pols = [v.circles.get(c, {}).get("policy") or {} for c in circles or []]
+        if any(p["intent"] in F.QUOTE_INTENTS for p in parts) and not (pols and all(x.get("quotes_auto") for x in pols)):
             return "quote"
         return "ready"
 

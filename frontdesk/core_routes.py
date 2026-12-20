@@ -21,6 +21,7 @@ import devices as DV
 import plural as PL
 import proto as P
 import render as RN
+import sender as SND
 import ticks as TK
 from core_desk import DAY_MS, DECISION_VALID_MS, Desk
 from fdhttp import HttpError, Router
@@ -414,6 +415,7 @@ def owner_router(desk: Desk) -> Router:
     # -- trust circles
     def circles(req):
         v, st = desk.view(), desk.state()
+        rel = SND.release_state(st)
         out = []
         for cid, c in v.circles.items():
             if c.get("deleted"):
@@ -429,6 +431,12 @@ def owner_router(desk: Desk) -> Router:
             # `contours`: his parts (and `never_out`, which can't be on); `intents`: for apps that still show the old
             # form, until they read `ticks`
             "circles": out, "contours": named,
+            # `several`: everyone in more than one circle (each gets what every circle of theirs allows), for the app
+            # to show the owner under `circle.several`, so a person placed twice by older records is never missed.
+            # `blocked`: those of their circles that share nothing (sender.blocked_by, the check every reader runs):
+            # such a list blocks, so they get nothing from any circle, and the app says so once (circle.several.blocked)
+            "several": [{"person": p, "circles": cs, "blocked": rel.blocked_by(p)} for p in sorted(v.person_circles)
+                        if len(cs := v.circles_of(p)) > 1],
             "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()],
             "versions": {f"{c}:{o}": n for (c, o), n in st.versions.items()}})
         out["words"] = {**out["words"], **TK.words(_lang(desk))}       # the registry's own: circles, kinds, levels
@@ -534,8 +542,9 @@ def owner_router(desk: Desk) -> Router:
         now = desk.clock()
         w = words(_lang(desk))
         people = {}
-        for pid in set(v.people) | set(v.person_circle) | {a.person for a in v.askers.values()}:
-            people[pid] = {"id": pid, "circle": v.circle_of(pid), "registry_id": v.people.get(pid, {}).get(
+        for pid in set(v.people) | set(v.person_circles) | {a.person for a in v.askers.values()}:
+            cs = v.circles_of(pid)          # `circle`: the one, for apps that show one (null in none or several)
+            people[pid] = {"id": pid, "circle": cs[0] if len(cs) == 1 else None, "circles": cs, "registry_id": v.people.get(pid, {}).get(
                 "registry_id"), "widenings": v.widenings.get(pid, []), "invites": [], "devices": [],
                 "budgets": v.budgets.get(pid), "held": bool(desk.db.one("SELECT 1 FROM holds WHERE person=?", pid))}
             since = now - desk.audit_days * DAY_MS                      # what the released ledger still holds
