@@ -49,9 +49,40 @@ class Waits(Refused):
     code = 4
 
 
-def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[dict]]:
+def roles_of(text: str) -> tuple[dict, dict]:
+    """({"account/name": {access_role, primary, data_owner}}, {account: his address}) from calendar-settings.json, what
+    the day signer decides whose each calendar is from (frontdesk/daysign.py calendar_class). An export from before it
+    named them, a malformed entry, or two calendars of one account under one name: not there, so that calendar stays
+    unclassified (its events plain busy, every range flagged)."""
+    try:
+        got = json.loads(text)
+    except ValueError:
+        return {}, {}
+    got = got if isinstance(got, dict) else {}
+    roles, twice = {}, set()
+    for c in got.get("calendars") if isinstance(got.get("calendars"), list) else []:
+        if not isinstance(c, dict):
+            continue
+        role = {"access_role": c.get("access_role"), "primary": c.get("primary"), "data_owner": c.get("data_owner")}
+        if not (isinstance(c.get("account"), str) and isinstance(c.get("calendar"), str)
+                and isinstance(role["access_role"], str) and isinstance(role["primary"], bool)
+                and isinstance(role["data_owner"], str)):
+            continue
+        cid = f"{c['account']}/{c['calendar']}"
+        if cid in roles:
+            twice.add(cid)
+        roles[cid] = role
+    addresses = got.get("addresses") if isinstance(got.get("addresses"), dict) else {}
+    return ({k: v for k, v in roles.items() if k not in twice},
+            {str(a): v for a, v in addresses.items() if isinstance(v, str) and v})
+
+
+def horizon_from_upcoming(lines: list[str], mtime_ms: int, roles: dict | None = None,
+                          addresses: dict | None = None) -> tuple[dict, list[dict]]:
     """calendars.json and events.jsonl (scripts/calendar-export.py --horizon's shape) from the main instance's
-    calendar-upcoming.jsonl records. What that export lacks is filled in the strict direction."""
+    calendar-upcoming.jsonl records. What that export lacks is filled in the strict direction; each calendar's access
+    role, primary and data owner, and his address in its account, come from calendar-settings.json (roles_of)."""
+    roles, addresses = roles or {}, addresses or {}
     cals: dict = {}
     events = []
     for line in lines:
@@ -62,8 +93,12 @@ def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[d
         if not isinstance(r, dict) or not r.get("id") or not r.get("start") or not r.get("end"):
             continue
         cal_id = f"{r.get('account', '')}/{r.get('calendar', '')}"
-        cals.setdefault(cal_id, {"account": r.get("account", ""), "id": cal_id, "name": r.get("calendar", ""),
-                                 "access_role": "", "primary": False, "generated": False})
+        if cal_id not in cals:
+            role = roles.get(cal_id) or {"access_role": "", "primary": False, "data_owner": ""}
+            cals[cal_id] = {"account": r.get("account", ""), "id": cal_id, "name": r.get("calendar", ""),
+                            "generated": False, **role}
+            if addresses.get(r.get("account", "")):
+                cals[cal_id]["account_address"] = addresses[r.get("account", "")]
         me = r.get("self_email") or ""
         attendees = [a for a in r.get("attendees") or [] if isinstance(a, str)]
         events.append({
@@ -75,7 +110,11 @@ def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[d
             # no `updated` in that export: any change to the record is a new version, unseen until the owner looks
             "updated": hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest()[:16],
             "assistant": True, "others": len([a for a in attendees if a != me]),
-            "summary": r.get("summary", ""), "location": r.get("location", ""), "time_zone": r.get("time_zone", "")})
+            "summary": r.get("summary", ""), "location": r.get("location", ""), "time_zone": r.get("time_zone", ""),
+            # him by his addresses, where the main export names them (an older one does not: then nothing on a
+            # calendar not his own reads as his, frontdesk/daysign.py by_him)
+            **{k: r[k] for k in ("organizer_me", "creator_me") if isinstance(r.get(k), bool)},
+            **({"my_response": r["my_response"]} if isinstance(r.get("my_response"), str) else {})})
     # that export ends 7 days after its start, in the middle of a day, and its file is written some minutes later: an
     # hour less, and the day signer stops at the last day that is whole in the owner's home zone
     covers_to = mtime_ms + (EXPORT_DAYS * 86400 - 3600) * 1000
@@ -168,9 +207,10 @@ def calendar(main_dir: str, circles: str, now: float, accept: bool = False) -> s
     text, mtime = read_main(os.path.join(main_dir, "calendar-upcoming.jsonl"), "the main instance's calendar export")
     if now - mtime > STALE_S:
         raise Refused(f"the main instance's calendar export is {int((now - mtime) // 3600)} h old")
-    accounts = accounts_of(read_main(os.path.join(main_dir, "calendar-settings.json"),
-                                     "the main instance's list of calendar accounts")[0], mtime)
-    meta, events = horizon_from_upcoming(text.splitlines(), int(mtime * 1000))
+    settings = read_main(os.path.join(main_dir, "calendar-settings.json"),
+                         "the main instance's list of calendar accounts")[0]
+    accounts = accounts_of(settings, mtime)
+    meta, events = horizon_from_upcoming(text.splitlines(), int(mtime * 1000), *roles_of(settings))
     out = os.path.join(circles, "calendar")
     last, said = load(os.path.join(out, "last-copy.json")), ""
     note = load(os.path.join(out, "incomplete.json")) or {}

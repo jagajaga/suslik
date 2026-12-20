@@ -834,7 +834,7 @@ def test_a_found_trip_reaches_the_writer_outside_the_lead_time_only(d):
         "circle": kit.circle, "contours": ["ct_open"], "intents": intents, "trip_lead_days": 3, "quotes_auto": False})
     RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
         {"id": found, "from": "2027-01-20", "to": "2027-01-21", "country": "DE", "city": None, "events": [],
-         "contours": ["ct_open"], "held": False}]})
+         "contours": ["ct_open"], "held": False, "sources": ["notes"]}]})
     kit.days(kit.person, "2027-01-20", 3)
     a = asked_card(kit)
     r, o = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a), kit.desk.read_open(a)

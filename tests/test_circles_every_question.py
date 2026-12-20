@@ -28,9 +28,10 @@ MAY = {"availability": "free_busy_day", "whereabouts": "city", "plans": "free_bu
        "meeting_request": "free_busy_day", "recommendation": "quotable", "preference": "quotable", "status": "quotable"}
 
 
-# an event he has not looked at yet: the day signer flags its day
+# three whole days around the 21st that an event no label has sorted yet fills: a run of hidden busy days, which the
+# day signer flags (a change he has not looked at flags nothing any more)
 NEW = {"account": "personal", "calendar_id": CALENDAR, "id": "ev-new", "uid": "ev-new",
-       "start": "2027-01-21T08:00:00Z", "end": "2027-01-21T18:00:00Z", "all_day": False, "status": "confirmed",
+       "start": "2027-01-20", "end": "2027-01-23", "all_day": True, "status": "confirmed",
        "organizer_self": True, "event_type": "default", "transparency": "opaque", "self_response": "accepted",
        "updated": "1", "assistant": False, "others": 0, "summary": "Invented event", "location": "", "time_zone": "UTC"}
 

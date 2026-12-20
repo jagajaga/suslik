@@ -493,7 +493,7 @@ def found_row(scene, tid=FOUND, frm="2027-01-20", to="2027-01-21", country="DE",
     return scene.w.signed("day-signer", "row", {
         "v": 1, "k": "trip", "id": f"t:{PERSON}:{tid}", "person": PERSON, "precision": precision, "trip": tid,
         "from": frm, "to": to, "country": country, "city": city, "record": None, "detected": tid,
-        "contours": list(contours), **scene.w.fresh(), **over})
+        "contours": list(contours), "sources": ["calendar"], **scene.w.fresh(), **over})
 
 
 def with_found(scene, row, asks=None):

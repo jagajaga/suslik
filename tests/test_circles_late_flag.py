@@ -39,7 +39,8 @@ def sent(front, flagged: bool | None = None) -> tuple[str, int]:
 
 
 def flag(front, on: bool = True) -> None:
-    """His calendar changes (or the event he had not seen is gone), and the day signer runs again."""
+    """His calendar fills the days around the 21st with an event not sorted yet (or it is gone again), and the day
+    signer runs again."""
     front.events = [NEW] if on else []
     front.release_store()
 
@@ -253,7 +254,7 @@ def test_a_polite_no_is_sent_again_whatever_the_day_signer_says_meanwhile(front)
 
 def test_a_flag_elsewhere_in_the_calendar_takes_nothing_back(front):
     a, slot = sent(front)
-    front.events = [{**NEW, "start": "2027-02-11T08:00:00Z", "end": "2027-02-11T18:00:00Z", "calendar_id": CALENDAR}]
+    front.events = [{**NEW, "start": "2027-02-10", "end": "2027-02-13"}]          # a run of hidden days, in February
     front.release_store()
     S.tick(front.desk)
     assert relayed(front) == []

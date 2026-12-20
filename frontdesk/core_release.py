@@ -124,17 +124,20 @@ class ReleaseStore:
 
     def found_trips(self) -> list:
         """The trips the day signer found and did not drop (`days/found.json`, signed, of its newest run): each
-        {id, from, to, country, city, held}, `held` when no one may receive it and its days show busy to everyone.
-        What Settings lists with "Not right?". Missing, stale or malformed: none."""
+        {id, from, to, country, city, held, sources}, `held` when no one may receive it and its days show busy to
+        everyone, `sources` what its evidence came from ("calendar", "notes" or both, in that order). What Settings
+        lists with "Not right?". Missing, stale or malformed: none."""
         s = self._signed(os.path.join("days", "found.json"), "day-signer", "found")
         o = s["obj"] if s is not None and self._fresh(s, self.day_head) else {}
         out = []
         for t in o.get("trips") or [] if o.get("k") == "found" else []:
             if isinstance(t, dict) and isinstance(t.get("id"), str) and _SAFE.match(t["id"]) \
                     and all(isinstance(t.get(k), str) for k in ("from", "to", "country")) \
-                    and (t.get("city") is None or isinstance(t["city"], str)) and isinstance(t.get("held"), bool):
+                    and (t.get("city") is None or isinstance(t["city"], str)) and isinstance(t.get("held"), bool) \
+                    and isinstance(t.get("sources"), list) and t["sources"] \
+                    and t["sources"] == [x for x in P.TRIP_SOURCES if x in t["sources"]]:
                 out.append({"id": t["id"], "from": t["from"], "to": t["to"], "country": t["country"],
-                            "city": t.get("city"), "held": t["held"]})
+                            "city": t.get("city"), "held": t["held"], "sources": list(t["sources"])})
         return sorted(out, key=lambda t: (t["from"], t["id"]))
 
     def flag(self, person: str, rng: dict):

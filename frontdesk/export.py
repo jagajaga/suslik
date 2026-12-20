@@ -9,8 +9,8 @@ the senders check again.
 For every person with a quote intent allowed, and every statement or quotable fact the owner marked for them:
 
 - **statements**: the text is the `log/content/` row whose salted hash the `statement.mark` binds;
-- **facts**: the edge's text from the graph must hash to the `quote.mark`'s sha256, else the mark has lapsed (a
-  digest question tells the owner);
+- **facts**: the edge's text from the graph must hash to the `quote.mark`'s sha256, else the mark has lapsed: its
+  fact is quoted no more, and nothing asks the owner (he marks the new text again if he wants it quoted);
 - the mark's contours must all be allowed for this person, live and not `never_out` (and `quotable_ok` for a fact);
   a contour with `separate_storage` (in the log or the definitions) needs the keyring;
 - the text must be in canonical form, and the person check (the registry snapshot and the graph's person nodes) must
@@ -334,11 +334,10 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
     RD.write_json(os.path.join(circles_dir, "release-head", "head.json"), compkey.sign_obj(priv, NAME, "head", {
         "v": 1, "k": "head", "signer": NAME, "export_seq": seq, "heads": dict(st.heads), "at": now,
         "not_after": now + NOT_AFTER_MS}))
-    asked = DG.lapsed_questions(st, circles_dir, out["lapsed"], priv, state_dir, now)
+    DG.publish(circles_dir, NAME, "export", priv, st, [], state_dir, now)     # drops what an older run asked
     RD.sign_mark(circles_dir, NAME, priv, st, now)
     return {"people": len(set(out["people"]) | set(parts)), "rows": sum(len(r) for r in out["people"].values()),
-            "parts": sum(len(r) for r in parts.values()),
-            "lapsed": len(out["lapsed"]), "questions": asked, "export_seq": seq}
+            "parts": sum(len(r) for r in parts.values()), "lapsed": len(out["lapsed"]), "export_seq": seq}
 
 
 # ------------------------------------------------------------------------------------------------ desk-dirty

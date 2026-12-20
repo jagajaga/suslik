@@ -15,18 +15,27 @@ Plus, separately (the past-events file above keeps its semantics):
   * repo:   data/calendar-upcoming.jsonl      — events from 24h ago to --upcoming-days ahead
                                                 (same record schema + self_response), for the
                                                 proactive morning brief; not written to the vault
-  * repo:   data/calendar-settings.json       — each account's Google Calendar time zone setting
+  * repo:   data/calendar-settings.json       — each account's Google Calendar time zone setting, its
+                                                own address ("addresses": the primary calendar's id),
+                                                and each exported calendar's "access_role", "primary"
+                                                and "data_owner" by account and name ("calendars"): an
+                                                experimental instance's desk-inputs copies them, so its
+                                                day signer can decide whose each calendar is
 
 Read-only against Google (calendar.readonly); writes only Calendar/ in the vault + the sidecar.
 Never touches the Telegram folder, the feeder, or the graph. Stdlib only. Idempotent: notes are
 regenerated deterministically from the full event set on every run.
 
 Horizon mode (circles, docs/CIRCLES.md §7.4 point 5; the scheduler's `calendar-horizon` fetch), into OUT only:
-  * OUT/calendars.json   {calendars: [{account, id, name, access_role, primary, generated}], until, fetched_at}:
-                         the unfiltered calendar list (the owner classifies each one himself)
+  * OUT/calendars.json   {calendars: [{account, id, name, access_role, primary, generated, data_owner}], until,
+                         fetched_at} (data_owner: Google's `dataOwner`, the address of a secondary calendar's
+                         owner; the day signer tells his calendars from shared ones by it):
+                         the unfiltered calendar list (the day signer decides whose each one is)
   * OUT/events.jsonl     every copy of every event from 24 h ago to --horizon days ahead, not deduplicated, with
                          calendar_id, organizer_self, event_type, transparency, self_response, updated, the
-                         assistant's tag, the organizer and the number of other attendees
+                         assistant's tag, the organizer and the number of other attendees; and, since Google's
+                         self flags are about the calendar a copy is on, organizer_me, creator_me and my_response:
+                         him by his accounts' addresses
   * OUT/settings.json    this fetch's own copy of the accounts' time zones
   It implies --upcoming-only and never writes the vault, data/calendar-*.jsonl or data/calendar-settings.json. It only
   fetches: the day signer, which has no network, reads it and verifies the signed logs.
@@ -59,6 +68,7 @@ OUT_SETTINGS = os.path.join(ROOT, "data", "calendar-settings.json")
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/calendar/v3"
+GMAIL = "https://gmail.googleapis.com/gmail/v1"
 TOKEN_PREFIX = "GOOGLE_REFRESH_TOKEN_"
 PAGE_SIZE = 2500
 MAX_DESC = 400        # truncate huge descriptions in the sidecar
@@ -145,6 +155,25 @@ def upcoming_events(tok: str, cal_id: str, days: int, now: datetime | None = Non
             return items
 
 
+def send_as(tok: str) -> list[str]:
+    """The account's send-as aliases (Gmail's settings, which the link's gmail.modify scope reads): addresses of his
+    too. Best effort: an account linked without that scope, or an error, gives none (then only fewer copies read as
+    his, as before)."""
+    try:
+        got = http_json(f"{GMAIL}/users/me/settings/sendAs", headers={"Authorization": f"Bearer {tok}"})
+    except (RuntimeError, OSError, ValueError):
+        return []
+    return [str(a["sendAsEmail"]) for a in got.get("sendAs") or [] if isinstance(a, dict) and a.get("sendAsEmail")]
+
+
+def his_addresses(listed: list) -> frozenset:
+    """Every address of his, casefolded: each account's primary calendar id (Google's is the account's address) and
+    its send-as aliases, from every account before any event is read (him_by_address)."""
+    out = {str(c["id"]) for _, _, cals in listed for c in cals if c.get("primary") is True and c.get("id")}
+    out.update(a for _, tok, _ in listed for a in send_as(tok))
+    return frozenset(a.casefold() for a in out)
+
+
 def account_timezone(tok: str) -> str:
     """The account's Calendar time zone setting (follows the owner when they travel)."""
     try:
@@ -154,13 +183,25 @@ def account_timezone(tok: str) -> str:
         return ""
 
 
-def upcoming_record(account: str, cal_name: str, ev: dict) -> dict:
-    """event_record + the owner's RSVP and the event's own time zone."""
+def upcoming_record(account: str, cal_name: str, ev: dict, mine: frozenset = frozenset()) -> dict:
+    """event_record + the owner's RSVP and the event's own time zone, and him by his addresses (him_by_address: an
+    experimental instance's desk-inputs copies them; Google's self flags are about the calendar a copy is on)."""
     rec = event_record(account, cal_name, ev)
     me = next((a for a in ev.get("attendees", []) if a.get("self")), {})
     rec["self_response"] = me.get("responseStatus", "")
     rec["time_zone"] = (ev.get("start") or {}).get("timeZone", "")
+    rec.update(him_by_address(ev, mine))
     return rec
+
+
+def him_by_address(ev: dict, mine: frozenset) -> dict:
+    """organizer_me, creator_me and my_response: the organizer, the creator, and the answer of the attendee, that
+    have one of his addresses (`mine`: each account's primary calendar id, casefolded)."""
+    his = next((a for a in ev.get("attendees", []) if not a.get("resource")
+                and str(a.get("email") or "").casefold() in mine), {})
+    return {"organizer_me": str((ev.get("organizer") or {}).get("email") or "").casefold() in mine,
+            "creator_me": str((ev.get("creator") or {}).get("email") or "").casefold() in mine,
+            "my_response": his.get("responseStatus", "")}
 
 
 # The private extended property google-actions puts on every event the assistant creates in circles mode (§7.4):
@@ -168,9 +209,11 @@ def upcoming_record(account: str, cal_name: str, ev: dict) -> dict:
 ASSISTANT_TAG = "suslikAssistant"
 
 
-def horizon_record(account: str, cal_id: str, ev: dict) -> dict:
+def horizon_record(account: str, cal_id: str, ev: dict, mine: frozenset = frozenset()) -> dict:
     """One copy of one event, as the day signer reads it (frontdesk/daysign.py). Unknown fields stay empty, which the
-    day signer reads as "not organised by the owner": every overlap is then busy."""
+    day signer reads as "not organised by the owner": every overlap is then busy. Google's `self` flags are about the
+    calendar this copy is on, not about him: on someone else's calendar they are that person. So he is also found by
+    his addresses (him_by_address)."""
     start, end = ev.get("start") or {}, ev.get("end") or {}
     attendees = [a for a in ev.get("attendees", []) if not a.get("resource")]
     me = next((a for a in attendees if a.get("self")), {})
@@ -182,6 +225,7 @@ def horizon_record(account: str, cal_id: str, ev: dict) -> dict:
         "all_day": "date" in start, "status": ev.get("status") or "",
         "organizer_self": (ev.get("organizer") or {}).get("self") is True,
         "organizer": (ev.get("organizer") or {}).get("email", ""),
+        **him_by_address(ev, mine),
         "event_type": ev.get("eventType") or "", "transparency": ev.get("transparency") or "opaque",
         "self_response": me.get("responseStatus", ""), "updated": ev.get("updated") or "",
         "assistant": ASSISTANT_TAG in private, "others": sum(1 for a in attendees if not a.get("self")),
@@ -193,7 +237,7 @@ def horizon_record(account: str, cal_id: str, ev: dict) -> dict:
 def horizon(tokens: dict[str, str], sec: dict[str, str], days: int, out: str, dry_run: bool,
             now: datetime | None = None) -> None:
     now = now or datetime.now(timezone.utc)
-    cals_out, events, tzs = [], [], {}
+    cals_out, events, tzs, listed = [], [], {}, []
     for label, rtok in sorted(tokens.items()):
         try:
             tok = access_token(sec, rtok)
@@ -201,12 +245,15 @@ def horizon(tokens: dict[str, str], sec: dict[str, str], days: int, out: str, dr
         except RuntimeError as e:
             raise SystemExit(f"✗ {label}: {e}") from e       # a partial fetch would look like free days: stop
         tzs[label] = account_timezone(tok)
+        listed.append((label, tok, cals))
+    mine = his_addresses(listed)                       # for every copy, before any is read
+    for label, tok, cals in listed:
         for cal in cals:
             cals_out.append({"account": label, "id": cal.get("id"),
                              "name": cal.get("summaryOverride") or cal.get("summary") or cal.get("id", "?"),
                              "access_role": cal.get("accessRole", ""), "primary": bool(cal.get("primary")),
-                             "generated": generated_calendar(cal)})
-            events += [horizon_record(label, cal["id"], e) for e in upcoming_events(tok, cal["id"], days, now)]
+                             "generated": generated_calendar(cal), "data_owner": cal.get("dataOwner") or ""})
+            events += [horizon_record(label, cal["id"], e, mine) for e in upcoming_events(tok, cal["id"], days, now)]
             time.sleep(0.2)
     print(f"horizon: {len(cals_out)} calendars, {len(events)} event copies, {days} days")
     if dry_run:
@@ -296,6 +343,13 @@ def render_day(date: str, recs: list[dict]) -> str:
 GENERATED_CALENDAR_DOMAIN = "@group.v.calendar.google.com"
 
 
+def calendar_role(account: str, name: str, cal: dict) -> dict:
+    """What the day signer decides whose a calendar is from (frontdesk/daysign.py calendar_class), for an upcoming
+    export's calendar named as its records name it: desk-inputs copies it beside the events."""
+    return {"account": account, "calendar": name, "access_role": cal.get("accessRole", ""),
+            "primary": cal.get("primary") is True, "data_owner": cal.get("dataOwner") or ""}
+
+
 def generated_calendar(cal: dict) -> bool:
     return (cal.get("id") or "").endswith(GENERATED_CALENDAR_DOMAIN)
 
@@ -335,6 +389,9 @@ def main() -> None:
     all_recs: list[dict] = []
     upcoming: list[dict] = []
     tzs: dict[str, str] = {}
+    addresses: dict[str, str] = {}             # each account's own address: its primary calendar's id
+    roles: list[dict] = []
+    listed = []
     for label, rtok in sorted(tokens.items()):
         try:
             tok = access_token(sec, rtok)
@@ -342,6 +399,12 @@ def main() -> None:
         except RuntimeError as e:
             print(f"✗ {label}: {e}", file=sys.stderr)
             continue
+        listed.append((label, tok, cals))
+    # his addresses, from every account before any event is read (him_by_address)
+    addresses.update({label: c["id"] for label, _, cals in listed for c in cals if c.get("primary") is True
+                      and c.get("id")})
+    mine = his_addresses(listed) if upcoming_days else frozenset()
+    for label, tok, cals in listed:
         print(f"{label}: {len(cals)} calendars")
         if upcoming_days:
             tzs[label] = account_timezone(tok)
@@ -360,7 +423,8 @@ def main() -> None:
                 except RuntimeError as e:          # upcoming is best-effort: never sink the export
                     print(f"  ✗ {name}: upcoming: {e}", file=sys.stderr)
                     up = []
-                upcoming += [upcoming_record(label, name, e) for e in up]
+                upcoming += [upcoming_record(label, name, e, mine) for e in up]
+                roles.append(calendar_role(label, name, cal))
             time.sleep(0.2)                     # polite pacing; quota is generous
 
     all_recs, upcoming = dedupe(all_recs), dedupe(upcoming)
@@ -372,7 +436,8 @@ def main() -> None:
                 for r in sorted(upcoming, key=lambda x: (x["start"], x["id"] or ""))))
             write_atomic(OUT_SETTINGS, json.dumps(
                 {"exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 "upcoming_days": upcoming_days, "time_zones": tzs}, indent=1) + "\n")
+                 "upcoming_days": upcoming_days, "time_zones": tzs, "addresses": addresses,
+                 "calendars": roles}, indent=1) + "\n")
     if args.upcoming_only:
         return
 

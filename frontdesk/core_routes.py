@@ -639,7 +639,7 @@ def owner_router(desk: Desk) -> Router:
                         for k in RN.languages()],
             "calendars": [{"id": k, "class": c, "line": w[f"calendar.{c}" if c else "isThisYourCalendar"]}
                           for k, c in v.calendars.items()],
-            "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
+            "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed", "sources": [],
                                                          "line": w["line.trip.confirmed"]} for k, t in v.trips.items()]
             + [{**{k: x for k, x in t.items() if k != "held"}, "sha": None,
                 "state": "held" if t["held"] else "candidate",

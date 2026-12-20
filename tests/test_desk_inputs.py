@@ -31,6 +31,12 @@ WORK, FAMILY, SIDE = "personal/Work", "personal/Family", "side/Projects"
 # calendar -> its one event: (day, from, to); the day signer's clock starts at NOW, 09:00 UTC on Monday 11 January 2027
 EVENTS = {WORK: ("2027-01-14", "08:00", "23:00"), FAMILY: ("2027-01-12", "08:00", "23:00"),
           SIDE: ("2027-01-15", "08:00", "23:00")}
+ADDRESSES = {"personal": "dana@example.test"}           # each account's own address, as the main export names it
+# what the main export says of each calendar (scripts/calendar-export.py calendar_role): Work is his primary one, and
+# Family he can write but someone else owns
+ROLES = [{"account": "personal", "calendar": "Work", "access_role": "owner", "primary": True, "data_owner": ""},
+         {"account": "personal", "calendar": "Family", "access_role": "writer", "primary": False,
+          "data_owner": "kim@example.test"}]
 ASKED = "2027-01-17"                                     # a day nothing is known of: the one that must carry the warning
 
 
@@ -51,14 +57,15 @@ class Desk:
         self.circles = self.cal.dir
         os.makedirs(os.path.join(self.circles, "calendar"), exist_ok=True)
 
-    def export(self, at, calendars=(WORK, FAMILY), accounts=("personal",), extra=(), settings_at=None):
+    def export(self, at, calendars=(WORK, FAMILY), accounts=("personal",), extra=(), settings_at=None, roles=None):
         rows = [record(c, *EVENTS[c]) for c in calendars] + list(extra)
         f = self.main / "calendar-upcoming.jsonl"
         f.write_text("".join(json.dumps(r) + "\n" for r in rows))
         os.utime(f, ns=(at * 1_000_000,) * 2)
         when = dt.datetime.fromtimestamp((settings_at or at) / 1000, dt.timezone.utc).isoformat(timespec="seconds")
         (self.main / "calendar-settings.json").write_text(json.dumps(
-            {"exported_at": when, "upcoming_days": 7, "time_zones": {a: "UTC" for a in accounts}}))
+            {"exported_at": when, "upcoming_days": 7, "time_zones": {a: "UTC" for a in accounts},
+             **({"calendars": roles, "addresses": ADDRESSES} if roles is not None else {})}))
 
     def copy(self, at, accept=False):
         """"" when it was copied, else the refusal's exit code."""
@@ -69,12 +76,11 @@ class Desk:
             self.said = str(e)
             return e.code
 
-    def set_up(self, calendars=(WORK, FAMILY)):
-        """The owner classed these calendars and has seen what is in the copy; the day signer has its marks."""
+    def set_up(self, calendars=(WORK, FAMILY)):   # () : he signed no class, as no app asks for one now
+        """The owner classed these calendars (the copy says no access role, so the day signer cannot tell whose they
+        are); the day signer has its marks."""
         for c in calendars:
             self.cal.classify(c, "mine")
-        events = [json.loads(x) for x in self.read("events.jsonl").splitlines()]
-        self.cal.seen_all(events)
         with pytest.raises(RD.NotReady):
             DS.run(self.circles, NOW - 2 * HOUR, state_dir=self.cal.state_dir)
         st = self.cal.w.state()
@@ -318,3 +324,49 @@ def test_what_is_missing_fails_the_doctor_and_reaches_no_app(desk, capsys):
     assert "Work" not in json.dumps(JS.rows(desk.circles, at))               # what desk-core gives the apps
     shutil.rmtree(os.path.join(desk.circles, "calendar"))
     assert JS.incomplete(desk.circles, at) == []
+
+
+def test_the_main_exports_roles_decide_whose_each_calendar_is_and_an_older_export_flags(tmp_path):
+    """No one asks him whose a calendar is. An export from before the main instance named each calendar's access role
+    and owner tells nothing: every day is flagged. Once it names them, the day signer decides: his own calendar's
+    events count, and on the one someone else owns only what he takes part in."""
+    d = Desk(tmp_path)
+    shared = record(FAMILY, "2027-01-13", "08:00", "23:00", "ev-kim")
+    d.export(T, extra=[{**shared, "self_response": ""}])
+    assert d.copy(T + MIN) == ""
+    d.set_up(calendars=())
+    assert d.asked(T + 2 * MIN) == FLAGGED
+    assert all(c["access_role"] == "" and "account_address" not in c
+               for c in json.loads(d.read("calendars.json"))["calendars"])
+    # the main export names him by address too: Family's event of the 12th he accepted, Kim's of the 13th not his
+    him = {"organizer_me": False, "creator_me": False}
+    d.export(T + 3 * MIN, calendars=(WORK,), roles=ROLES,
+             extra=[{**record(FAMILY, *EVENTS[FAMILY]), **him, "my_response": "accepted"},
+                    {**shared, "self_response": "accepted", **him, "my_response": ""}])
+    assert d.copy(T + 3 * MIN) == ""
+    cals = {c["id"]: c for c in json.loads(d.read("calendars.json"))["calendars"]}
+    assert (cals[WORK]["access_role"], cals[WORK]["primary"], cals[WORK].get("account_address")) == \
+        ("owner", True, "dana@example.test")
+    assert (cals[FAMILY]["access_role"], cals[FAMILY]["data_owner"]) == ("writer", "kim@example.test")
+    assert d.asked(T + 4 * MIN) == CLEAR
+    assert d.state("2027-01-14") == "busy"                 # his own calendar
+    assert d.state("2027-01-12") == "busy"                 # on Family, one he accepted
+    assert d.state("2027-01-13") == "free"                 # on Family, Kim's plans, though "self" on Kim's copy
+    copied = {e["id"]: e for e in map(json.loads, d.read("events.jsonl").splitlines())}
+    assert (copied["ev-kim"].get("organizer_me"), copied["ev-kim"].get("my_response")) == (False, "")
+
+
+def test_the_roles_are_read_strictly_and_an_unclear_one_is_left_out():
+    good = {"account": "personal", "calendar": "Work", "access_role": "owner", "primary": True, "data_owner": ""}
+    roles, addresses = DI.roles_of(json.dumps({"calendars": [good], "addresses": {"personal": "dana@example.test"}}))
+    assert roles == {WORK: {"access_role": "owner", "primary": True, "data_owner": ""}}
+    assert addresses == {"personal": "dana@example.test"}
+    for text in ("not json", "[]", json.dumps({"time_zones": {"personal": "UTC"}}),            # an older export
+                 json.dumps({"calendars": "x", "addresses": ["dana@example.test"]})):
+        assert DI.roles_of(text) == ({}, {}), text
+    bad = [{**good, "primary": "yes"}, {**good, "access_role": None}, {**good, "data_owner": 1}, {**good, "account": 2},
+           {k: v for k, v in good.items() if k != "calendar"}, "Work"]
+    assert DI.roles_of(json.dumps({"calendars": bad}))[0] == {}
+    twice = [good, {**good, "access_role": "reader"}]                       # two calendars of one name: whose is whose?
+    assert DI.roles_of(json.dumps({"calendars": twice}))[0] == {}
+    assert DI.roles_of(json.dumps({"addresses": {"personal": "", "side": None}}))[1] == {}

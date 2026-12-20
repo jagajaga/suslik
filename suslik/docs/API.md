@@ -1466,20 +1466,19 @@ GET /api/v1/asks/digest → {
   "lines": [{"id": "expiring" | "no_draft" | "review" | "held" | "unsorted", "text": "<one sentence>"}],
   "expiring": ["cd_…"],
   "questions": [{"id", "from": "day-signer" | "desk-export", "item": {"obj", "sig", "by"}, "sealed": "<base64url>"}],
-  // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9; the app signs the `change`
-  // leaf inside the opened question verbatim (calendar.classify, calendar.seen, trip.confirm), and "Seen all" only
-  // when every item it signs has its own entry in the question's `entries`, each shown (PROTOCOL.md §9)
+  // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9. Empty today: the day
+  // signer decides whose each calendar is and reads it as it is now, and desk-export asks nothing about a lapsed
+  // mark, so neither publishes a question (each run clears what an older one left)
   "marks": [{"obj", "sig", "by"}],
   "summary": null | AutoSummary }
 ```
 
 The digest is the owner's batch moment (§8.5): default 09:00 and 19:00, his times in `circles-settings`. "Send N
 ready" opens a sheet listing **every** ready card's full body and recipient (from the cards), above one Send and one
-biometric. `questions` are the calendar, trip, new-event and lapsed-mark questions, signed by the component that made
-them and sealed to the approver devices (purpose `digest`): desk-core relays them and cannot read them; the app
-verifies the signature, opens the seal, and shows the words inside it. Their answers are signed changes
-(`calendar.seen`, `calendar.classify`, `trip.confirm`) posted to `POST /api/v1/circles/changes`; answering triggers a
-re-export, and affected cards are redrafted in place. An open card with no draft because his rows or his name were
+biometric. `questions` are questions signed by the component that made them and sealed to the approver devices
+(purpose `digest`): desk-core relays them and cannot read them; the app verifies the signature, opens the seal, and
+shows the words inside it. None is asked today (the calendar, "Seen all" and lapsed-mark questions are gone: the
+server decides those itself, PROTOCOL.md §9). An open card with no draft because his rows or his name were
 missing is redrafted within half a minute of their coming, and one whose flag statement is about to end is redrafted over
 the newest rows; neither is pushed again, and a card whose text went to the draft check in the last 30 minutes stays.
 A decision signed over the card before answers `changed`, and the ask stays open.
@@ -1700,10 +1699,15 @@ GET   /api/v1/circles-settings → {
   "wording": [{"lang": "en", "templates": {"<template id>": "<text>"}, "defaults": {"<template id>": "<text>"}}],
                                              // every language there is a pack for; templates {}: he changed none
   "calendars": [{"id", "class": "mine" | "shared" | "not_mine" | null, "line"}],
+            // only the classes an older app signed (calendar.classify): the day signer decides each calendar
+            // itself (PROTOCOL.md §9 "Whose calendar it is"), and the apps no longer ask
   "segments": {"tz": "<IANA zone>" | null, "days": [{"weekday": 1, "morning": ["08:00", "13:00"], …}]},
-  "trips": [{"id": "tr_…", "sha", "state": "confirmed", "line"}
+  "trips": [{"id": "tr_…", "sha", "state": "confirmed", "sources": [], "line"}
             | {"id": "tf_…", "sha": null, "state": "candidate" | "held", "from", "to",
-               "country": "<ISO 3166-1 alpha-2>", "city": null | "<as some circle may hear it>", "line"}],
+               "country": "<ISO 3166-1 alpha-2>", "city": null | "<as some circle may hear it>",
+               "sources": ["calendar"] | ["notes"] | ["calendar", "notes"], "line"}],
+            // `sources`: what the trip's evidence came from, an event of his calendar and/or a fact of his memory
+            // (his notes), in that order; the app names the source from it alone. [] for a trip he confirmed.
             // a trip Suslik found in his calendar and notes (he is never asked "Is this a trip?"): candidate, the
             // day signer signed it for someone; held, it told no one and its days show busy to everyone. "Not
             // right?" signs trip.confirm {trip: <its id>, contours: [], deleted: true, from, to, country} (its
@@ -1798,8 +1802,8 @@ otherwise the route named above.
 | changes | `hold.lift` | `hold:<pe>` | `{person}` | `…/release-hold` |
 | changes | `settings.set` | `settings:<key>` | `{key: "digest" \| "quiet" \| "delivery", value}` | C |
 | changes | `home.set` | `home` | `{sha}` (content, JSON text: `{"tz": "<IANA>", "days": [7 entries, Monday first, each [[from, to], [from, to], [from, to]] in hours (a number or "HH:MM")]}`: the home zone and the morning, afternoon and evening of each weekday; a missing or malformed entry falls back to 08–13, 13–18, 18–23) | C |
-| changes | `calendar.classify` | `calendar:<calendar>` | `{calendar, class: "mine" \| "shared" \| "not_mine"}`, `calendar` = hex sha256 of the calendar's id (no address in the log) | C (the leaf inside the sealed digest answer, signed verbatim) |
-| changes | `calendar.seen` | `seen` | `{items: [[event id, updated, event_sha]]}`, a seen deletion `[event id, "", ""]` (the exact list shown) | C (the leaf inside the sealed digest answer, signed verbatim) |
+| changes | `calendar.classify` | `calendar:<calendar>` | `{calendar, class: "mine" \| "shared" \| "not_mine"}`, `calendar` = hex sha256 of the calendar's id (no address in the log); his word on that calendar, over the day signer's own decision. No app asks it any more | C (older apps) |
+| changes | `calendar.seen` | `seen` | `{items: [[event id, updated, event_sha]]}`, a seen deletion `[event id, "", ""]`. Taken, read by no one: a change he has not looked at holds no day | C (older apps) |
 | changes | `slot.accept` | `slot:<ask>` | `{ask, sha}` (content: `{start, minutes, tz}` as JSON text, salted; `tz` the asker's zone) | decisions (meeting Accept) |
 | changes | `peer.invite` | `invite:<invite>` | `{invite: 32 hex, person?}` (phase 4) | `/peers/*` |
 | changes | `peer.accept` | `peer:<fp>` | `{group, fp, person}` (phase 4; `fp` = hex(sha256(root pub)), 64 digits) | `/peers/*` |
