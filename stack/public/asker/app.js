@@ -50,7 +50,6 @@ let revoked = new Set();
 let session = null;
 let pinState = "ok";            // ok | none (never saw a fragment) | reset (a link with another fingerprint)
 let otherLink = false;          // this load's link is a fresh invite for another asker than the pinned one
-let codeShown = false;          // the device check's code is on the page: Copy is the screen's one solid button
 let pushOn = false;             // notices turned on in this page's lifetime (the line says so where the button was)
 let retryTimer = null;
 
@@ -622,7 +621,6 @@ function step(id, cls, title, note) {
 
 async function device() {
   const box = $("device");
-  codeShown = false;
   if (session.device === "confirmed") {
     box.hidden = true;
     // said once: on the load that sees the check this browser waited on come through
@@ -631,7 +629,6 @@ async function device() {
       delete store.checking;
       save(store);
     }
-    $("send").classList.remove("quiet");
     return;
   }
   if (store.checking !== store.credId) {
@@ -659,7 +656,7 @@ async function device() {
     } else if (await L.ownerChange(pf, chain, "askers", "asker.nonce", revoked)) {
       // the owner's signed nonce came, but this browser lost the key the code is made from
       step("step-start", "done", say("check_started"), null);
-      step("step-code", "now", say("confirm_code"), say("storage_lost"));
+      step("step-code", "now", say("check_code_next"), say("storage_lost"));
       $("check-note").hidden = true;
       $("notify-code").hidden = true;
       $("notify-code-state").hidden = true;
@@ -676,10 +673,7 @@ async function device() {
     $("notify-code").hidden = true;
     $("notify-code-state").hidden = true;
     box.classList.add("now");
-    codeShown = true;
   }
-  // one solid button on the screen: while the code waits to be sent, it is Copy, and Send is quiet
-  $("send").classList.toggle("quiet", codeShown);
 }
 
 // While the owner has a step to take, the page asks the gate every few seconds whether the owner took it, and when it is
@@ -850,7 +844,6 @@ async function main() {
   $("sign-out").addEventListener("click", signOut);
   $("notify-code").addEventListener("click", () => notifyOptIn($("notify-code")));
   $("try-again").addEventListener("click", tryAgain);
-  $("copy-code").addEventListener("click", () => copy($("code").dataset.digits || "", $("copy-code")));
   $("copy-link").addEventListener("click", () => copy(location.href, $("copy-link")));
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || !session || otherInvite() || $("ask").hidden) return;

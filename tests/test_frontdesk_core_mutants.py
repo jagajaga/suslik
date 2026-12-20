@@ -331,6 +331,12 @@ MUTANTS = [
     ("the clock refusal's behind word is missing in Russian", "vectors/words.json",
      '   "clock.behind": "Часы этого устройства отстают на {minutes} мин. Включите автоматическое время и подпишите '
      'ещё раз.",\n', "", REVIEW, "as_agreed"),
+    ("the asker page asks for the number by message again", "core_words.json",
+     '"asker.confirm_code_note": "Say it then. Don\'t send it in a message: anyone with your link could send one."',
+     '"asker.confirm_code_note": "The same way you got the link: in a message, or say it."', REVIEW, "as_agreed"),
+    ("the asker page says code again in Russian", "core_words.json",
+     '"asker.unconfirmed": "Вопрос у адресата. Ответ сможет прийти только после проверки числа."',
+     '"asker.unconfirmed": "Вопрос у адресата. Ответ сможет прийти только после проверки кода."', REVIEW, "as_agreed"),
     ("the suspended device's line is missing in English", "core_words.json",
      '  "line.approver.suspended": "Suspended until {date}: a recovery is removing it",\n', "", REVIEW, "as_agreed"),
     ("GET /v1/approvers never shows a provisional device", "core_routes.py",

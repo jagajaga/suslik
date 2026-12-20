@@ -17,7 +17,7 @@ import { WIDTHS, chromium, eachMutant, findings, found, mutantPage, pageWithAuth
          startStand } from "./kit.mjs";
 
 const HELD = "Saved. It goes to Alex when the check starts.";
-const WITH = "With Alex. No answer can reach you until the code is checked.";
+const WITH = "With Alex. No answer can reach you until the number is checked.";
 const WAITING = "No answer yet. If none comes, it closes";
 const FAILED = "This didn't reach Alex. Nothing is waiting for an answer.";
 const Q = "Are you free for a call on Tuesday afternoon?";

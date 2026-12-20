@@ -3,6 +3,7 @@
 (and, in tests/test_frontdesk_core_mutants.py, a mutant that breaks the rule). Invented names and data only."""
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -2620,6 +2621,22 @@ def test_the_card_and_digest_words_read_as_agreed():
         for k in ("asker.intro", "asker.link_dead", "asker.down",
                   *(k for k in core[lang] if k.startswith("asker.heading") and not k.endswith("_note"))):
             assert not core[lang][k].rstrip().endswith("."), f"{lang} {k}: a heading ends without a full stop"
+    # confirming a phone by its number (the owner's "Confirm it's {person}"): the owner sends the number, calls or
+    # meets the person, asks which number they see and taps it. Never by message: anyone with the link could send it.
+    # The asker page says so, and says number where the owner's app does, never code
+    assert [core[lang][k] for lang in ("en", "ru") for k in ("asker.step_code", "asker.step_code_note",
+                                                             "asker.check_code_next", "asker.confirm_code",
+                                                             "asker.confirm_code_note")] == [
+        "Say a 6-digit number",
+        "The person who invited you will call or meet you and ask for it. It shows it's really you.",
+        "Tell {owner} the number", "{owner} will call or meet you and ask for this number",
+        "Say it then. Don't send it in a message: anyone with your link could send one.",
+        "Назовите число из 6 цифр",
+        "Пригласивший позвонит или встретится с вами и спросит его. Так видно, что это действительно вы.",
+        "Назовите число", "{owner} позвонит или встретится с вами и спросит это число",
+        "Тогда и назовите его. Не отправляйте его сообщением: прислать число может любой, у кого есть ваша ссылка."]
+    for lang, word in (("en", r"\bcodes?\b"), ("ru", r"\bкод")):
+        assert not {k: v for k, v in core[lang].items() if k.startswith("asker.") and re.search(word, v, re.I)}, lang
     # the approving devices' rows (GET /v1/approvers `state`); {date} is the app's, from provisional_until and the
     # pending revocation's effective_at
     assert [core[lang][k] for lang in ("en", "ru") for k in ("line.approver.provisional",

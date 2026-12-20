@@ -45,7 +45,7 @@ test("invite, passkey, code, ask, a verified answer", { skip }, async () => {
   // commit before reveal: the owner records the device, then the nonce; the page shows the code it computes
   const { code } = await control("pending");
   await page.reload();
-  await page.getByText("Send this code to Alex", { exact: true }).waitFor();
+  await page.getByText("Alex will call or meet you and ask for this number", { exact: true }).waitFor();
   assert.equal((await page.locator("#code").textContent()).replace(/\s/g, ""), code);
   await shot(page, "2-code");
   await control("confirm");
