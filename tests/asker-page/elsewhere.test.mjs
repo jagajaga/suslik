@@ -103,7 +103,13 @@ async function life(env = {}, pictures = false) {
     const again = await cards.count();
     if (again !== 3) bad.push(`${again} cards with every ask listed twice`);
   } catch (e) {
-    return found(e);
+    try {
+      return found(e);
+    } catch {
+      // not a finding but a broken run: what the stand said, for a control that fails says nothing of why
+      console.log(`the stand's log:\n${stand.log().slice(-4000)}`);
+      throw e;
+    }
   } finally {
     await control("repeat", { on: false }).catch(() => {});
     await a.ctx.close();
