@@ -2001,3 +2001,19 @@ def test_a_repository_that_cannot_be_made_is_recorded_as_a_failed_backup(tmp_pat
     st = json.load(open(os.path.join(conn.more.base, "backup-status.json")))
     assert st["last_backup_result"] == "failed" and "could not create the repository" in st["last_backup_error"]
     assert not any("--once" in a for a in host.ran)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_google_add_all_then_limit(host, conn, allowed):
+    linked(host)
+    conn._gl = drive_google(G + "drive" if allowed else "", email="new@example.org")
+    login = conn.start_login("google", {"label": "new", "redirectUri": CALLBACK})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    assert {G + s for s in ("drive", "contacts.readonly", "gmail.readonly", "calendar.readonly",
+                            "calendar.events", "gmail.modify", "gmail.compose")} <= set(q["scope"][0].split())
+    conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] == "done", 10)
+    assert (host._secrets.get(C.DRIVE_GATE + "NEW") == "on") == allowed
+    login = conn.start_login("google", {"label": "new", "redirectUri": CALLBACK, "parts": ["gmail"], "drive": False})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    assert set(q["scope"][0].split()) == {"openid", "email", G + "gmail.readonly"}

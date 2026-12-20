@@ -57,6 +57,10 @@ says how to fix what does not (a disabled API opens the console page that turns 
 
 ## Google Drive (full access), from the apps
 
+**Add account** requests Gmail, Calendar, Contacts, drafts, events, mail management and full Drive together by default.
+Google lets you decline permissions. Only a granted Drive scope turns on the Drive tools.
+Use the account controls to remove individual services or add Drive separately later.
+
 **Settings ▸ Connections ▸ Google Drive** (listed once the Google client is saved) ▸ **Allow with Google** opens
 Google's page in the browser. It asks for the `drive` scope (full access to every file the account can open; it also
 covers the Docs, Sheets and Slides APIs), added to what the account already allows (incremental consent,
