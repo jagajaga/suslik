@@ -2094,7 +2094,20 @@ pipeline, every action is one its permissions allow).
 | `GET /api/v1/agents/:id/stream` | SSE with named events, JSON data, step ids and Last-Event-ID replay. Fetch the bundle after reconnecting. |
 | `POST /api/v1/agents/:id/:op` | Owner commands return a Bundle. Use `start`, `pause`, `resume`, `stop` or `run` with an empty object. Use `edit` with changed fields while draft or paused, `read` with optional item id, `action` with `{item,action,text?}`, or `undo` with `{rule}`. |
 
-The personal-agents skill proposes a draft with a Start card in an owner chat. Scheduled work runs
+The list omits superseded versions. On the detail URL, `?revisions=1` returns `{currentId, revisions: Agent[]}`
+with earlier versions newest first. Their original IDs still open their read-only results. With
+`?includeRevisions=1` the response includes the regular bundle fields, `currentId`, `revisions` and
+`workers` from that version's own chat. Worker fields are id, parentId, title, status, stepCount, startedAt,
+endedAt and the current step label.
+
+The owner may reconcile earlier duplicates with `POST /api/v1/agents/:id/reconcile` on the approved version
+to keep. Supply `{"previousIds":["ag_earlier"]}` explicitly. All entries must come from the same chat and
+have no active job. This retires the selected schedules and carries their recorded spending forward.
+
+The personal-agents skill proposes a draft with a Start card in an owner chat. For revisions the draft tool
+takes `agent.reviseId` from that chat. Edit also binds the next proposal for 15 minutes. A draft can replace
+an earlier draft, but replacing an approved schedule requires a new owner approval. For independent agents
+with the same title, pass `agent.separate=true` explicitly. Scheduled work runs
 as an isolated one-shot OpenClaw job with a finite tool list. Each new job receives active rules.
 The first inactive date is evaluated in the schedule's zone. Daily spending resets at local midnight.
 Reported usage is checked between jobs, so the last job can overshoot a limit. Missing costs pause the agent.
