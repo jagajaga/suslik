@@ -178,8 +178,8 @@ MUTANTS += [(what, file, text, repl, AUTO) for what, file, text, repl in [
     ("heads.min skipped for automatic answers", "gate.py",
      '        self.check_heads_min(item, v)\n        row = self.store.one("SELECT ask FROM asks',
      '        row = self.store.one("SELECT ask FROM asks'),
-    ("the manifest to the page", "gate.py", '"rows": [_signed_part(r) for r in item.get("rows") or []],\n',
-     '"rows": [_signed_part(r) for r in item.get("rows") or []], "manifest": item.get("manifest"),\n'),
+    ("the manifest to the page", "gate.py", ' else [_signed_part(r) for r in item.get("rows") or []],\n',
+     ' else [_signed_part(r) for r in item.get("rows") or []], "manifest": item.get("manifest"),\n'),
 ]]
 REFUSED = "test_frontdesk_gate_refused.py"
 MUTANTS += [(what, file, text, repl, REFUSED) for what, file, text, repl in [

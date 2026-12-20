@@ -84,9 +84,9 @@ MUTANTS = [
      'obj.get("flag") is True and snd.get("flagged") is True and single)', 'obj.get("flag") is True and single)',
      ["test_a_flagged_range_goes_only_alone"]),
     ("a signed flag line stands in for the statement", "sender.py",
-     '    _need(flag is not None, "flagged")\n    obj = _signed(flag',
+     '    obj = _flag_over(flag, days,',
      '    if flag is None and snd.get("flagged") is True and single:\n        return None\n'
-     '    _need(flag is not None, "flagged")\n    obj = _signed(flag',
+     '    obj = _flag_over(flag, days,',
      ["test_the_flag_line_signed_never_stands_in_for_the_statement"]),
     ("a flag statement about another person passes", "sender.py",
      'obj.get("k") == "flags" and obj.get("person") == person, "flagged")', 'obj.get("k") == "flags", "flagged")',
@@ -220,8 +220,8 @@ MUTANTS = [
      '    _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)\n'
      '          and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")', "    pass",
      ["test_the_flag_statement_covers_every_day_and_is_fresh"]),
-    ("a stale flag statement passes", "sender.py", "    _fresh(obj, rel, head_days, now, chains)\n    _need(obj.get(\"flag\")",
-     "    _need(obj.get(\"flag\")", ["test_the_flag_statement_covers_every_day_and_is_fresh"]),
+    ("a stale flag statement passes", "sender.py", "    _fresh(obj, rel, head_days, now, chains)\n    return obj\n\n\ndef in_manifest",
+     "    return obj\n\n\ndef in_manifest", ["test_the_flag_statement_covers_every_day_and_is_fresh"]),
     ("an owner sentence needs no verdict", "sender.py",
      '        _check_verdict(item.get("verdict"), snd, extra, rel, single)\n', "",
      ["test_an_added_sentence_needs_its_own_verdict"]),

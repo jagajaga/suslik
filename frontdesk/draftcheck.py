@@ -5,8 +5,10 @@ desk-core writes `check-in/<ask>.json` = {signed: {env, leaves, sig}, text, lang
 envelope is the owner's, op `draft.check`, with one `text` leaf whose sha256 is the body's `body_sha256`
 (PROTOCOL.md §13). draft-check:
 
-- **accepts only** texts an approver signed (valid at the head he signed against and now), so desk-core cannot use it
-  to look anything up: anything else gets no verdict at all;
+- **accepts only** texts an approver signed (valid at the head he signed against and now), or the text of a written
+  answer desk-llm-proxy signed (`draft`, `kind: "answer"`: the one an automatic circle sends if the owner does not
+  answer first, which desk-core asks about as `check-in/<ask>.auto.json`), so desk-core cannot use it to look
+  anything up: anything else gets no verdict at all;
 - **detects other people** by the registry's folded names and the graph's person nodes (frontdesk/desk_people.py);
 - **scores overlap** with the owner's own data: the body's word 3-grams that hold at least two rare words (words not
   common in his notes, by graph-tools/lexicon.py's CorpusStats, so no word list) are looked up in his labelled facts,
@@ -81,6 +83,19 @@ def accepted(signed: dict, text: str, st: CH.State) -> bool:
             return False
         return P.verify_leaf(env, leaf, item["index"], item["path"], sig, st.approvers[env["key"]].pub)
     except (KeyError, TypeError, P.ProtoError):
+        return False
+
+
+def drafted(draft, text: str, st: CH.State) -> bool:
+    """Or a written answer desk-llm-proxy signed (frontdesk/draft_schema.py), under its key in the approver chain,
+    whose text is exactly this body: desk-core cannot make one say what it likes, only ask about Suslik's own words."""
+    try:
+        pub = st.components.get("desk-llm-proxy")
+        if not pub or not isinstance(draft, dict) or not compkey.verify_obj(draft, "desk-llm-proxy", "draft", pub):
+            return False
+        o = draft["obj"]
+        return o.get("v") == P.VERSION and o.get("k") == "draft" and o.get("kind") == "answer" and o.get("text") == text
+    except (KeyError, TypeError, AttributeError, ValueError):
         return False
 
 
@@ -264,7 +279,7 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
             continue
         if not isinstance(text, str) or answered(os.path.join(circles_dir, "check-out", n), text, at, P.pub_of(priv)):
             continue
-        if accepted(req.get("signed") or {}, text, st):
+        if accepted(req.get("signed") or {}, text, st) or drafted(req.get("draft"), text, st):
             todo.append((ask, req, text, stamp))
     read_at = now if fixed else RD.now_ms()      # the verdicts' time: after the requests were read, never before one
     if not todo:

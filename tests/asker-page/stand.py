@@ -36,6 +36,10 @@ import proto as P  # noqa: E402
 from gate_kit import AutoYes, Clock, World, Yes  # noqa: E402
 
 EDGE = os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile")
+# Suslik's written answer going by itself, signed by desk-llm-proxy: as desk-core sends it, and signed but not one
+# the page may show as automatic (a holding reply, another ask's or asker's, another text than the one shown)
+DRAFTS = {"draft": {}, "draft_holding": {"kind": "holding"}, "draft_ask": {"ask_sha256": "0" * 64},
+          "draft_asker": {"asker": "as_bob"}, "draft_text": {"text": "Free all week."}}
 RATE_MAX = G.RATE_MAX
 
 
@@ -214,7 +218,8 @@ class Stand(G.Handler):
                 {"intents": ("availability", "quote")} if v == "intent" else \
                 {"intents": ("availability", "plans")} if v == "uncovered" else \
                 {"parse_for": "0" * 64} if v == "parse" else \
-                {"bind": {"to": {"channel": "link", "asker": "as_dana", "person": "pe_bob"}}} if v == "person" else {}
+                {"bind": {"to": {"channel": "link", "asker": "as_dana", "person": "pe_bob"}}} if v == "person" else \
+                {"draft": DRAFTS[v]} if v in DRAFTS else {}
             raw = {"parse_asker": {"parse_extra": {"asker": "as_bob"}}, "bind_extra": {"bind": {"note": "x"}},
                    "bind_kind": {"bind": {"k": "card"}},
                    "bind_asker": {"bind": {"to": {"channel": "link", "asker": "as_bob", "person": "pe_dana"}}}}

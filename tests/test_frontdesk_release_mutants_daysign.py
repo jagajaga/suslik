@@ -220,7 +220,7 @@ MUTANTS = [
      '            head = S._signed(json.load(f), "head", rel, NAME)', '            head = json.load(f)["obj"]',
      ["test_the_day_signer_trusts_its_own_head_only_under_its_enrolled_key"]),
     ('the day signer renders from rows it did not sign', 'sender.py',
-     'all(isinstance(r, dict) and r.get("by") == "day-signer"\n                                                    for r in item["rows"])',
+     'all(isinstance(r, dict) and r.get("by") == "day-signer"\n                                                        for r in item["rows"])',
      'True',
      ['test_the_day_signer_writes_nothing_for_an_answer_it_refuses']),
     ('the day signer co-signs another body', 'sender.py',

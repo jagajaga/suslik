@@ -21,7 +21,8 @@ before(async () => {
   stand = await startStand();
   vectors.good = await stand.control("auto_vector");
   for (const variant of ["flag", "noauto", "row", "intent", "uncovered", "parse", "two_circles", "person",
-                         "parse_asker", "bind_extra", "bind_kind", "bind_asker"])
+                         "parse_asker", "bind_extra", "bind_kind", "bind_asker", "draft", "draft_holding", "draft_ask",
+                         "draft_asker", "draft_text"])
     vectors[variant] = await stand.control("auto_vector", { variant });
   // after every switch the stand signed, so the chain holds them all
   doc = await stand.control("approvers");
@@ -95,8 +96,21 @@ async function expectations(Lib) {
   for (const [variant, want] of [["flag", "flag"], ["noauto", "flag"], ["row", "rows"], ["intent", "intent"], ["uncovered", "switch"],
                                  ["parse", "parse"], ["two_circles", "switch"], ["person", "flag"],
                                  ["parse_asker", "another asker"], ["bind_extra", "bind"], ["bind_kind", "bind"],
-                                 ["bind_asker", "another asker"]])
+                                 ["bind_asker", "another asker"], ["draft", ""], ["draft_holding", "draft"],
+                                 ["draft_ask", "draft"], ["draft_asker", "draft"], ["draft_text", "draft"]])
     await check(`signed, but ${variant}`, vectors[variant].answer, vectors[variant], want);
+  // Suslik's written answer, as desk-core sends it now: the draft is checked, and changed on the way it fails
+  const drafted = vectors.draft;
+  for (const [what, [tamper, want]] of Object.entries({
+    "the draft by desk-core": [(a) => (a.draft.by = "desk-core"), "draft"],
+    "the draft's text changed": [(a) => (a.draft.obj.text = "Busy all week."), "draft"],
+    "the draft null": [(a) => (a.draft = null), "draft"],
+    "a row beside the draft": [(a) => a.rows.push(clone(good.answer.rows[0])), "rows"],
+  })) {
+    const a = clone(drafted.answer);
+    tamper(a);
+    await check(what, a, drafted, want);
+  }
   // an automatic answer is not an owner-signed one
   const asOwners = { chain, askId: good.ask_id, askSha256: good.ask_sha256, asker: "as_dana" };
   if ((await Lib.verifyAnswer(answer, asOwners)) === "")
@@ -141,6 +155,13 @@ const MUTANTS = [
   ["a cut chain", '  if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";\n  const b = ans.bind',
    "  const b = ans.bind"],
   ["no component keys", "if (typeof pub === \"string\") components[name] = pub;", ";"],
+  ["a draft by any signer", 'draft = await verifyComponent(ans.draft, "desk-llm-proxy", "draft", chain);',
+   "draft = ans.draft?.obj;"],
+  ["a holding reply goes by itself", 'draft.kind !== "answer" || ', ""],
+  ["a draft for another ask", "draft.ask_sha256 !== askSha256 ||", ""],
+  ["a draft for another asker", "\n        draft.asker !== asker || ", "\n        "],
+  ["a draft of another text", " || draft.text !== ans.body.text", ""],
+  ["a row beside a draft", " || (draft && ans.rows.length)", ""],
 ];
 
 test("every guard of verifyAuto can fail: each mutant of lib.js is caught", async () => {
