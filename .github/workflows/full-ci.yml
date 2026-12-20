@@ -1,3 +1,4 @@
+# Run the optional full suite when someone adds the full-ci label to a pull request.
 # GitHub evaluates the newest suite per workflow on a commit. Even a skipped
 # label event in test.yml would hide the required CI verdict from the push.
 name: Optional full CI
