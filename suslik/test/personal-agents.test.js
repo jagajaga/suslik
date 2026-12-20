@@ -181,7 +181,23 @@ test('owner chat drafts via the plugin API, then a real app card starts only its
   assert.equal(cancel.json().message.role, 'user');
   assert.equal(cancel.json().message.text, 'Cancel');
   assert.equal((await app.inject({ url, headers })).json().agent.state, 'running');
-  const replacement = await bridge.personalAgents.draft({ reviseId: id, goal: 'New goal' }, chat.id);
+  const propose = agent => bot.inject({ method: 'POST', url: '/internal/agents/draft',
+    headers: { authorization: 'Bearer local' }, payload: { sessionKey: payload.sessionKey, agent } });
+  assert.equal((await propose(payload.agent)).json().id, id, 'an exact retry after Start returns the running agent');
+  const pause = await app.inject({ method: 'POST', url: url + '/pause', headers, payload: {} });
+  assert.equal(pause.statusCode, 200, pause.body);
+  const retry = await propose(payload.agent);
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.equal(retry.json().id, id, 'an exact retry leaves the previous schedule paused');
+  const revision = { reviseId: id, goal: 'New goal' };
+  const replaced = await propose(revision);
+  assert.equal(replaced.statusCode, 200, replaced.body);
+  const replacement = bridge.personalAgents.get(replaced.json().id).bundle;
+  const again = await propose(revision);
+  assert.equal(again.statusCode, 200, again.body);
+  assert.equal(again.json().id, replacement.agent.id);
+  assert.equal(bridge.personalAgents.get(id).bundle.agent.state, 'paused');
+  assert.equal((await propose({ ...revision, separate: true })).statusCode, 400, 'contradictory intent is invalid');
   cards.attachPending(chat.id, null);
   const replacementCard = bridge.personalAgents.get(replacement.agent.id).card;
   const approve = { ...answer, url: answer.url.replace(card, replacementCard),
@@ -478,4 +494,69 @@ test('same schedule revision waits for the next paid slot and respects total spe
   assert.equal(paused.pauseReason, 'budget');
   assert.equal(paused.nextRunAt, null);
   assert.equal(paused.budget.spentTotal, 1);
+});
+
+test('rejected batches stay open for corrections and never become successful empty reports', async () => {
+  const env = setup();
+  const report = await running(env);
+  const { runner, agents } = env;
+  const title = { type: 'text', value: 'A' };
+  const items = [{ key: 'first', fields: { title } }, { key: 'second', fields: { title, wrong: title } }];
+  assert.throws(() => runner.report({ ...report, items }), /retry/);
+  assert.throws(() => runner.report({ ...report, summary: 'Two results' }), /rejected/);
+  assert.equal(agents.get(report.agentId).bundle.items.length, 0);
+  assert.equal(agents.get(report.agentId).bundle.runs[0].counts.found, 0);
+  delete items[1].fields.wrong;
+  const link = agents.get(report.agentId).bundle.agent.fields.find(f => f.type === 'link').key;
+  items[1].fields[link] = { type: 'link', value: 'https://example.com/product' };
+  const result = runner.report({ ...report, items, summary: 'Two leads' });
+  assert.equal(result.accepted, 2);
+  assert.equal(result.counts.new, 2);
+  const snapshot = agents.get(report.agentId);
+  assert.deepEqual(snapshot.bundle.items[0].fields[link], { type: 'link', url: 'https://example.com/product' });
+  assert.equal(snapshot.bundle.items[0].match, false);
+  assert.equal(snapshot.job.retryItems, undefined);
+  assert.throws(() => runner.report({ ...report, items }), /active run/);
+});
+
+test('missing retry pauses on error and still accounts for usage', async () => {
+  const env = setup();
+  const report = await running(env);
+  assert.throws(() => env.runner.report({ ...report, items: [{ key: 'item', fields: [] }] }), /retry/);
+  await env.runner.finish(report.agentId, report.runId, 0.21, 'ok');
+  const { agent, runs } = env.agents.get(report.agentId).bundle;
+  assert.equal(agent.budget.spentTotal, 0.21);
+  assert.equal(runs[0].status, 'error');
+  assert.match(runs[0].summary, /invalid fields/);
+});
+
+test('worker updates invalidate only the matching agent chat for its owner', async () => {
+  const { runner, agents } = setup();
+  const { agent } = await agents.draft({ template: 'research' }, 99);
+  const messages = [];
+  agents.events.on(agent.id, e => messages.push(e));
+  runner.workerChanged(99, 1);
+  runner.workerChanged(agent.chatId, 2);
+  assert.equal(messages.length, 0);
+  runner.workerChanged(agent.chatId, 1);
+  assert.deepEqual(messages, [{ type: 'agent', data: agent }]);
+});
+
+test('the next isolated run receives stable keys without copying private item history', async () => {
+  const env = setup();
+  const report = await running(env);
+  const a = env.agents.get(report.agentId).bundle.agent;
+  const link = a.fields.find(f => f.type === 'link').key;
+  const item = { key: 'known', fields: { [link]: { type: 'link', url: 'https://example.com/known' },
+    title: { type: 'text', value: 'Private full title' } } };
+  env.runner.report({ ...report, items: [item], summary: 'One lead' });
+  await env.runner.finish(report.agentId, report.runId, 0.1, 'ok');
+  env.agents.command(a.id, 'run');
+  await env.runner.tick();
+  const message = env.calls.filter(c => c.method === 'cron.add').at(-1).spec.payload.message;
+  const { seen, requiredKeysByType } = JSON.parse(message.split('\n').at(-1));
+  assert.deepEqual(requiredKeysByType.link, ['type', 'url']);
+  assert.deepEqual(requiredKeysByType.image, ['type', 'urls']);
+  assert.deepEqual(seen, [{ key: 'known', status: 'new', url: 'https://example.com/known' }]);
+  assert.ok(!message.includes('Private full title'));
 });
