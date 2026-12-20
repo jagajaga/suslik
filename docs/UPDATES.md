@@ -21,6 +21,14 @@ Every release is on one of two channels, and the GitHub release kind says which:
   build that is already published into a full release and "latest". Nothing is built again: the bytes that ran
   upstream are the stable ones. v1.0.0 is the first stable release.
 
+For the server, dispatch promotion on `main` with a version newer than stable. It checks the selected
+release's `images.lock` against `SHA256SUMS` and copies just those digests to
+`ghcr.io/jagajaga/suslik-stable:<service>-vX.Y.Z`. Only this package needs public visibility and
+`jagajaga/suslik` needs Actions write access to it. The original build packages stay private. Each
+tag and digest must serve the locked manifest anonymously before the release can become latest.
+If a copy or check fails, the selected images already copied may be public. Fix the failure and
+rerun promotion with the same tag.
+
 The public links follow stable: `releases/latest` and its downloads, `setup.sh`, the setup page, the landing page's
 download buttons and new installs. A server chooses with `UPDATE_CHANNEL` (`stable` by default): `./install set
 UPDATE_CHANNEL=upstream`, or the apps' **Settings ▸ Updates ▸ Update channel**, which sets the same through the
