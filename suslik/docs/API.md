@@ -2101,6 +2101,10 @@ An action opens a preparation card in the agent chat. A separate approval is req
 
 ## Widgets
 
+The optional `media` array uses the same gallery as interactive cards. It travels with the message
+metadata for the native app. The HTML document and the read-only Telegram page stay isolated
+from the gallery. The document cannot read the media links or load resources from the network.
+
 The bot can attach a mini-app to a reply: one self-contained HTML document that the app runs under the bubble (a game,
 calculator, chart, form that computes). It decides that itself, with the `suslik_widget` tool of the `suslik-cards`
 OpenClaw plugin, which posts it to the bot listener (`POST /internal/widgets`, title ≤ 80 chars, HTML ≤ 500 KB, height

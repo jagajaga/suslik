@@ -120,6 +120,7 @@ const WIDGET_PARAMETERS = {
   additionalProperties: false,
   properties: {
     title: { type: 'string', description: 'Short name shown on the card, ≤ 80 chars, in the language of the chat.' },
+    media: { ...PARAMETERS.properties.media, description: 'Optional native gallery beside the widget. Photos and videos stay outside the HTML sandbox.' },
     html: { type: 'string', description: 'One complete self-contained HTML document, ≤ 500 KB: all CSS and JS inline, images as data: URLs.' },
     height: { type: 'integer', description: 'Preferred height in the chat, in dp (120-1200; the app may show less). It scrolls inside. A sudoku is about 520.' },
   },
