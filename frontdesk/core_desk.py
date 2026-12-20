@@ -1424,7 +1424,7 @@ class Desk:
                 # else the new draft (or none) replaces it, kept with the facts it was given as they passed the check
                 if not (ready and not obj["kind"]):
                     sug.update(state="ready" if obj["kind"] else "failed", why=obj["why"], signed=got,
-                               policy=ctx["policy"], given=dict(ctx["checked"]))
+                               policy=ctx["policy"], given=dict(ctx["checked"]), ready_at=self.clock())
             elif why == "later":
                 tries = had.get("tries", 0) + 1
                 sug.update(tries=tries, next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])

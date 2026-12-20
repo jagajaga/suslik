@@ -349,6 +349,8 @@ def owner_router(desk: Desk) -> Router:
                                                                          "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
                           "learned": S.learned(desk, card),
+                          # whether Suslik's draft goes by itself, and when, unless he answers first
+                          "auto": S.auto_view(desk, x, card) if x["state"] == "open" else None,
                           **(_waits(w, card, chk, held_by, unset, desk.clock()) if x["state"] == "open" else NO_WAIT),
                           # an ask that came back is as open as any other: what became of the answer before says nothing
                           "decided": None if x["state"] in ("open", "declined") else _decided(w, d, held_by),

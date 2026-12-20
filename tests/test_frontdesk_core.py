@@ -267,10 +267,10 @@ def test_a_reissue_whose_body_would_differ_goes_back_to_the_owner(kit):
     assert len(answers(kit, ask_id)) == n
 
 
-def another_day(kit, day="2027-01-22", text="And on the 22nd?"):
+def another_day(kit, day="2027-01-22", text="And on the 22nd?", lang="en"):
     """A further ask about another range (the same range again would be a repeat, §7.6), with its flag answered."""
     kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": day, "to": day})])
-    ask_id, s, out = kit.ask(text=text)
+    ask_id, s, out = kit.ask(text=text, lang=lang)
     assert s == 200, out
     kit.desk.process_pending()
     kit.release_run()
@@ -637,7 +637,7 @@ def test_bits_out_of_desk_core(kit):
     assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "verdict",
                                "quotes",
                                "slot_at", "switches", "signed", "asker", "nonce", "bind", "cosig",
-                               "approved"}
+                               "approved", "draft"}
 
 
 def test_the_mount_for_federation(kit):
@@ -975,16 +975,20 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     assert s == 200, out
     state = sender_state(kit, second)
     state.asks[second]["cred"] = AS.cred_sha256(kit.cred_pub)
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []     # no draft of Suslik's: nothing goes, never the template
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", second)["state"] == "open"
+    text = kit.auto_ready(second)
     sent = S.auto_release(kit.desk, NOW + 3600_000)
-    assert [x["ask"] for x in sent] == [second]
+    assert [x["ask"] for x in sent] == [second] and sent[0]["body"] == text
     assert answers(kit, second) == [] and not [i for i in kit.call("GET", "/v1/outbound", query={
         "after": "0", "wait": "0"}, router=kit.gate)[1]["items"] if i["item"]["type"] == "auto"]   # not co-signed yet
     kit.cosign()
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "auto"]
     assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "bind", "cosig",
-                       "slot_at", "approved"} \
+                       "slot_at", "approved", "draft", "verdict"} \
         and set(it) <= D.OUTBOUND_KEYS
+    assert it["bind"]["obj"]["body_sha256"] == P.dhash({"text": text}) and it["draft"]["obj"]["text"] == text
     ledger = SND.Ledger()
     res = SND.check_outbound(it, state, ledger, NOW)
     assert res.ok, res.code
@@ -1015,7 +1019,7 @@ def test_an_automatic_answer_falls_back_when_the_day_signer_holds_it(kit):
         ("release", "auto_switch.set", f"auto:{kit.circle}:availability",
          {"circle": kit.circle, "intent": "availability", "on": True})]))
     assert s == 200, out
-    assert S.auto_release(kit.desk, NOW + 3600_000) == []
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []       # desk-core holds it by the card's flag, draft or not
     assert [x["reason"] for x in opened_summary(kit)["fell_back"]] == ["auto_blocked"]
     assert kit.card(second)[0] is not None
 

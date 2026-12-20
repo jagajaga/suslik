@@ -323,6 +323,12 @@ MUTANT_TARGETS = {
     "tests/test_frontdesk_drafter_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
                                                 "tests/frontdesk_kit.py", "tests/test_frontdesk_drafter.py",
                                                 "graph-tools/contours.py"),
+    # "send Suslik's answer if I don't": the copy of frontdesk/, the kits and tests copy_tree puts beside it, and the
+    # two test files its mutants run
+    "tests/test_circles_auto_draft_mutants.py": (
+        "frontdesk/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
+        "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_review.py", "tests/test_circles_auto_draft.py",
+        "tests/test_frontdesk_render.py", "graph-tools/contours.py"),
     # circles' scheduled jobs and an experimental instance's inputs: what they break, and the tests each one runs
     "tests/test_circles_jobs_mutants.py": (
         "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "scripts/trip-detect.sh",

@@ -1372,6 +1372,8 @@ CardItem = {
   "refusal": null | {"text", "preview"},
   "partial": null | {"parts": [{"n": 0}], "text", "preview"},
   "learned": null | Learned,
+  "auto": null | {"goes": true, "release_at": 1795622700000, "why": null}      // an automatic circle's ask: see below
+        | {"goes": false, "release_at": null, "why": "<code>"},
   "unset": ["owner_name"], "waits_for": ["day-signer"], "waits_line": null | "<one sentence>",   // what holds its draft up
   "names": {"person": "<hint>", "circle": "<hint>" | null},
   "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",    // null: it is open
@@ -1456,6 +1458,20 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
     circle" alone. A reason is shown only with its circle, in `suggested.line`. Words: `first.title`,
     `first.question` (`{circle}` the circle's name), `first.yes`, `first.choose`, `line`.
 - **`learned`** (phase 3, "Rules learned from approvals"): see below.
+- **`auto`** (an ask whose person's circle answers by itself; `null` for every other ask, and once it is decided): in
+  an automatic circle what goes when the owner does not answer is **Suslik's written answer**, the card's
+  `suggestion` text exactly, never a template sentence. `goes: true`: that text leaves at `release_at` (ms, a whole
+  minute) unless he answers first; the app shows the one text (the draft) and the words `auto.goes` ("Goes
+  automatically at {time} unless you answer first"), filling `{time}` from `release_at` in its own zone. `release_at`
+  is the release moment (the digest's time plus 45 minutes) of the first digest at or after both the question and its
+  ready draft came, so he has had the draft in front of him for at least those 45 minutes. `goes: false`: nothing goes
+  by itself, the question waits for him, and `why` says why (app words are not needed; the card's own lines say what
+  he must do): `unavailable`, `hold`, `suspended`, `over_budget`, `check_held` (the draft check held a text of his),
+  `writing` (he sent the draft check another text), `first_ask` and `no_approval` (a first answer to a person always
+  waits for him), `no_draft`, `not_an_answer` (a holding reply or a polite no), `checking` (draft-check has not
+  looked at the draft yet), `later`, `substitute`, any `ready_reason` of an automatic answer (`unconfirmed`, `quote`,
+  `today`, `blocking`, `auto_blocked`, `policy_precision`), or a code of the senders' check of the draft
+  (`auto_context`: what it was written from changed; `held`, `policy_contour`, `row_precision`, …; PROTOCOL.md §10).
 
 ```json
 GET /api/v1/asks/digest → {
@@ -1486,7 +1502,8 @@ the newest rows; neither is pushed again, and a card whose text went to the draf
 A decision signed over the card before answers `changed`, and the ask stays open.
 `marks`: every reader's signed mark, for the head-behind alarm.
 `release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers
-go out. An answer he signs goes out at the sender's own time (`decided.slot_at`).
+go out: Suslik's written answers to the questions that were in this digest with their draft (each card's own
+`auto.release_at`). An answer he signs goes out at the sender's own time (`decided.slot_at`).
 
 ```json
 POST /api/v1/asks/decisions      signed: op "asks.decide" (PROTOCOL.md §3 and §10)

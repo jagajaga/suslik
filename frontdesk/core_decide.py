@@ -23,7 +23,7 @@ from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_M
 from fdhttp import HttpError
 
 OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "verdict", "quotes", "slot_at",
-                 "switches", "signed", "asker", "nonce", "bind", "cosig", "approved"}
+                 "switches", "signed", "asker", "nonce", "bind", "cosig", "approved", "draft"}
 
 
 def body_sha256(text: str) -> str:
@@ -502,6 +502,8 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
     """The refused item with its rows, manifest and flag fetched again, or None if what the owner signed (the body
     and preview hashes; for an automatic answer, the switches and the body) would no longer come out of them."""
     fresh = desk.fresh_flag(card)
+    if item.get("type") == "auto" and item.get("draft") is not None:
+        return _rematerialise_draft(desk, r, card, item, fresh)
     if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] != "template":
         return {**item, "flag": fresh}                   # his own words and the polite no tell no days: no flag needed
     if desk.told_range(card["parts"]) is not None and \
@@ -537,6 +539,29 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
         return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],
                 "hisdays": mat["hisdays"]}
     return None
+
+
+def _rematerialise_draft(desk: Desk, r, card: dict, item: dict, flag) -> dict | None:
+    """Suslik's draft going by itself, with the rows it was written from, the manifest, his-days statement and flag
+    fetched again: only while every check of it still passes as at its release (sender.auto_draft), so each row still
+    says what it said when the draft was written."""
+    from core_release import ReleaseStore
+    o = desk.read_open(r["id"])
+    if o is None:
+        return None
+    ctx = desk.context_rows(r, o, desk._parse_of_open(r, o))
+    if not ctx["current"]:
+        return None
+    new = {**item, "rows": ctx["rows"], "manifest": ctx["manifest"], "flag": flag, "hisdays": ctx["hisdays"]}
+    st = desk.state()
+    store = ReleaseStore(desk.dir, st.components, desk.clock())
+    try:
+        SND.auto_draft(new, SND.release_state(st), r["person"], card["parse"]["obj"], r["lang"], r["ask_sha256"],
+                       r["asker"], (store.day_head or {}).get("obj"), (store.export_head or {}).get("obj"),
+                       SND.Ledger(), desk.clock())
+    except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return None
+    return new
 
 
 def delivered(desk: Desk, b: dict) -> dict:

@@ -444,6 +444,7 @@ def sender_vectors() -> dict:
                       {**auto, "parse": today_parse, "hisdays": his("ak_1", today_parse)}, {}, NOW))
         cases.append(("past not_after: the day signer's home-zone midnight has passed", auto,
                       {}, NOW + 3 * HOUR))
+        cases += draft_cases(w, state, auto, rows, ask_sha, to)
         # the flag rule (PROTOCOL.md §10 "Flags"): what the statement says, and how the card was signed
         yes = w.flags(PERSON, TODAY, "2027-03-11", flag=True)
         alone = w.decision("ak_1", ask_sha, to, "template", body, preview, flagged=True)
@@ -489,6 +490,52 @@ def sender_vectors() -> dict:
                          "(PROTOCOL.md §10).",
                 "genesis_hex": w.genesis_raw.hex(), "records_hex": records, "heads": heads, "channel": "link",
                 "asks": state.asks, "cases": out}
+
+
+def draft_cases(w, state, auto, rows, ask_sha, to) -> list:
+    """Suslik's written answer going by itself (PROTOCOL.md §10, sender.auto_draft): the draft desk-llm-proxy signed,
+    the rows it was written from (none of today), draft-check's verdict over its text, and the bind over that text."""
+    import draft_schema as DS
+    text = "I'm free on Tuesday and Wednesday, my time."
+    given = [r for r in rows if r["obj"]["k"] != "day" or r["obj"]["date"] > TODAY]
+    pol = S._auto_policy(auto, state.rel, PERSON, auto["parse"]["obj"])[2]
+    his_obj = auto["hisdays"]["obj"]
+
+    def draft(rs=given, **over):
+        return w.signed("desk-llm-proxy", "draft", {
+            "v": 1, "k": "draft", "ask_sha256": ask_sha, "asker": ASKER,
+            "context_sha256": DS.context_sha256([r["obj"] for r in rs], his_obj, DS.not_ticked(pol)), "dropped": 0,
+            "kind": "answer", "why": None, "text": text, "preview": None, "lang": "en", "used": [rs[1]["obj"]["id"]],
+            "missing": [], "model": "stand-in", "at": NOW - HOUR, **over})
+
+    def bound(body=text, **item):
+        b, c = w.bind({"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": ask_sha, "to": to,
+                       "body_sha256": CN.body_sha256(body), "at": NOW - HOUR})
+        return {**auto, "rows": given, "draft": draft(), "verdict": w.verdict(CN.body_sha256(text)), "bind": b,
+                "cosig": c, **item}
+
+    good = bound()
+    return [
+        ("phase 3: Suslik's written answer", good, {}, NOW),
+        ("phase 3: Suslik's holding reply", {**good, "draft": draft(kind="holding")}, {}, NOW),
+        ("phase 3: Suslik's polite no", {**good, "draft": draft(kind="decline")}, {}, NOW),
+        ("phase 3: a draft written for another ask", {**good, "draft": draft(ask_sha256="ab" * 32)}, {}, NOW),
+        ("phase 3: a draft written for another asker", {**good, "draft": draft(asker="as_other")}, {}, NOW),
+        ("phase 3: a draft some of whose rows the proxy dropped", {**good, "draft": draft(dropped=1)}, {}, NOW),
+        ("phase 3: a draft not desk-llm-proxy's", {**good, "draft": w.signed("desk-core", "draft",
+                                                                             draft()["obj"])}, {}, NOW),
+        ("phase 3: a bind over another text than the draft's", bound("Not this answer."), {}, NOW),
+        ("phase 3: a draft written from a row that is no longer given", {**good, "rows": given[:-1]}, {}, NOW),
+        ("phase 3: a draft written from a row of today", {**good, "rows": rows, "draft": draft(rows)}, {}, NOW),
+        ("phase 3: a draft written before a day changed", {**good, "draft": draft(given[:-1])}, {}, NOW),
+        ("phase 3: a draft draft-check held", {**good, "verdict": w.verdict(CN.body_sha256(text), "held")}, {}, NOW),
+        ("phase 3: a draft draft-check could not check",
+         {**good, "verdict": w.verdict(CN.body_sha256(text), "failed")}, {}, NOW),
+        ("phase 3: a verdict over another text", {**good, "verdict": w.verdict(CN.body_sha256("Other."))}, {}, NOW),
+        ("phase 3: a draft with no verdict", {**good, "verdict": None}, {}, NOW),
+        ("phase 3: a draft over a range not cleared for automatic answers",
+         {**good, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {}, NOW),
+    ]
 
 
 def _entry(dates, n=0, **over) -> dict:

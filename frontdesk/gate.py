@@ -1470,6 +1470,8 @@ class Gate:
                   "rows": [_signed_part(r) for r in item.get("rows") or []],
                   "bind": _signed_part(item.get("bind")),
                   "cosig": {"sig": item["cosig"].get("sig"), "by": item["cosig"].get("by")}}
+        if item.get("draft") is not None:       # Suslik's written answer: the page checks it is his for this ask
+            answer["draft"] = _signed_part(item["draft"])
         self._deliver(item, v, asker, now, moment, answer, pin=int(moment * 1000), kind="auto", meta=meta)
 
     def _auto_text(self, item: dict, res) -> str:
