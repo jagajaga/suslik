@@ -482,7 +482,6 @@ export async function verifyComponent(o, signer, kind, chain) {
 }
 
 const AUTO_INTENTS = new Set(["availability", "whereabouts", "plans", "meeting_request"]);
-const ROW_KINDS = new Set(["day", "trip"]);
 
 // PROTOCOL.md §12: an automatic answer is bound to its ask, its asker and its text by desk-core and co-signed by the
 // auto co-signer, each under its own component key from the approver chain, with kind `bind`.
@@ -490,16 +489,16 @@ export const BIND_SIGNER = "desk-core";
 export const AUTO_COSIGNER = "day-signer";
 const BIND_FIELDS = ["ask", "ask_sha256", "at", "body_sha256", "k", "to", "v"];
 
-/** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows, bind, cosig,
- *  draft?}. With `draft` (Suslik's written answer, the form desk-core sends now) its text is that draft's, which
- *  desk-llm-proxy signed for this ask and asker as a real answer, and it comes with no rows.
- *  for this page's own ask, checked only against what the page pinned itself: `askId`, `askSha256` and `ask` as it
+/** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows: [], bind,
+ *  cosig, draft}: Suslik's written answer, never a template. Its text is the draft's, which desk-llm-proxy signed for
+ *  this ask and asker as a real answer, and it comes with no rows at all; one with no draft fails ("draft").
+ *  For this page's own ask, checked only against what the page pinned itself: `askId`, `askSha256` and `ask` as it
  *  kept them when it asked, `asker` from its invite, and `credSha256` when it holds its key. Both bindings (desk-core's
  *  and the co-signer's) over one obj naming that ask, that asker and this text; the parse desk-llm-proxy signed for
  *  this question, naming the same asker and the ask's own lang and tz; a day signer's explicit "no flag" that also lets
- *  the range go out automatically (`auto: true`); rows the day signer signed, all for the bound person; and the owner's
- *  own `auto_switch.set` records, on, for one circle, covering every intent the parse found. Every key comes from the
- *  approver chain replayed from the pinned genesis. Anything missing or unknown fails. Returns "" or a short reason. */
+ *  the range go out automatically (`auto: true`); and the owner's own `auto_switch.set` records, on, for one circle,
+ *  covering every intent the parse found. Every key comes from the approver chain replayed from the pinned genesis.
+ *  Anything missing or unknown fails. Returns "" or a short reason. */
 export async function verifyAuto(ans, { chain, askId, askSha256, ask, asker, credSha256 = null, seenHead = null,
                                         revoked = new Set() }) {
   if (!ans || ans.auto !== true || typeof ans.body?.text !== "string" || !ans.body.text) return "shape";
@@ -524,17 +523,11 @@ export async function verifyAuto(ans, { chain, askId, askSha256, ask, asker, cre
   const flag = await verifyComponent(ans.flag, "day-signer", "flags", chain);
   if (!flag || flag.k !== "flags" || flag.flag !== false || flag.auto !== true || flag.person !== o.to.person)
     return "flag";
-  let draft = null;
-  if (ans.draft !== undefined) {
-    draft = await verifyComponent(ans.draft, "desk-llm-proxy", "draft", chain);
-    if (!draft || draft.k !== "draft" || draft.kind !== "answer" || draft.ask_sha256 !== askSha256 ||
-        draft.asker !== asker || draft.text !== ans.body.text) return "draft";
-  }
-  if (!Array.isArray(ans.rows) || (draft && ans.rows.length)) return "rows";   // a draft comes with no row at all
-  for (const r of ans.rows) {
-    const row = await verifyComponent(r, "day-signer", "row", chain);
-    if (!row || !ROW_KINDS.has(row.k) || row.person !== o.to.person) return "rows";
-  }
+  // never a template: Suslik's written answer, his for this ask, or nothing
+  const draft = await verifyComponent(ans.draft, "desk-llm-proxy", "draft", chain);
+  if (!draft || draft.k !== "draft" || draft.kind !== "answer" || draft.ask_sha256 !== askSha256 ||
+      draft.asker !== asker || draft.text !== ans.body.text) return "draft";
+  if (!Array.isArray(ans.rows) || ans.rows.length) return "rows";   // a draft comes with no row at all
   if (!Array.isArray(ans.switches) || !ans.switches.length) return "switch";
   const circles = new Set();
   const on = new Set();

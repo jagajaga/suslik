@@ -591,19 +591,19 @@ def test_a_found_trip_goes_to_no_circle_that_may_not_hear_where_he_is(scene):
 
 
 def test_phase3_a_found_trip_never_goes_automatically(scene):
-    """The owner's rule: a found trip goes only in a draft he approves. An automatic answer whose dates meet one is
-    refused (the day signer's flag statement says `auto: false` there first); one about other days still goes."""
+    """The owner's rule: a found trip goes only in a draft he approves. An automatic answer written from one is
+    refused, whether its dates meet the asked ones (the day signer's flag statement says `auto: false` there first)
+    or not: Suslik's draft may tell anything it was given."""
     ledger = auto_scene(scene)
 
     def auto_with(row):
         item = auto_item(scene)
-        return bound(scene, {**item, "rows": item["rows"] + [row], "manifest": scene.w.manifest(
-            PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1", row["obj"]["id"]])})
+        return bound(scene, drafted(scene, {**item, "rows": item["rows"] + [row], "manifest": scene.w.manifest(
+            PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1", row["obj"]["id"]])}))
 
     assert check(scene, auto_with(found_row(scene, frm="2027-01-14", to="2027-01-15")), ledger).code == \
         "auto_found_trip"
-    out = check(scene, auto_with(found_row(scene)), ledger)                    # 20-21 January: not asked about
-    assert out.ok and out.auto, out.code
+    assert check(scene, auto_with(found_row(scene)), ledger).code == "auto_found_trip"     # 20-21 January
 
 
 def test_a_flagged_range_goes_only_alone(scene):
@@ -788,34 +788,54 @@ def auto_parse(scene, asks, **kw):
                                                  "ask_tz": ASK["tz"], **kw})
 
 
-def auto_body(scene, item) -> str:
-    """The body every checker renders for itself, or "" where the item cannot render."""
-    st = scene.state()
-    try:
-        return S.auto_body(item, st.rel, PERSON, item["parse"]["obj"], ASK["lang"], ASK["tz"],
-                           S._head(st, "day-signer"), S._head(st, "desk-export"), S.Ledger(), NOW)[0]
-    except S.Refusal:
-        return ""
+DRAFT = "Alex is free on Wednesday and Thursday."
+
+
+def drafted(scene, item, text=DRAFT, **over) -> dict:
+    """The item with Suslik's written answer (PROTOCOL.md §10, the only form an automatic answer takes): the draft
+    desk-llm-proxy signed, written from the item's rows and his-days statement and citing the first row, and
+    draft-check's `proceed` over its text. `over` replaces fields of the draft."""
+    import draft_schema as DSC
+    rel = S.release_state(scene.w.state())
+    own = rel.policies[CIRCLE]
+    pol = {"intents": own["intents"], "where": own["intents"].get("whereabouts", "none"),
+           "contours": {c for c in own["contours"] if rel.contour_ok(c)}}
+    rows = item["rows"]
+    his = (item.get("hisdays") or {}).get("obj")
+    obj = {"v": 1, "k": "draft", "ask_sha256": scene.ask_sha, "asker": ASKER,
+           "context_sha256": DSC.context_sha256([r["obj"] for r in rows], his, DSC.not_ticked(pol)), "dropped": 0,
+           "kind": "answer", "why": None, "text": text, "preview": None, "lang": "en",
+           "used": [rows[0]["obj"]["id"]], "missing": [], "model": "stand-in", "at": NOW - HOUR, **over}
+    return {**item, "draft": scene.w.signed("desk-llm-proxy", "draft", obj),
+            "verdict": scene.w.verdict(CN.body_sha256(text))}
 
 
 def bound(scene, item, body=None, **over) -> dict:
-    """The item with desk-core's bind and the day signer's co-signature over its ask, recipient and body."""
+    """The item with desk-core's bind and the day signer's co-signature over its ask, recipient and body (the
+    draft's text)."""
+    body = item["draft"]["obj"]["text"] if body is None else body
     obj = {"v": 1, "k": "auto", "ask": item["ask"], "ask_sha256": scene.ask_sha, "to": TO,
-           "body_sha256": CN.body_sha256(auto_body(scene, item) if body is None else body), "at": NOW - HOUR, **over}
+           "body_sha256": CN.body_sha256(body), "at": NOW - HOUR, **over}
     b, c = scene.w.bind(obj)
     return {**item, "bind": b, "cosig": c}
 
 
-def auto_item(scene, asks=None, switches=None, parse_kw=None):
+def auto_rows(scene) -> list:
+    """His rows a draft is written from: none of today (the day manifest's `from`)."""
+    return [r for r in scene.rows() if r["obj"]["k"] != "day" or r["obj"]["date"] > TODAY]
+
+
+def auto_item(scene, asks=None, switches=None, parse_kw=None, rows=None):
     asks = asks or [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
                      "topic": None}]
     parse = auto_parse(scene, asks, **(parse_kw or {}))
-    return bound(scene, {
+    return bound(scene, drafted(scene, {
         "type": "auto", "ask": "ak_1", "switches": switches if switches is not None else
         [r.hash for r in scene.w.state().records["release"] if r.op == "auto_switch.set"],
-        "rows": scene.rows(), "manifest": scene.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"]),
+        "rows": auto_rows(scene) if rows is None else rows,
+        "manifest": scene.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"]),
         "flag": scene.w.flags(PERSON, TODAY, "2027-03-11"), "parse": parse, "hisdays": scene.his(parse),
-        "slot_at": NOW, "approved": scene.w.approved(TO)})
+        "slot_at": NOW, "approved": scene.w.approved(TO)}))
 
 
 def auto_scene(scene):
@@ -835,14 +855,16 @@ def test_phase3_an_automatic_answer_passes_only_with_every_condition(scene):
     out = check(scene, item, ledger)
     assert out.ok and out.auto and out.intents == ["availability"], out.code
     ledger.record(out, NOW)
-    assert S.auto_summary(ledger, NOW - 1000)["sent"][0]["released_days"] == 3
+    # every day it tells: the asked 12th to 14th, and the days of every row it was written from (to the 17th)
+    assert S.auto_summary(ledger, NOW - 1000)["sent"][0]["released_days"] == 6
     assert check(scene, item, ledger).code == "replay"
     ledger = S.Ledger()
     assert check(scene, {**item, "switches": []}, ledger).code == "auto_off"
     assert check(scene, {**item, "flag": None}, ledger).code == "flagged"
-    yes = scene.w.flags(PERSON, TODAY, "2027-03-11", flag=True)
-    assert check(scene, {**item, "flag": yes}, ledger).code == "flagged"
-    assert check(scene, {**item, "flag": yes, "flagged": True}, ledger).code == "flagged"
+    yes = scene.w.flags(PERSON, TODAY, "2027-03-11", flag=True)      # flagged days never go by themselves, nor
+    for f in (yes, scene.w.flags(PERSON, TODAY, "2027-03-11", flag=True, auto=True)):   # with `auto` said of them
+        assert check(scene, {**item, "flag": f}, ledger).code == "auto_blocked"
+        assert check(scene, {**item, "flag": f, "flagged": True}, ledger).code == "auto_blocked"
     assert check(scene, auto_item(scene, [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"},
                                            "slot": None, "topic": None}]), ledger).code == "today"
     assert check(scene, auto_item(scene, [{"intent": "status", "range": None, "slot": None, "topic": None}]),
@@ -886,7 +908,7 @@ def test_phase3_the_daily_summary_is_signed_and_sealed_to_the_audit_key(scene, t
     signed = {k: f[k] for k in ("obj", "sig", "by")}
     assert compkey.verify_obj(signed, "desk-gate", "digest", P.pub_of(scene.w.comp["desk-gate"]))
     plain = P.dcbor_decode(P.open_sealed(det(f"{scene.w.label}:audit"), "digest", f["sealed"]))
-    assert plain["sent"] == [{"ask": "ak_1", "person": PERSON, "intents": ["availability"], "released_days": 3}]
+    assert plain["sent"] == [{"ask": "ak_1", "person": PERSON, "intents": ["availability"], "released_days": 6}]
     assert PERSON not in repr(f["obj"])                  # who got what stays sealed
 
 
@@ -1385,9 +1407,8 @@ def test_phase3_every_guard_of_an_automatic_answer(scene):
     scene.w.commit("release", "budgets.set", "budgets:default", {"days_ask": 2})
     assert check(scene, item, ledger, state=scene.state(old)).code == "over_budget"
     scene.w.commit("release", "budgets.set", "budgets:default", {"days_ask": 120})
-    scene.w.commit("release", "owner.name", "owner.name", {"name": "Al  ex", "lang": "en"})
-    assert check(scene, item, ledger, state=scene.state(old)).code.startswith(("canonical_", "not_canonical"))
-    scene.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    spaced = bound(scene, drafted(scene, item, text="Alex is free on  Wednesday."))    # a draft not in canonical form
+    assert check(scene, spaced, ledger, state=scene.state(old)).code == "not_canonical"
     scene.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": None})
     assert check(scene, item, ledger, state=scene.state(old)).code == "asker_revoked"
 
