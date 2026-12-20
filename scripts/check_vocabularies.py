@@ -370,7 +370,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/interactive-media.js", "mediaURL"): "reserved local network suffixes excluded from external media URLs",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.items"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.fields"): "JSON schema of a model's structured output or a tool's parameters",
-    ("suslik/openclaw-plugin/suslik-cards/index.js", "WIDGET_PARAMETERS"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/scripts/avatar-sheet.mjs", "TOPICS"): "sample inputs of a design script",
     ("suslik/scripts/features.py", "KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/scripts/features.py", "TEST_PATHS"): "file extensions, MIME types or file-system names",
