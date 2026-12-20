@@ -153,6 +153,9 @@ test('sign-in action is carried with its fields; a paste field only when needs_c
   let m = progressModel(start(), server, T0);
   m = progressModel(m, status({ steps: steps(['done']), action: act }), T0 + MIN);
   assert.deepEqual(m.action, act);
+  const waiting = steps(['done', 'done', 'done', 'done', 'done', 'done', 'running']);
+  m = progressModel(m, status({ steps: waiting, action: act }), T0 + MIN);
+  assert.equal(row(m, 'assistant').label, 'Waiting for Claude sign-in');
   m = progressModel(m, status({ steps: steps(['done']), action: null }), T0 + 2 * MIN);
   assert.equal(m.action, null);
 });
@@ -214,6 +217,7 @@ test('renderProgress exposes the contract test ids and posts retry (fake DOM)', 
     constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.textContent = ''; this.value = ''; }
     setAttribute(k, v) { this.attrs[k] = v; }
     append(...k) { this.children.push(...k); }
+    get lastElementChild() { return this.children.at(-1); }
     replaceChildren(...k) { this.children = k; }
     walk(f) { f(this); this.children.forEach((c) => c.walk(f)); }
   }
@@ -235,14 +239,14 @@ test('renderProgress exposes the contract test ids and posts retry (fake DOM)', 
   assert.equal(ids()['server-address'].textContent, '203.0.113.7');
   assert.deepEqual(calls, ['shown:203.0.113.7']);
   const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
-  const act = { kind: 'sign-in', url: 'https://claude.ai/x', user_code: null, needs_code: true };
+  const act = { kind: 'sign-in', url: 'https://claude.ai/x?state=0123456789abcdef', user_code: null, needs_code: true };
   push({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'running']), failed: null, action: act, done: false, result: null }) });
   assert.equal(ids()['progress-step-docker'].attrs['data-state'], 'running');
   assert.ok(ids()['signin-url'] && ids()['signin-paste'] && ids()['signin-send']);
   assert.equal(ids()['signin-user-code'], undefined);
-  ids()['signin-paste'].value = ' 123 ';
+  ids()['signin-paste'].value = ' Code_123#0123456789abcdef ';
   ids()['signin-send'].fn();
-  assert.ok(calls.includes('code:123'));
+  assert.ok(calls.includes('code:Code_123#0123456789abcdef'));
   push({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'failed']), failed: { step: 'docker', message: 'boom', log_tail: 'tail' }, action: null, done: false, result: null }) });
   assert.equal(ids()['failure-step'].textContent, 'Installing Docker');
   assert.equal(ids()['failure-log'].textContent, 'tail');
@@ -302,6 +306,7 @@ function fakeView(mode, extra = {}) {
     constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.textContent = ''; this.value = ''; }
     setAttribute(k, v) { this.attrs[k] = v; }
     append(...k) { this.children.push(...k); }
+    get lastElementChild() { return this.children.at(-1); }
     replaceChildren(...k) { this.children = k; }
     walk(f) { f(this); this.children.forEach((c) => c.walk(f)); }
   }
@@ -921,4 +926,39 @@ test('backups the owner chose not to have are shown skipped, not ticked', () => 
   assert.equal(row(m, 'backups').note, 'Backups are off.');
   m = progressModel(m, status({ steps: [{ id: 'backups', state: 'done' }], backup: { state: 'on', first: 'ok' } }), T0);
   assert.equal(row(m, 'backups').state, 'done');
+});
+
+test('sign-in validates the current link, distinguishes delivery from acceptance and recovers after failure', () => {
+  const calls = [];
+  const v = fakeView('cloud', { api: { sendSigninCode: (code) => calls.push(code) } });
+  const a = { kind: 'sign-in', url: 'https://claude.ai/oauth?state=0123456789abcdef', needs_code: true };
+  v.st(a);
+  const post = (value) => {
+    v.ids()['signin-paste'].value = value;
+    v.ids()['signin-send'].fn();
+  };
+  const code = 'Code_123#0123456789abcdef';
+  post('Code_123#abcdef0123456789');
+  assert.match(v.ids().texts.join(' '), /another sign-in/);
+  assert.deepEqual(calls, []);
+  for (const status of [0, 409, 500]) {
+    post(code);
+    assert.ok(v.ids()['signin-send'].disabled);
+    assert.equal(v.ids()['signin-paste'].value, '');
+    v.note({ kind: 'posted', op: 'signinCode', status });
+    assert.equal(v.ids()['signin-send'].disabled, false);
+  }
+  post(code);
+  v.note({ kind: 'posted', op: 'signinCode', status: 204 });
+  v.st(a);
+  assert.match(v.ids().texts.join(' '), /Checking with Claude/);
+  assert.equal(v.ids()['signin-send'].disabled, true);
+  v.st({ ...a, error: 'The pasted code is from another sign-in.' });
+  assert.match(v.ids().texts.join(' '), /another sign-in/);
+  assert.equal(v.ids()['signin-send'].disabled, false);
+  v.st({ ...a, error: code });
+  assert.match(v.ids().texts.join(' '), /Claude refused/);
+  assert.ok(!v.ids().texts.join(' ').includes(code));
+  v.st(null);
+  assert.equal(v.ids()['signin-feedback'], undefined);
 });
