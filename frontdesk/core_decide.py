@@ -1276,9 +1276,14 @@ def _summary(desk: Desk, day: str) -> dict | None:
     return S.read_summary(desk, day)
 
 
-def digest_moments(desk: Desk, day: dt.date, v: F.View) -> list:
+def digest_times(v: F.View) -> list:
+    """The owner's digest times ("HH:MM" in his home zone, settings `digest`), or the two by default."""
     times = (v.settings.get("digest") or {}).get("times") if isinstance(v.settings.get("digest"), dict) else None
-    times = times or ["09:00", "19:00"]
+    return times or ["09:00", "19:00"]
+
+
+def digest_moments(desk: Desk, day: dt.date, v: F.View) -> list:
+    times = digest_times(v)
     try:
         from zoneinfo import ZoneInfo
         z = ZoneInfo(desk.home_tz() or "UTC")
