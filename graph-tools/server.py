@@ -598,6 +598,14 @@ async def circles_resolve(request):
     return await _circles(request, lambda b: _CIRCLES.resolve(list(b.get("items") or [])))
 
 
+@mcp.custom_route("/circles/contact", methods=["POST"])
+@_served
+async def circles_contact(request):
+    """How often the owner writes to people who asked his Suslik for the first time: the circle to suggest and why
+    (graphs_api.Graphs.contact), for the gateway's GET /api/v1/asks. Registry ids in, nothing of a message out."""
+    return await _circles(request, lambda b: _GRAPHS.contact(list(b.get("ids") or [])))
+
+
 @mcp.custom_route("/circles/check", methods=["POST"])
 @_served
 async def circles_check(request):

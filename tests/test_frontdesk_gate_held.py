@@ -4,6 +4,7 @@ details). desk-core takes an ask only from a device the askers chain names (pend
 registered but not named yet is held in desk-gate, never sent to be refused and lost, and goes once the chain names
 the device. A held ask that waits too long, and any ask desk-core refuses, has failed, and reads so on the page: never
 as sent or waiting. The page learns each step of the device check from one read it repeats. Invented names only."""
+import json
 import os
 import sqlite3
 
@@ -283,3 +284,78 @@ def test_a_relayed_code_shows_on_the_session_before_the_chain_has_it(w):
         assert st == 200 and doc["nonce"] is True, doc
     finally:
         srv.close()
+
+
+# ── desk-core hears how many a device holds (the owner's "asked 1 question"), the count alone ──
+
+def held_told(w):
+    """The `held` items queued for desk-core, oldest first, as (asker, cred, n)."""
+    items = [json.loads(x) for (x,) in w.gate.store.q("SELECT item FROM inbound WHERE kind='held' ORDER BY seq")]
+    return [(i["asker"], i["cred_sha256"], i["n"]) for i in items]
+
+
+def test_each_held_ask_tells_desk_core_how_many_that_device_holds_and_nothing_else(w):
+    auth, sess, _ = w.register()
+    eli, eli_sess, _ = eli_device(w)
+    w.ask(auth, sess)
+    w.ask(auth, sess, text="And on Saturday?")
+    w.ask(eli, eli_sess)
+    # her second phone, through a new link of hers: its own count, never the other phone's
+    second, second_sess, _ = w.register(auth=W.SoftAuthenticator(RP, ORIGIN), token=w.invite("as_dana", "pe_dana"))
+    w.ask(second, second_sess)
+    assert held_told(w) == [("as_dana", sess["cred"], 1), ("as_dana", sess["cred"], 2),
+                            ("as_eli", eli_sess["cred"], 1), ("as_dana", second_sess["cred"], 1)]
+    for (x,) in w.gate.store.q("SELECT item FROM inbound WHERE kind='held'"):
+        assert set(json.loads(x)) == {"type", "asker", "cred_sha256", "n"}    # no text, id or time
+    w.name(eli_sess)
+    w.ask(eli, eli_sess, text="Sunday?")
+    assert held_told(w)[4:] == [("as_eli", eli_sess["cred"], 0)]              # named: what it held went, once
+    w.ask(eli, eli_sess, text="Monday?")                       # sent at once: the count is not told again
+    assert len(held_told(w)) == 5
+
+
+def test_the_count_goes_to_zero_after_the_asks_it_sent_once_the_device_is_named(w):
+    auth, sess, _ = w.register()
+    for i in range(2):
+        w.ask(auth, sess, text=f"Free on day {i}?")
+    w.gate.push_inbound()
+    assert [(i["type"], i.get("n")) for i in w.core.got if i["type"] in ("ask", "held")] == [("held", 1), ("held", 2)]
+    w.name(sess)
+    w.gate.push_inbound()
+    told = [(i["type"], i.get("n")) for i in w.core.got if i["type"] in ("ask", "held")]
+    assert told == [("held", 1), ("held", 2), ("ask", None), ("ask", None), ("held", 0)]     # the count after the asks
+    w.gate.push_inbound()
+    assert len([i for i in w.core.got if i["type"] == "held"]) == 3                       # once
+
+
+def test_a_held_ask_that_fails_lowers_the_count(w):
+    auth, sess, _ = w.register()
+    t0 = w.clock.t
+    w.ask(auth, sess)
+    w.clock.t = t0 + 3600
+    w.ask(auth, sess, text="And on Saturday?")
+    w.clock.t = t0 + 7 * 86400 - G.HELD_LATE_S                  # the first one's time is up, the second's is not
+    w.gate.push_inbound()
+    assert held_told(w) == [] and [i["n"] for i in w.core.got if i["type"] == "held"] == [1, 2, 1]
+    w.clock.t = t0 + 3600 + 7 * 86400 - G.HELD_LATE_S
+    w.gate.push_inbound()
+    assert [i["n"] for i in w.core.got if i["type"] == "held"] == [1, 2, 1, 0]
+
+
+def test_a_count_desk_core_takes_is_the_shape_its_check_takes(w):
+    """The held item, as it goes over the wire, goes through desk-core's own check (PROTOCOL.md §12): 400 bad_held for
+    anything else."""
+    auth, sess, _ = w.register()
+    w.ask(auth, sess)
+    w.gate.push_inbound()
+    sent = [i for i in w.core.got if i["type"] == "held"][-1]
+    assert sent == {"type": "held", "asker": "as_dana", "cred_sha256": sess["cred"], "n": 1}
+    try:
+        import core_desk
+    except ImportError:
+        return                                         # the mutants' copy of frontdesk/ holds desk-gate's files alone
+
+    class NoDevices:
+        def one(self, *a):
+            return None
+    assert core_desk.Desk._held(type("D", (), {"db": NoDevices()})(), sent) == {"ok": True}

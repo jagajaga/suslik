@@ -1226,6 +1226,13 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     desk-core flags that device with the time it heard it (`copied_at` on `GET /askers`) until the device is revoked
     or its asker invited again. It answers `{ok: true}`, also for a hash it does not know, which changes nothing;
     another field or a malformed hash is `400 bad_cred_count`;
+  - `POST /v1/inbound {type: "held", asker, cred_sha256, n}`, exactly those four fields: how many asks desk-gate holds
+    now for this device of this asker (below: a device the askers chain does not name yet), `n` an integer from 0 to
+    20. Only the count: never a text, an id or a time. desk-gate queues it after each ask it holds, and after each round
+    that sent or failed some of them, behind the asks it sent, so the last one desk-core takes is the count now.
+    desk-core keeps it on the device's row in `GET /v1/asks`'s `to_confirm` (suslik/docs/API.md, "Asks"). It answers
+    `{ok: true}`, also for a device it does not know, which changes nothing; another field, a malformed hash or a count
+    out of range is `400 bad_held`;
   - The four notices below name the decision they are about in `C`: its envelope's commitment, or for an automatic
     answer the `dhash` of its bound `obj` (§10), hex, the same when desk-core queues that decision again. desk-core
     applies a notice only to the decision it holds under that `C`. One about an earlier decision of the ask, sent again

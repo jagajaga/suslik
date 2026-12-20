@@ -16,7 +16,8 @@ import { buildServer } from '../src/server.js';
 import { ConnectClient } from '../src/connect.js';
 import { Inbox } from '../src/inbox.js';
 import { apnsMessage } from '../src/push.js';
-import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents } from '../src/circles-proxy.js';
+import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents, suggestCircles } from '../src/circles-proxy.js';
+import { Contours } from '../src/contours.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 
@@ -313,4 +314,82 @@ test('the long poll walks desk-core\'s cursor and hands each event over once', a
   assert.deepEqual(got, [1, 2]);
   assert.equal(saved, 2);
   assert.ok(fake.calls.every((c) => c.path === '/v1/events'));
+});
+
+// ── "Put Nina in Friends and family?": the one field this gateway fills (suggestCircles) ──────────────────────────
+
+const ASKS = () => ({
+  cards: [], words: { 'first.reason.weekly': 'Suggested because you message {person} every week.',
+    'first.reason.messaged': 'Suggested because you have messaged {person} before.' },
+  registry_circles: { family_friends: 'tc_FRIENDSAA', known: 'tc_KNOWNAAA' },
+  first_asks: [
+    { person: 'pe_NINAAAAA', registry_id: 'p_nina', asks: ['ak_ABCDEFGHIJKLMNOP'], suggested: null },
+    { person: 'pe_OLEGAAAA', registry_id: 'p_oleg', asks: ['ak_BBCDEFGHIJKLMNOP'], suggested: null },
+    { person: 'pe_PEERAAAA', registry_id: null, asks: ['ak_CBCDEFGHIJKLMNOP'], suggested: null },
+  ],
+});
+
+test('a first-time asker gets the circle graph-tools reads, with its reason, and only a circle desk-core names', async () => {
+  const asked = [];
+  const contact = async (ids) => {
+    asked.push(ids);
+    return { p_nina: { circle: 'family_friends', reason: 'weekly' }, p_oleg: { circle: 'work', reason: 'messaged' } };
+  };
+  const out = await suggestCircles(ASKS(), contact);
+  assert.deepEqual(asked, [['p_nina', 'p_oleg']]);                       // registry ids only, each once
+  assert.deepEqual(out.first_asks[0].suggested, { circle: 'tc_FRIENDSAA', kind: 'family_friends', reason: 'weekly',
+    line: 'Suggested because you message {person} every week.' });
+  assert.equal(out.first_asks[1].suggested, null);                       // no circle of his is "Work": none
+  assert.equal(out.first_asks[2].suggested, null);
+});
+
+test('no reason, no suggestion: a reason without words, an odd answer, graph-tools down or slow', async () => {
+  for (const people of [
+    { p_nina: { circle: 'family_friends', reason: 'daily' } },           // a reason with no words: never shown bare
+    { p_nina: { circle: 'family_friends' } },
+    { p_nina: 'family_friends' },
+    { __proto__: { p_nina: { circle: 'family_friends', reason: 'weekly' } } },   // not its own: nothing
+    null,
+  ]) {
+    const out = await suggestCircles(ASKS(), async () => people);
+    assert.deepEqual(out.first_asks.map((x) => x.suggested), [null, null, null], JSON.stringify(people));
+  }
+  const thrown = await suggestCircles(ASKS(), async () => { throw new Error('down'); });
+  assert.deepEqual(thrown.first_asks.map((x) => x.suggested), [null, null, null]);
+  const none = await suggestCircles({ ...ASKS(), registry_circles: { __proto__: { family_friends: 'tc_X' } } },
+    async () => ({ p_nina: { circle: 'family_friends', reason: 'weekly' } }));
+  assert.equal(none.first_asks[0].suggested, null);
+  let called = false;
+  await suggestCircles({ cards: [], first_asks: [] }, async () => { called = true; return {}; });
+  assert.equal(called, false);                                           // nobody to ask about: graph-tools is not asked
+});
+
+test('GET /api/v1/asks comes back with the suggestion filled from graph-tools; every other route stays literal', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-'));
+  fs.writeFileSync(path.join(tmp, 'desk.bearer'), 'gw-desk-bearer\n');
+  fs.writeFileSync(path.join(tmp, 'circles.bearer'), 'gw-circles-bearer\n');
+  const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
+  const toTools = [];
+  const contours = new Contours({ dir: '', graphTools: 'http://graph-tools:8000', bearerFile: path.join(tmp, 'circles.bearer'),
+    fetchImpl: async (url, init) => {
+      toTools.push({ url, auth: init.headers.authorization, body: JSON.parse(init.body) });
+      return { ok: true, status: 200, json: async () => ({ people: { p_nina: { circle: 'family_friends', reason: 'weekly' } } }) };
+    } });
+  const circlesDesk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'desk.bearer'),
+    fetchImpl: async (url) => ({ status: 200, json: async () => (new URL(url).pathname === '/v1/asks' ? ASKS() : { path: new URL(url).pathname }) }) });
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const auth = new Auth({ db, config });
+  auth.setPassword('owner password 123');
+  auth.setTotpSecret(SECRET);
+  const app = buildServer({ config, auth, bridge: new Bridge({ store, oc: new FakeOpenClaw(), config }), store, circlesDesk, contours });
+  const login = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
+  const h = { authorization: `Bearer ${login.json().token}` };
+  const r = await app.inject({ method: 'GET', url: '/api/v1/asks?state=open', headers: h });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().first_asks[0].suggested.circle, 'tc_FRIENDSAA');
+  assert.deepEqual(toTools, [{ url: 'http://graph-tools:8000/circles/contact', auth: 'Bearer gw-circles-bearer', body: { ids: ['p_nina', 'p_oleg'] } }]);
+  const other = await app.inject({ method: 'GET', url: '/api/v1/asks/digest', headers: h });
+  assert.equal(other.statusCode, 200);
+  assert.equal(toTools.length, 1);                                       // no other route asks graph-tools
 });

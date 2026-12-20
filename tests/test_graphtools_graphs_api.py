@@ -900,3 +900,87 @@ def test_a_bad_date_count_read_across_a_pass_is_not_kept(monkeypatch):
         "run": lambda self, q, **kw: Rows([{"n": 3}]) if "count(e)" in q else Rows()})()})()
     gr._dates()
     assert gr._totals.get("bad_date") == 3
+
+
+# ── the circle Suslik suggests for someone who asks for the first time (Graphs.contact) ─────────────────────────
+
+TODAY = date(2027, 1, 15)
+OWNS = "Alex Example"
+
+
+def _dm(vault, app, cid, msgs, title="Them"):
+    """A 1:1 chat note as the Telegram and WhatsApp exports write it: (day, who wrote) per message."""
+    d = vault / app / f"chat{cid}"
+    d.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"**{day} 10:00 · {who}**  \nHi\n\n" for day, who in msgs)
+    (d / f"chat{cid}.md").write_text(f'---\naliases: ["{title}"]\nchat_id: {cid}\n---\n\n# chat\n\n'
+                                     f"> {app} · private · {len(msgs)} messages\n\n" + body)
+
+
+def _weekly(who, weeks=4):
+    return [((TODAY - timedelta(days=7 * k + 2)).isoformat(), who) for k in range(weeks)]
+
+
+def _contact_graphs(tmp_path, monkeypatch, owner=OWNS):
+    monkeypatch.setattr(GA, "_owner_name", lambda: owner)
+    gr = GA.Graphs(_engine(NW.PersonGraph(), {}), vault_dir=str(tmp_path),
+                   now=lambda: datetime(2027, 1, 15, 12, tzinfo=timezone.utc))
+    gr.wa_meta_file = str(tmp_path / "wa-meta.json")
+    return gr
+
+
+def test_every_week_means_each_of_the_last_four_weeks_counted_back_from_today():
+    def days(*ago):
+        return {(TODAY - timedelta(days=a)).isoformat() for a in ago}
+    assert GA.contact_reason(days(0, 7, 14, 21), TODAY) == "weekly"
+    assert GA.contact_reason(days(6, 13, 20, 27), TODAY) == "weekly"            # each week's last day
+    assert GA.contact_reason(days(0, 7, 21), TODAY) == "messaged"               # a week missed
+    assert GA.contact_reason(days(0, 7, 14, 28), TODAY) == "messaged"           # the fourth too long ago
+    assert GA.contact_reason(days(0, 1, 2, 3, 4, 5, 6), TODAY) == "messaged"    # every day of one week only
+    assert GA.contact_reason({"2019-03-01"}, TODAY) == "messaged"
+    assert GA.contact_reason(set(), TODAY) is None
+    assert GA.contact_reason({(TODAY + timedelta(days=1)).isoformat(), "nonsense"}, TODAY) is None
+
+
+def test_contact_counts_only_the_days_he_wrote_to_them(tmp_path, monkeypatch):
+    _dm(tmp_path, "Telegram", 31, _weekly(OWNS) + _weekly("Nina"))
+    _dm(tmp_path, "Telegram", 32, _weekly("Oleg"))                               # only they write: he never did
+    _dm(tmp_path, "Telegram", 33, [("2025-05-01", OWNS), ("2025-05-02", "Ida")])
+    _dm(tmp_path, "Telegram", 35, _weekly(OWNS), title=OWNS)                     # someone of his name: whose days?
+    _dm(tmp_path, "Telegram", 34, _weekly(OWNS))                                 # a group with his name in it
+    (tmp_path / "Telegram" / "chat34" / "chat34.md").write_text(
+        (tmp_path / "Telegram" / "chat34" / "chat34.md").read_text().replace("· private ·", "· group ·"))
+    people = {"p_nina": _P("p_nina", "Nina", tg=["31"]), "p_oleg": _P("p_oleg", "Oleg", tg=["32"]),
+              "p_ida": _P("p_ida", "Ida", tg=["-33"]), "p_grp": _P("p_grp", "Group", tg=["34"]),
+              "p_none": _P("p_none", "Nobody"), "p_twin": _P("p_twin", OWNS, tg=["35"])}
+    PEOPLE.update(people)
+    try:
+        gr = _contact_graphs(tmp_path, monkeypatch)
+        out = gr.contact(["p_nina", "p_oleg", "p_ida", "p_grp", "p_none", "p_twin", "p_unknown", OWNER.id, 5, "../x",
+                          "p_nina"])
+        assert out == {"people": {"p_nina": {"circle": "family_friends", "reason": "weekly"},
+                                  "p_ida": {"circle": "known", "reason": "messaged"}}}
+        # nobody known to sign as him: no day is his, so no reason at all
+        assert _contact_graphs(tmp_path, monkeypatch, owner=None).contact(["p_nina", "p_ida"]) == {"people": {}}
+        assert gr.contact([]) == {"people": {}} and gr.contact(None) == {"people": {}}
+    finally:
+        for k in people:
+            PEOPLE.pop(k)
+
+
+def test_contact_reads_whatsapp_by_the_phone_the_registry_knows_and_never_its_export_day(tmp_path, monkeypatch):
+    export = (TODAY - timedelta(days=1)).isoformat()
+    _dm(tmp_path, "WhatsApp", "491555000001", _weekly(OWNS) + [(export, OWNS)])
+    _dm(tmp_path, "WhatsApp", "491555000002", [(export, OWNS)])                 # only the export's own line
+    for i in range(3, 7):
+        _dm(tmp_path, "WhatsApp", f"49155500000{i}", [("2026-01-01", "Someone"), (export, OWNS)])
+    (tmp_path / "wa-meta.json").write_text(json.dumps({"phones": {"491555000001": {"person": "p_wa"},
+                                                                  "491555000002": {"person": "p_wb"}}}))
+    people = {"p_wa": _P("p_wa", "Wanda"), "p_wb": _P("p_wb", "Wes")}
+    PEOPLE.update(people)
+    try:
+        out = _contact_graphs(tmp_path, monkeypatch).contact(["p_wa", "p_wb"])
+        assert out == {"people": {"p_wa": {"circle": "family_friends", "reason": "weekly"}}}
+    finally:
+        for k in people:
+            PEOPLE.pop(k)

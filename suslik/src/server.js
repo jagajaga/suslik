@@ -905,9 +905,11 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     if (!sources && fs.existsSync(path.join(config.sourcesDir, 'status.json'))) memorySources.warm();
     registerSources(api, memorySources);
     // Memory ▸ Contours (src/contours.js; circles phase 1, docs/CIRCLES.md §5): his own labels, the review, statements.
-    registerContours(api, contours || Contours.from(config, requestLog || (() => {})));
-    // Asks, approval, circles and askers (src/circles-proxy.js; circles phases 2 and 3): passed to desk-core literally.
-    registerCircles(api, theDesk);
+    const theContours = contours || Contours.from(config, requestLog || (() => {}));
+    registerContours(api, theContours);
+    // Asks, approval, circles and askers (src/circles-proxy.js; circles phases 2 and 3): passed to desk-core literally,
+    // but for a first-time asker's suggested circle, from graph-tools (src/contours.js contact).
+    registerCircles(api, theDesk, { contact: typeof theContours?.contact === 'function' ? (ids) => theContours.contact(ids) : null });
     registerTaskProfiles(api, taskProfiles);
     registerOwnerZone(api, zones);
 

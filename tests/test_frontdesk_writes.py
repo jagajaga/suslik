@@ -66,7 +66,8 @@ def _leaf(kit, op, of=_value):
 
 def _send(kit, key, leaves, path_id=None):
     method, path = key.split(" ")
-    ids = {"approvers": "a" * 32, "askers": _value("asker"), "trust-circles": _value("circle"), "asks": "a" * 32}
+    ids = {"approvers": "a" * 32, "askers": _value("asker"), "trust-circles": _value("circle"), "asks": "a" * 32,
+           "people": _value("person")}
     path = re.sub(r"/([\w-]+)/:\w+", lambda m: f"/{m.group(1)}/{path_id or ids[m.group(1)]}", path[4:])
     return kit.call(method, path, kit.owner.sign(leaves[0]["op"], leaves, ts=kit.clock()))
 

@@ -54,6 +54,7 @@ RENEW_MS = 30 * 60_000              # a card's flag statement this near its end 
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES, PROBE_OTHER = 5, 3, 4, 5
 POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
+HELD_MAX = 20                       # the most asks desk-gate holds for one asker (gate.HELD_PER_ASKER)
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
 _TOKEN = re.compile(r"[^\W_]+")
 
@@ -76,6 +77,23 @@ def _try_import(name: str):
 def channel_of(r) -> str:
     """An ask row's channel: "link" (an asker page) or "group" (a peer Suslik, frontdesk/peers.py)."""
     return (r["channel"] if "channel" in r.keys() else None) or "link"
+
+
+def waiting(v, r) -> str | None:
+    """Why an open ask is not a question card yet (desk_todo.py: the owner's to-dos): "device", asked from a phone he
+    has not confirmed; "circle", asked by someone in no circle. None: it is a card. While it waits nothing of it goes
+    to a model: no parse, no draft (ensure_parsed, read_again, _drafts)."""
+    if channel_of(r) == "link" and v.device_state(r["asker"], r["cred_sha"]) != "confirmed":
+        return "device"
+    if not in_a_circle(v, r["person"]):
+        return "circle"
+    return None
+
+
+def in_a_circle(v, person: str) -> bool:
+    """Whether any circle he has not deleted lists the person: the one test of "in no circle", whether a person is in
+    one circle or in several."""
+    return any(person in (c.get("members") or []) for c in v.circles.values() if not c.get("deleted"))
 
 
 def facts_changed(old: dict | None, new: dict) -> bool:
@@ -483,7 +501,27 @@ class Desk:
             return D.taken_back(self, body)
         if body.get("type") == "cred_count":
             return self._cred_count(body)
+        if body.get("type") == "held":
+            return self._held(body)
         raise HttpError(400, "bad_type")
+
+    def _held(self, b: dict) -> dict:
+        """How many asks desk-gate holds now for a device the askers chain does not name yet (PROTOCOL.md §12): the
+        count alone, on that device's row in the owner's to-do (GET /v1/asks `to_confirm`). The newest count replaces
+        the one before; 0 clears it. A device desk-core does not know changes nothing (and is answered the same)."""
+        sha, asker, n = b.get("cred_sha256"), b.get("asker"), b.get("n")
+        if set(b) != {"type", "asker", "cred_sha256", "n"} or not isinstance(sha, str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(asker, str) \
+                or not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= HELD_MAX:
+            raise HttpError(400, "bad_held", "{type: \"held\", asker, cred_sha256, n}")
+        if not self.db.one("SELECT 1 FROM creds WHERE cred_sha=? AND asker=?", sha, asker):
+            return {"ok": True}
+        if n:
+            self.db.x("INSERT OR REPLACE INTO held_asks(cred_sha, asker, n, at) VALUES(?,?,?,?)", sha, asker, n,
+                      self.clock())
+        else:
+            self.db.x("DELETE FROM held_asks WHERE cred_sha=?", sha)
+        return {"ok": True}
 
     def _cred_count(self, b: dict) -> dict:
         """desk-gate refused a sign-in whose passkey's signature count did not go up: the passkey may have been
@@ -711,6 +749,8 @@ class Desk:
         o = self.read_open(ask_id)
         if r is None or o is None or r["owner_only"] or o.get("parse") is not None or self.llm is None:
             return o
+        if waiting(self.view(), r) is not None:                   # nothing of it to a model before he acts
+            return o
         signed, why = self._parse(o, r)                            # up to a minute, so under no lock
         with self.person_lock(r["person"]):
             o = self.read_open(ask_id)
@@ -730,14 +770,29 @@ class Desk:
             self.audit.append("ask.parsed", r["person"], ask_id, None, now_ms=self.clock())
         return o
 
+    def release_waiting(self, person: str) -> list:
+        """Once he confirms a phone or places a person: their open questions that no longer wait on him (`waiting`)
+        are read now and drafted again, as a hold's end does (core_decide.release_hold), not at the worker's next
+        turn. One held or over budget is not read (§7.6). Returns the ids that no longer wait."""
+        v, out = self.view(), []
+        for r in self.db.q("SELECT * FROM asks WHERE person=? AND state='open' ORDER BY received_at, id", person):
+            if waiting(v, r) is not None:
+                continue
+            out.append(r["id"])
+            if self.held_now(r) not in ("hold", "over_budget"):
+                self.ensure_parsed(r["id"])
+                self.draft_and_sign(r["id"])
+        return out
+
     def read_again(self) -> bool:
         """Read the one open question whose next try is due longest (READ_AGAIN_MS), if any. Never one held, over
         budget, suspended or for the owner alone. The card follows in redraft_waiting, with its care for what he is
         writing."""
         due, now = [], self.clock()
+        v = self.view() if self.llm is not None else None
         for r in self.db.q("SELECT * FROM asks WHERE state='open' AND owner_only=0") if self.llm is not None else []:
             o = self.read_open(r["id"])
-            if o is None or o.get("parse") is not None or self.held_now(r):
+            if o is None or o.get("parse") is not None or self.held_now(r) or waiting(v, r) is not None:
                 continue
             at = (o.get("reading") or {"next_at": 0})["next_at"]
             if at is not None and at <= now:
@@ -1210,9 +1265,11 @@ class Desk:
         waits for it rather than spend one of its three."""
         return o.get("parse") is not None or self.llm is None or (o.get("reading") or {"next_at": 0})["next_at"] is None
 
-    def _drafts(self, r) -> bool:
-        """An open ask the drafter writes for: not the owner's alone, not held or over budget."""
-        return self.drafter is not None and not r["owner_only"] and self.held_now(r) not in ("hold", "over_budget")
+    def _drafts(self, r, v: F.View | None = None) -> bool:
+        """An open ask the drafter writes for: not the owner's alone, not held or over budget, and not waiting on him
+        (a phone to confirm, a person to place)."""
+        return self.drafter is not None and not r["owner_only"] and self.held_now(r) not in ("hold", "over_budget") \
+            and waiting(v if v is not None else self.view(), r) is None
 
     def context_rows(self, r, o: dict, parse: dict | None = None) -> dict:
         """What the writer may read for this ask (the drafter design §2): {rows, manifest, hisdays}, signed objects
@@ -1395,11 +1452,12 @@ class Desk:
         look = now - self._suggest_looked >= SUGGEST_LOOK_MS
         if look:
             self._suggest_looked = now
+        v = self.view()
         for r in self.db.q("SELECT * FROM asks WHERE state='open' AND owner_only=0 ORDER BY received_at, id"):
             o = self.read_open(r["id"])
             if o is None:
                 continue
-            drafts = self._drafts(r)            # held since its card was signed: it is signed again, saying no draft
+            drafts = self._drafts(r, v)            # held since its card was signed: it is signed again, saying no draft
             if drafts and not self._settled(r, o):
                 continue
             sug = o.get("suggestion")

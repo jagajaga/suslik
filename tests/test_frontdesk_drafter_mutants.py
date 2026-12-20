@@ -122,7 +122,7 @@ MUTANTS = [
     ("an ask for the owner alone does not say why it has no draft", "core_desk.py",
      '        if r["owner_only"]:\n            return {"state": "failed", "why": "no_ai", "signed": None}', "", HELD),
     ("a held ask reaches the writer", "core_desk.py",
-     ' and self.held_now(r) not in ("hold", "over_budget")\n\n    def context_rows', "\n\n    def context_rows", HOLD),
+     ' and self.held_now(r) not in ("hold", "over_budget") \\\n', " \\\n", HOLD),
     ("a draft is written before the reading", "core_desk.py",
      "            if drafts and not self._settled(r, o):\n                continue", "            if False:\n                continue",
      WAITS),

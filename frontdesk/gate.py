@@ -77,7 +77,8 @@ QUEUE_CAP = 1000                        # asks waiting for desk-core while it is
 # An ask from a device the askers chain does not name yet is held here, not sent: desk-core takes asks only from devices
 # the chain names (pending or confirmed), and would refuse it. It goes once the owner's app names the device
 # (release_held). One asker may have this many held at once; past that her next ask is refused as busy, so one device
-# nobody named cannot fill the queue that every asker shares.
+# nobody named cannot fill the queue that every asker shares. desk-core hears how many a device has held (a `held` item,
+# the count alone, never a text), so the owner's app can say "The phone that opened Tomas's invite asked 1 question".
 HELD_PER_ASKER = 20
 # A held ask goes to desk-core no later than this before its assertion is too old for desk-core to take (ask_ttl, from
 # the assertion's ts): past it, it has failed (it never reached the owner), and the page says so.
@@ -912,7 +913,15 @@ class Gate:
                               now, close_at, int(not named)))
                 if named:
                     self.enqueue("ask", self._ask_item(ask_id, sess["asker"], ask, body["assertion"], now))
+                else:
+                    self.enqueue_held(sess["asker"], sess["cred"])
         return {"state": "sent" if named else "held", "ask": ask_id}
+
+    def enqueue_held(self, asker: str, cred: str) -> None:
+        """desk-core's item with how many asks this device has held now: the count alone, never a text or a time. It
+        follows, in the queue's order, every held ask's own item, so the last one desk-core takes is the count now."""
+        n = self.store.one("SELECT COUNT(*) FROM asks WHERE unnamed=1 AND asker=? AND cred=?", (asker, cred))[0]
+        self.enqueue("held", {"type": "held", "asker": asker, "cred_sha256": cred, "n": n})
 
     @staticmethod
     def _ask_item(ask_id: str, asker: str, ask: dict, assertion: dict, received: float) -> dict:
@@ -939,6 +948,7 @@ class Gate:
         if not rows:
             return 0
         v, now, n = self.view(), self.clock(), 0
+        changed = {}                     # the devices whose count of held asks this round changed, in order
         for ask_id, asker, cred, ask, assertion, received in rows:
             if self.named(v, asker, cred) and not self.cut_off(v, asker, cred) and now < self.held_until(received):
                 with self.store.tx():
@@ -947,8 +957,13 @@ class Gate:
                         self.enqueue("ask", self._ask_item(ask_id, asker, json.loads(ask), json.loads(assertion),
                                                            received))
                         n += 1
+                        changed[(asker, cred)] = True
             elif now >= self.held_until(received):
                 self.fail(ask_id, "not_checked")
+                changed[(asker, cred)] = True
+        for asker, cred in changed:      # after the asks it sent: desk-core counts them as its own from then on
+            with self.store.tx():
+                self.enqueue_held(asker, cred)
         return n
 
     def fail(self, ask_id: str, why: str) -> None:

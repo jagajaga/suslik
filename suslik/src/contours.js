@@ -50,6 +50,7 @@ const MAX_CONTOURS = 30;
 const GENESIS = '0'.repeat(64);
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const SUMMARY_MS = 20_000;
+const CONTACT_MS = 4000;          // the asks list waits no longer than this for a first-time asker's suggestion
 
 /** The words of the Contours screens (interface text: docs/NO_VOCABULARIES.md allows it by name). */
 export const WORDS = {
@@ -250,6 +251,30 @@ export class Contours {
       throw new ContoursError(503, 'Memory cannot be reached just now. Try again in a minute.');
     }
     return j;
+  }
+
+  /** How often he writes to these people (graph-tools /circles/contact): {registry id: {circle, reason}} for those
+   *  Suslik may suggest a circle for, or null when it cannot be had within CONTACT_MS: the asks list never waits
+   *  longer, and then suggests nothing (src/circles-proxy.js suggestCircles). */
+  async contact (ids) {
+    if (!this.url || !Array.isArray(ids) || !ids.length) return null;
+    let token = '';
+    try { token = fs.readFileSync(this.bearerFile, 'utf8').trim(); } catch {}
+    try {
+      const r = await this.fetch(`${this.url}/circles/contact`, {
+        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ids }), signal: AbortSignal.timeout(CONTACT_MS),
+      });
+      if (!r.ok) {
+        this.log(`contours: graph-tools /circles/contact answered ${r.status}`);
+        return null;
+      }
+      const j = await r.json();
+      return j && typeof j.people === 'object' && j.people && !Array.isArray(j.people) ? j.people : null;
+    } catch (e) {
+      this.log(`contours: graph-tools /circles/contact: ${e.name}`);
+      return null;
+    }
   }
 
   /** The counts per contour (graph-tools tallies the labels), kept a few seconds; null when it cannot be had. */

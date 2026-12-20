@@ -124,6 +124,7 @@ ROUTES = {
     "/circles/resolve": [("POST", "/circles/resolve", {"items": [{"ref": f"{k}:{key}", "sha256": C.sha256(t)}
                                                                  for (k, key), t in TEXT.items()]}, False)],
     "/circles/check": [("POST", "/circles/check", {"text": "Owner had the zanthrix test"}, False)],
+    "/circles/contact": [("POST", "/circles/contact", {"ids": ["p_owner", "p_harbour"]}, False)],
 }
 # Every MCP tool (the /mcp route), with arguments that would reach both items.
 TOOLS = {

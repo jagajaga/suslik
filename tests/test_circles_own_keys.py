@@ -338,6 +338,8 @@ def test_a_run_that_outlives_the_old_set_up_leaves_nothing_for_the_new(tmp_path,
     new = Owner(str(tmp_path / "his app"), pubs=genesis.published(d, make=True))
     new.dir = d
     genesis.write_anchor(d, P.dcbor(new.genesis), b"its blob", [])
+    kept = os.path.join(d, "marks", part)
+    assert not [f for f in (os.listdir(kept) if os.path.isdir(kept) else []) if f in genesis.MARK_FILES]  # gone
     home(new)
     ask(d, priv)
     now = questions(top)
