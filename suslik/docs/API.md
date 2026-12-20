@@ -1032,10 +1032,17 @@ reads come from the cache).
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`,
   `sendNumber` (the signing sheet's line for sending a phone the number to confirm it), `cannotConfirm`,
   `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
-  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them on a list that blocks), `circle.member.blocked` ("Blocked by {circle}: gets nothing", beside each person a circle's or the people list's "blocked" names; {circle} the blocking lists' names), `circle.member.blocked.accept` (an accepted proposal refused because it keeps such a person), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
+  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them in a circle that blocks), `circle.member.blocked` ("Blocked by {circle}: gets nothing", beside each person a circle's or the people list's "blocked" names; {circle} the blocking lists' names), `circle.member.blocked.accept` (an accepted proposal refused because it keeps such a person), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
   `answers.approve` and `answers.auto` and its `answers.auto.line`, and `circle.oldForm`, the banner over a circle
   saved in the old form; the circles answer adds the registry's own words for circles, kinds, levels, presets and the
-  never list, from frontdesk/circle_parts.json),
+  never list, from frontdesk/circle_parts.json), the circle editor's (`circle.count` ("{n} people", the count and its
+  noun joined by a no-break space), `circle.empty` and `circle.empty.line` (a circle that shares nothing: it blocks
+  nobody), `circle.blocked.hint` (under the Blocked switch), `circle.blocks` and `circle.blocks.line` (a circle signed
+  with the Blocked marker), `circle.alsoIn` ("Also in {circles}: gets what each circle shares"), `members.edit`), a
+  person's (`person.circles`, `person.together` over what all their circles give together, `person.blocked` ("…they
+  are in {circles}, which blocks"), `person.noCircle`, `person.nothingOn`) and a part's kind (`part.kind`,
+  `part.kind.work`, `part.kind.interests`, `part.kind.personal_life`, `part.kind.none` and its `part.kind.none.line`,
+  and `part.kind.unsigned` for a part whose name is not confirmed yet),
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `askerHost`,
