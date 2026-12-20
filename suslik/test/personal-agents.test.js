@@ -554,7 +554,9 @@ test('the next isolated run receives stable keys without copying private item hi
   env.agents.command(a.id, 'run');
   await env.runner.tick();
   const message = env.calls.filter(c => c.method === 'cron.add').at(-1).spec.payload.message;
-  const { seen } = JSON.parse(message.split('\n').at(-1));
+  const { seen, requiredKeysByType } = JSON.parse(message.split('\n').at(-1));
+  assert.deepEqual(requiredKeysByType.link, ['type', 'url']);
+  assert.deepEqual(requiredKeysByType.image, ['type', 'urls']);
   assert.deepEqual(seen, [{ key: 'known', status: 'new', url: 'https://example.com/known' }]);
   assert.ok(!message.includes('Private full title'));
 });
