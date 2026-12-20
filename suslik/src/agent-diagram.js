@@ -66,9 +66,16 @@ export function linkedDiagram (agents, id, token) {
 const page = readFileSync(new URL('../assets/agent-diagram.html', import.meta.url), 'utf8');
 
 function render ({ title, note, blocks }) {
+  // Coordinates use one scale on both axes. Discard only the unused outer
+  // margins, keeping gaps, setbacks and the proportions of older drawings.
+  const left = Math.min(...blocks.map(b => b.x));
+  const top = Math.min(...blocks.map(b => b.y));
+  const width = Math.max(...blocks.map(b => b.x + b.w)) - left;
+  const height = Math.max(...blocks.map(b => b.y + b.h)) - top;
   const parts = {
+    width, height,
     title: escape(title), note: escape(note),
-    buttons: blocks.map((b,i)=>`<button aria-label="${i+1}" aria-pressed="false" style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%"><b>${i+1}</b><span>${escape(b.label)}</span></button>`).join(''),
+    buttons: blocks.map((b,i)=>`<button aria-label="${i+1}" aria-pressed="false" style="left:${100 * (b.x-left)/width}%;top:${100 * (b.y-top)/height}%;width:${100*b.w/width}%;height:${100*b.h/height}%"><b>${i+1}</b><span>${escape(b.label)}</span></button>`).join(''),
     details: blocks.map((b,i)=>`<article tabindex="0"><strong>${i+1} · ${escape(b.label)}</strong>${escape(b.detail)}</article>`).join(''),
   };
   return page.replace(/{{(\w+)}}/g, (_, key) => parts[key]);

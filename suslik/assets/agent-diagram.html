@@ -2,10 +2,11 @@
 <title>{{title}}</title><style>
 *{box-sizing:border-box}body{margin:0 auto;max-width:620px;padding:18px;background:#f6f7f4;color:#163930;font:16px/1.45 system-ui;overflow-wrap:anywhere}
 h1{font-size:24px;line-height:1.2;margin:0}p{margin:10px 0 18px;color:#425c55}
-section{border-radius:14px;overflow:hidden;position:relative;aspect-ratio:1;margin-bottom:16px;background:#e2e8e4;border:2px solid #26483d}
+section{position:relative;aspect-ratio:{{width}} / {{height}};width:100%;margin:0 auto 18px;
+max-width:max(224px,calc(78vh * {{width}} / {{height}}));isolation:isolate}
 button{color:inherit;position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:0;
-padding:0;cursor:pointer;background:#d7ede2;border:1px solid #375c51;font:600 14px/1.2 system-ui}
-button span{max-width:100%}button:nth-child(3n+2){background:#f7e7cf}button:nth-child(3n){background:#dce7f1}
+padding:0;cursor:pointer;background:#d7ede2;border:1px solid #375c51;border-radius:3px;font:600 14px/1.2 system-ui}
+button span{max-width:100%;overflow-wrap:normal;padding:0 4px;text-wrap:balance}button:nth-child(3n+2){background:#f7e7cf}button:nth-child(3n){background:#dce7f1}
 b{font-size:14px}button[aria-pressed=true]{color:white;background:#12614c}
 article{padding:10px 12px;border-bottom:1px solid #cedbd4;cursor:pointer}
 article.active{background:#d7ede2;border-radius:10px}strong{display:block;margin-bottom:3px}
