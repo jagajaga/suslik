@@ -112,7 +112,7 @@ test("each mutant of the question's lines is caught", { skip, timeout: 300000 },
   try {
     await eachMutant(MUTANTS, 2, async ([what, text, repl], i) => {
       const bad = await life({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
-      assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
+      assert.ok(bad.length > 0, `no check caught the mutant: ${what}`);
       console.log(`mutant caught: ${what}: ${bad.join("; ")}`);
     });
   } finally {
