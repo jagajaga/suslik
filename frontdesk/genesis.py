@@ -337,15 +337,14 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None, enrol: s
     """POST /v1/logins/circles {session?, bundle, blob, agree_pubs}: the terminal path relays it to the waiting login; the app
     path (trust on first use) checks it and writes anchor/ once."""
     now = now or time.time()
+    st = _state(d, origin, now, enrol)
+    # looked at after the state is read: set up by another POST meanwhile, it is that number too, never not_ready
     if anchored(d):
         raise _anchored_refusal(d)
     if not isinstance(body, dict):
         raise GenesisError(400, "bad_bundle", "a JSON object")
     bundle, blob = body.get("bundle"), body.get("blob")
     now_ms = int(now * 1000)
-    st = _state(d, origin, now, enrol)
-    if st["state"] == "done":                              # set up since the check above: its number, as then
-        raise _anchored_refusal(d)
     if st["path"] == "app":
         if st["state"] != "waiting":
             raise GenesisError(409, "not_ready", "the front desk has not published its keys yet")
