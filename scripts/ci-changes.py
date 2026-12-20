@@ -277,6 +277,8 @@ FAST_KEEP = {"compose", "go", "gateway", "meetings", "site", "harness"}
 # the full tier runs every shard for any such change anyway; the fast tier takes those that fit FAST_MUTANT_SECONDS
 # each (tests/shard-weights.json) and leaves the rest to the full tier, saying so in the run's summary.
 MUTANT_TARGETS = {
+    # the upcoming export's roles and addresses (what an experimental copy classifies calendars by), and the tests run
+    "tests/test_calendar_export_mutants.py": ("scripts/calendar-export.py", "tests/test_calendar_export_roles.py"),
     "tests/test_extension_mutants.py": ("scripts/", "connectors/", "config/", "suslik/src/", "suslik/connectors/",
                                         "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
                                         "tests/fixtures/instance.env", "tests/extension_guards.py"),

@@ -15,7 +15,12 @@ Plus, separately (the past-events file above keeps its semantics):
   * repo:   data/calendar-upcoming.jsonl      — events from 24h ago to --upcoming-days ahead
                                                 (same record schema + self_response), for the
                                                 proactive morning brief; not written to the vault
-  * repo:   data/calendar-settings.json       — each account's Google Calendar time zone setting
+  * repo:   data/calendar-settings.json       — each account's Google Calendar time zone setting, its
+                                                own address ("addresses": the primary calendar's id),
+                                                and each exported calendar's "access_role", "primary"
+                                                and "data_owner" by account and name ("calendars"): an
+                                                experimental instance's desk-inputs copies them, so its
+                                                day signer can decide whose each calendar is
 
 Read-only against Google (calendar.readonly); writes only Calendar/ in the vault + the sidecar.
 Never touches the Telegram folder, the feeder, or the graph. Stdlib only. Idempotent: notes are
@@ -48,6 +53,7 @@ OUT_SETTINGS = os.path.join(ROOT, "data", "calendar-settings.json")
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/calendar/v3"
+GMAIL = "https://gmail.googleapis.com/gmail/v1"
 TOKEN_PREFIX = "GOOGLE_REFRESH_TOKEN_"
 PAGE_SIZE = 2500
 MAX_DESC = 400        # truncate huge descriptions in the sidecar
@@ -134,6 +140,25 @@ def upcoming_events(tok: str, cal_id: str, days: int, now: datetime | None = Non
             return items
 
 
+def send_as(tok: str) -> list[str]:
+    """The account's send-as aliases (Gmail's settings, which the link's gmail.modify scope reads): addresses of his
+    too. Best effort: an account linked without that scope, or an error, gives none (then only fewer copies read as
+    his, as before)."""
+    try:
+        got = http_json(f"{GMAIL}/users/me/settings/sendAs", headers={"Authorization": f"Bearer {tok}"})
+    except (RuntimeError, OSError, ValueError):
+        return []
+    return [str(a["sendAsEmail"]) for a in got.get("sendAs") or [] if isinstance(a, dict) and a.get("sendAsEmail")]
+
+
+def his_addresses(listed: list) -> frozenset:
+    """Every address of his, casefolded: each account's primary calendar id (Google's is the account's address) and
+    its send-as aliases, from every account before any event is read (him_by_address)."""
+    out = {str(c["id"]) for _, _, cals in listed for c in cals if c.get("primary") is True and c.get("id")}
+    out.update(a for _, tok, _ in listed for a in send_as(tok))
+    return frozenset(a.casefold() for a in out)
+
+
 def account_timezone(tok: str) -> str:
     """The account's Calendar time zone setting (follows the owner when they travel)."""
     try:
@@ -143,13 +168,25 @@ def account_timezone(tok: str) -> str:
         return ""
 
 
-def upcoming_record(account: str, cal_name: str, ev: dict) -> dict:
-    """event_record + the owner's RSVP and the event's own time zone."""
+def upcoming_record(account: str, cal_name: str, ev: dict, mine: frozenset = frozenset()) -> dict:
+    """event_record + the owner's RSVP and the event's own time zone, and him by his addresses (him_by_address: an
+    experimental instance's desk-inputs copies them; Google's self flags are about the calendar a copy is on)."""
     rec = event_record(account, cal_name, ev)
     me = next((a for a in ev.get("attendees", []) if a.get("self")), {})
     rec["self_response"] = me.get("responseStatus", "")
     rec["time_zone"] = (ev.get("start") or {}).get("timeZone", "")
+    rec.update(him_by_address(ev, mine))
     return rec
+
+
+def him_by_address(ev: dict, mine: frozenset) -> dict:
+    """organizer_me, creator_me and my_response: the organizer, the creator, and the answer of the attendee, that
+    have one of his addresses (`mine`: each account's primary calendar id, casefolded)."""
+    his = next((a for a in ev.get("attendees", []) if not a.get("resource")
+                and str(a.get("email") or "").casefold() in mine), {})
+    return {"organizer_me": str((ev.get("organizer") or {}).get("email") or "").casefold() in mine,
+            "creator_me": str((ev.get("creator") or {}).get("email") or "").casefold() in mine,
+            "my_response": his.get("responseStatus", "")}
 
 
 def write_atomic(path: str, text: str) -> None:
@@ -228,6 +265,13 @@ def render_day(date: str, recs: list[dict]) -> str:
 GENERATED_CALENDAR_DOMAIN = "@group.v.calendar.google.com"
 
 
+def calendar_role(account: str, name: str, cal: dict) -> dict:
+    """What the day signer decides whose a calendar is from (frontdesk/daysign.py calendar_class), for an upcoming
+    export's calendar named as its records name it: desk-inputs copies it beside the events."""
+    return {"account": account, "calendar": name, "access_role": cal.get("accessRole", ""),
+            "primary": cal.get("primary") is True, "data_owner": cal.get("dataOwner") or ""}
+
+
 def generated_calendar(cal: dict) -> bool:
     return (cal.get("id") or "").endswith(GENERATED_CALENDAR_DOMAIN)
 
@@ -259,6 +303,9 @@ def main() -> None:
     all_recs: list[dict] = []
     upcoming: list[dict] = []
     tzs: dict[str, str] = {}
+    addresses: dict[str, str] = {}             # each account's own address: its primary calendar's id
+    roles: list[dict] = []
+    listed = []
     for label, rtok in sorted(tokens.items()):
         try:
             tok = access_token(sec, rtok)
@@ -266,6 +313,12 @@ def main() -> None:
         except RuntimeError as e:
             print(f"✗ {label}: {e}", file=sys.stderr)
             continue
+        listed.append((label, tok, cals))
+    # his addresses, from every account before any event is read (him_by_address)
+    addresses.update({label: c["id"] for label, _, cals in listed for c in cals if c.get("primary") is True
+                      and c.get("id")})
+    mine = his_addresses(listed) if upcoming_days else frozenset()
+    for label, tok, cals in listed:
         print(f"{label}: {len(cals)} calendars")
         if upcoming_days:
             tzs[label] = account_timezone(tok)
@@ -284,7 +337,8 @@ def main() -> None:
                 except RuntimeError as e:          # upcoming is best-effort: never sink the export
                     print(f"  ✗ {name}: upcoming: {e}", file=sys.stderr)
                     up = []
-                upcoming += [upcoming_record(label, name, e) for e in up]
+                upcoming += [upcoming_record(label, name, e, mine) for e in up]
+                roles.append(calendar_role(label, name, cal))
             time.sleep(0.2)                     # polite pacing; quota is generous
 
     all_recs, upcoming = dedupe(all_recs), dedupe(upcoming)
@@ -296,7 +350,8 @@ def main() -> None:
                 for r in sorted(upcoming, key=lambda x: (x["start"], x["id"] or ""))))
             write_atomic(OUT_SETTINGS, json.dumps(
                 {"exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 "upcoming_days": upcoming_days, "time_zones": tzs}, indent=1) + "\n")
+                 "upcoming_days": upcoming_days, "time_zones": tzs, "addresses": addresses,
+                 "calendars": roles}, indent=1) + "\n")
     if args.upcoming_only:
         return
 
