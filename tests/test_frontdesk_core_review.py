@@ -2555,9 +2555,14 @@ def test_the_card_and_digest_words_read_as_agreed():
     assert "{person}" not in "".join(apps[lang][k] for lang in ("en", "ru") for k in ("ready.suspended",
                                                                                       "reason.suspended"))
     assert (core["en"]["liftSuspension"], core["ru"]["liftSuspension"]) == ("Lift suspension", "Снять приостановку")
+    # the questions screen's title as the apps' tab names it, and the pause in plain words, not "release"
+    assert [core[lang][k] for lang in ("en", "ru") for k in ("title.asks", "stopAll", "liftStop",
+                                                             "peer.refused.stopped")] == [
+        "Questions", "Pause all answers", "Resume answers", "all answers are paused",
+        "Вопросы", "Приостановить все ответы", "Возобновить ответы", "все ответы приостановлены"]
     assert {k: v for k, v in core["en"].items() if k.startswith(("summary.fell_back#", "lines.review#"))} == {
-        "summary.fell_back#one": "{n} ask came back to you instead:",
-        "summary.fell_back#other": "{n} asks came back to you instead:",
+        "summary.fell_back#one": "{n} question came back to you instead:",
+        "summary.fell_back#other": "{n} questions came back to you instead:",
         "lines.review#one": "{n} to review", "lines.review#other": "{n} to review"}
     assert {k: v for k, v in core["ru"].items() if k.startswith(("summary.fell_back#", "lines.review#"))} == {
         "summary.fell_back#one": "{n} вопрос вернулся к вам:", "summary.fell_back#few": "{n} вопроса вернулись к вам:",

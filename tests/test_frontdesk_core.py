@@ -759,6 +759,7 @@ def test_counted_words_carry_every_plural_form_of_their_language(where, counted)
         assert "(а)" not in v, f"ru {k}: {v}"
         assert not re.search(r"(?i)(^|\s)(от|для|у|к|ко|с|со|о|об|при|по|без|про|до|из|за) \{(person|owner)\}", v), \
             f"ru {k}: a declined name: {v}"
+        assert "Suslik" not in v, f"ru {k}: the Russian words say Суслик, not Suslik: {v}"
 
 
 def test_the_plural_forms_follow_cldr_and_the_shared_vectors():
