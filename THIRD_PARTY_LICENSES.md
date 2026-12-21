@@ -163,7 +163,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `narwhals` | 2.29.0 | MIT | embedder |
 | `neo4j` | 5.28.8 | Apache-2.0 AND Python-2.0 | development, frontdesk, graph-tools, graph-ui |
 | `networkx` | 3.7 | BSD-3-Clause | embedder |
-| `numpy` | 2.3.3, 2.5.5 | BSD-3-Clause | embedder, suslik/meetings/server |
+| `numpy` | 2.3.3, 2.5.5 | BSD-3-Clause | development, embedder, graph-tools, suslik/meetings/server |
 | `onnxruntime` | 1.31.0 | MIT | suslik/meetings/server |
 | `opentelemetry-api` | 1.45.2 | Apache-2.0 | telegram-backup |
 | `packaging` | 26.3, 26.4 | Apache-2.0 OR BSD-2-Clause | development, embedder |

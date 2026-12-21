@@ -614,12 +614,12 @@ def parts(dry_run: bool, runner=None) -> int:
     if why:
         log(f"parts skipped: {why}")
         return 2
-    if not graph_nodes() or not wait_healthy("graph-tools", 1):
+    if not (graph_nodes() and wait_healthy("graph-tools", 1)):
         log("parts skipped: this instance's graph is not loaded and checked (graph-tools is not healthy)")
         return 2
     uid = int(get("PUID") or 1000)
     for d in (os.path.join(_real(get("DATA_DIR")), "circles", "labels"), os.path.join(ROOT, "data", "graph-subcap")):
-        if not os.path.isdir(d) or os.stat(d).st_uid != uid:
+        if not (os.path.isdir(d) and os.stat(d).st_uid == uid):
             log(f"parts refused: {d} is missing or not owned by uid {uid}; `scripts/experimental.py front-desk` "
                 f"makes it, and one Docker made belongs to root until it is given to {uid}")
             return 1

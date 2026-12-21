@@ -307,7 +307,11 @@ def test_parts_refuses_where_docker_would_make_a_folder_as_root(parting, monkeyp
         monkeypatch.setattr(exp, "settings_problems", lambda s, v="": ["COMPOSE_PROJECT_NAME is the main instance's"])
     ran = _Ran()
     assert exp.parts(False, runner=ran) == 1 and ran.calls == [] and "refused" in said[-1]
-    assert exp.parts(False, runner=_Ran(code=1)) == 1
+
+
+def test_a_failed_parts_run_is_a_failure(parting):
+    ran = _Ran(code=1)
+    assert exp.parts(False, runner=ran) == 1 and len(ran.calls) == 1
 
 
 def test_the_parts_run_in_contour_label_and_reach_the_subscription_read_only():
