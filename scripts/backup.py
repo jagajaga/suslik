@@ -1321,11 +1321,36 @@ def _do_backup(st: dict, weekday: int, manual: bool) -> dict:
     run_copies(st, copies, stats)
     stats["copies_s"] = round(time.time() - t)
 
-    stats["repo_stats"] = json.loads(restic(["stats", "--mode", "raw-data", "--json"],
-                                            capture=True, timeout=1800).stdout)
+    repo_stats, why = repo_size()
+    if repo_stats is not None:
+        stats["repo_stats"] = repo_stats
+    else:                 # the snapshot is written and checked: its size is a figure for the weekly line, not the backup
+        stats["repo_stats_error"] = why
+        log(f"repository size unknown this run: {why}")
     stats["total_s"] = round(time.time() - t0)
     stats["graph_counts"] = meta["graph_counts"]
     return stats
+
+
+def stderr_tail(e: BaseException, n: int = 600) -> str:
+    """What a captured command said on stderr before it failed, so the failure explains itself."""
+    err = getattr(e, "stderr", None) if isinstance(e, subprocess.CalledProcessError) else None
+    return " ".join((err or "").split())[-n:]
+
+
+def repo_size(tries: int = 2) -> tuple[dict | None, str]:
+    """`restic stats --mode raw-data` for the weekly line, tried twice: (its JSON, "") or (None, why it failed)."""
+    why = ""
+    for _ in range(tries):
+        r = restic(["stats", "--mode", "raw-data", "--json"], capture=True, timeout=1800, check=False)
+        if r.returncode == 0:
+            try:
+                return json.loads(r.stdout), ""
+            except ValueError:
+                why = "restic stats printed no JSON"
+                continue
+        why = f"restic stats exited {r.returncode}: " + " ".join((r.stderr or "").split())[-600:]
+    return None, why
 
 
 def do_restore_test() -> dict:
@@ -1512,10 +1537,12 @@ def cmd_run(only_restore: bool = False, manual: bool = False) -> int:
             if plan_failed(st, failures):    # what resolves is backed up; the run still fails, and the monitor alerts
                 rc = 1
         except Exception as e:  # noqa: BLE001 — record any failure for the monitor
-            st.update(last_backup_result="failed", last_backup_error=f"{type(e).__name__}: {e}"[:1000],
+            said = stderr_tail(e)
+            st.update(last_backup_result="failed",
+                      last_backup_error=(f"{type(e).__name__}: {e}" + (f" ({said})" if said else ""))[:1000],
                       consecutive_failures=st.get("consecutive_failures", 0) + 1,
                       last_backup_failed=time.time())
-            log(f"BACKUP FAILED: {e}")
+            log(f"BACKUP FAILED: {e}" + (f"\n  its stderr: {said}" if said else ""))
             if PLAN_PROBLEMS:
                 st["plan_error"] = "; ".join(PLAN_PROBLEMS)[:1000]
             else:
