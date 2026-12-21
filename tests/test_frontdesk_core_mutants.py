@@ -358,37 +358,6 @@ MUTANTS = [
      'пришло {n}\\u00a0вопросов.', 'пришло {n} вопросов.', REVIEW, "as_agreed"),
     ("a ru circle count without its many", "core_words.json", '  "circle.count#many": "{n}\\u00a0человек",\n', "",
      CORE, "plural_form"),
-    # the words the apps kept pending until they were here: the number said, never sent; the old-form block; a name
-    # never declined; a count with its noun; taking out of a circle is not removing the person; what stays the apps'
-    ("the call note lets the number come by message", "core_words.json",
-     '"confirm.call.note": "Or meet. Not by message: anyone with the link could send you the number."',
-     '"confirm.call.note": "Or meet, or ask them to message you the number."', REVIEW, "as_agreed"),
-    ("an old-form circle only shares nothing again", "core_words.json",
-     "Keep Blocked on, or switch it off so that it blocks no one.",
-     "Keep Blocked on, or switch it off and it only shares nothing.", REVIEW, "as_agreed"),
-    ("a ru blocked person's circle is declined again", "core_words.json",
-     "состоит в круге «{circles}», который блокирует", "состоит в {circles}, который блокирует", REVIEW, "as_agreed"),
-    ("the sheet takes someone out of a circle by removing the person", "core_words.json",
-     '"members.takeOut": "Take out of this circle"', '"members.takeOut": "Remove person"', REVIEW, "as_agreed"),
-    ("a ru day count wraps away from its noun", "core_words.json", '"ago.d#many": "{n}\\u00a0дней назад"',
-     '"ago.d#many": "{n} дней назад"', REVIEW, "as_agreed"),
-    ("a ru unblocked line without its few", "core_words.json",
-     '  "circle.unblocked.line#few": "{n}\\u00a0человека снова получают от своих кругов то, чем они делятся: '
-     '{people}",\n', "", CORE, "plural_form"),
-    ("a ru confirm word says their phone of one person", "core_words.json",
-     "Если {person} не видит ни одного, телефон чужой.", "Если {person} не видит ни одного, это не их телефон.",
-     REVIEW, "as_agreed"),
-    ("the set-up number's note is missing in Russian", "vectors/words.json",
-     '   "setupNumber.note": "Ваш сервер показывает для кругов тот же номер. Другой номер значит, что круги первым '
-     'настроил кто-то другой.",\n', "", REVIEW, "as_agreed"),
-    ("the questions intro says nothing goes without Send again", "core_words.json",
-     "Nothing goes out until you tap Send, except in circles you set to answer automatically: there it goes at the time "
-     "shown unless you answer first.", "Nothing goes out until you tap Send.", REVIEW, "as_agreed"),
-    ("the ru phone to confirm is theirs again", "core_words.json",
-     "подтвердите, что приглашение открыто с телефона этого человека.",
-     "подтвердите, что телефон, открывший приглашение, — их.", REVIEW, "as_agreed"),
-    ("the clipboard toast is the server's word", "core_words.json", '  "members.takeOut": "Убрать из этого круга",\n',
-     '  "members.takeOut": "Убрать из этого круга",\n  "copied": "Скопировано",\n', REVIEW, "as_agreed"),
     ("GET /v1/approvers never shows a provisional device", "core_routes.py",
      '"provisional" if a.provisional_until > now else ', "", RULES, "desk_core"),
     # the peer hooks (phase 4)

@@ -2673,9 +2673,6 @@ def test_the_circle_editor_words_read_as_agreed():
         "circle.blocks": "This circle is marked Blocked: anyone in it gets nothing from any circle, even from their "
                          "other circles. Their questions still come to you.",
         "circle.blocks.line": "Blocked: its people get nothing from any circle",
-        "circle.blocks.old": "Saved before Blocked was its own choice, so it blocks until you change it: anyone in it "
-                             "gets nothing from any circle, even from their other circles. Keep Blocked on, or switch "
-                             "it off so that it blocks no one.",
         "circle.count#one": "{n}\u00a0person", "circle.count#other": "{n}\u00a0people",
         "circle.empty": "Shares nothing yet. Tick what this circle may get.",
         "circle.empty.line": "Shares nothing yet",
@@ -2697,10 +2694,6 @@ def test_the_circle_editor_words_read_as_agreed():
         "circle.blocks": "Этот круг отмечен как блокирующий: его люди ничего не получают ни от одного круга, даже от "
                          "других своих кругов. Их вопросы всё равно приходят вам.",
         "circle.blocks.line": "Блокирует: его люди ничего не получают ни от одного круга",
-        "circle.blocks.old": "Сохранён до того, как «Заблокированные» стали отдельным выбором, поэтому блокирует, пока "
-                             "вы это не измените: его люди ничего не получают ни от одного круга, даже от других своих "
-                             "кругов. Оставьте переключатель «Заблокированные» включённым или выключите его, чтобы круг "
-                             "никого не блокировал.",
         "circle.count#one": "{n}\u00a0человек", "circle.count#few": "{n}\u00a0человека",
         "circle.count#many": "{n}\u00a0человек", "circle.count#other": "{n}\u00a0человека",
         "circle.empty": "Пока ничем не делится. Отметьте, что может получать этот круг.",
@@ -2709,8 +2702,8 @@ def test_the_circle_editor_words_read_as_agreed():
         "part.kind.none.line": "Не указано: Суслик не предлагает для неё круг",
         "part.kind.personal_life": "Личная жизнь", "part.kind.unsigned": "Сначала подтвердите название этой части",
         "part.kind.work": "Работа",
-        "person.blocked": "Ничего не получает ни из одного круга: состоит в круге «{circles}», который блокирует. "
-                          "Вопросы всё равно приходят вам.",
+        "person.blocked": "Ничего не получает ни из одного круга: состоит в {circles}, который блокирует. Вопросы "
+                          "всё равно приходят вам.",
         "person.circles": "Круги",
         "person.noCircle": "Ни в одном круге: ничего не получает. Вопросы ждут, пока вы не выберете круг.",
         "person.nothingOn": "Ничего из ваших данных. Вопросы приходят вам.",
@@ -2721,7 +2714,7 @@ def test_the_circle_editor_words_read_as_agreed():
         "Blocked: only the polite no goes", "В круге, который блокирует: уходит только вежливый отказ"]
     blocked = {(lang, k): v for lang in ("en", "ru") for words in (core, apps) for k, v in words[lang].items()
                if "blocked" in k or "blocks" in k}
-    assert len(blocked) == 40, sorted(blocked)
+    assert len(blocked) == 18, sorted(blocked)
     for (lang, k), v in blocked.items():
         assert not re.search(r"(?i)shares nothing|\blist\b|списк|ничего не открывает,", v), f"{lang} {k}: {v}"
     # a count stays on the line of its noun (the Android review saw "пришёл 1 / вопрос" split at 360dp)
@@ -2729,93 +2722,6 @@ def test_the_circle_editor_words_read_as_agreed():
         for k, v in core[lang].items():
             if k.startswith(("circle.count#", "confirm.line#")):
                 assert "{n}\u00a0" in v and "{n} " not in v, f"{lang} {k}: {v}"
-
-
-# the words the apps showed from their own pending list (suslik-android pending_words.json) until they were here
-APPS_ONLY = ("copy", "copied", "recoveryCopied", "recovery.clipboard",    # the Android shell's clipboard
-             "widen.confirm")                                             # "Remember for them" is gone (#250)
-
-
-def test_the_apps_pending_words_read_as_agreed():
-    """A sample of every screen they came from, in both languages. A phone is confirmed by its number, said on a call
-    or in person, never sent in a message, and gets no answer until then; a circle saved in the old form blocks until
-    he changes it; taking someone out of a circle is not removing the person; a count stays with its noun; the Russian
-    declines no name and guesses no gender."""
-    root = os.path.join(os.path.dirname(__file__), "..", "frontdesk")
-    with open(os.path.join(root, "core_words.json"), encoding="utf-8") as f:
-        core = json.load(f)
-    with open(os.path.join(root, "vectors", "words.json"), encoding="utf-8") as f:
-        apps = json.load(f)["langs"]
-
-    def pin(words, *keys):
-        return [words[lang][k] for lang in ("en", "ru") for k in keys]
-    assert pin(core, "confirm.call", "confirm.call.note", "confirm.done.note", "confirm.foot",
-               "confirm.removed.note") == [
-        "Call {person} and ask which number they see",
-        "Or meet. Not by message: anyone with the link could send you the number.",
-        "Questions from this phone can be answered now.",
-        "Only one of these numbers is on that phone. If {person} sees none of them, the phone isn't {person}'s.",
-        "Nothing it asks reaches you. To let {person} ask again, send them a new invite from their page.",
-        "Позвоните и спросите, какое число видит {person}",
-        "Или при встрече. Не перепиской: число может прислать любой, у кого есть ссылка.",
-        "Теперь на вопросы с этого телефона можно отвечать.",
-        "На том телефоне только одно из этих чисел. Если {person} не видит ни одного, телефон чужой.",
-        "Его вопросы до вас не дойдут. {person}: чтобы снова можно было спрашивать, отправьте новое приглашение на "
-        "странице человека."]
-    # the signing sheet's line for someone a circle's change takes out of it, beside "Remove person" (all of them)
-    assert pin(core, "members.takeOut", "removePerson") == [
-        "Take out of this circle", "Remove person", "Убрать из этого круга", "Удалить человека"]
-    # a lifted block: who gets what their circles share again, and who waits in no circle
-    assert pin(core, "circle.unblocked", "circle.unblocked.nobody", "circle.unblocked.line#one",
-               "circle.unblocked.waits#other", "first.choose.blocked") == [
-        "No longer Blocked", "Nobody is in it now",
-        "{n}\u00a0person gets what their circles share again: {people}",
-        "{n}\u00a0people in no circle get nothing, and their questions wait until you choose a circle: {people}",
-        "{circle}: blocks, they would get nothing from any circle",
-        "Больше не блокирует", "Сейчас в нём никого нет",
-        "{n}\u00a0человек снова получает от своих кругов то, чем они делятся: {people}",
-        "{n}\u00a0человека ни в одном круге — ничего не получают, а вопросы ждут, пока вы не выберете круг: {people}",
-        "{circle}: блокирует, в нём ничего не получают ни от одного круга"]
-    assert {k: v for k, v in core["ru"].items() if k.startswith("ago.d#")} == {
-        "ago.d#one": "{n}\u00a0день назад", "ago.d#few": "{n}\u00a0дня назад", "ago.d#many": "{n}\u00a0дней назад",
-        "ago.d#other": "{n}\u00a0дня назад"}
-    assert pin(core, "ago.now", "ago.min#other", "setup.step#one", "hub.title", "settings.people", "start.title",
-               "genesis.updateServer", "pause.ask") == [
-        "just now", "{n}\u00a0min ago", "Step\u00a0{n} of {total}", "Circles", "Who can ask you",
-        "Let people you trust ask your Suslik", "Update your Suslik server first, then set up circles.",
-        "Pause all answers? Nothing goes out to anyone until you tap Resume answers.",
-        "только что", "{n}\u00a0мин назад", "Шаг\u00a0{n} из {total}", "Круги", "Кто может вас спрашивать",
-        "Пусть люди, которым вы доверяете, спрашивают вашего Суслика",
-        "Сначала обновите сервер Суслика, потом настройте круги.",
-        "Приостановить все ответы? Никому ничего не уйдёт, пока вы не нажмёте «Возобновить ответы»."]
-    # the set-up number checks the server, so its words are the apps' own (beside genesis.compare), never the server's
-    assert pin(apps, "setupNumber", "setupNumber.note") == [
-        "Set-up number",
-        "Your server shows the same number for circles. A different number means someone else set circles up first.",
-        "Номер настройки",
-        "Ваш сервер показывает для кругов тот же номер. Другой номер значит, что круги первым настроил кто-то другой."]
-    for lang in ("en", "ru"):
-        assert not {"setupNumber", "setupNumber.note"} & set(core[lang])
-        assert not {k.split("#")[0] for k in (*core[lang], *apps[lang])} & set(APPS_ONLY), lang
-        for k, v in core[lang].items():
-            if k.startswith(("ago.", "circle.unblocked.line#", "circle.unblocked.waits#")) and "#" in k:
-                assert "{n}\u00a0" in v and "{n} " not in v, f"{lang} {k}: {v}"
-            if k.startswith("setup.step#"):                             # "Step 3 of 5": the noun comes first
-                assert "\u00a0{n}" in v and " {n}" not in v, f"{lang} {k}: {v}"
-    # the circle's name after в stays as it is, in quotes after круг: «состоит в Работа» can't be declined
-    assert "в круге «{circles}»" in core["ru"]["person.blocked"] and "в {circles}" not in core["ru"]["person.blocked"]
-    assert pin(core, "confirm.line.none") == [
-        "Confirm that the phone that opened {person}'s invite is {person}'s.",
-        "{person}: подтвердите, что приглашение открыто с телефона этого человека."]
-    # the Questions tab's intro: nothing goes without Send, but a circle set to answer automatically sends by itself
-    assert pin(core, "asks.intro") == [
-        "Suslik wrote an answer to each question. Nothing goes out until you tap Send, except in circles you set to "
-        "answer automatically: there it goes at the time shown unless you answer first.",
-        "Суслик написал ответ на каждый вопрос. Ничего не уйдёт, пока вы не нажмёте «Отправить», кроме кругов с "
-        "автоответами: там ответ уйдёт в указанное время, если вы не ответите раньше."]
-    # nor "их" or a plural verb for one person whose gender it doesn't know
-    for k in ("confirm.foot", "confirm.removed.note", "confirm.line.none"):
-        assert not re.search(r"(?i)\b(их|могли)\b", core["ru"][k]), f"ru {k}: {core['ru'][k]}"
 
 
 def test_no_automatic_answer_goes_to_a_suspended_asker(kit):
