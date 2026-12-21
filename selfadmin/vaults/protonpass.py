@@ -74,6 +74,44 @@ class ProtonPass(Provider):
         "scripts/logins enable",
     )
 
+    def primary_mode(self) -> bool:
+        return self.cfg("PROTON_PASS_PRIMARY", "off") == "on"
+
+    def vault(self) -> str:
+        # Keep the actual vault name and share ID out of the public app view.
+        return "primary" if self.primary_mode() else super().vault()
+
+    def primary_share(self, env: dict | None, *, scoped: bool) -> str:
+        """Resolve the primary vault from metadata only, never by position.
+        A scoped token must see just one vault, even if it identifies a primary.
+        """
+        rc, raw = self.cli("vault", "list", "--output", "json", extra_env=env)
+        if rc:
+            raise ProviderError("Proton could not list vaults.")
+        try:
+            data = json.loads(raw)
+            rows = data.get("vaults") if isinstance(data, dict) else data
+            if not isinstance(rows, list) or not all(isinstance(v, dict) for v in rows):
+                raise ValueError
+        except ValueError:
+            raise ProviderError("Unexpected Proton vault list.") from None
+        if not rows:
+            raise VaultNotFound("Proton returned no vaults.")
+        if len(rows) > 1:
+            if scoped:
+                raise VaultNotFound("The token must be restricted to one vault.")
+            primary = [v for v in rows if any(v.get(k) is True for k in ("primary", "is_primary", "is_default"))]
+            rows = primary or [v for v in rows if str(v.get("name", "")).casefold() == "personal"]
+        if len(rows) != 1:
+            raise VaultNotFound("Proton did not identify one primary vault. Choose a vault by name.")
+        row = rows[0]
+        if not scoped and (row.get("is_owner") is False or row.get("owner") is False):
+            raise VaultNotFound("The selected vault belongs to another account.")
+        share = row.get("share_id")
+        if not isinstance(share, str) or not ID.fullmatch(share) or share.startswith("-"):
+            raise ProviderError("Proton returned an invalid vault ID.")
+        return share
+
     # -- the tool
     def binary(self) -> str:
         """LOGINS_PASS_CLI, else pass-cli on PATH, else where `install-cli` puts it (the
@@ -186,12 +224,14 @@ class ProtonPass(Provider):
 
     # -- the vault
     def _list(self, vault: str, *, extra_env: dict | None = None) -> list:
-        rc, out = self.cli("item", "list", vault, "--filter-type", "login", "--filter-state", "active",
+        target = ("--share-id", self.primary_share(extra_env, scoped=True)) if self.primary_mode() else (vault,)
+        rc, out = self.cli("item", "list", *target, "--filter-type", "login", "--filter-state", "active",
                            "--output", "json", extra_env=extra_env)
         if rc != 0:
             raise VaultNotFound(f"the vault \"{vault}\" cannot be listed (not shared with this account, or renamed?)")
         try:
-            items = json.loads(out).get("items")
+            data = json.loads(out)
+            items = data.get("items") if isinstance(data, dict) else data
             if not isinstance(items, list):
                 raise ValueError
         except (ValueError, AttributeError):
@@ -203,6 +243,8 @@ class ProtonPass(Provider):
             if not isinstance(it, dict) or it.get("item_type", "login") != "login" or it.get("state", "active") not in ("active", 1, "1"):
                 continue
             share, iid = str(it.get("share_id", "")), str(it.get("id", ""))
+            if len(target) == 2 and target[1] != share:
+                raise ProviderError("An item does not belong to the selected vault.")
             if ID.fullmatch(share) and ID.fullmatch(iid):
                 keep.append((share, iid, str(it.get("title", ""))[:200]))
         return keep

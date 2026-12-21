@@ -1213,16 +1213,18 @@ class Connector:
             return {"url": result["url"]}
         state = "connecting" if result.get("url") else result.get("state", "unavailable")
         connected = state == "connected"
-        vault = settings.get("LOGINS_VAULT") or "Bot"
+        primary = settings.get("PROTON_PASS_PRIMARY") == "on"
+        vault = "primary" if primary else settings.get("LOGINS_VAULT") or "Bot"
         way = {"kind": "oauth2", "label": "Sign in with Proton",
-               "steps": [f"Use a separate Proton account with Viewer access to the shared {vault} vault.",
+               "steps": ["Use your main Proton account." if primary else
+                         f"Use a separate Proton account with Viewer access to the shared {vault} vault.",
                          "Finish signing in at Proton, then return to Suslik. No code to copy."]}
         row = {"id": PROTON_ID, "title": "Proton Pass", "state": state, "on": connected,
                "blurb": f"Use saved website logins from your {vault} vault.",
-               "reads": f"The server uses a temporary account session to create 3 months of Viewer access to {vault}. "
+               "reads": f"The server uses a temporary session to create 3 months of Viewer access to your {vault} vault. "
                         "Disconnect removes the saved token here. You can revoke it in Proton.",
                "detail": result.get("detail", "Finish signing in at Proton." if result else "Login service unavailable."),
-               "accounts": [{"label": "bot", "name": f"{vault} vault"}] if connected else [], "needsKeys": []}
+               "accounts": [{"label": "primary" if primary else "bot", "name": f"{vault} vault"}] if connected else [], "needsKeys": []}
         if kind == "more":
             return {**row, "kind": "form", "source": "catalog", "auth": [way], "fields": [],
                     "state": {"connecting": "waiting", "needs_signin": "off"}.get(state, state),
@@ -1238,10 +1240,13 @@ class Connector:
                 "needs": [], "signin": {"ways": [{**way, "fields": []}], "login": login}, "stores": [], "runs": [],
                 "memory": None, "backup": None, "settings": []}
 
+    def proton_account(self):
+        return "primary" if self.host.settings().get("PROTON_PASS_PRIMARY") == "on" else "bot"
+
     def proton_route(self, method, rest, body):
         if method == "POST" and rest == ["signin"] and body.get("way") == "oauth2":
             return self.proton("ext", "start", body.get("device"))
-        if method == "DELETE" and rest == ["accounts", "bot"]:
+        if method == "DELETE" and rest == ["accounts", self.proton_account()]:
             return self.proton("ext", "disconnect")
         if (method == "GET" and rest in ([], ["signin"])) or (method == "DELETE" and rest == ["signin"]):
             row = self.proton("ext", "cancel" if method == "DELETE" else "status")
@@ -2972,7 +2977,7 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.cancel_login(c))
                 if parts == ["v1", "more", PROTON_ID] and method == "DELETE":
                     account = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("account", [""])[0]
-                    if account not in ("", "bot"):
+                    if account not in ("", conn.proton_account()):
                         raise Refused(404, "unknown", "No such Proton Pass account")
                     return self._send(200, conn.proton("more", "disconnect"))
                 if parts[:2] == ["v1", "more"] and len(parts) == 3 and parts[2] == DRIVE_ID:

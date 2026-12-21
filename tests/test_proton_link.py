@@ -35,12 +35,24 @@ if args == ["login"]:
     print("https://account.proton.me/desktop/login?app=pass#abc123456789Example", flush=True)
     while not (here / "authorized").exists():
         time.sleep(0.01)
+elif args == ["vault", "list", "--output", "json"]:
+    if (here / "granted").exists():
+        print('{"vaults":[{"name":"Personal","share_id":"mine"}]}')
+    else:
+        print('{"vaults":[{"name":"Work","share_id":"work"},{"name":"Personal","share_id":"mine"}]}')
+elif args[:4] == ["item", "list", "--share-id", "mine"]:
+    assert (here / "granted").exists()
+    print('{"items": []}')
 elif args[:3] == ["item", "list", "Bot"]:
     print('{"items": []}')
 elif args[:2] == ["pat", "create"] and args[-2:] == ["--expiration","3m"]:
     print("PROTON_PASS_PERSONAL_ACCESS_TOKEN=pst_mock::secret")
 elif args[:3] == ["pat", "access", "grant"]:
-    assert args[-4:] == ["--vault-name","Bot","--role","viewer"]
+    if (here / "primary").exists():
+        assert args[-4:] == ["--share-id","mine","--role","viewer"]
+        (here / "granted").touch()
+    else:
+        assert args[-4:] == ["--vault-name","Bot","--role","viewer"]
     sys.exit(1 if (here / "refuse").exists() else 0)
 elif args == ["logout"]:
     pass
@@ -135,3 +147,39 @@ def test_private_client_forbids_untrusted_login_links():
     for bad in [URL.replace("https:", "http:"), URL.replace(".me/", ".me.evil.org/"),
                 URL.replace("account.", "attacker@account."), URL.split("#")[0]]:
         assert not link.LOGIN_URL.fullmatch(bad.encode())
+
+
+def test_main_account_scope(api, host, tmp_path, monkeypatch):
+    monkeypatch.setenv("PROTON_PASS_PRIMARY", "on")
+    host._settings["PROTON_PASS_PRIMARY"] = "on"
+    (tmp_path / "primary").touch()
+    (tmp_path / "authorized").touch()
+    assert "Bot" not in str(api("GET", PATH)[1])
+    assert api("POST", PATH + "/signin", START)[0] == 200
+    wait_state("connected")
+    assert api("GET", PATH)[1]["accounts"][0]["label"] == "primary"
+    assert (tmp_path / "granted").exists()
+    assert api("DELETE", PATH + "/accounts/bot")[0] == 404
+    assert api("DELETE", PATH + "/accounts/primary")[0] == 200
+    assert not logins.proton_field()["set"]
+
+
+def test_primary_scope_is_unambiguous(monkeypatch):
+    from selfadmin import vaults
+    provider = passvault.provider("protonpass")
+    rows = []
+    monkeypatch.setattr(provider, "cli", lambda *a, **kw: (0, json.dumps({"vaults": rows})))
+    with pytest.raises(vaults.VaultNotFound):
+        provider.primary_share({}, scoped=False)
+    rows.append({"name": "Custom", "share_id": "mine"})
+    assert provider.primary_share({}, scoped=False) == "mine"
+    rows.append({"name": "Other", "share_id": "other"})
+    with pytest.raises(vaults.VaultNotFound):
+        provider.primary_share({}, scoped=False)
+    rows[0]["is_primary"] = True
+    assert provider.primary_share({}, scoped=False) == "mine"
+    with pytest.raises(vaults.VaultNotFound):
+        provider.primary_share({}, scoped=True)
+    rows[0]["is_owner"] = False
+    with pytest.raises(vaults.VaultNotFound):
+        provider.primary_share({}, scoped=False)
