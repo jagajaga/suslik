@@ -227,21 +227,18 @@ def _asked(w):
     return auth, sess, doc["ask"], ask
 
 
-def test_a_verified_answer_is_delivered_at_a_slot_with_a_signed_receipt_and_one_notice(w):
+def test_a_verified_answer_is_delivered_at_once_with_a_signed_receipt_and_one_notice(w):
     auth, sess, ask_id, ask = _asked(w)
     w.gate.store.q("INSERT INTO push(cred, asker, sub, at) VALUES(?,?,?,?)",
                    (sess["cred"], "as_dana", json.dumps({"endpoint": "https://a.push.example.test/x"}), 0))
     t0 = w.clock.t
     w.gate.accept_answer(w.answer(ask_id, ask))
     deliver_at = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
-    assert deliver_at >= t0 + G.MIN_AFTER_ASK_S
+    assert deliver_at == t0                            # the owner sent it: no slot, no wait after the ask
     by_id = lambda: {a["id"]: a for a in w.gate.asks(sess)}[ask_id]  # noqa: E731
-    assert by_id()["state"] in ("sent", "waiting") and "answer" not in by_id()
-    w.gate.tick()
+    assert by_id()["state"] in ("sent", "waiting") and "answer" not in by_id()   # nothing shows before the re-check
     assert w.push.sent == []
-    w.clock.t = deliver_at
-    assert by_id()["state"] == "waiting"               # its slot has come, but nothing shows before the re-check
-    w.gate.tick()                                      # the gate's clock: the slot's re-check lets it go
+    w.gate.tick()                                      # the gate's next pass: the re-check lets it go
     a = by_id()
     assert a["state"] == "answered" and a["answer"]["body"]["text"] == "Mostly free on Friday."
     assert set(a["answer"]) == {"C", "key", "op", "heads_approvers", "leaf", "index", "path", "sig", "body"}
@@ -288,11 +285,19 @@ def test_outbound_items_come_in_desk_cores_shape_and_the_cursor_moves_on(w):
     assert w.gate.store.kv("outbound_cursor") == "4"
 
 
-def test_slots_fall_every_thirty_minutes_at_a_random_offset(w):
-    ts = [w.gate.slot_after(1_000_000.0 + i * 7) for i in range(200)]
-    assert all(t >= 1_000_000.0 + i * 7 for i, t in enumerate(ts))
-    assert all(t - (1_000_000.0 + i * 7) < 2 * G.SLOT_S for i, t in enumerate(ts))
-    assert len({round(t % G.SLOT_S) for t in ts}) > 150
+def test_the_outbound_round_that_takes_an_answer_lets_it_go_at_once(w):
+    """The owner chose "send immediately": the round that fetched his answer releases it, not the next tick."""
+    auth, sess, ask_id, ask = _asked(w)
+    w.core.items += [w.answer(ask_id, ask)]
+    real = w.gate.poll_outbound
+
+    def once(*a, **k):
+        w.gate.stop.set()
+        return real(wait_s=0)
+    w.gate.poll_outbound = once
+    next(t for t in G.workers(w.gate) if t.name == "outbound").run()
+    a = {a["id"]: a for a in w.gate.asks(sess)}[ask_id]
+    assert a["state"] == "answered" and a["answered_at"] == int(w.clock.t * 1000)
 
 
 REFUSALS = {
@@ -952,7 +957,7 @@ def test_a_stop_desk_core_appended_is_lifted_by_its_record_hash(w):
 def test_a_suspended_asker_is_held_and_never_shown_it(w):
     """asker.suspend (a registry merge or split, a reset, a quiet thief) holds the asker; it does not revoke her
     (review P8). She stays signed in, asks and gets the holding reply, and keeps the answers already delivered. A new
-    answer is refused (asker_suspended, a hold) at the fetch and again at its slot, so her ask reads like any ask not yet
+    answer is refused (asker_suspended, a hold) at the fetch and again at its release, so her ask reads like any ask not yet
     answered. Once lifted, answers go out again."""
     auth, sess, cookie = w.register(named=True)
     doc, ask = w.ask(auth, sess)
@@ -962,13 +967,13 @@ def test_a_suspended_asker_is_held_and_never_shown_it(w):
     w.gate.tick()
     doc, ask2 = w.ask(auth, sess, text="And on Saturday?")
     held = doc["ask"]
-    w.gate.accept_answer(w.answer(held, ask2))                    # fetched before the suspension: due at its slot
+    w.gate.accept_answer(w.answer(held, ask2))                    # fetched before the suspension: due at once
     w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": True})
     assert w.gate.session(cookie) is not None
     w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (held,))[0] + 1
-    w.gate.tick()                                                 # the slot's re-check refuses it
+    w.gate.tick()                                                 # the release's re-check refuses it
     page = {a["id"]: a for a in w.gate.asks(sess)}
-    assert page[done]["state"] == "answered" and page[held]["state"] == "waiting"
+    assert page[done]["state"] == "answered" and page[held]["state"] in ("sent", "waiting")
     doc, ask3 = w.ask(auth, sess, text="Free on Sunday?")         # she can still ask
     with pytest.raises(G.Refuse) as e:
         w.gate.accept_answer(w.answer(doc["ask"], ask3))
@@ -999,16 +1004,13 @@ def test_an_assertion_names_this_sessions_own_device(w):
                                                     "ts": c["ts"]}})
 
 
-def test_no_answer_leaves_sooner_than_ten_minutes_after_its_ask(w):
-    class Low:
-        def uniform(self, a, b):
-            return a
-    w.gate.rand = Low()
-    w.clock.t = (int(w.clock.t // G.SLOT_S) + 1) * G.SLOT_S - 1          # a second before a slot starts
+def test_an_answer_the_owner_sends_a_second_after_the_ask_leaves_then(w):
     auth, sess, ask_id, ask = _asked(w)
-    received = w.gate.store.one("SELECT received FROM asks WHERE id=?", (ask_id,))[0]
+    w.clock.t += 1
     w.gate.accept_answer(w.answer(ask_id, ask))
-    assert w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] >= received + G.MIN_AFTER_ASK_S
+    assert w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] == w.clock.t
+    w.gate.push_inbound()
+    assert [i["slot_at"] for i in w.core.got if i.get("type") == "slot"] == [int(w.clock.t * 1000)]
 
 
 # ── the asker host: no host, no desk-gate; the origin is https:// and the host, nothing else ──

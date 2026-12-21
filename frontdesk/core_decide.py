@@ -19,7 +19,7 @@ import desk_todo as TD
 import proto as P
 import render as R
 import sender as SND
-from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk, channel_of, unconfirmed
+from core_desk import DAY_MS, DECISION_VALID_MS, NONCE_KEEP_MS, Desk, channel_of, unconfirmed
 from fdhttp import HttpError
 
 OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "quotes", "slot_at",
@@ -48,13 +48,6 @@ DECLINE_KEEP_MS = 15 * 60_000                  # a quiet Decline keeps its card 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "digest_groups.json"),
           encoding="utf-8") as _f:
     DIGEST_GROUPS = json.load(_f)                  # ready_reason -> the digest group, shared with the apps
-
-
-def latest_slot(desk: Desk, received_at: int) -> int:
-    """The last moment desk-gate may send an answer queued now (§7.3). It draws the time itself, at random: in the
-    30-minute slot of the 10th minute after the ask, or in the next one, and tells desk-core (`slot`, PROTOCOL.md §12)."""
-    t = max(desk.clock(), received_at + MIN_SLOT_DELAY_MS)
-    return (t // SLOT_MS + 2) * SLOT_MS
 
 
 # ------------------------------------------------------------------------------------------------ decisions
@@ -268,8 +261,6 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
         return res("refused", "flagged")
     if v.askers.get(r["asker"]) is None or v.askers[r["asker"]].revoked:
         return res("refused", "recipient")
-    if not group and latest_slot(desk, r["received_at"]) > env["ts"] + DECISION_VALID_MS:
-        return res("refused", "expired")         # the senders could refuse it at its slot as decision_expired
     item = _answer_item(desk, env, s, page, signed, eff, o, checked, pending)
     rows_obj = item.pop("_rows_obj")                     # desk-core's own, for the released log; never on the wire
     if group:
@@ -306,7 +297,7 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     # (core_sched.drop_sent): an undo, a re-issue, or a late refusal that puts the card back in front of him needs them
     with desk._wake:
         desk._wake.notify_all()
-    return res("queued")                         # with no time: the sender draws it, and says so (`slot_set`)
+    return res("queued")                         # with no time: desk-gate sends it at once, and says when (`slot_set`)
 
 
 # ------------------------------------------------------------------------------------------------ re-issue
@@ -583,8 +574,8 @@ def delivered(desk: Desk, b: dict) -> dict:
 
 
 def slot_set(desk: Desk, b: dict) -> dict:
-    """desk-gate's {type: "slot", ask, C, slot_at}: the time it drew for the answer it has just stored. The one time the
-    owner is ever shown: desk-core draws none of its own."""
+    """desk-gate's {type: "slot", ask, C, slot_at}: the time it stored the answer to go out (at once, for his own answer).
+    The one time the owner is ever shown: desk-core draws none of its own."""
     ask_id, at = _notice(b, "bad_slot", "slot_at"), b["slot_at"]
     if not isinstance(at, int) or isinstance(at, bool) or at <= 0:
         raise HttpError(400, "bad_slot")

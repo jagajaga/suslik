@@ -390,21 +390,19 @@ def test_after_a_restore_an_answer_waits_for_the_owner_s_signature_and_says_so(f
 
 def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     _registered(front)
-    t0 = front.now_ms
     ask_id, ask = front.ask("Is Alex free on the 21st?")
     front.gate_round()                                     # to desk-core, parsed and drafted
     card, _ = front.kit.card(ask_id)
     assert card["parts"][0]["status"] == "draft" and card["device"] == "confirmed", card
     (s, out), _ = front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms)
     assert s == 200 and out["results"][0]["state"] == "queued", out
-    front.gate_round()                                     # the answer item, through the senders' real check
+    front.gate.push_inbound()
+    front.gate.poll_outbound(wait_s=0)                     # the answer item, through the senders' real check
     row = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
     assert row[0] == 1, "the gate refused the approved answer (see its log)"
-    deliver_at = row[1]
-    assert deliver_at * 1000 >= t0 + G.MIN_AFTER_ASK_S * 1000
-    assert front.page_asks()[ask_id]["state"] in ("sent", "waiting")    # not before its slot
-    front.at(int(deliver_at * 1000) + 1000)
-    front.gate.tick()                                      # the slot: checked again, on the chains as they are now
+    assert int(row[1] * 1000) == front.now_ms              # sent at once: no slot
+    assert front.page_asks()[ask_id]["state"] in ("sent", "waiting")    # not before its re-check
+    front.gate.tick()                                      # its release: checked again, on the chains as they are now
     item = front.page_asks()[ask_id]
     assert item["state"] == "answered" and item["answer"]["leaf"]["t"] == "decision.page"
     assert item["answer"]["body"]["text"] == card["body"]["text"]
@@ -452,16 +450,16 @@ def _approved_and_fetched(front: Front, text: str):
     return ask_id, row[1]
 
 
-def test_an_answer_whose_slot_falls_past_home_midnight_is_refused_stale_and_sent_again(front):
-    """The day signer's rows last until home midnight (their not_after); a slot after it finds them stale, the gate
-    takes the answer back and tells desk-core, which sends the same signed decision with the new day's rows."""
+def test_an_answer_whose_release_falls_past_home_midnight_is_refused_stale_and_sent_again(front):
+    """The day signer's rows last until home midnight (their not_after); a re-check after it (the gate's clock stood
+    still a while) finds them stale, the gate takes the answer back and tells desk-core, which sends the same signed
+    decision with the new day's rows."""
     _registered(front)
     midnight = int(dt.datetime(2027, 1, 16, tzinfo=dt.timezone.utc).timestamp() * 1000)
-    front.at(midnight - 8 * 60_000)                         # 23:52: the slot is at least 10 minutes on
+    front.at(midnight - 8 * 60_000)                         # 23:52
     front.release_store()
-    ask_id, deliver_at = _approved_and_fetched(front, "Is Alex free on the 21st?")
-    assert deliver_at * 1000 > midnight
-    front.at(int(deliver_at * 1000) + 1000)
+    ask_id, _ = _approved_and_fetched(front, "Is Alex free on the 21st?")
+    front.at(midnight + 5 * 60_000)
     front.gate.tick()
     assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
     assert front.page_asks()[ask_id]["state"] == "waiting"
@@ -487,7 +485,7 @@ def test_stop_all_after_the_gate_fetched_an_answer_keeps_it_from_leaving(front):
     front.gate.tick()
     assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
     assert not front.gate.store.q("SELECT * FROM ledger WHERE ask=?", (ask_id,))
-    assert front.page_asks()[ask_id]["state"] == "waiting"
+    assert front.page_asks()[ask_id]["state"] in ("sent", "waiting")
 
 
 def _released_once(front: Front):

@@ -37,8 +37,6 @@ DAY_MS = 86400_000
 DEFAULT_TTL_MS = 7 * DAY_MS
 DECISION_VALID_MS = DAY_MS                 # a decision may be queued offline for 24 hours (§8.2)
 NONCE_KEEP_MS = 2 * DAY_MS
-SLOT_MS = 30 * 60_000
-MIN_SLOT_DELAY_MS = 10 * 60_000
 QUOTE_THRESHOLD = 1.0
 LANGS = ("en", "ru")
 # how long after each failed try a question is read again: then every hour, until the ask ends

@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+import chains as CH
 import gate as G
 import proto as P
 from gate_kit import World, Yes, told
@@ -64,7 +65,7 @@ def _taken_back(w, sess, ask_id):
     assert w.gate.store.q("SELECT * FROM pending WHERE ask=?", (ask_id,)) == []
     assert w.push.sent == []
     a = _page(w, sess, ask_id)
-    assert a["state"] == "waiting" and "answer" not in a
+    assert a["state"] in ("sent", "waiting") and "answer" not in a      # what it reads at this time, unanswered
     w.gate.push_inbound()
     return told(w.core.got, "refused", ask_id)
 
@@ -79,7 +80,7 @@ def test_an_answer_shows_only_after_its_slot_let_it_go(tmp_path):
     sess, ask_id, ask, deliver_at = _fetched(w)
     _with_push(w, sess)
     w.clock.t = deliver_at
-    assert _page(w, sess, ask_id)["state"] == "waiting"     # the slot has come, but nothing shows unchecked
+    assert _page(w, sess, ask_id)["state"] in ("sent", "waiting")   # its time has come, but nothing shows unchecked
     w.gate.tick()
     a = _page(w, sess, ask_id)
     assert a["state"] == "answered" and a["answered_at"] == int(deliver_at * 1000) and len(w.push.sent) == 1
@@ -229,7 +230,8 @@ def test_chains_that_cannot_be_read_at_the_slot_hold_it_and_refuse_nothing(tmp_p
     import shutil
     shutil.rmtree(f"{w.circles}/marks/desk-gate")
     w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
-    _at_slot(w, deliver_at)
+    # past the hour after the genesis, when marks that are gone read as a restore, not a fresh set-up
+    _at_slot(w, deliver_at + CH.FIRST_MARKS_MS / 1000 + 1)
     assert _page(w, sess, ask_id)["state"] == "waiting"
     assert w.gate.store.one("SELECT 1 FROM pending WHERE ask=?", (ask_id,))
     w.gate.push_inbound()
@@ -274,24 +276,30 @@ def test_the_take_back_uncounts_the_answer_from_the_senders_ledger_too(tmp_path)
 
 
 def test_no_answer_shows_after_its_ask_closed(tmp_path):
-    """An ask closes on the gate's clock unless a verified answer went first (§7.1 step 11). An answer fetched just
-    before the close, whose slot falls after it, is refused at the fetch (gate_closed); one whose slot comes only
-    after the close (the gate was down) is refused there. Either way the page goes from waiting to closed, never to
-    answered after it."""
+    """An ask closes on the gate's clock unless a verified answer went first (§7.1 step 11). An answer fetched a second
+    before the close goes then; one fetched at the close is refused at the fetch (closed); one whose re-check comes
+    only after the close (the gate was down) is refused there. The page never goes from closed to answered."""
     w = World(tmp_path)
     auth, sess, _ = w.register(named=True)
     doc, ask = w.ask(auth, sess)
     ask_id = doc["ask"]
     close_at = w.gate.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]
     w.clock.t = close_at - 1
-    w.gate.rand = type("Late", (), {"uniform": staticmethod(lambda a, b: b - 1)})()
-    with pytest.raises(G.Refuse) as e:
-        w.gate.accept_answer(w.answer(ask_id, ask))
-    assert G.notice_code(e.value) == "gate_closed"
-    assert w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,)) == (0,)
-    w.clock.t = close_at + 3600
+    w.gate.accept_answer(w.answer(ask_id, ask))
     w.gate.tick()
-    assert _page(w, sess, ask_id)["state"] == "closed"
+    assert _page(w, sess, ask_id)["state"] == "answered"
+
+    w1 = World(tmp_path / "at_close")
+    auth1, sess1, _ = w1.register(named=True)
+    doc1, ask1 = w1.ask(auth1, sess1)
+    w1.clock.t = w1.gate.store.one("SELECT close_at FROM asks WHERE id=?", (doc1["ask"],))[0]
+    with pytest.raises(G.Refuse) as e:
+        w1.gate.accept_answer(w1.answer(doc1["ask"], ask1))
+    assert G.notice_code(e.value) == "gate_closed"
+    assert w1.gate.store.one("SELECT delivered FROM asks WHERE id=?", (doc1["ask"],)) == (0,)
+    w1.clock.t += 3600
+    w1.gate.tick()
+    assert _page(w1, sess1, doc1["ask"])["state"] == "closed"
 
     w2 = World(tmp_path / "late")
     sess2, ask2, _, deliver_at = _fetched(w2)
