@@ -108,5 +108,5 @@ test('the platform parts and the registry fixture tree load in their places here
   }
   const custom = path.join(FIX, 'tree', 'custom', 'my-steps', 'definition.json');
   loadDefinition(fs.readFileSync(custom, 'utf8'), { custom: true });
-  assert.equal(n, 8 + 4 + 1 + 1);
+  assert.equal(n, 11 + 4 + 1 + 1);
 });

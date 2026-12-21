@@ -753,3 +753,234 @@ def test_health_counts_recent_writes_per_namespace_as_the_rows_did():
     a, b = (GA.health_from(rows, r, set(), now, {}, {}, None, None, modules={"gmail"}) for r in (each, summed))
     pick = lambda h: next((s["written7d"], s["written24h"]) for s in h["sources"] if s["id"] == "email")  # noqa: E731
     assert pick(a) == pick(b) == (2, 1)
+
+
+# ── a read-only copy (graph-tools/sealed_copy.py): its pass id is the epoch; a pass replaces the graph ──────────────
+def _copy_graphs(monkeypatch, passes):
+    gr, clock = _swr(monkeypatch, background=False)
+    gr.epoch = lambda: passes[0]
+    return gr, clock
+
+
+def test_a_value_built_while_a_pass_ran_is_not_kept(monkeypatch):
+    """A build that started on the graph before a pass reads that graph: it answers its own caller, never a later one."""
+    passes = ["p1"]
+    gr, _ = _copy_graphs(monkeypatch, passes)
+
+    def build():
+        passes[0] = "p2"                             # the pass lands while the old graph is read,
+        assert gr._cached("pulse", 600, lambda: "new") == "new"   # and another request already caches after it
+        return "old graph"
+    assert gr._cached("health", 600, build) == "old graph"
+    assert gr._cached("health", 600, lambda: "new graph") == "new graph"
+    assert gr._cache["health"][1] == "new graph" and gr._cache["_epoch"] == "p2"
+
+
+def test_a_build_from_before_a_pass_is_not_joined_after_it(monkeypatch):
+    import threading
+    passes = ["p1"]
+    gr, _ = _copy_graphs(monkeypatch, passes)
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(5)
+        return "old graph"
+    out = []
+    first = threading.Thread(target=lambda: out.append(gr._cached("health", 600, slow)))
+    first.start()
+    assert started.wait(5)
+    passes[0] = "p2"
+    assert gr._cached("health", 600, lambda: "new graph") == "new graph"   # its own build, not the old one's
+    release.set()
+    first.join(5)
+    assert out == ["old graph"] and gr._cache["health"][1] == "new graph"
+
+
+def test_an_answer_names_its_pass_and_one_across_a_pass_is_refused(monkeypatch):
+    passes = ["p1"]
+    gr, _ = _copy_graphs(monkeypatch, passes)
+    gr.health = lambda: gr._cached("health", 600, lambda: {"view": "health"})
+    assert gr.handle("health", {}).get("copyPass") == "p1"
+
+    def across():
+        passes[0] = "p2"
+        return {"view": "health"}
+    gr.health = lambda: gr._cached("health-2", 600, across)
+    with pytest.raises(GA.ApiError) as e:
+        gr.handle("health", {})
+    assert e.value.status == 503 and e.value.extra == {"not_ready": "copy"}
+    gr.epoch = lambda: (_ for _ in ()).throw(RuntimeError("no pass"))
+    with pytest.raises(GA.ApiError) as e:            # a gate that refuses is "not ready", not a failed query
+        gr.handle("health", {})
+    assert e.value.status == 503 and e.value.extra == {"not_ready": "copy"}
+
+
+def test_the_main_instance_s_answers_name_no_pass(monkeypatch):
+    gr, _ = _swr(monkeypatch, background=False)
+    gr.health = lambda: gr._cached("health", 600, lambda: {"view": "health"})
+    assert "copyPass" not in gr.handle("health", {})
+
+
+def test_the_network_built_while_a_pass_ran_is_not_kept():
+    """engine._network, the people network most views and tools read: a pass (server.py _new_pass ->
+    forget_network) while it is built means it was built from the graph before; it is not kept for the next."""
+    import engine as E
+
+    class Rows(list):
+        pass
+
+    class People:
+        def not_people(self):
+            return frozenset()
+
+        def owner(self):
+            return None
+
+        def owner_of_namespace(self, ns):
+            return None
+
+    eng = E.Engine.__new__(E.Engine)
+    eng.people, eng._people_factory = People(), None
+    reads = []
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def run(self, q, **kw):
+            if q == E.Engine._NET_FACTS:
+                reads.append(1)
+                if len(reads) == 1:
+                    eng.forget_network()             # the pass lands while the first build reads
+            return Rows()
+
+    eng.driver = type("D", (), {"session": lambda _self: Session()})()
+    first = eng._network()
+    assert first is not None and eng.__dict__.get("_net") is None
+    second = eng._network()
+    assert eng._net is second and second is not first and len(reads) == 2
+    eng.forget_network()
+    assert eng._net is None
+
+
+def test_a_bad_date_count_read_across_a_pass_is_not_kept(monkeypatch):
+    """The issues view's exact count of bad dates is kept beside the cache (_totals): one read from the graph before a
+    pass is not written over the new pass's."""
+    passes = ["p1"]
+    gr, _ = _copy_graphs(monkeypatch, passes)
+
+    class Rows(list):
+        def single(self):
+            return self[0]
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def run(self, q, **kw):
+            if "count(e)" in q:
+                passes[0] = "p2"                     # the pass lands while the count is read,
+                assert gr._cached("pulse", 600, lambda: "new") == "new"   # and a request after it reset the caches
+                return Rows([{"n": 7}])
+            return Rows()
+
+    gr.eng.driver = type("D", (), {"session": lambda _self: Session()})()
+    gr._cached("health", 600, lambda: "p1 view")      # the caches are on p1 when the build starts
+    assert gr._dates() == []
+    assert "bad_date" not in gr._totals
+    passes[0] = "p2"
+    gr.eng.driver = type("D", (), {"session": lambda _self: type("S", (Session,), {
+        "run": lambda self, q, **kw: Rows([{"n": 3}]) if "count(e)" in q else Rows()})()})()
+    gr._dates()
+    assert gr._totals.get("bad_date") == 3
+
+
+# ── the circle Suslik suggests for someone who asks for the first time (Graphs.contact) ─────────────────────────
+
+TODAY = date(2027, 1, 15)
+OWNS = "Alex Example"
+
+
+def _dm(vault, app, cid, msgs, title="Them"):
+    """A 1:1 chat note as the Telegram and WhatsApp exports write it: (day, who wrote) per message."""
+    d = vault / app / f"chat{cid}"
+    d.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"**{day} 10:00 · {who}**  \nHi\n\n" for day, who in msgs)
+    (d / f"chat{cid}.md").write_text(f'---\naliases: ["{title}"]\nchat_id: {cid}\n---\n\n# chat\n\n'
+                                     f"> {app} · private · {len(msgs)} messages\n\n" + body)
+
+
+def _weekly(who, weeks=4):
+    return [((TODAY - timedelta(days=7 * k + 2)).isoformat(), who) for k in range(weeks)]
+
+
+def _contact_graphs(tmp_path, monkeypatch, owner=OWNS):
+    monkeypatch.setattr(GA, "_owner_name", lambda: owner)
+    gr = GA.Graphs(_engine(NW.PersonGraph(), {}), vault_dir=str(tmp_path),
+                   now=lambda: datetime(2027, 1, 15, 12, tzinfo=timezone.utc))
+    gr.wa_meta_file = str(tmp_path / "wa-meta.json")
+    return gr
+
+
+def test_every_week_means_each_of_the_last_four_weeks_counted_back_from_today():
+    def days(*ago):
+        return {(TODAY - timedelta(days=a)).isoformat() for a in ago}
+    assert GA.contact_reason(days(0, 7, 14, 21), TODAY) == "weekly"
+    assert GA.contact_reason(days(6, 13, 20, 27), TODAY) == "weekly"            # each week's last day
+    assert GA.contact_reason(days(0, 7, 21), TODAY) == "messaged"               # a week missed
+    assert GA.contact_reason(days(0, 7, 14, 28), TODAY) == "messaged"           # the fourth too long ago
+    assert GA.contact_reason(days(0, 1, 2, 3, 4, 5, 6), TODAY) == "messaged"    # every day of one week only
+    assert GA.contact_reason({"2019-03-01"}, TODAY) == "messaged"
+    assert GA.contact_reason(set(), TODAY) is None
+    assert GA.contact_reason({(TODAY + timedelta(days=1)).isoformat(), "nonsense"}, TODAY) is None
+
+
+def test_contact_counts_only_the_days_he_wrote_to_them(tmp_path, monkeypatch):
+    _dm(tmp_path, "Telegram", 31, _weekly(OWNS) + _weekly("Nina"))
+    _dm(tmp_path, "Telegram", 32, _weekly("Oleg"))                               # only they write: he never did
+    _dm(tmp_path, "Telegram", 33, [("2025-05-01", OWNS), ("2025-05-02", "Ida")])
+    _dm(tmp_path, "Telegram", 35, _weekly(OWNS), title=OWNS)                     # someone of his name: whose days?
+    _dm(tmp_path, "Telegram", 34, _weekly(OWNS))                                 # a group with his name in it
+    (tmp_path / "Telegram" / "chat34" / "chat34.md").write_text(
+        (tmp_path / "Telegram" / "chat34" / "chat34.md").read_text().replace("· private ·", "· group ·"))
+    people = {"p_nina": _P("p_nina", "Nina", tg=["31"]), "p_oleg": _P("p_oleg", "Oleg", tg=["32"]),
+              "p_ida": _P("p_ida", "Ida", tg=["-33"]), "p_grp": _P("p_grp", "Group", tg=["34"]),
+              "p_none": _P("p_none", "Nobody"), "p_twin": _P("p_twin", OWNS, tg=["35"])}
+    PEOPLE.update(people)
+    try:
+        gr = _contact_graphs(tmp_path, monkeypatch)
+        out = gr.contact(["p_nina", "p_oleg", "p_ida", "p_grp", "p_none", "p_twin", "p_unknown", OWNER.id, 5, "../x",
+                          "p_nina"])
+        assert out == {"people": {"p_nina": {"circle": "family_friends", "reason": "weekly"},
+                                  "p_ida": {"circle": "known", "reason": "messaged"}}}
+        # nobody known to sign as him: no day is his, so no reason at all
+        assert _contact_graphs(tmp_path, monkeypatch, owner=None).contact(["p_nina", "p_ida"]) == {"people": {}}
+        assert gr.contact([]) == {"people": {}} and gr.contact(None) == {"people": {}}
+    finally:
+        for k in people:
+            PEOPLE.pop(k)
+
+
+def test_contact_reads_whatsapp_by_the_phone_the_registry_knows_and_never_its_export_day(tmp_path, monkeypatch):
+    export = (TODAY - timedelta(days=1)).isoformat()
+    _dm(tmp_path, "WhatsApp", "491555000001", _weekly(OWNS) + [(export, OWNS)])
+    _dm(tmp_path, "WhatsApp", "491555000002", [(export, OWNS)])                 # only the export's own line
+    for i in range(3, 7):
+        _dm(tmp_path, "WhatsApp", f"49155500000{i}", [("2026-01-01", "Someone"), (export, OWNS)])
+    (tmp_path / "wa-meta.json").write_text(json.dumps({"phones": {"491555000001": {"person": "p_wa"},
+                                                                  "491555000002": {"person": "p_wb"}}}))
+    people = {"p_wa": _P("p_wa", "Wanda"), "p_wb": _P("p_wb", "Wes")}
+    PEOPLE.update(people)
+    try:
+        out = _contact_graphs(tmp_path, monkeypatch).contact(["p_wa", "p_wb"])
+        assert out == {"people": {"p_wa": {"circle": "family_friends", "reason": "weekly"}}}
+    finally:
+        for k in people:
+            PEOPLE.pop(k)

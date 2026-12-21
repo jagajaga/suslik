@@ -16,6 +16,81 @@
 #endif
 }
 
+#if module:circles
+# The asker site's routes, the same on public-edge and on an experimental instance's edge (stack/public/asker-edge.Caddyfile)
+# The API has one fixed limit at the edge (the circles design, §9.1): the same for every asker and every route, per
+# client address, far above every budget (desk-gate's own is 120 requests per session in 10 minutes), so reaching it
+# says nothing of any policy. Past it: 429 and the gate's own `rate` error, which the page shows in the shared words.
+(asker_page) {
+	handle /v1/* {
+		route {
+			rate_limit {
+				zone asker {
+					key {client_ip}
+					events 600
+					window 10m
+				}
+			}
+			reverse_proxy {{DESK_GATE}} {
+				header_down Content-Type application/json
+				header_down X-Content-Type-Options nosniff
+				header_down Content-Security-Policy "sandbox; default-src 'none'"
+				header_down Cache-Control no-store
+				header_down -Service-Worker-Allowed
+				header_down -Server
+				# nothing that clears, links, refreshes, downloads, opens the API to another origin, or sets a cookie
+				# but desk-gate's own session cookie in its one shape (any other Set-Cookie becomes an empty session)
+				header_down -Clear-Site-Data
+				header_down -Link
+				header_down -Refresh
+				header_down -Content-Disposition
+				header_down -Access-Control-*
+				header_down Set-Cookie "(?s)^__Host-desk=([A-Za-z0-9_-]{0,128}); Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=([0-9]{1,9})$|^.*$" "__Host-desk=$1; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=$2"
+			}
+		}
+	}
+	@page path / /index.html /boot.js /style.css /lib.js /words.js /app.js /sw.js
+	handle @page {
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Cross-Origin-Opener-Policy same-origin
+			Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+			Strict-Transport-Security "max-age=31536000"
+			Cache-Control no-cache
+			-Server
+		}
+		root * /srv/asker
+		file_server
+	}
+	handle {
+		respond 404
+	}
+	handle_errors 429 {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header Cache-Control no-store
+		respond `{"error":"rate"}` 429
+	}
+	# a body over request_body's max_size (Caddy answers before desk-gate is reached): the gate's own `too_long`
+	handle_errors 413 {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header Cache-Control no-store
+		respond `{"error":"too_long"}` 413
+	}
+	handle_errors {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		respond `{"error":"down"}` 503
+	}
+}
+#endif
+
 {{SITE_ADDRESSES}} {
 	request_body {
 		max_size 4GB
@@ -32,6 +107,24 @@
 	}
 #endif
 #if PUBLIC_EDGE_MODE=full
+#if FEDERATION=path
+
+	# federation's public routes (docs/CIRCLES.md §10.12, §13): its listener on desk-public. JSON only, no script on
+	# this origin: a compromised federation cannot serve a page here.
+	handle /federation/v1/* {
+		request_body {
+			max_size 64KB
+		}
+		header {
+			Content-Type application/json
+			X-Content-Type-Options nosniff
+			Content-Security-Policy "sandbox; default-src 'none'"
+			-Service-Worker-Allowed
+			defer
+		}
+		reverse_proxy {{FED_UPSTREAM}}
+	}
+#endif
 
 	handle {
 		reverse_proxy suslik-gateway:8000 {
@@ -44,3 +137,61 @@
 	}
 #endif
 }
+#if FEDERATION=site
+
+# Module federation under the owner's own name for it (FEDERATION_PUBLIC_NAME, set per instance, never in the
+# repository): /federation/v1/* and nothing else.
+{{FEDERATION_SITE}} {
+	# federation's public routes (docs/CIRCLES.md §10.12, §13): its listener on desk-public. JSON only, no script on
+	# this origin: a compromised federation cannot serve a page here.
+	handle /federation/v1/* {
+		request_body {
+			max_size 64KB
+		}
+		header {
+			Content-Type application/json
+			X-Content-Type-Options nosniff
+			Content-Security-Policy "sandbox; default-src 'none'"
+			-Service-Worker-Allowed
+			defer
+		}
+		reverse_proxy {{FED_UPSTREAM}}
+	}
+
+	handle {
+		respond 404
+	}
+}
+#endif
+#if module:circles
+
+# circles: the asker host (the circles design, §9.1, §13). The static, hash-pinned page from the checkout, and /v1/* to
+# desk-gate with the headers forced, so desk-gate can never serve a script on the page's origin. Its access log stays
+# on a tmpfs (64 MB, compose), never with a query string (fragments never reach a server); no cookie or referrer is
+# logged. Kept by time, at most 7 days (§14.2): a new file every day at midnight, and on each roll, and at start, the
+# rolled files older than 120 h are deleted. A rolled file holds up to a day of entries and waits up to a day for the
+# next roll, so no entry is older than 120 + 24 + 24 = 168 h. A busy day rolls by size too: 7 rolled files and the
+# live one, 6 MiB each, plus one being compressed, stay within the tmpfs (an older file then goes early, never late).
+{{ASKER_SITE}} {
+	request_body {
+		max_size 64KB
+	}
+	log {
+		output file /var/log/asker/access.log {
+			roll_at 00:00
+			roll_interval 24h
+			roll_keep_for 120h
+			roll_keep 7
+			roll_size 6MiB
+		}
+		format filter {
+			request>uri regexp [?#].*$ ""
+			request>headers>Cookie delete
+			request>headers>Referer delete
+			request>headers>Authorization delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+	import asker_page
+}
+#endif

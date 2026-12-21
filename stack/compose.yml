@@ -122,6 +122,8 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"   # the skills are read-only: no __pycache__ beside them
       VAULT_DIR: /vault
       TZ: ${OWNER_TZ:-UTC}
+      # on: the suslik-cards plugin claims each memory tool call for its task (docs/CIRCLES.md §12b)
+      SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
       # The google-actions and gmail skills call this service instead of holding Google credentials.
       GOOGLE_SIDECAR_URL: http://google-actions:8000
       # Read only on the older layout (GATEWAY_GOOGLE_ACTIONS=on), where the skill calls Google itself.
@@ -303,9 +305,24 @@ services:
       PEOPLE_DB: /people-db/people.db
       PEOPLE_REGISTRY_CODE: /people-registry
       CONNECTORS_REGISTRY_FILE: /connectors/registry.json
+      # Memory ▸ Contours (circles_api.py): the owner's definitions and the labels, read-only; the routes take the
+      # gateway's bearer, which the assistant (also on `suslik`) does not hold. stack-init.py writes it only where circles
+      # is on (circles_bearer_wanted); no bearer file, as with circles off: the routes answer 404.
+      CIRCLES_DIR: /circles
+      CIRCLES_BEARER_FILE: /circles-bearer/token
+      # Least privilege for the owner's agent (profiles.py; docs/CIRCLES.md §12b): on, every tool call must have been
+      # claimed by the gateway for a task, and answers are cut to that task. Sealed items are masked either way, and
+      # opened only through the keyring (graph-tools holds no grant of its own; a task's own grants count).
+      SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
+      KEYRING_SOCKET_DIR: /keyring-sock
     volumes:
       - *config
       - ./graphiti-feeder:/graphiti-feeder:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/sealed:/circles/sealed:ro
+      - ${DATA_DIR}/circles/bearer:/circles-bearer:ro
+      - ${DATA_DIR}/circles/keyring-sock/graph-tools:/keyring-sock:ro
       - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:ro
       - ./openclaw/skills/people-registry:/people-registry:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people-db
@@ -497,12 +514,21 @@ services:
   # TLS terminator that already holds the name.
   public-edge:
     <<: *hardening
-    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    # stock Caddy plus the asker site's rate limiter (stack/public-edge: pinned modules, the same Caddy release and base)
+    build:
+      context: ./stack/public-edge
+      labels: *image-labels
+    image: ${IMAGE_PREFIX:-mybot}/public-edge:${IMAGE_TAG:-latest}
     profiles: ["public"]
     restart: unless-stopped
     volumes:
       - ${STATE_DIR:-./state}/public/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${DATA_DIR}/public-edge:/data
+      # circles: the static asker page, served as it is in the checkout (hash-pinned, scripts/asker_page.py)
+      - ./stack/public/asker:/srv/asker:ro
+    # the asker site's access log: 7 days, never on disk, so never in a backup
+    tmpfs:
+      - /var/log/asker:size=64m,mode=0700
     ports:
       - "${PUBLIC_HTTP_BIND:-80}:80"
       - "${PUBLIC_HTTPS_BIND:-443}:443"
@@ -510,8 +536,11 @@ services:
       - ALL
     cap_add:
       - NET_BIND_SERVICE
+    # desk-public: always, so switching circles or federation on needs no new network on a running edge (§13)
     networks:
-      - public
+      public:
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.234
 
   # The setup status endpoint (contract §3): the page polls it through public-edge (/setup/*) to
   # show progress and collect the result. It reads the setup directory, holds no secrets of its own
@@ -798,6 +827,17 @@ services:
       SUSLIK_MAC_TOOLS_TOKEN_FILE: ${SUSLIK_MAC_TOOLS_TOKEN_FILE:-}
       SUSLIK_ELEVENLABS_KEY_FILE: ${SUSLIK_ELEVENLABS_KEY_FILE:-}
       GRAPH_TOOLS_URL: http://graph-tools:8000
+      # Memory ▸ Contours (src/contours.js; docs/CIRCLES.md): /circles when the instance turns circles on; empty: off.
+      SUSLIK_CIRCLES_DIR: ${SUSLIK_CIRCLES_DIR:-}
+      # on: this instance runs the keyring, so the apps offer "Locked away" on a contour (src/contours.js)
+      SUSLIK_KEYRING: ${SUSLIK_KEYRING:-}
+      # Task profiles for the owner's own agent (src/task-profiles.js; docs/CIRCLES.md §12b): on only with circles.
+      SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
+      SUSLIK_CIRCLES_BEARER_FILE: /circles-bearer/token
+      # desk-core's owner routes (src/circles-proxy.js): its address while the front desk is on (scripts/stack sets it),
+      # else empty and they answer 404. scripts/stack-init.py writes the bearer under the name given here.
+      SUSLIK_DESK_URL: ${SUSLIK_DESK_URL:-}
+      SUSLIK_DESK_BEARER_FILE: /keys/desk-core.token
       # Tidy up's embedder (src/tidy.js); empty: off. It must be reachable on one of this service's networks.
       SUSLIK_EMBEDDER_URL: ${SUSLIK_EMBEDDER_URL:-}
       SUSLIK_VAULT_DIR: /vault
@@ -847,6 +887,11 @@ services:
       - ${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d:/setup-paired
       - ${DATA_DIR}/suslik/data:/data
       - ${DATA_DIR}/suslik/keys:/keys
+      # circles: its store and the definitions it publishes (its own), the labelling job's output (read-only)
+      - ${DATA_DIR}/circles/core:/circles/core
+      - ${DATA_DIR}/circles/defs:/circles/defs
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/bearer:/circles-bearer:ro
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/media/inbound/suslik:/uploads
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/media:/oc-media:ro
@@ -861,6 +906,9 @@ services:
         ipv4_address: ${STACK_NET:-10.213.7}.162
       public:
       connect:
+      # circles: desk-core's owner routes (SUSLIK_DESK_URL)
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.226
 
   # ── suslik: the connector, what ./install does for the apps (scripts/connector.py) ──────
   # Settings ▸ Connections and Settings ▸ Secrets of a server nobody opens a terminal on: sets a
@@ -958,6 +1006,100 @@ services:
       retries: 3
       start_period: 15s
 
+  # ── Suslik-to-Suslik over MLS (module federation; docs/CIRCLES.md §10, §13) ──
+  # fed-signer holds the Suslik's root key: no network at all, its own UID, its plain key on a volume of its own
+  # (never backed up). federation reaches it only over a Unix socket on a shared volume. It verifies every owner
+  # approval itself against the chains (read-only) and keeps its own marks beside its key.
+  fed-signer:
+    <<: *hardening
+    build:
+      context: ./federation
+      labels: *image-labels
+    image: ${IMAGE_PREFIX:-mybot}/federation:${IMAGE_TAG:-latest}
+    profiles: ["federation"]
+    restart: unless-stopped
+    # its own UID (64011, made in the image), the stack's group: federation (PUID:PGID) may use the socket
+    user: "64011:${PGID:-1000}"
+    read_only: true
+    network_mode: none
+    entrypoint: ["/usr/local/bin/fed-signer"]
+    environment:
+      FEDERATION_ENDPOINT: https://${FEDERATION_PUBLIC_NAME:-federation-name-not-set.invalid}/federation/v1
+      FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
+      FED_SIGNER_KEY_DIR: /var/lib/fed-signer
+      FED_SIGNER_SEALED_DIR: /sealed
+      CIRCLES_DIR: /circles
+    volumes:
+      - fed_signer_key:/var/lib/fed-signer
+      - fed_signer_sock:/run/fed-signer
+      # the root key sealed to the owner's recovery key: the one copy of it the backup takes
+      - ${DATA_DIR}/federation/root-sealed:/sealed
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fed-signer", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # federation: this Suslik's MLS member, and the hub of the groups it created. The only MLS state in the stack, in
+  # two directories: mls-durable (backed up) and mls-secrets (never: connectors/platform/federation). Its public
+  # listener is on desk-public, for public-edge's /federation/v1/*; its local interface on desk, for desk-core's
+  # bearer. Each binds to its own interface address. Its only way out is desk-egress.
+  federation:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/federation:${IMAGE_TAG:-latest}
+    profiles: ["federation"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      FEDERATION_ENDPOINT: https://${FEDERATION_PUBLIC_NAME:-federation-name-not-set.invalid}/federation/v1
+      FED_PUBLIC_LISTEN: ${STACK_NET:-10.213.7}.237:8460
+      FED_LOCAL_LISTEN: ${STACK_NET:-10.213.7}.228:8461
+      FED_LOCAL_BEARER_FILE: /keys/federation-local/bearer
+      FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
+      CIRCLES_DIR: /circles
+      FED_MARKS_DIR: /fed-marks
+      MLS_DURABLE_DIR: /mls-durable
+      MLS_SECRETS_DIR: /mls-secrets
+      FED_TIP_PATH: /fed-tip/tip.json
+      DESK_EGRESS_URL: http://desk-egress:3128
+      DESK_EGRESS_TOKEN_FILE: /keys/desk-egress-federation/bearer
+      RUST_LOG: info
+    volumes:
+      - fed_signer_sock:/run/fed-signer
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/federation/marks:/fed-marks
+      - ${DATA_DIR}/federation/mls-durable:/mls-durable
+      - ${DATA_DIR}/federation/mls-secrets:/mls-secrets
+      - ${DATA_DIR}/federation/tip:/fed-tip
+      - ${DATA_DIR}/circles/keys/federation-local:/keys/federation-local:ro
+      - ${DATA_DIR}/circles/keys/desk-egress-federation:/keys/desk-egress-federation:ro
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 128
+    # desk-egress (module circles, which federation requires) is not a dependency: a profile set without it stays a
+    # valid project, and federation keeps its outbox until the proxy answers
+    depends_on:
+      - fed-signer
+    networks:
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.228
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.237
+
   # ── connectors: the owner's Slack workspaces and his own MCP servers, for the assistant ──
   # Their keys stay here: the connector (scripts/connectors_more.py) writes one route file and one key
   # file (mode 600) per connector under the state directory, and the assistant's openclaw.json names
@@ -987,6 +1129,407 @@ services:
         aliases:
           - slack-mcp-proxy
       egress: {}
+
+  # ── circles: the front desk (the circles design, jagajaga/suslik#94, §4, §13) ─────────────────────────────────
+  # Module `circles` (requires `suslik`; scripts/stack-init.py refuses it with GATEWAY_GOOGLE_ACTIONS=on, outside the
+  # hardened layout, or on a Docker daemon whose embedded DNS forwards lookups from internal networks). One image
+  # (frontdesk/Dockerfile), one entry point per component. Every directory below DATA_DIR/circles has one writer;
+  # readers mount it read-only. None publishes a port; each internal API binds to its own address on its own network
+  # and takes its own bearer (DATA_DIR/circles/keys/<client>-<server>/bearer, made by stack-init.py).
+  # Cost while on: memory caps 1.9 GB in all (gate 256m, core 512m, llm 192m, proxy 256m, egress 128m, day signer
+  # 512m), CPU caps 3.5 cores, a few MB of disk; money: one model call per question that allows it (desk-llm-proxy's
+  # key).
+
+  # The public process: passkeys, asks, the holding reply, the senders' check, delivery at slots, Web Push.
+  desk-gate:
+    <<: *hardening
+    build:
+      context: ./frontdesk
+      labels: *image-labels
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    environment:
+      CIRCLES_DIR: /circles
+      DESK_QUEUE_DIR: /circles/queue
+      DESK_KEY_DIR: /circles/keys/desk-gate
+      # the passkeys' RP ID, exactly; set on the host only. Empty or not a bare host name: desk-gate does not start
+      DESK_ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
+      DESK_GATE_LISTEN: ${STACK_NET:-10.213.7}.235:8790
+      DESK_CORE_URL: http://${STACK_NET:-10.213.7}.243:8792
+      DESK_CORE_BEARER_FILE: /circles/keys/desk-gate-desk-core/bearer
+      DESK_EGRESS: ${STACK_NET:-10.213.7}.236:3128
+      DESK_EGRESS_BEARER_FILE: /circles/keys/desk-gate-desk-egress/bearer
+      # the Web Push hosts its notices may reach: a setting, never a list in code (empty: no notices)
+      DESK_PUSH_HOSTS: ${DESK_PUSH_HOSTS:-}
+      DESK_ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+    volumes:
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
+      - ${DATA_DIR}/circles/log/askers:/circles/log/askers:ro
+      - ${DATA_DIR}/circles/log/release:/circles/log/release:ro
+      - ${DATA_DIR}/circles/release-head:/circles/release-head:ro
+      - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/desk-gate:/circles/pub/desk-gate
+      - ${DATA_DIR}/circles/keys/desk-gate:/circles/keys/desk-gate
+      - ${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro
+      - ${DATA_DIR}/circles/keys/desk-gate-desk-egress:/circles/keys/desk-gate-desk-egress:ro
+      - ${DATA_DIR}/circles/marks/desk-gate:/circles/marks/desk-gate
+      - ${DATA_DIR}/circles/queue:/circles/queue
+    networks:
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.235
+      desk-core:
+        ipv4_address: ${STACK_NET:-10.213.7}.242
+    command: ["/app/gate.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/gate.py", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # The policy, the cards, the ledger, the logs' one writer. Never on graph, egress, suslik or public.
+  desk-core:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777,noexec
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.5
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    environment:
+      CIRCLES_DIR: /circles
+      DESK_LISTEN: ${STACK_NET:-10.213.7}.227:8791
+      DESK_GATE_LISTEN: ${STACK_NET:-10.213.7}.243:8792
+      DESK_LLM_URL: http://${STACK_NET:-10.213.7}.251:8793
+      ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
+      ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+      # `peers` while module federation is on (scripts/stack sets it), else empty: no connected Susliks
+      FRONTDESK_PEERS: ${FRONTDESK_PEERS:-}
+      FEDERATION_URL: http://${STACK_NET:-10.213.7}.228:8461
+      TZ: ${OWNER_TZ:-UTC}
+    volumes:
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log
+      - ${DATA_DIR}/circles/desk:/circles/desk
+      - ${DATA_DIR}/circles/devices:/circles/devices
+      - ${DATA_DIR}/circles/desk-open:/circles/desk-open
+      - ${DATA_DIR}/circles/check-in:/circles/check-in
+      - ${DATA_DIR}/circles/release:/circles/release:ro
+      - ${DATA_DIR}/circles/release-head:/circles/release-head:ro
+      - ${DATA_DIR}/circles/days:/circles/days:ro
+      - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
+      - ${DATA_DIR}/circles/digest:/circles/digest:ro
+      # when each scheduled job last succeeded (frontdesk/job_status.py), for the owner's apps and the doctor
+      - ${DATA_DIR}/circles/jobs:/circles/jobs:ro
+      - ${DATA_DIR}/circles/marks:/circles/marks:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/desk-core:/circles/pub/desk-core
+      - ${DATA_DIR}/circles/keys/desk-core:/circles/keys/desk-core
+      - ${DATA_DIR}/circles/keys/suslik-gateway-desk-core:/circles/keys/suslik-gateway-desk-core:ro
+      - ${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro
+      - ${DATA_DIR}/circles/keys/desk-core-desk-llm:/circles/keys/desk-core-desk-llm:ro
+      - ${DATA_DIR}/circles/keys/federation-local:/circles/keys/federation-local:ro
+      # the genesis-pinned draft-check key, read only: desk-core signs with it the `proceed` that app builds from
+      # before draft-check's removal still wait for (frontdesk/core_decide.py legacy_verdict); nothing else uses it
+      - ${DATA_DIR}/circles/keys/draft-check:/circles/keys/draft-check:ro
+    networks:
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.227
+      desk-core:
+        ipv4_address: ${STACK_NET:-10.213.7}.243
+      desk-llm:
+        ipv4_address: ${STACK_NET:-10.213.7}.250
+    command: ["/app/core.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/core.py", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # The parser: no data, no key, a fresh worker per request. Its two bearers (the one desk-core presents to it, the one
+  # it presents to the proxy) are its only mounts, each one file, and it has one network; it writes nothing, so it runs
+  # as nobody. Each bearer is 0640 in a 0750 directory of the installation's user, so its group (PGID, added here)
+  # reads it and no one else on the host does.
+  desk-llm:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "65534:65534"
+    group_add:
+      - "${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec
+    mem_limit: 192m
+    memswap_limit: 192m
+    cpus: 0.5
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    environment:
+      LLM_LISTEN: ${STACK_NET:-10.213.7}.251:8793
+      PROXY_URL: http://${STACK_NET:-10.213.7}.252:8794
+      DESK_LLM_KEYS: /keys
+    volumes:
+      - ${DATA_DIR}/circles/keys/desk-core-desk-llm/bearer:/keys/core.bearer:ro
+      - ${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy/bearer:/keys/proxy.bearer:ro
+    networks:
+      desk-llm:
+        ipv4_address: ${STACK_NET:-10.213.7}.251
+    command: ["/app/llm.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/llm.py", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # The only holder of the front desk's model key: the owner's Claude subscription when the installation runs on it
+  # (AI_PROVIDER, or GRAPH_LLM_PROVIDER from before it, is claude-subscription), then DESK_LLM_API_KEY, its own scope
+  # (desk-llm.env), for each request the subscription refuses (its cap, a 429, no token); the key alone otherwise.
+  # Pinned prompts, one signed text, out only through desk-egress to the provider's host. Drafts are written by DESK_DRAFT_MODEL (default claude-sonnet-5-5); the questions are read by its pinned
+  # model. For the subscription: the module that reads OpenClaw's token and the cap every caller of the subscription
+  # shares, read-only at their checkout paths; OpenClaw's state read-only (an experimental instance, which has no
+  # assistant of its own, reads the main instance's); the cap's state, this checkout's (stack-init makes it).
+  desk-llm-proxy:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/desk-llm.env
+        required: false
+    environment:
+      CIRCLES_DIR: /circles
+      PROXY_LISTEN: ${STACK_NET:-10.213.7}.252:8794
+      DESK_EGRESS: ${STACK_NET:-10.213.7}.253:3128
+      ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
+      PROXY_STATE: /circles/llm-proxy
+      ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+      AI_PROVIDER: ${AI_PROVIDER:-}
+      GRAPH_LLM_PROVIDER: ${GRAPH_LLM_PROVIDER:-}
+      OPENCLAW_DB: /oc-state/openclaw.sqlite
+      SUBSCRIPTION_CAP_STATE: /subcap/state.json
+      SUBSCRIPTION_HARD_STOP: ${SUBSCRIPTION_HARD_STOP:-0.95}
+      DRAFT_MODEL: ${DESK_DRAFT_MODEL:-claude-sonnet-5-5}
+    volumes:
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
+      - ${DATA_DIR}/circles/log/askers:/circles/log/askers:ro
+      - ${DATA_DIR}/circles/log/release:/circles/log/release:ro
+      # the two release signers' heads only (sequence numbers, log heads, validity): a draft's rows are checked fresh
+      - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
+      - ${DATA_DIR}/circles/release-head:/circles/release-head:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/desk-llm-proxy:/circles/pub/desk-llm-proxy
+      - ${DATA_DIR}/circles/keys/desk-llm-proxy:/circles/keys/desk-llm-proxy
+      - ${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy:/circles/keys/desk-llm-desk-llm-proxy:ro
+      - ${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/circles/keys/desk-llm-proxy-desk-egress:ro
+      - ${DATA_DIR}/circles/marks/desk-llm-proxy:/circles/marks/desk-llm-proxy
+      - ${DATA_DIR}/circles/llm-proxy:/circles/llm-proxy
+      - ./suslik/meetings/server/app/claude_subscription.py:/suslik/meetings/server/app/claude_subscription.py:ro
+      - ./graphiti-feeder/subscription_cap.py:/graphiti-feeder/subscription_cap.py:ro
+      - ${EXPERIMENTAL_OF_ASSISTANT_DIR:-${OPENCLAW_CONFIG_DIR:-./openclaw}}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
+    networks:
+      desk-llm:
+        ipv4_address: ${STACK_NET:-10.213.7}.252
+    command: ["/app/llmproxy.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/llmproxy.py", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # desk-egress: stack/cxegress/proxy.py in its static mode. A bearer per client, each with its own hosts: desk-gate the
+  # push hosts of DESK_PUSH_HOSTS, desk-llm-proxy the provider's API host, and federation (module federation; only while
+  # stack-init has made its bearer) any public host on 443, since peers are wherever they are, with a tunnel cap of its
+  # own. After DNS, pinned; never a private, stack or own address. The scheduler image, with only the files the proxy
+  # imports mounted, as cx-egress.
+  desk-egress:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
+      DESK_PUSH_HOSTS: ${DESK_PUSH_HOSTS:-}
+      # this server's own public names: their current addresses are refused (each one a --refuse-name; empty: none)
+      SUSLIK_PUBLIC_NAME: ${SUSLIK_PUBLIC_NAME:-}
+      SUSLIK_FALLBACK_NAME: ${SUSLIK_FALLBACK_NAME:-}
+      FEDERATION_PUBLIC_NAME: ${FEDERATION_PUBLIC_NAME:-}
+      ASKER_PUBLIC_NAME: ${ASKER_PUBLIC_NAME:-}          # only beside federation, the one client with any public host
+      FRONTDESK_PEERS: ${FRONTDESK_PEERS:-}              # set while module federation is on: its client, only then
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    working_dir: /app
+    volumes:
+      - ./stack/cxegress/proxy.py:/app/stack/cxegress/proxy.py:ro
+      - ./selfadmin/domains.py:/app/selfadmin/domains.py:ro
+      - ./connectors/engine:/app/connectors/engine:ro
+      - ./connectors/schema.json:/app/connectors/schema.json:ro
+      - ${DATA_DIR}/circles/keys/desk-gate-desk-egress:/bearers/desk-gate:ro
+      - ${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro
+      - ${DATA_DIR}/circles/keys/desk-egress-federation:/bearers/federation:ro
+    cap_drop:
+      - ALL
+    networks:
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.236
+      desk-llm:
+        ipv4_address: ${STACK_NET:-10.213.7}.253
+      egress:
+    # It listens on its own two addresses only (desk-public for desk-gate and federation, desk-llm for desk-llm-proxy),
+    # never on the egress network. Each setting becomes the --allow list of its client, split on spaces as desk-gate splits
+    # DESK_PUSH_HOSTS (a comma stops both); `set -f`: a `*.` entry is never a shell glob. A client with no host is left
+    # out (no notices: no push). This server's own public names become --refuse-name: their addresses, looked up again
+    # every few minutes, are refused to every client, and until each has first answered every CONNECT is. The asker's
+    # name joins them only with federation's client: it alone may reach any public host, and without it a name that does
+    # not resolve yet never stops desk-llm-proxy.
+    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy api.anthropic.com; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; if [ -n "$$FRONTDESK_PEERS" ] && [ -s /bearers/federation/bearer ]; then set -- "$$@" --bearer federation /bearers/federation/bearer --allow federation "*" --max-tunnels federation 64; if [ -n "$$ASKER_PUBLIC_NAME" ]; then set -- "$$@" --refuse-name "$$ASKER_PUBLIC_NAME"; fi; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; for n in $$SUSLIK_PUBLIC_NAME $$SUSLIK_FALLBACK_NAME $$FEDERATION_PUBLIC_NAME; do set -- "$$@" --refuse-name "$$n"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    tmpfs:
+      - /tmp:size=1m,mode=1777,noexec
+    healthcheck:
+      test: ["CMD", "python3", "stack/cxegress/proxy.py", "--check", "/tmp/heartbeat"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # The jobs (profile `jobs`: run on demand, never part of `up`, no healthcheck). desk-export holds the shared Bolt
+  # user (x-graph-env), as the feeders do.
+  desk-export:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    environment:
+      <<: *graph-env
+      CIRCLES_DIR: /circles
+    volumes:
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/registry:/circles/registry:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/desk-export:/circles/pub/desk-export
+      - ${DATA_DIR}/circles/keys/desk-export:/circles/keys/desk-export
+      - ${DATA_DIR}/circles/marks/desk-export:/circles/marks/desk-export
+      - ${DATA_DIR}/circles/release:/circles/release
+      - ${DATA_DIR}/circles/release-head:/circles/release-head
+      - ${DATA_DIR}/circles/digest/export:/circles/digest/export
+      # its own state: export_seq.json and digest_seq.json, counters that must never go back (backed up)
+      - ${DATA_DIR}/circles/desk-export:/circles/desk-export
+      # code from the checkout the image does not carry: frontdesk/desk_people.py folds names with the first,
+      # frontdesk/export.py sorts his facts into parts by the second (the one rule for effective contours)
+      - ./openclaw/skills/people-registry/people_names.py:/people-registry/people_names.py:ro
+      - ./graph-tools/contours.py:/graph-tools/contours.py:ro
+    networks:
+      - graph
+    command: ["/app/export.py", "run"]
+
+  # The day signer (the circles design §4, §7.4 "Two signers"): a long-running service with no network at all. It
+  # signs the day table, trips and flags into days/ whenever its inputs move, and in phase 3 co-signs each automatic
+  # answer it rendered itself: it reads check-in/auto/<ask>.json and writes days/auto/<ask>.json. Its own state (the
+  # auto ledger, the event versions it showed) is day-signer/, which the backup keeps.
+  day-signer:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    network_mode: none
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    environment:
+      CIRCLES_DIR: /circles
+    volumes:
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
+      - ${DATA_DIR}/circles/trips-found:/circles/trips-found:ro
+      # of desk-core's check-in/, only what it reads: the flag and his-days requests and the automatic answers it
+      # co-signs
+      - ${DATA_DIR}/circles/check-in/auto:/circles/check-in/auto:ro
+      - ${DATA_DIR}/circles/check-in/flags:/circles/check-in/flags:ro
+      - ${DATA_DIR}/circles/check-in/hisdays:/circles/check-in/hisdays:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/day-signer:/circles/pub/day-signer
+      - ${DATA_DIR}/circles/keys/day-signer:/circles/keys/day-signer
+      - ${DATA_DIR}/circles/marks/day-signer:/circles/marks/day-signer
+      - ${DATA_DIR}/circles/days:/circles/days
+      - ${DATA_DIR}/circles/days-head:/circles/days-head
+      - ${DATA_DIR}/circles/digest/horizon:/circles/digest/horizon
+      - ${DATA_DIR}/circles/day-signer:/circles/day-signer
+    command: ["/app/daysign.py", "--serve", "--heartbeat", "/tmp/heartbeat"]
+    # the loop touches its heartbeat on the tmpfs; a full recompute may hold it for tens of seconds, so the check
+    # passes while the heartbeat is under 120 s old
+    healthcheck:
+      test: ["CMD", "python3", "/app/daysign.py", "--check", "/tmp/heartbeat"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
   # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────
   ts-openclaw:
@@ -1374,6 +1917,110 @@ services:
       PYTHONUNBUFFERED: "1"
     entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/connectors_feeder.py"]
 
+  # contour-label (graph-tools/contour_label.py; docs/CIRCLES.md §5): labels the owner's memory with his own contours,
+  # one item per model call, under its own daily budget; proposes his starter set and source floors. A one-off run
+  # started by ./contour-label.sh (config/jobs.toml). Bolt and the graph's model, as the feeders have; it reads his
+  # definitions and the vault (read-only: its raw-text units, cut as graph-tools' raw-text index cuts them) and writes
+  # only labels/ and its own state. It never edits a fact or a note.
+  contour-label:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
+    # run only (`docker-compose run contour-label`), like the feeders: no `up` starts it, here or on an experimental
+    # instance (which runs it through scripts/experimental.py label)
+    profiles: ["feeder"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 1g
+    cap_drop:
+      - ALL
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/graph.env
+        required: false
+    volumes:
+      - *config
+      - ./graphiti-feeder:/graphiti-feeder:ro
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
+      - ${DATA_DIR}/home/.local/state/suslik/connectors/_registry:/connectors:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels
+      - contour_label_state:/contour-state
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+    environment:
+      <<: [*graph-env, *subscription-env]
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      GRAPHITI_FEEDER_DIR: /graphiti-feeder
+      CONNECTORS_REGISTRY_FILE: /connectors/registry.json
+      CIRCLES_DIR: /circles
+      VAULT_DIR: /vault
+      CONTOUR_LABEL_STATE: /contour-state
+      CONTOUR_LABEL_DAY_USD: ${CONTOUR_LABEL_DAY_USD:-2}
+      CONTOUR_LABEL_RUN_USD: ${CONTOUR_LABEL_RUN_USD:-0.5}
+      CONTOUR_LABEL_MODEL: ${CONTOUR_LABEL_MODEL:-}
+      CONTOUR_PROPOSE_MODEL: ${CONTOUR_PROPOSE_MODEL:-}
+      GRAPH_TOOLS_PEOPLE: "0"
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      - memgraph
+    networks:
+      - graph
+      - egress
+    entrypoint: ["python", "contour_label.py"]
+    command: ["run"]
+
+  # trip-detect (graph-tools/trip_detect.py): finds the owner's trips in his calendar and his memory, so circles never
+  # asks "Is this a trip?". A one-off run started by scripts/trip-detect.sh (connectors/platform/graph/connector.json),
+  # at most one model call a day. Bolt and the graph's model, as contour-label has; it reads the calendar horizon, his
+  # definitions and the labels, and writes only trips-found/, which the day signer reads and decides from.
+  trip-detect:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
+    # run only (`docker-compose run trip-detect`), like contour-label: no `up` starts it
+    profiles: ["feeder"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 512m
+    cap_drop:
+      - ALL
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/graph.env
+        required: false
+    volumes:
+      - *config
+      - ./graphiti-feeder:/graphiti-feeder:ro
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
+      - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/trips-found:/circles/trips-found
+    environment:
+      <<: [*graph-env, *subscription-env]
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      GRAPHITI_FEEDER_DIR: /graphiti-feeder
+      CIRCLES_DIR: /circles
+      TRIP_DETECT_STATE: /circles/trips-found
+      CONTOUR_LABEL_MODEL: ${CONTOUR_LABEL_MODEL:-}
+      GRAPH_TOOLS_PEOPLE: "0"
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      - memgraph
+    networks:
+      - graph
+      - egress
+    entrypoint: ["python", "trip_detect.py"]
+    command: ["run"]
+
   gmail-feeder:
     <<: *feeder
     volumes:
@@ -1454,6 +2101,102 @@ services:
 # Every network has a fixed subnet under STACK_NET (default 10.213.7.x): the auth proxy's
 # address must be known in advance, and a host with many compose projects can run out of
 # Docker's automatic address pools. Change STACK_NET if that range is taken.
+  # The keyring (keyring/; docs/CIRCLES.md §11): per-contour key-encryption keys under a master key only it mounts,
+  # grants from the owner-signed release chain, envelopes for the sealed contours. No network at all: each caller has
+  # its own Unix socket directory under circles/keyring-sock/, and mounts only that one. Never started by a plain
+  # `up` (the run-only profile): started by name where the instance has SUSLIK_KEYRING=on
+  # (`scripts/stack up -d keyring`; scripts/experimental.py ship does that).
+  keyring:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: keyring/Dockerfile
+      labels: *image-labels
+    image: ${IMAGE_PREFIX:-mybot}/keyring:${IMAGE_TAG:-latest}
+    profiles: ["feeder"]
+    restart: unless-stopped
+    network_mode: none
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec
+    # room for the one Argon2id (256 MiB) of a restore from the recovery code; idle it uses a few tens of MB
+    mem_limit: 384m
+    memswap_limit: 384m
+    pids_limit: 64
+    cpus: 0.5
+    cap_drop:
+      - ALL
+    environment:
+      KEYRING_DIR: /keyring
+      KEYRING_SOCKETS: /sockets
+      # who has a socket; graph-tools alone may act for a task profile (with the gateway's signed token)
+      KEYRING_CALLERS: ${KEYRING_CALLERS:-graph-tools,contour-seal}
+      KEYRING_RELAYS: graph-tools
+      CIRCLES_DIR: /circles
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ${DATA_DIR}/circles/keyring:/keyring
+      - ${DATA_DIR}/circles/keyring-sock:/sockets
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      # the blobs of the recovery codes that replaced the first (its own is in anchor/): a restore needs their salts
+      - ${DATA_DIR}/circles/desk/recovery:/circles/desk/recovery:ro
+      # it verifies component.add against every component's published key, and publishes only its own
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/keyring:/circles/pub/keyring
+      - ${DATA_DIR}/circles/keys/keyring:/circles/keys/keyring
+      - ${DATA_DIR}/circles/marks/keyring:/circles/marks/keyring
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/sealed:/sealed:ro
+    healthcheck:
+      test: ["CMD", "python", "krserver.py", "--health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # contour-seal (graph-tools/contour_seal.py; docs/CIRCLES.md §18 step 6): copies items of the owner's separate
+  # contours into the sealed store through the keyring (a wrap-only grant: it never reads them back), checks them, and
+  # with --delete removes them from the main graph. Raw-text units are read from the vault (read-only) and never
+  # deleted from it. Run on demand only, like contour-label.
+  contour-seal:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
+    profiles: ["feeder"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 1g
+    cap_drop:
+      - ALL
+    entrypoint: ["python", "contour_seal.py"]
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/graph.env
+        required: false
+    volumes:
+      - *config
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/sealed:/circles/sealed
+      - ${DATA_DIR}/circles/keyring-sock/contour-seal:/keyring-sock:ro
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+    environment:
+      <<: *graph-env
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      CIRCLES_DIR: /circles
+      VAULT_DIR: /vault
+      KEYRING_SOCKET_DIR: /keyring-sock
+      GRAPH_READ_ONLY_COPY: ${GRAPH_READ_ONLY_COPY:-}
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      - memgraph
+    networks:
+      - graph
+
 networks:
   # The Telegram backup <-> google-actions, whose contacts operations alone answer callers from here. No route out.
   contacts:
@@ -1552,6 +2295,41 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.144/28
+  # circles (the circles design, §13): four /29s in the free .224/27, all internal, always defined (switching circles on
+  # needs no new network on a running edge). None gives the host an address (inhibit_ipv4): an internal network still
+  # puts its gateway address on the host, and every service the host listens on for all addresses (sshd, a resolver)
+  # would answer the front desk there (tests/test_circles_isolation_live.py). The gateway and desk-core (and federation, phase 4):
+  desk:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.224/29
+  # The edges, desk-gate, desk-egress (and federation's public listener).
+  desk-public:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.232/29
+  # desk-gate and desk-core, nothing else.
+  desk-core:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.240/29
+  # desk-core, the parser, its proxy and desk-egress.
+  desk-llm:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.248/29
   # Outbound internet for the services that call APIs. Members cannot reach each other.
   egress:
     driver_opts:
@@ -1561,7 +2339,12 @@ networks:
         - subnet: ${STACK_NET:-10.213.7}.64/27
 
 volumes:
+  # fed-signer's own: its plain root key, its ledger and its marks. Never backed up, outside the installer's
+  # ownership pass (the image makes the mount point with fed-signer's owner).
+  fed_signer_key:
+  fed_signer_sock:
   graphiti_feeder_state:
+  contour_label_state:
   graphiti_mcp_pending:
   graph_tools_rawindex:
   couchdb_data:

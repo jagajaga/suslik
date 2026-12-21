@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The asker host on an experimental instance (docs/CHANNELS.md "Circles"), where public-edge is off: the machine's own
+# Caddy terminates TLS for the asker name and proxies it to this edge on the loopback (EXPERIMENTAL_ASKER_PORT). Plain
+# HTTP, no certificate, no log of its own (the machine's Caddy keeps the 7-day access log). The routes are public-edge's
+# asker site exactly (stack/public/Caddyfile.tmpl, snippet asker_page; tests/test_stack.py keeps them equal).
+{
+	admin off
+	auto_https off
+	persist_config off
+	# Every request comes through Docker's port forward from the machine's own Caddy, so from the `public` network's
+	# gateway (EDGE_UPSTREAM: compose sets it, scripts/stack-init.py edge_upstream() names the same address, measured):
+	# believe X-Forwarded-For from that one hop only, read right to left, so the rate limit counts each asker, not the
+	# front door. Any process on the host that reaches the loopback port can set that header; the host is trusted.
+	servers {
+		trusted_proxies static {$EDGE_UPSTREAM}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+(asker_page) {
+	handle /v1/* {
+		route {
+			rate_limit {
+				zone asker {
+					key {client_ip}
+					events 600
+					window 10m
+				}
+			}
+			reverse_proxy desk-gate:8790 {
+				header_down Content-Type application/json
+				header_down X-Content-Type-Options nosniff
+				header_down Content-Security-Policy "sandbox; default-src 'none'"
+				header_down Cache-Control no-store
+				header_down -Service-Worker-Allowed
+				header_down -Server
+				# nothing that clears, links, refreshes, downloads, opens the API to another origin, or sets a cookie
+				# but desk-gate's own session cookie in its one shape (any other Set-Cookie becomes an empty session)
+				header_down -Clear-Site-Data
+				header_down -Link
+				header_down -Refresh
+				header_down -Content-Disposition
+				header_down -Access-Control-*
+				header_down Set-Cookie "(?s)^__Host-desk=([A-Za-z0-9_-]{0,128}); Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=([0-9]{1,9})$|^.*$" "__Host-desk=$1; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=$2"
+			}
+		}
+	}
+	@page path / /index.html /boot.js /style.css /lib.js /words.js /app.js /sw.js
+	handle @page {
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Cross-Origin-Opener-Policy same-origin
+			Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+			Strict-Transport-Security "max-age=31536000"
+			Cache-Control no-cache
+			-Server
+		}
+		root * /srv/asker
+		file_server
+	}
+	handle {
+		respond 404
+	}
+	handle_errors 429 {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header Cache-Control no-store
+		respond `{"error":"rate"}` 429
+	}
+	# a body over request_body's max_size (Caddy answers before desk-gate is reached): the gate's own `too_long`
+	handle_errors 413 {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header Cache-Control no-store
+		respond `{"error":"too_long"}` 413
+	}
+	handle_errors {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		respond `{"error":"down"}` 503
+	}
+}
+
+:8080 {
+	request_body {
+		max_size 64KB
+	}
+	import asker_page
+}

@@ -1,0 +1,17 @@
+{
+ "comment": "An invented task-profile token (src/task-profiles.js sign; graph-tools/profiles.py and keyring/krprofile.py verify). Ed25519 is deterministic, so the token is fixed.",
+ "seed_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+ "public_b64": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+ "payload": {
+  "v": 1,
+  "profile": "inbound",
+  "allowed": [
+   "ct_aaaaaaaa"
+  ],
+  "full": false,
+  "sid": "0123456789abcdef",
+  "tool": "recall",
+  "exp": 4102444800000
+ },
+ "token": "eyJ2IjoxLCJwcm9maWxlIjoiaW5ib3VuZCIsImFsbG93ZWQiOlsiY3RfYWFhYWFhYWEiXSwiZnVsbCI6ZmFsc2UsInNpZCI6IjAxMjM0NTY3ODlhYmNkZWYiLCJ0b29sIjoicmVjYWxsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Gg6f7Yl8kZ-aHmSnUECJvwURK2YwLO2vGvr_HhHkoqH_ghW2HYlkzfwaLIJFBJeLPIxT1UCln0zGm5uwPuqwDg"
+}

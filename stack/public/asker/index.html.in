@@ -1,0 +1,112 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- The asker page (the circles design, §9.1). Static and hash-pinned: the scripts and the style carry their
+     sha-256 (scripts/asker_page.py writes this file from index.html.in and checks it). One column: the top (who this
+     page asks), then what needs the asker now, then the thread of questions oldest first, then the form. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Ask</title>
+<script src="/boot.js" integrity="@boot.js@"></script>
+<link rel="stylesheet" href="/style.css" integrity="@style.css@">
+<script type="module" src="/lib.js" integrity="@lib.js@"></script>
+<script type="module" src="/words.js" integrity="@words.js@"></script>
+<script type="module" src="/app.js" integrity="@app.js@"></script>
+</head>
+<body>
+<main>
+  <div id="stuck" class="muted">@stuck@</div>
+
+  <header id="top" class="top" hidden>
+    <div id="avatar" class="avatar" aria-hidden="true" hidden></div>
+    <div>
+      <h1 id="intro" data-w="intro"></h1>
+      <p id="intro-note" class="muted" data-w="intro_note" hidden></p>
+      <p id="link-name" class="muted" hidden></p>
+    </div>
+  </header>
+
+  <section id="message" class="card notice" hidden><p class="state bad"></p></section>
+
+  <!-- the invite, first open: the three steps up front, so the code that comes later is no surprise -->
+  <section id="invite" class="card" hidden>
+    <ol class="steps">
+      <li class="now"><b data-w="step_passkey"></b><span data-w="step_passkey_note"></span></li>
+      <li class="next"><b data-w="step_ask"></b></li>
+      <li class="next"><b data-w="step_code"></b><span data-w="step_code_note"></span></li>
+    </ol>
+    <div class="actions">
+      <button id="create" type="button" data-w="create_passkey"></button>
+      <button id="have-passkey" class="link" type="button" data-w="have_passkey"></button>
+    </div>
+  </section>
+
+  <!-- coming back without a session, or a dead link: sign in with the passkey made before -->
+  <section id="signin" class="card" hidden>
+    <p id="signin-why"></p>
+    <div class="actions"><button id="login" type="button" data-w="sign_in"></button></div>
+  </section>
+
+  <!-- a state that ends the page here: the front desk down, another invite in this browser, a reset -->
+  <section id="again" class="card" hidden>
+    <p data-w="down_retry"></p>
+    <div class="actions"><button id="try-again" type="button" data-w="try_now"></button></div>
+  </section>
+
+  <section id="other" class="card" hidden>
+    <p data-w="other_why"></p>
+    <div class="actions"><button id="sign-out" type="button" data-w="sign_out"></button></div>
+  </section>
+
+  <section id="reset" class="card" hidden>
+    <p data-w="reset_why"></p>
+    <div class="actions"><button id="reset-go" type="button" data-w="reset_go"></button></div>
+  </section>
+
+  <!-- an app's own browser that can't make passkeys: the link must travel whole (its invite is in the #part) -->
+  <section id="nopasskey" class="card" hidden>
+    <ol class="steps">
+      <li class="now"><b data-w="copy_link_step"></b><button id="copy-link" type="button" data-w="copy_link"></button></li>
+      <li class="next"><b data-w="paste_link_step"></b><span data-w="paste_link_note"></span></li>
+    </ol>
+  </section>
+
+  <!-- the device check: always in this place, from the passkey to the code; it changes colour, never position -->
+  <section id="device" class="card" hidden>
+    <p id="check-title" class="card-title" data-w="check_title"></p>
+    <p id="check-note" class="muted"></p>
+    <ol class="steps">
+      <li class="done"><b data-w="check_passkey_done"></b></li>
+      <li id="step-start"><b></b><span></span>
+        <button id="notify-code" class="quiet" type="button" data-w="notify_code" hidden></button>
+        <p id="notify-code-state" class="state" hidden></p></li>
+      <li id="step-code"><b></b><span></span>
+        <!-- no Copy: the owner asks for the number by call or in person, never by message -->
+        <div id="code-row" class="code-row" hidden><span id="code" class="code"></span></div></li>
+    </ol>
+  </section>
+  <section id="confirmed" class="card" hidden><p class="state ok" data-w="confirmed"></p></section>
+
+  <div id="history" hidden>
+    <h2 data-w="history"></h2>
+    <div id="asks"></div>
+  </div>
+
+  <section id="ask" class="card" hidden>
+    <textarea id="question"></textarea>
+    <p id="counter" class="counter" hidden></p>
+    <p id="form-message" class="state bad" hidden></p>
+    <label class="check"><input id="no-ai" type="checkbox"><span><span data-w="no_ai"></span>
+      <span class="muted" data-w="ai_note"></span></span></label>
+    <div class="row"><p class="muted" data-w="sign_note"></p><button id="send" type="button" data-w="send"></button></div>
+    <details class="fine"><summary data-w="fine_summary"></summary>
+      <p data-w="tz_note"></p>
+      <p data-w="record_note"></p></details>
+  </section>
+
+  <p id="foot" class="foot" hidden></p>
+</main>
+</body>
+</html>

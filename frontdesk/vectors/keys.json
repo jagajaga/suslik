@@ -1,0 +1,29 @@
+{
+ "about": "P-256; pub = base64url(SEC1 uncompressed); key_id = hex(sha256(SEC1))[:32]",
+ "keys": [
+  {
+   "name": "phone",
+   "priv_scalar_hex": "02202615d2a1996588a35709a2c78895e201fee1151f4f45c5252795d78c33b4",
+   "pub": "BPeEItmXpSgMKFJL4McnZJE4xXDWkpZP5VsL03f134nYDSx1O1B4W37oIRRpV6EJbrq0k_w9HMxz-mruB-PsM3s",
+   "key_id": "cdb9407e1585d2156079ef64dcde0eb1"
+  },
+  {
+   "name": "mac",
+   "priv_scalar_hex": "4faa9aa967d29edb4087415526ee3b30c9b09d78310fe0b3b000abb6d14298c0",
+   "pub": "BBOxJWZT2PkmyEylBSAF2Ls1d0n-8-_JlhP6B8RhkPMIoL6vs7G4_VvAkSJ7fv_2_98O_SBo9kpIIpEVp15TIuM",
+   "key_id": "fc242e7e68d78cf15d73929cb88e744d"
+  },
+  {
+   "name": "recovery",
+   "priv_scalar_hex": "050ad1e27d033f985ec76d2353973fb68249f47e7a2083f7e6ae3474dafad9cb",
+   "pub": "BJiXEM89A4N7vj8QQN9rpF7s6cOyi9grcFCL7rhm5zSMfLmUYyK1DLThScgVQdN_Vuo8cse-1Ni9BhEFsYPARpI",
+   "key_id": "cddac137404f5fb1ac0f1dcfaa2d30cf"
+  },
+  {
+   "name": "desk-core",
+   "priv_scalar_hex": "4c807701228113f57829596bd6478a2006d2c8e78544ecedc44dcd605c4ae989",
+   "pub": "BAUfRmHxWU5FPV1bfK_B2boNDhfI-HU9d95iAJachhkuZ5nK2nPCgQduwgBn9XD8eC-s0F7HdbTGgvv7tZpRzh8",
+   "key_id": "d821ad51066dcb055a67615aae89326b"
+  }
+ ]
+}

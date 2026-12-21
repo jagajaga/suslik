@@ -1,0 +1,77 @@
+# The circles front desk end to end, on the CI server (tests/e2e/circles_run.py): the real images from this checkout,
+# compose's own front-desk services with the run's override (tests/e2e/circles_stack.py), and a recording stand-in for
+# the model provider reached only through desk-egress's test-only entry point (tests/e2e/circles_egress.py). Not a
+# required check yet: it runs on the scratch branch that merges the front desk's open pull requests, and by hand,
+# until they are merged; then it joins test.yml and the verdict. One run at a time on the box (scripts/ci-slot.sh);
+# every container in the runners' capped slice, labelled with the run for the janitor.
+name: circles-e2e
+
+on:
+  push:
+    branches: ["e2e/circles-p2-scratch"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: circles-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: front desk end to end (real images, stand-in provider)
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 75
+    env:
+      E2E_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A pip cache and a work directory of this job
+        # The runner context does not exist yet where the job's env is read, so the run's directory is set here.
+        run: |
+          echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+          echo "E2E_WORK=$RUNNER_TEMP/circles-e2e" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: A virtualenv of this job (the toolcache's interpreter is shared)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the locked test requirements
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: Wait for the box's circles e2e slot
+        timeout-minutes: 32
+        run: scripts/ci-slot.sh take circles-e2e 1 1800 3600 >> "$GITHUB_ENV"
+      - name: Build the images and start the front desk
+        timeout-minutes: 30
+        run: python tests/e2e/circles_run.py up
+      - name: The listening sockets, the test-only egress's warning, the provider's records
+        timeout-minutes: 5
+        run: python tests/e2e/circles_run.py check
+      - name: Keep the logs and take the run down
+        if: always()
+        timeout-minutes: 6
+        run: python tests/e2e/circles_run.py down
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: circles-e2e-logs
+          path: ${{ runner.temp }}/circles-e2e/logs
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Give the slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
+      - name: Remove this run's images
+        if: always()
+        timeout-minutes: 3
+        run: scripts/ci-images.sh remove "circles-e2e/frontdesk:ci-$E2E_RUN" "circles-e2e/scheduler:ci-$E2E_RUN"

@@ -299,6 +299,7 @@ def test_totp_matches_the_rfc_vector():
 
 
 def test_a_code_works_once_and_wrong_codes_lock(env):
+    T0 = 1_800_000_000.0     # a fixed step: near the wall clock's, two adjacent steps can share a code (the test below)
     assert approval.verify(code_at(T0), T0) == (True, "totp")
     assert approval.verify(code_at(T0), T0)[0] is False                       # replay
     assert approval.verify(code_at(T0, -1), T0)[0] is False                   # an older step after a newer one
@@ -319,6 +320,14 @@ def test_a_code_works_once_and_wrong_codes_lock(env):
         assert ok is False and "blocked" in why                              # even the right code, however much later
     approval.reset()
     assert approval.verify(code_at(T0 + 10 ** 6 + 60), T0 + 10 ** 6 + 60)[0] is True
+
+
+def test_a_code_two_adjacent_steps_share_is_accepted_once(env):
+    t = 59922271 * 30.0      # 2026-12-19 08:15:30 UTC: the test secret's code is 279794 for this step and the one before
+    assert code_at(t, -1) == code_at(t)
+    assert approval.verify(code_at(t), t) == (True, "totp")
+    assert approval.verify(code_at(t), t)[0] is False                          # replay
+    assert approval.verify(code_at(t), t - 30)[0] is False                     # replay, from the older step's window
 
 
 def test_without_an_enrolled_secret_nothing_is_approved(env):

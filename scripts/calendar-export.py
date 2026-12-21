@@ -26,8 +26,23 @@ Read-only against Google (calendar.readonly); writes only Calendar/ in the vault
 Never touches the Telegram folder, the feeder, or the graph. Stdlib only. Idempotent: notes are
 regenerated deterministically from the full event set on every run.
 
+Horizon mode (circles, docs/CIRCLES.md §7.4 point 5; the scheduler's `calendar-horizon` fetch), into OUT only:
+  * OUT/calendars.json   {calendars: [{account, id, name, access_role, primary, generated, data_owner}], until,
+                         fetched_at} (data_owner: Google's `dataOwner`, the address of a secondary calendar's
+                         owner; the day signer tells his calendars from shared ones by it):
+                         the unfiltered calendar list (the day signer decides whose each one is)
+  * OUT/events.jsonl     every copy of every event from 24 h ago to --horizon days ahead, not deduplicated, with
+                         calendar_id, organizer_self, event_type, transparency, self_response, updated, the
+                         assistant's tag, the organizer and the number of other attendees; and, since Google's
+                         self flags are about the calendar a copy is on, organizer_me, creator_me and my_response:
+                         him by his accounts' addresses
+  * OUT/settings.json    this fetch's own copy of the accounts' time zones
+  It implies --upcoming-only and never writes the vault, data/calendar-*.jsonl or data/calendar-settings.json. It only
+  fetches: the day signer, which has no network, reads it and verifies the signed logs.
+
 Usage: scripts/calendar-export.py [--accounts personal,work] [--exclude-calendar "<name regex>"]
                                   [--upcoming-days 7] [--upcoming-only] [--dry-run]
+       scripts/calendar-export.py --horizon 366 --out DIR [--accounts …]
 """
 import argparse
 import json
@@ -189,6 +204,69 @@ def him_by_address(ev: dict, mine: frozenset) -> dict:
             "my_response": his.get("responseStatus", "")}
 
 
+# The private extended property google-actions puts on every event the assistant creates in circles mode (§7.4):
+# such an event counts only once the owner has seen it.
+ASSISTANT_TAG = "suslikAssistant"
+
+
+def horizon_record(account: str, cal_id: str, ev: dict, mine: frozenset = frozenset()) -> dict:
+    """One copy of one event, as the day signer reads it (frontdesk/daysign.py). Unknown fields stay empty, which the
+    day signer reads as "not organised by the owner": every overlap is then busy. Google's `self` flags are about the
+    calendar this copy is on, not about him: on someone else's calendar they are that person. So he is also found by
+    his addresses (him_by_address)."""
+    start, end = ev.get("start") or {}, ev.get("end") or {}
+    attendees = [a for a in ev.get("attendees", []) if not a.get("resource")]
+    me = next((a for a in attendees if a.get("self")), {})
+    private = ((ev.get("extendedProperties") or {}).get("private") or {})
+    return {
+        "account": account, "calendar_id": cal_id, "id": ev.get("id"), "uid": ev.get("iCalUID") or "",
+        "recurring_id": ev.get("recurringEventId") or "",
+        "start": start.get("dateTime") or start.get("date") or "", "end": end.get("dateTime") or end.get("date") or "",
+        "all_day": "date" in start, "status": ev.get("status") or "",
+        "organizer_self": (ev.get("organizer") or {}).get("self") is True,
+        "organizer": (ev.get("organizer") or {}).get("email", ""),
+        **him_by_address(ev, mine),
+        "event_type": ev.get("eventType") or "", "transparency": ev.get("transparency") or "opaque",
+        "self_response": me.get("responseStatus", ""), "updated": ev.get("updated") or "",
+        "assistant": ASSISTANT_TAG in private, "others": sum(1 for a in attendees if not a.get("self")),
+        "summary": (ev.get("summary") or "").strip(), "location": (ev.get("location") or "").strip(),
+        "time_zone": start.get("timeZone", ""),
+    }
+
+
+def horizon(tokens: dict[str, str], sec: dict[str, str], days: int, out: str, dry_run: bool,
+            now: datetime | None = None) -> None:
+    now = now or datetime.now(timezone.utc)
+    cals_out, events, tzs, listed = [], [], {}, []
+    for label, rtok in sorted(tokens.items()):
+        try:
+            tok = access_token(sec, rtok)
+            cals = list_calendars(tok)
+        except RuntimeError as e:
+            raise SystemExit(f"✗ {label}: {e}") from e       # a partial fetch would look like free days: stop
+        tzs[label] = account_timezone(tok)
+        listed.append((label, tok, cals))
+    mine = his_addresses(listed)                       # for every copy, before any is read
+    for label, tok, cals in listed:
+        for cal in cals:
+            cals_out.append({"account": label, "id": cal.get("id"),
+                             "name": cal.get("summaryOverride") or cal.get("summary") or cal.get("id", "?"),
+                             "access_role": cal.get("accessRole", ""), "primary": bool(cal.get("primary")),
+                             "generated": generated_calendar(cal), "data_owner": cal.get("dataOwner") or ""})
+            events += [horizon_record(label, cal["id"], e, mine) for e in upcoming_events(tok, cal["id"], days, now)]
+            time.sleep(0.2)
+    print(f"horizon: {len(cals_out)} calendars, {len(events)} event copies, {days} days")
+    if dry_run:
+        return
+    write_atomic(os.path.join(out, "events.jsonl"), "".join(
+        json.dumps(r, ensure_ascii=False) + "\n" for r in sorted(events, key=lambda x: (x["start"], x["id"] or ""))))
+    write_atomic(os.path.join(out, "settings.json"), json.dumps({"time_zones": tzs}, indent=1) + "\n")
+    write_atomic(os.path.join(out, "calendars.json"), json.dumps({
+        "calendars": cals_out, "fetched_at": int(now.timestamp() * 1000),
+        "covers_to": int((now + timedelta(days=days)).timestamp() * 1000),
+        "until": (now + timedelta(days=days)).date().isoformat()}, ensure_ascii=False, indent=1) + "\n")
+
+
 def write_atomic(path: str, text: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -287,7 +365,12 @@ def main() -> None:
     ap.add_argument("--upcoming-only", action="store_true",
                     help="only refresh calendar-upcoming.jsonl + calendar-settings.json")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--horizon", type=int, default=0, metavar="DAYS",
+                    help="circles: fetch every calendar's events DAYS ahead into --out only (implies --upcoming-only)")
+    ap.add_argument("--out", default="", help="the horizon's output directory (required with --horizon)")
     args = ap.parse_args()
+    if args.horizon and not args.out:
+        ap.error("--horizon needs --out")
 
     sec = read_secrets()
     want = {a.strip().lower() for a in args.accounts.split(",") if a.strip()}
@@ -298,6 +381,9 @@ def main() -> None:
     if not tokens:
         sys.exit("no linked Google accounts found (GOOGLE_REFRESH_TOKEN_* in secrets.env)")
     excl = re.compile(args.exclude_calendar, re.I) if args.exclude_calendar else None
+    if args.horizon:
+        horizon(tokens, sec, min(max(1, args.horizon), 400), args.out, args.dry_run)
+        return
 
     upcoming_days = max(0, args.upcoming_days) or (7 if args.upcoming_only else 0)
     all_recs: list[dict] = []

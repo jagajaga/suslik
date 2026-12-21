@@ -240,7 +240,15 @@ once() {
 for job in vault-snapshot link-people openclaw-watch health-monitor secrets-apply; do
   if run_job "$job"; then ok "job $job succeeds"; else bad "job $job"; fi
 done
-if calls | grep -Eq 'issue\(s\)|is not running'; then bad "an alarm about the starting installation was sent to the owner"; else ok "no false alarm reached the owner while the installation was starting"; fi
+if calls | grep -Eq 'issue\(s\)|is not running'; then
+  bad "an alarm about the starting installation was sent to the owner"
+  calls | python3 -c "
+import json, sys
+for c in json.load(sys.stdin):
+    t = json.dumps(c, ensure_ascii=False)
+    if 'issue(s)' in t or 'is not running' in t:
+        print('      | ' + t[:1500])" || true                 # what it said, so the failure explains itself
+else ok "no false alarm reached the owner while the installation was starting"; fi
 check "link-people reported an empty registry, not a crash" sh_in 'tail -4 link-people.log | grep -q "nothing to link" && ! tail -4 link-people.log | grep -q "exited non-zero"'
 check "the scheduler can list containers through the proxy" sched "docker ps -q"
 deny() { local what="$1"; shift; if sched "$*" >/dev/null 2>&1; then bad "proxy allowed: $what"; else ok "proxy refuses: $what"; fi; }

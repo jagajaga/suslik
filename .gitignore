@@ -184,3 +184,5 @@ site/test-results/
 *.ckpt
 *.gguf
 *.tflite
+federation/target/
+federation/fuzz/target/

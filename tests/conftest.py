@@ -24,30 +24,32 @@ os.environ["PANEL_TRUSTED_PROXY"] = "127.0.0.1"
 # refresh-secrets-status.py copies the panel's API token to the gateway's key dir: never the real one.
 os.environ["SUSLIK_GATEWAY_KEYS"] = os.path.join(_HERE, "fixtures", "no-suslik-gateway-keys")
 os.environ.pop("MYBOT_CONFIG_DIR", None)
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "config")))
-
-_SKILLS_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "openclaw", "skills")
-)
-if os.path.isdir(_SKILLS_ROOT):
-    # not self-admin: its selfadmin.py would hide the repository's own selfadmin package from every test file that
-    # runs before one that puts the root first, so a test passed or failed by what shared its process
-    for _name in sorted(set(os.listdir(_SKILLS_ROOT)) - {"self-admin"}):
-        _dir = os.path.join(_SKILLS_ROOT, _name)
-        if os.path.isdir(_dir) and _dir not in sys.path:
-            sys.path.insert(0, _dir)
-
-# Phase 4b: the graphiti-feeder lives outside openclaw/skills (it's a batch tool,
-# not an agent skill). Add it so tests can `import feeder`.
-_FEEDER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "graphiti-feeder"))
-if os.path.isdir(_FEEDER_DIR) and _FEEDER_DIR not in sys.path:
-    sys.path.insert(0, _FEEDER_DIR)
-
-# graph-tools is an MCP server outside openclaw/skills; add it so tests can
-# `import vault_search` (stdlib-only; server.py/engine.py need neo4j+mcp, not imported here).
-_GRAPH_TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "graph-tools"))
-if os.path.isdir(_GRAPH_TOOLS_DIR) and _GRAPH_TOOLS_DIR not in sys.path:
-    sys.path.insert(0, _GRAPH_TOOLS_DIR)
+# The directories whose modules tests import by bare name, each put first on sys.path in this order (so the
+# last wins a clash). tests/test_frontdesk_import_names.py reads this list: no frontdesk module shares a name here.
+_ROOT = os.path.abspath(os.path.join(_HERE, ".."))
+_SKILLS_ROOT = os.path.join(_ROOT, "openclaw", "skills")
+IMPORT_DIRS = [
+    os.path.join(_ROOT, "config"),
+    # Each skill's script lives in its own skill dir under openclaw/skills/<name>/. Not self-admin: its selfadmin.py
+    # would hide the repository's own selfadmin package from every test file that runs before one that puts the root
+    # first, so a test passed or failed by what shared its process.
+    *[os.path.join(_SKILLS_ROOT, n)
+      for n in (sorted(set(os.listdir(_SKILLS_ROOT)) - {"self-admin"}) if os.path.isdir(_SKILLS_ROOT) else [])
+      if os.path.isdir(os.path.join(_SKILLS_ROOT, n))],
+    # Phase 4b: the graphiti-feeder lives outside openclaw/skills (a batch tool, not an agent skill): `import feeder`.
+    os.path.join(_ROOT, "graphiti-feeder"),
+    # graph-tools is an MCP server outside openclaw/skills: `import vault_search` (stdlib-only; server.py/engine.py
+    # need neo4j+mcp, not imported here).
+    os.path.join(_ROOT, "graph-tools"),
+    # The keyring (keyring/): its modules are krstore, krserver, krchain, krcli, krprofile.
+    os.path.join(_ROOT, "keyring"),
+    # The front desk (docs/CIRCLES.md §4): its modules import each other by name, as in its image.
+    os.path.join(_ROOT, "frontdesk"),
+]
+sys.path.insert(0, IMPORT_DIRS[0])
+for _dir in IMPORT_DIRS[1:]:
+    if os.path.isdir(_dir) and _dir not in sys.path:
+        sys.path.insert(0, _dir)
 
 
 # CI splits the suite into shards (.github/workflows/test.yml): PYTEST_SHARD=i/n keeps the tests of
@@ -137,14 +139,31 @@ def pytest_collection_modifyitems(config, items):
         items[:] = keep
 
 
+@pytest.fixture
+def socket_dir():
+    """A short directory for Unix sockets: a socket path is limited to 108 bytes, and a runner's tmp_path is
+    longer than that once a caller's directory and the socket's name are added."""
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp(prefix="sk-", dir="/tmp")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
 # Flaky tests (scripts/ci-quarantine.py): in CI a failed test runs again in the full tier (SUSLIK_TEST_RETRIES) and
 # one passing on its retry is reported as flaky; a test listed in tests/quarantine.yml still runs, and its failure
 # is reported, not failing the run. On a laptop neither: nothing is registered.
 def pytest_configure(config):
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
-    spec = importlib.util.spec_from_file_location(
-        "ci_quarantine", os.path.join(os.path.dirname(here), "scripts", "ci-quarantine.py"))
+    script = os.path.join(os.path.dirname(here), "scripts", "ci-quarantine.py")
+    # A mutant harness's copy of the tree (tests/test_sealed_copy_mutants.py and others) holds this file but not the
+    # script or its list: no retries and no quarantine there. Both only ever let a failure pass, so the copy is the
+    # stricter for it.
+    if not (os.path.exists(script) and os.path.exists(os.environ.get("SUSLIK_QUARANTINE_LIST")
+                                                      or os.path.join(here, "quarantine.yml"))):
+        return
+    spec = importlib.util.spec_from_file_location("ci_quarantine", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:

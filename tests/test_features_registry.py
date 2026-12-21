@@ -294,3 +294,20 @@ def test_vendored_command_exits_nonzero_on_the_main_branch_only(tmp_path):
     assert subprocess.run(cmd + ["--pull-request"], capture_output=True).returncode == 0
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode != 0 and "pending" in r.stdout + r.stderr
+
+
+def test_direct_calls_bypass_the_gateway_and_are_named_by_a_feature(tmp_path):
+    """The circles narrowing path (`direct:`): `METHOD origin:/path`, origin asker or federation; an app may list a
+    direct call only when some feature names it, and calling it counts for that feature."""
+    body = ("    android: done\n    mac: done\n    ios: done\n    gateway: \"GET /api/v1/c/:id\"\n"
+            "    direct: \"POST asker:/v1/narrow\"\n")
+    errs, fs, inner = registry(tmp_path, body)
+    assert errs == []
+    calls = tmp_path / "calls.txt"
+    calls.write_text("POST asker:/v1/narrow  # Narrow.kt:1\nGET /api/v1/c/:id\n")
+    assert features.check_calls(fs, inner, "android", str(calls)) == []
+    calls.write_text("POST federation:/v1/narrow\nGET /api/v1/c/:id\n")
+    assert any("direct call no feature names" in e for e in features.check_calls(fs, inner, "android", str(calls)))
+    for bad in ("POST /v1/narrow", "POST elsewhere:/v1/narrow", "POST asker:v1"):
+        errs, _, _ = registry(tmp_path, body.replace("POST asker:/v1/narrow", bad))
+        assert any("direct entry" in e for e in errs), bad

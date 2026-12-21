@@ -21,6 +21,8 @@ Prints `key=value` lines for $GITHUB_OUTPUT:
     visual     the setup page's screens the browsers job pictures (setup.yml): "all", or the screens a
                pull request's changes can move, plus the smoke screens (VISUAL_SMOKE); see VISUAL_SCREENS
     install    true/false   the from-scratch install test, quick profile (install.yml)
+    isolation  true/false   the front desk's isolation, live (tests/test_circles_isolation_live.py, test.yml's isolation job)
+    federation true/false   the federation/ workspace: clippy and tests, RFC 9420 vectors, two Susliks end to end (federation.yml)
     images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
 
 A fast-tier run (`--tier fast`: a push to a pull request; test.yml) keeps the plan's quick part only: lint, the
@@ -57,13 +59,18 @@ A pull request that changes only docs and site/ runs no unit shards: site/ is re
 (tests/test_ci_changes.py keeps it so), and the docs only by the tests DOCS_TESTS finds, which run in one
 job. Every push to main and the nightly run run all of them.
 
+The federation job runs for federation/, the wire vectors it is held to (frontdesk/vectors/), the frontdesk code and
+test owner its end-to-end driver signs with, the desk-egress proxy that driver sends both sides through
+(stack/cxegress/proxy.py), its own scripts (tests/federation_kat.sh, tests/federation-e2e/) and its workflow.
+
 The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check), and
 for nothing else: a change to CI alone does not run the page's browsers (setup.yml is itself a setup file),
 under tests/setup-e2e/ (its page job drives
 the page with that harness), and for the server's files the page
 is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
 The harness job runs for tests/setup-e2e/ and what the harness reads: the page's sources (setup/), the release
-assets script and the server's package.json.
+assets script and the server's package.json; and for the asker page's tests (tests/asker-page/), which use its
+Playwright: the page (stack/public/asker/) and the front desk (frontdesk/).
 A pull request's unit tests run on the newest Python only, unless it changes the locked requirements
 (PYTHON_FILES: what resolves differently per interpreter); every push to main runs both. (Both ran on
 every pull request that changed code: twice the unit jobs, for a difference main still catches.) Stdlib only.
@@ -107,8 +114,18 @@ INSTALL_PREFIXES = ("install", "scripts/install", "scripts/stack", "scripts/e2e-
 COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env", "connectors/engine/", "scripts/connectors_run.py",
                     "tests/test_cx_sandbox_live.py", "tests/fixtures/connectors/hostile/")
 GO_PREFIXES = ("telegram-backup/tools/",)
+# What federation.yml builds, holds to and drives (federation/Cargo.toml includes the vectors; the e2e signs with the
+# frontdesk code and its test owner, starts the front desk's own image as desk-core, and goes out through the stack's
+# desk-egress).
+FEDERATION_PREFIXES = ("federation/", "frontdesk/vectors/", ".github/workflows/federation.yml", "tests/federation_kat.sh",
+                       "tests/federation-e2e/", "frontdesk/proto.py", "frontdesk/chains.py", "tests/frontdesk_kit.py",
+                       "frontdesk/Dockerfile", "frontdesk/core.py", "frontdesk/core_db.py", "frontdesk/core_decide.py",
+                       "frontdesk/core_routes.py", "frontdesk/peers.py", "stack/cxegress/proxy.py")
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
-HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/ci-offline-browser.sh", "scripts/release-assets.sh", "suslik/package.json")
+# The asker page's tests (tests/asker-page) use the harness's Playwright and run in the same job: the page, the gate
+# it talks to (frontdesk/) and the tests themselves.
+HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/ci-offline-browser.sh", "scripts/release-assets.sh", "suslik/package.json",
+                    "tests/asker-page/", "stack/public/asker/", "frontdesk/")
 # The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:
 # a page module pictures the screens it draws, a file with no pixels of its own pictures only the smoke screens, and
 # anything else (the look, the layout, the shared UI, the build, the suite itself, a file not listed) every screen.
@@ -159,8 +176,8 @@ SITE_PREFIX = "site/"
 LIGHT_AREAS = {"docs", "site"}
 # A test reads a doc when its code (comments aside), or a helper module of tests/ or a script it names, names the
 # doc's file, or when the test itself walks the whole tree or globs Markdown. Over-inclusive on purpose: a doc only a test
-# outside this set reads is still checked on main, minutes later, and every night.
-DOCS_TESTS_MAX = 60
+# outside this set reads is still checked every night. 80: experimental's tree has 61 for its README and two guides.
+DOCS_TESTS_MAX = 80
 TREE_WIDE = re.compile(r"ls-files|os\.walk\(|\*\.md\b")
 
 
@@ -197,6 +214,21 @@ def docs_tests(changed: list[str], root: str = None) -> list[str]:
 # A change to any of these rebuilds and rescans every image.
 IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scripts/ci-image-scan.sh",
                "scripts/pins.py"}
+# Files outside an image's context that its image job also tests (test.yml, job image, tests/test_public_edge_live.py):
+# the edge's configurations and the live rate-limit test, on the image it has just built; and the asker host's block
+# for an experimental machine's own Caddy, which that job runs `caddy validate` on: scripts/experimental.py renders it
+# and docs/modules/circles.md shows it. The test also renders the edge's Caddyfile with scripts/stack-init.py and takes
+# the stock Caddy from stack/compose.yml; the experimental overlay is what runs the edge as desk-edge.
+IMAGE_ALSO = {"public-edge": ("stack/public/Caddyfile.tmpl", "stack/public/asker-edge.Caddyfile",
+                              "tests/test_public_edge_live.py", "scripts/experimental.py", "docs/modules/circles.md",
+                              "scripts/stack-init.py", "stack/compose.yml",
+                              "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")}
+# What the front desk's live isolation test (test.yml's isolation job) builds its project from: compose's networks and
+# the front desk's services, the overlay's desk-edge, the edge's image and configuration, the front desk's base image
+# and code, the directories stack-init makes for them, and the test itself.
+ISOLATION_PREFIXES = ("frontdesk/", "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
+                      "scripts/stack-init.py", "stack/public-edge/", "stack/public/asker-edge.Caddyfile",
+                      "tests/test_circles_isolation_live.py", "tests/frontdesk_core_kit.py", "scripts/ci-slot.sh")
 
 
 def area(path: str) -> str:
@@ -282,11 +314,74 @@ MUTANT_TARGETS = {
     "tests/test_extension_mutants.py": ("scripts/", "connectors/", "config/", "suslik/src/", "suslik/connectors/",
                                         "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
                                         "tests/fixtures/instance.env", "tests/extension_guards.py"),
-    "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
-    "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
-    "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
+    # the owner's exception to the shrink-only tables: what test_extension_mutants.py reads, and that file itself
+    "tests/test_extension_shrink_mutants.py": ("scripts/", "connectors/", "config/", "suslik/src/", "suslik/connectors/",
+                                               "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
+                                               "tests/fixtures/instance.env", "tests/extension_guards.py",
+                                               "tests/test_extension_mutants.py"),
+    "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py", "graph-tools/contours.py"),
+    "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py", "graph-tools/contours.py"),
+    # the drafter's mutants: the copy of frontdesk/, the kits copy_tree puts beside it, and the one test file they run
+    "tests/test_frontdesk_drafter_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
+                                                "tests/frontdesk_kit.py", "tests/test_frontdesk_drafter.py",
+                                                "graph-tools/contours.py"),
+    # "send Suslik's answer if I don't": the copy of frontdesk/, the kits and tests copy_tree puts beside it, and the
+    # two test files its mutants run
+    "tests/test_circles_auto_draft_mutants.py": (
+        "frontdesk/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
+        "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_review.py", "tests/test_circles_auto_draft.py",
+        "tests/test_frontdesk_render.py", "tests/gate_kit.py", "tests/test_frontdesk_gate_auto.py",
+        "graph-tools/contours.py"),
+    # circles' scheduled jobs and an experimental instance's inputs: what they break, and the tests each one runs
+    "tests/test_circles_jobs_mutants.py": (
+        "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "scripts/trip-detect.sh",
+        "scripts/calendar-export.py", "config/instance_settings.sh", "config/instance_settings.py", "frontdesk/",
+        "tests/test_circles_jobs.py", "tests/test_desk_inputs.py", "tests/test_frontdesk_daysign.py",
+        "tests/test_calendar_horizon.py", "tests/test_experimental.py",
+        "tests/test_frontdesk_genesis.py", "tests/frontdesk_kit.py"),
+    "tests/test_circles_first_start_mutants.py": (
+        "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
+        "frontdesk/", "stack/public/asker/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
+        "graph-tools/contours.py", "tests/frontdesk_kit.py", "tests/gate_kit.py", "tests/test_circles_e2e.py", "tests/test_circles_undo.py",
+        "tests/test_circles_every_question.py", "tests/test_circles_late_flag.py", "tests/test_circles_open_list.py",
+        "tests/test_circles_standing.py", "tests/test_circles_reading.py", "tests/test_circles_own_keys.py",
+        "tests/test_circles_release_hold.py", "tests/test_circles_asked_day.py",
+        "tests/test_circles_removed_device.py", "tests/test_frontdesk_core.py", "tests/test_frontdesk_llm.py"),
+    "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py",
+                                       "graph-tools/trip_detect.py", "tests/test_trip_detect.py",
+                                       "graph-tools/circles_api.py", "tests/test_circles_api.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
+    "tests/test_frontdesk_gate_mutants*.py": ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py",
+                                              "stack/public/asker-edge.Caddyfile", "connectors/",
+                                              "config/instance_settings.py"),
     "tests/test_keyring_mutants.py": ("keyring/", "graph-tools/contour_seal.py", "graph-tools/profiles.py"),
+    # desk-core's mutants and their parts: the copy of frontdesk/ and what copy_tree puts beside it, and the tests
+    # each mutant runs there, taken from tests/
+    "tests/test_frontdesk_core_mutants*.py": (
+        "frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json",
+        "openclaw/skills/people-registry/", "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
+        "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_peers.py", "tests/test_frontdesk_core_review.py",
+        "tests/test_frontdesk_entrypoints.py", "tests/test_frontdesk_approver_rules.py",
+        "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py", "tests/test_frontdesk_peers.py"),
+    # the read-only copy's pass, gate and refresh: the files its mutants break, and the tests each mutant runs
+    "tests/test_sealed_copy_mutant*.py": (
+        "graph-tools/sealed_copy.py", "graph-tools/server.py", "graph-tools/profiles.py", "graph-tools/engine.py",
+        "graph-tools/graphs_api.py", "scripts/experimental.py", "tests/conftest.py",
+        "tests/test_sealed_copy_mutants.py", "tests/test_sealed_copy_routes.py", "tests/test_sealed_copy.py",
+        "tests/test_experimental.py", "tests/test_graphtools_graphs_api.py", "tests/test_graphtools_network.py"),
+    # the raw-text units of locked contours: the files its mutants break, and the tests each mutant runs
+    "tests/test_sealed_units_mutants.py": (
+        "graph-tools/server.py", "graph-tools/contour_label.py", "graph-tools/contour_seal.py",
+        "graph-tools/contours.py", "graph-tools/rawindex.py", "graph-tools/vault_search.py", "graph-tools/ask.py",
+        "graph-tools/circles_api.py", "graph-tools/memory_evidence.py", "graph-tools/graphs_api.py",
+        "graph-tools/lexicon.py",
+        "tests/conftest.py", "tests/test_sealed_copy_mutants.py", "tests/test_sealed_units.py",
+        "tests/test_sealed_units_routes.py", "tests/test_sealed_copy_routes.py", "tests/test_contour_seal.py",
+        "tests/test_contour_label.py", "tests/test_graphtools_ask.py"),
+    # not a harness: every mutant's text, read in place where each harness copies it from
+    "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/calendar-export.py",
+                                     "scripts/circles-jobs.sh", "scripts/desk-inputs.py", "scripts/experimental.py",
+                                     "tests/extension_guards.py"),
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier
@@ -400,14 +495,15 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     if changed is None:
         return {"pythons": PYTHONS, "shards": SHARD_SPECS, "pytests": "", "gateway": True, "meetings": True,
                 "compose": True, "go": True, "setup": True, "harness": True, "site": True, "install": True,
-                "images": [], "visual": "all", "deferred": ""}
+                "isolation": True, "federation": True, "images": [], "visual": "all", "deferred": ""}
     areas = {area(p) for p in changed}
     ci = any(p in CI_FILES for p in changed)
     built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
     prior = {i["name"]: i for i in (base_images or [])}
     every_image = any(p in IMAGE_FILES for p in changed)
     images = [i for i in head_images
-              if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)]
+              if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)
+              or any(p in IMAGE_ALSO.get(i["name"], ()) for p in changed)]
     light = bool(areas) and areas <= LIGHT_AREAS and not ci
     pytests = docs_tests([p for p in changed if area(p) == "docs"]) if light and "docs" in areas else []
     if light:      # a fixture of a mutant file can be a doc
@@ -427,6 +523,8 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "harness": ci or any(p.startswith(HARNESS_PREFIXES) for p in changed),
         "site": ci or "site" in areas,
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
+        "isolation": ci or any(p.startswith(ISOLATION_PREFIXES) for p in built),
+        "federation": any(p.startswith(FEDERATION_PREFIXES) for p in changed),
         "images": images,
         "visual": visual(changed),
         "deferred": "",         # the gate's mutant files left to the nightly run (for_fast), named in its verdict
@@ -544,7 +642,8 @@ def main(argv: list[str]) -> int:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, the {len(p['pytests'].split())} test files that read the changed docs |\n")
             else:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, {len(p['shards'])} shards each |\n")
-            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install"):
+            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install", "isolation",
+                        "federation"):
                 f.write(f"| {key} | {'yes' if p[key] else 'no'} |\n")
             f.write(f"| images | {', '.join(i['name'] for i in p['images']) or 'none'} |\n")
             if p["setup"]:

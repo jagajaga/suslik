@@ -980,6 +980,57 @@ def test_root_hand_over_keeps_the_public_edge_certificates_root_owned(tmp_path, 
     assert all(owner[p] == 0 for p in edge) and owner[str(data / "neo4j" / "db")] == 1000
 
 
+
+def test_root_hand_over_keeps_the_circles_ownership_map(tmp_path, monkeypatch):
+    """The circles design §13: circles/ and federation/ carry stack-init's ownership map (desk-llm's bearer belongs to
+    group PGID, fed-signer's key to a UID of its own). The hand-over never sweeps them, and when DATA_DIR sits inside
+    the checkout, whose sweep reaches them, it puts back each owner and group it found."""
+    data, vault, root = tmp_path / "data", tmp_path / "vault", tmp_path / "repo"
+    bearer = data / "circles" / "keys" / "desk-llm-desk-llm-proxy" / "bearer"
+    fed = data / "federation" / "signer" / "root.key"
+    for f in (bearer, fed, data / "neo4j" / "db", vault / "note.md", root / "README"):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+    real_lstat = os.lstat
+    owner = {str(p): (0, 0) for p in tmp_path.rglob("*")}  # path -> (uid, gid), as this fake root sees them
+    for top, ids in ((data / "circles", (1000, 1500)), (data / "federation", (2001, 1500))):
+        for p in [top, *top.rglob("*")]:
+            owner[str(p)] = ids
+
+    def fake_lstat(p, *a, **kw):
+        st = real_lstat(p, *a, **kw)
+        if str(p) not in owner:
+            return st
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, *owner[str(p)], *tuple(st)[6:10]))
+
+    swept = []
+
+    def fake_run(cmd, **kw):
+        if cmd[0] == "chown":
+            swept.append(cmd[-1])
+            uid, gid = (int(x) for x in cmd[-2].split(":"))
+            for path in list(owner) + [cmd[-1]]:
+                if path == cmd[-1] or ("-R" in cmd and path.startswith(cmd[-1] + os.sep)):
+                    owner[path] = (uid, gid)
+        return ins.subprocess.CompletedProcess(cmd, 0)
+
+    def fake_chown(p, uid, gid, follow_symlinks=True):
+        assert follow_symlinks is False
+        owner[str(p)] = (uid, gid)
+
+    monkeypatch.setattr(ins.os, "getuid", lambda: 0)
+    monkeypatch.setattr(ins.os, "lstat", fake_lstat)
+    monkeypatch.setattr(ins.os, "chown", fake_chown)
+    monkeypatch.setattr(ins.subprocess, "run", fake_run)
+    for checkout in (root, tmp_path):                       # beside the checkout, then inside it
+        monkeypatch.setattr(ins, "ROOT", str(checkout))
+        ins.take_ownership({"VAULT_HOST_DIR": str(vault), "DATA_DIR": str(data)})
+        assert owner[str(bearer)] == owner[str(bearer.parent)] == (1000, 1500), checkout
+        assert owner[str(fed)] == (2001, 1500), checkout
+        assert owner[str(data / "neo4j" / "db")] == (1000, 1000) and owner[str(data)] == (1000, 1000)
+    assert ins.OWN_MAP_DATA == ("circles", "federation")
+    assert not {str(data / "circles"), str(data / "federation")} & set(swept)     # never swept on their own
+
 def test_chatgpt_subscription_is_refused_while_the_assistant_cannot_store_it():
     base = {"OWNER_NAME": "Sam", "OWNER_TZ": "Europe/Berlin", "COMPOSE_PROJECT_NAME": "bot",
             "PROJECT_ROOT": "/a", "VAULT_HOST_DIR": "/b", "DATA_DIR": "/c"}
@@ -1089,3 +1140,199 @@ def test_doctor_core_passes_without_telegram(monkeypatch):
                                                        "graph-tools", "graph-tools-proxy", "scheduler", "docker-proxy")}
     assert ins.doctor_core({"OWNER_NAME": "Alex Example", "AI_PROVIDER": "anthropic-key"}, states), "\n".join(lines)
     assert not any("[FAIL]" in l for l in lines), "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------- module federation: the installer, stack-init, up
+
+def _on_a_server(tmp_path, monkeypatch, modules: str):
+    """The installer over a server's settings, with what it runs recorded: stack-init's federation part is the real one,
+    and each `scripts/stack up` notes whether federation's two bearers were there."""
+    spec = importlib.util.spec_from_file_location("stack_init_installer", os.path.join(ROOT, "scripts", "stack-init.py"))
+    init = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(init)
+    data, ran = tmp_path / "data", []
+    init.make_desk_dirs(str(data), os.getuid(), os.getgid())                 # circles already runs here
+    env = tmp_path / "instance.env"
+    env.write_text(f"STACK_LAYOUT=hardened\nMODULES={modules}\nDATA_DIR={data}\nSTATE_DIR={tmp_path}\n")
+    monkeypatch.setattr(ins, "INSTANCE_ENV", str(env))
+
+    def run(cmd, **kw):
+        name, on = os.path.basename(cmd[1] if cmd[0] == sys.executable else cmd[0]), ins.settings_now()["MODULES"].split(",")
+        if name == "stack-init.py" and "federation" in on:
+            init.make_federation_dirs(str(data), os.getuid(), os.getgid())
+        keys = data / "circles" / "keys"
+        held = all((keys / b / "bearer").is_file() and (keys / b / "bearer").stat().st_size >= 32
+                   for b in init.FEDERATION_BEARERS)
+        ran.append((name, [a for a in cmd[1:] if not a.startswith("/")], held, "federation" in on))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(ins, "run", run)
+    for quiet in ("take_ownership", "fetch_images", "module_setup", "module_questions"):
+        monkeypatch.setattr(ins, quiet, lambda *a, **k: None)
+    monkeypatch.setattr(ins, "wait_healthy", lambda *a, **k: [])
+    monkeypatch.setattr(ins, "secret_names", lambda *a, **k: set())
+    return ran
+
+
+def test_module_add_writes_federation_s_bearers_before_up_where_circles_already_runs(tmp_path, monkeypatch):
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles")
+    assert ins.cmd_module(["add", "federation"]) == 0
+    ups = [i for i, (name, args, _, _) in enumerate(ran) if name == "stack" and args[:1] == ["up"]]
+    inits = [i for i, r in enumerate(ran) if r[0] == "stack-init.py"]
+    assert ups and inits and inits[0] < ups[0]
+    assert all(ran[i][2] and ran[i][3] for i in ups), ran                    # both bearers, and the module on
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert '\n    if "federation" in modules:\n        make_federation_dirs(' in src[src.index("def main("):]
+
+
+def test_module_add_stops_before_up_when_stack_init_fails(tmp_path, monkeypatch):
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles")
+    real = ins.run
+
+    def run(cmd, **kw):
+        if any(a.endswith("stack-init.py") for a in cmd):
+            raise ins.Stop("stack-init failed")
+        return real(cmd, **kw)
+    monkeypatch.setattr(ins, "run", run)
+    with pytest.raises(ins.Stop):
+        ins.cmd_module(["add", "federation"])
+    assert not [r for r in ran if r[0] == "stack" and r[1][:1] == ["up"]]
+
+
+def test_module_remove_recreates_the_two_services_that_held_federation_s_part(tmp_path, monkeypatch):
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles,federation")
+    assert ins.cmd_module(["remove", "federation"]) == 0
+    (up,) = [r for r in ran if r[0] == "stack" and r[1][:1] == ["up"]]
+    assert up[1][-2:] == ["desk-core", "desk-egress"] and up[3] is False     # with the module already off
+
+
+def test_circles_is_never_removed_from_under_federation(tmp_path, monkeypatch):
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles,federation")
+    with pytest.raises(ins.Stop, match="needed by: federation"):
+        ins.cmd_module(["remove", "circles"])
+    assert ran == []
+
+
+@pytest.mark.parametrize("before, after", [("", "app"), ("CIRCLES_ENROL=terminal\n", "terminal"), ("CIRCLES_ENROL=app\n", "app")])
+def test_adding_circles_turns_on_the_one_tap_set_up_unless_the_owner_chose_the_terminal(tmp_path, monkeypatch, before, after):
+    """CIRCLES_ENROL is written here, on the host, and only when it is empty (frontdesk/genesis.py app_path)."""
+    _on_a_server(tmp_path, monkeypatch, "suslik")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + before)
+    assert ins.cmd_module(["add", "circles"]) == 0
+    got = ins.settings_now()
+    assert (got["MODULES"], got["CIRCLES_ENROL"]) == ("suslik,circles", after)
+    about = lambda v: [p for p in ins.validate_settings({**got, "CIRCLES_ENROL": v}) if "CIRCLES_ENROL" in p]  # noqa: E731
+    assert about("yes") and about("APP") and not about(after) and not about("")
+
+
+def test_adding_another_module_leaves_circles_enrol_alone(tmp_path, monkeypatch):
+    _on_a_server(tmp_path, monkeypatch, "suslik")
+    assert ins.cmd_module(["add", "backup", "--no-start"]) == 0
+    assert "CIRCLES_ENROL" not in (tmp_path / "instance.env").read_text()
+
+
+@pytest.mark.parametrize("experimental", [False, True])
+def test_module_status_circles_reads_the_set_up_number_where_the_login_runs(tmp_path, monkeypatch, experimental):
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + "CIRCLES_ENROL=app\n" + ("EXPERIMENTAL_OF_DATA_DIR=/srv/main\n" if experimental else ""))
+    assert ins.cmd_module(["status", "circles"]) == 0
+    ((name, args, _, _),) = ran
+    data = ins.settings_now()["DATA_DIR"]
+    assert name == "stack" and args[:2] == ["run", "--rm"] and "up" not in args
+    assert args[args.index("-e") + 1:][:3] == ["SETUP_ORIGIN=linux", "-e", "CIRCLES_ENROL=app"]
+    if experimental:
+        assert args[-3:] == ["circles-login", "genesis.py", "status"] and args[args.index("--pull") + 1] == "never"
+    else:
+        assert args[-4:] == ["suslik-connect", "python3", "frontdesk/genesis.py", "status"]
+        assert args.count("-e") == 3 and f"CIRCLES_DIR={os.path.join(data, 'circles')}" in args
+    # off: nothing run
+    ran.clear()
+    env.write_text(env.read_text().replace("MODULES=suslik,circles", "MODULES=suslik").replace("EXPERIMENTAL_OF_DATA_DIR=/srv/main\n", ""))
+    assert ins.cmd_module(["status", "circles"]) == 2 and ran == []
+
+
+def _a_login(tmp_path, monkeypatch, capsys, enrol: str, login_rc: int, *flags: str):
+    """`./install module login circles` on a main installation (suslik-connect runs the login): what the setting said
+    when the login started, and what the terminal said."""
+    ran = _on_a_server(tmp_path, monkeypatch, "suslik,circles")
+    env = tmp_path / "instance.env"
+    env.write_text(env.read_text() + (f"CIRCLES_ENROL={enrol}\n" if enrol else ""))
+    seen, real = [], ins.run
+
+    def run(cmd, **kw):
+        if "genesis.py" in " ".join(cmd):
+            seen.append(ins.settings_now().get("CIRCLES_ENROL"))
+            return subprocess.CompletedProcess(cmd, login_rc, "", "")
+        return real(cmd, **kw)
+    monkeypatch.setattr(ins, "run", run)
+    capsys.readouterr()
+    assert ins.cmd_module(["login", "circles", *flags]) == login_rc
+    assert seen and ran is not None
+    return seen[0], capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enrol", ["app", "", "terminal"])
+@pytest.mark.parametrize("login_rc", [0, 1])
+def test_a_reset_closes_the_app_path_before_the_login_and_for_good(tmp_path, monkeypatch, capsys, enrol, login_rc):
+    """A lost phone may still be signed in: --reset-approvers writes CIRCLES_ENROL=terminal on the host before the login
+    starts (frontdesk/genesis.py app_path: on every server), says so and what to do, and an expired or interrupted login
+    does not open it again; only `./install set CIRCLES_ENROL=app` does."""
+    during, said = _a_login(tmp_path, monkeypatch, capsys, enrol, login_rc, "--reset-approvers")
+    assert during == "terminal" == ins.settings_now()["CIRCLES_ENROL"]
+    assert "unpair the lost\nphone first" in said and "./install set CIRCLES_ENROL=app" in said
+    assert ins.APP_PATH_OPEN not in said
+
+
+@pytest.mark.parametrize("enrol, login_rc, open_again", [("app", 1, True), ("app", 0, False), ("", 1, False),
+                                                          ("terminal", 1, False)])
+def test_a_login_that_ends_unfinished_says_the_app_path_is_open_again(tmp_path, monkeypatch, capsys, enrol, login_rc,
+                                                                     open_again):
+    """On a main installation suslik-connect answers the app path again as soon as the login's session is over; the
+    terminal says so (docs/modules/circles.md). A plain login leaves the setting alone."""
+    during, said = _a_login(tmp_path, monkeypatch, capsys, enrol, login_rc)
+    assert (during or "") == enrol == (ins.settings_now().get("CIRCLES_ENROL") or "")
+    assert (ins.APP_PATH_OPEN in said) is open_again and "unpair" not in said
+
+
+def _experimental_secret(tmp_path, monkeypatch, profiles, *flags, front_desk_rc=0):
+    """`./install secret DESK_LLM_API_KEY` on an experimental instance (docs/CHANNELS.md): no assistant there, so no
+    model key of its own in secrets.env, and graph.env set by hand."""
+    import io
+    state = tmp_path / "state"
+    (state / "secrets").mkdir(parents=True)
+    (state / "secrets" / "graph.env").write_text("ANTHROPIC_API_KEY=invented-by-hand\n")
+    (state / "secrets" / "desk-llm.env").write_text("DESK_LLM_API_KEY=invented-old\nOTHER=kept\n")
+    monkeypatch.setattr(ins, "INSTANCE_ENV", str(tmp_path / "instance.env"))
+    monkeypatch.setattr(ins, "SECRETS_ENV", str(tmp_path / "secrets.env"))
+    (tmp_path / "instance.env").write_text(
+        f"STACK_LAYOUT=hardened\nMODULES=suslik\nSTATE_DIR={state}\nEXPERIMENTAL_OF_DATA_DIR=/srv/main/data\n{profiles}")
+    ran = []
+    monkeypatch.setattr(ins, "run", lambda cmd, **kw: ran.append(cmd) or ins.subprocess.CompletedProcess(cmd, front_desk_rc, ""))
+    monkeypatch.setattr(ins.sys, "stdin", io.StringIO("sk-ant-invented-new\n"))
+    return ins.cmd_secret(["DESK_LLM_API_KEY", *flags]), state / "secrets", ran
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_on_an_experimental_instance_the_desk_key_reaches_its_own_file_and_the_front_desk_takes_it(tmp_path, monkeypatch, rc):
+    got, secrets, ran = _experimental_secret(tmp_path, monkeypatch, "COMPOSE_PROFILES=experimental-circles\n",
+                                             front_desk_rc=rc)
+    assert (secrets / "desk-llm.env").read_text() == "DESK_LLM_API_KEY=sk-ant-invented-new\nOTHER=kept\n"
+    assert oct((secrets / "desk-llm.env").stat().st_mode & 0o777) == "0o600"
+    # nothing else written: no secrets.env, the hand-set graph.env as it was, no stack-init, no sync-secrets
+    assert not (tmp_path / "secrets.env").exists()
+    assert (secrets / "graph.env").read_text() == "ANTHROPIC_API_KEY=invented-by-hand\n"
+    assert ran == [[ins.sys.executable, os.path.join(ins.ROOT, "scripts", "experimental.py"), "front-desk"]]
+    assert got == rc                    # the front desk's own verdict is the command's
+
+
+def test_on_an_experimental_instance_the_desk_key_starts_nothing_when_told_or_while_the_front_desk_is_off(tmp_path, monkeypatch):
+    for profiles, flags in (("COMPOSE_PROFILES=experimental-circles\n", ("--no-start",)), ("", ())):
+        got, secrets, ran = _experimental_secret(tmp_path / str(len(flags)), monkeypatch, profiles, *flags)
+        assert got == 0 and ran == [] and "sk-ant-invented-new" in (secrets / "desk-llm.env").read_text()
+
+
+def test_the_front_desk_keys_are_the_scopes_stack_init_gives_them():
+    init = ins.stack_init()
+    for key, scope in ins.FRONT_DESK_SECRETS.items():
+        assert init.SCOPES[scope] == [key] and init.SCOPE_SERVICES[scope] == ["desk-llm-proxy"]

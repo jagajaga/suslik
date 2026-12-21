@@ -74,10 +74,12 @@ if [ "${STACK_LAYOUT:-legacy}" = legacy ]; then
   cd "$ROOT" && exec "${COMPOSE[@]}" "$@"
 fi
 
+# a caller that says --pull itself is taken at its word (./install module login circles: never)
 if [ "${IMAGE_SOURCE:-build}" = pull ]; then
-  case "${1:-}" in
-    up) set -- up --no-build --pull missing "${@:2}" ;;
-    run|create) set -- "$1" --pull missing "${@:2}" ;;
+  case "${1:-} $*" in
+    *" --pull "*) ;;
+    "up "*) set -- up --no-build --pull missing "${@:2}" ;;
+    "run "*|"create "*) set -- "$1" --pull missing "${@:2}" ;;
   esac
 fi
 
@@ -98,6 +100,26 @@ if [ -n "${SUSLIK_PUBLIC_NAME:-}" ] && instance_list MODULES | grep -qx suslik; 
 # The graph's embedder: always, unless the machine is too small for it (the installer then turns the
 # graph off with GRAPH_STATE=off-small-machine and says so).
 if [ "${GRAPH_STATE:-on}" != off-small-machine ]; then profiles+=(--profile embedder); fi
+# circles: the gateway reaches desk-core's owner routes (desk-core's DESK_LISTEN in stack/compose.yml) only while the
+# front desk is on; empty, they answer 404. It reads the address at start.
+export SUSLIK_DESK_URL=
+desk_core_url="http://${STACK_NET:-10.213.7}.227:8791"
+if instance_list MODULES | grep -qx circles; then SUSLIK_DESK_URL="$desk_core_url"; fi
+# federation: desk-core loads the peers module, and desk-egress takes federation's client, only while the module is on.
+# Both read it at start; as part of their settings, turning the module on or off recreates them at the next `up`.
+FRONTDESK_PEERS=
+if instance_list MODULES | grep -qx federation; then FRONTDESK_PEERS=peers; fi
+export FRONTDESK_PEERS
+# An experimental instance switches a trial's services on deliberately (docs/CHANNELS.md): the `experimental-*`
+# profiles named in COMPOSE_PROFILES of its own settings, and nothing else of that variable (the --profile flags
+# above would otherwise make compose ignore it).
+if [ -n "${EXPERIMENTAL_OF_DATA_DIR:-}" ]; then
+  cp="${COMPOSE_PROFILES:-}"
+  for p in ${cp//,/ }; do
+    case "$p" in experimental-off) ;; experimental-*) profiles+=(--profile "$p") ;; esac
+    if [ "$p" = experimental-circles ]; then SUSLIK_DESK_URL="$desk_core_url"; fi
+  done
+fi
 
 # The compose fragments of the service extensions that are on (the connectors' registry lists them in
 # STATE_DIR/extensions.compose.yml, one "- path" line each): each is a catalog extension's own
@@ -158,6 +180,39 @@ env_files=(--env-file "$(instance_settings_file)")
 cd "$ROOT"
 project=("${COMPOSE[@]}" --project-directory "$ROOT" -f "$ROOT/stack/compose.yml" ${fragments[@]+"${fragments[@]}"} \
   "${env_files[@]}" "${profiles[@]}")
+
+# `run --pull`: a docker-compose before 2.29 has no such flag for `run` (2.28.0 says "unknown flag: --pull", exit 16,
+# and nothing runs: the experimental host's graph refresh, circles' jobs and `./install module login circles`). There
+# the flag is taken out and its result kept here: the service's images are looked for first, and one that is not here
+# is pulled (missing, always) or refused (never). An image that is here is never pulled or built by `run` itself.
+# (`up` and `create` have known --pull for longer.) The probe matches the option itself, never --quiet-pull.
+if [ "${1:-}" = run ] && ! grep -qE '^[[:space:]]+--pull[[:space:]]' <<< "$("${COMPOSE[@]}" run --help 2>/dev/null)"; then
+  run_args=() pull_policy='' service=''
+  for ((i = 2; i <= $#; i++)); do
+    arg="${!i}"
+    if [ -n "$service" ]; then run_args+=("$arg"); continue; fi
+    case "$arg" in
+      --pull) i=$((i + 1)); pull_policy="${!i:-}" ;;
+      --pull=*) pull_policy="${arg#--pull=}" ;;
+      -e|--env|-l|--label|--name|-p|--publish|-u|--user|-v|--volume|-w|--workdir|--entrypoint|--cap-add|--cap-drop|--env-from-file)
+        run_args+=("$arg"); i=$((i + 1)); run_args+=("${!i:-}") ;;
+      -*) run_args+=("$arg") ;;
+      *) service="$arg"; run_args+=("$arg") ;;
+    esac
+  done
+  if [ -n "$pull_policy" ] && [ -n "$service" ]; then
+    images="$("${project[@]}" config --images "$service")" || exit 1
+    for image in $images; do
+      if [ "$pull_policy" != always ] && docker image inspect "$image" >/dev/null 2>&1; then continue; fi
+      if [ "$pull_policy" = never ]; then
+        echo "stack: $image is not on this machine, and this run may not pull it (--pull never)" >&2; exit 1
+      fi
+      "${project[@]}" pull --quiet "$service" || exit 1
+      break
+    done
+  fi
+  set -- run ${run_args[@]+"${run_args[@]}"}
+fi
 
 # A build that may replace the gateway's image is checked (scripts/openclaw_version.py): the image under its name
 # must hold the OpenClaw its tag names and no older one than the state was written by, and a name OPENCLAW_IMAGE gives

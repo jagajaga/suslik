@@ -20,6 +20,7 @@ tables, functions and request fields it looks at.
   g10_no_leak        G10  no file outside sealed/ and a destination's repository holds a secret's bytes
   shrink_only        G1, G3, G4, G6's tables against the merge base: LEGACY_*, LEGACY_PARTS, installer.MODULES,
                      jobs.toml's job names and stack/compose.yml's profiles may lose keys, never gain one
+                     (SHRINK_ONLY_ALLOWED's exact names aside)
 """
 from __future__ import annotations
 
@@ -86,6 +87,27 @@ ALWAYS_ON_TABLE = "ALWAYS_ON"
 MANIFEST = "config/jobs.toml"
 COMPOSE = "stack/compose.yml"
 STACK_INIT = "scripts/stack-init.py"
+# shrink_only's one sanctioned growth, the platform exception the owner approved for circles and federation
+# (2026-12-15): exact names only, each with its reason. Nothing else may be added to installer.MODULES, jobs.toml's job
+# names or stack/compose.yml's profiles (tests/test_extension_shrink_mutants.py widens this and must be caught).
+SHRINK_ONLY_ALLOWED: dict[str, dict[str, str]] = {
+    MODULES_TABLE: {
+        "circles": "docs/CIRCLES.md §13 (Modules): phases 2 and 3, the front desk; platform services on networks of "
+                   "their own that the extension shape cannot host, reviewed with the code like selfadmin; off by default",
+        "federation": "docs/CIRCLES.md §13 (Modules): phase 4's module, Suslik-to-Suslik over MLS; off by default",
+    },
+    "profiles": {
+        "circles": "docs/CIRCLES.md §13: the circles module's services, desk-gate, desk-core, desk-llm, desk-llm-proxy "
+                   "and desk-egress",
+        "experimental-circles": "docs/CIRCLES.md §13: the experimental instance's opt-in for the circles module",
+        "federation": "docs/CIRCLES.md §13: the federation module's services, federation and fed-signer",
+        "experimental-federation": "docs/CIRCLES.md §13: the experimental instance's opt-in for the federation module",
+    },
+    "jobs": {
+        "desk-dirty": "docs/CIRCLES.md §13: the circles module's 1-minute check of each log's head against desk-export's mark",
+        "calendar-horizon": "docs/CIRCLES.md §13: the circles module's raw calendar fetch for the day signer",
+    },
+}
 SCOPES_TABLE = "SCOPES"
 SCHEMA = "connectors/schema.json"
 JOB_GOLDENS = "tests/fixtures/extensions/golden/jobs"
@@ -1209,16 +1231,19 @@ def shrink_only(root) -> list[str]:
     if old_text is not None:
         was = set(_py_table(root, INSTALLER, MODULES_TABLE, old_text) or {})
         out += [f"{INSTALLER} {MODULES_TABLE} grew since the merge base: {k}"
-                for k in (_py_table(root, INSTALLER, MODULES_TABLE) or {}) if k not in was]
+                for k in (_py_table(root, INSTALLER, MODULES_TABLE) or {})
+                if k not in was and k not in SHRINK_ONLY_ALLOWED[MODULES_TABLE]]
     old_text = _at(root, base, MANIFEST)
     if old_text is not None:
         was = set(tomllib.loads(old_text).get("jobs", {}))
-        out += [f"{MANIFEST} job names grew since the merge base: {k}" for k in _manifest(root) if k not in was]
+        out += [f"{MANIFEST} job names grew since the merge base: {k}" for k in _manifest(root)
+                if k not in was and k not in SHRINK_ONLY_ALLOWED["jobs"]]
     old_text = _at(root, base, COMPOSE)
     if old_text is not None:
         was = _profiles(old_text)
         out += [f"{COMPOSE} profiles grew since the merge base: {k}"
-                for k in sorted(_profiles((root / COMPOSE).read_text(encoding="utf-8")) - was)]
+                for k in sorted(_profiles((root / COMPOSE).read_text(encoding="utf-8")) - was)
+                if k not in SHRINK_ONLY_ALLOWED["profiles"]]
     return out
 
 

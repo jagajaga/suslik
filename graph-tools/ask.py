@@ -32,6 +32,7 @@ Standard library only; `engine` and `people` are injected (graph-tools Engine / 
 """
 from __future__ import annotations
 
+import io
 import os
 import re
 import subprocess
@@ -275,17 +276,21 @@ class MeetingIndex:
         self.items: list[Meeting] = []
 
     def load(self) -> list[Meeting]:
+        epoch = _vs.epoch()
+        if epoch is None:                       # what a read-only copy withholds cannot be told: none
+            return []
         try:
             files = sorted(self.root.glob("*/*.md"))
-            sig = tuple((str(f), f.stat().st_mtime) for f in files)
+            sig = (tuple((str(f), f.stat().st_mtime) for f in files), epoch)
         except OSError:
             return self.items
         if sig != self._sig:
             items = []
             for f in files:
                 try:
-                    items.append(parse_meeting(str(f.relative_to(self.root.parent)),
-                                               f.read_text(encoding="utf-8", errors="replace")))
+                    if _vs.VIEW is not None and not _vs.VIEW.opens(f):
+                        continue                # its title may not be served: nor its name, which says who and what
+                    items.append(parse_meeting(str(f.relative_to(self.root.parent)), _vs.read(f)))
                 except OSError:
                     continue
             self.items, self._sig = items, sig
@@ -364,8 +369,7 @@ def calendar_hits(vault: Path, terms: list[str], days: list[date], years: list[i
     for d in days[:3]:
         f = cal / f"{d.year}" / f"{d.isoformat()}.md"
         try:
-            heads = [ln[3:].strip() for ln in f.read_text(encoding="utf-8", errors="replace").splitlines()
-                     if ln.startswith("## ")]
+            heads = [ln[3:].strip() for ln in _vs.read(f).splitlines() if ln.startswith("## ")]
         except OSError:
             heads = []
         out += [f"- {d.isoformat()} · {h}" for h in heads[:15]] or [f"- {d.isoformat()}: no calendar entries"]
@@ -396,6 +400,8 @@ def calendar_hits(vault: Path, terms: list[str], days: list[date], years: list[i
         for score, title in cal_index.similar(qvec, limit=40, floor=CAL_QUESTION):
             for day, head in cal_index.entries.get(title, []):
                 if (day, head) in seen or (years and not any(day.startswith(str(y)) for y in years)):
+                    continue
+                if not _cal_open(cal, day, head):
                     continue
                 near.append((score, day, head))
         near.sort(key=lambda x: (-round(x[0], 2), x[1]), reverse=False)
@@ -438,7 +444,7 @@ def travel_around(cal: Path, day: str, exclude=frozenset(), before: int = 3, aft
         d = date.fromordinal(d0.toordinal() + off)
         f = cal / f"{d.year}" / f"{d.isoformat()}.md"
         try:
-            text = f.read_text(encoding="utf-8", errors="replace")
+            text = _vs.read(f)
         except OSError:
             continue
         for ln in text.splitlines():
@@ -448,6 +454,19 @@ def travel_around(cal: Path, day: str, exclude=frozenset(), before: int = 3, aft
             if v is not None and max(dot(v, a) for a in vecs) >= CAL_TRIP:
                 out.append(f"{d.isoformat()} · {ln[3:].strip()}")
     return out
+
+
+def _cal_open(cal: Path, day: str, head: str) -> bool:
+    """Whether a calendar entry the calendar's embeddings know (lexicon.CalendarIndex, built from the notes as they
+    are) is in its day's note as it may be served here (vault_search.read: on a read-only copy, without the raw-text
+    units of the locked-away contours)."""
+    if _vs.VIEW is None:
+        return True
+    try:
+        text = _vs.read(cal / day[:4] / f"{day}.md")
+    except OSError:
+        return False
+    return any(ln.startswith("## ") and ln[3:].strip() == head for ln in text.splitlines())
 
 
 def is_name_prefix(form: str, name: str) -> bool:
@@ -487,7 +506,7 @@ def diary_hits(vault: Path, terms: list[str], limit: int = 6) -> list[str]:
         out.append(f"▸ {day or '?'} [{rel}]")
         if i == 0:                                    # the best entry: its opening too, not just the hits
             try:
-                head = " ".join((vault / rel).read_text(encoding="utf-8", errors="replace").split())[:700]
+                head = " ".join(_vs.read(vault / rel).split())[:700]
                 out.append("    begins: " + head)
             except OSError:
                 pass
@@ -503,17 +522,16 @@ def chat_lines(vault: Path, folder: str, terms: list[str], limit: int = 8) -> li
     for f in sorted((vault / folder).glob("*.md")):
         day = ""
         try:
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    m = _HEADER.match(line)
-                    if m:
-                        day, who = m.group(1), m.group(2)
-                        continue
-                    if len(line) < 3:
-                        continue
-                    w = word_hits(line, terms)
-                    if w:
-                        hits.append((len(w), day, who if day else "", line.strip()[:220]))
+            for line in io.StringIO(_vs.read(f)):
+                m = _HEADER.match(line)
+                if m:
+                    day, who = m.group(1), m.group(2)
+                    continue
+                if len(line) < 3:
+                    continue
+                w = word_hits(line, terms)
+                if w:
+                    hits.append((len(w), day, who if day else "", line.strip()[:220]))
         except OSError:
             continue
     hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
@@ -545,24 +563,30 @@ def _grep(base: Path, terms: list[str], files_with: bool = False) -> list[tuple[
     if not grep or not terms or not base.is_dir():
         return []
     cmd = [grep, "-r", "-i", "-I", "-F", "--include=*.md"]
-    cmd += ["-l"] if files_with else ["-n", "-Z", "-m30"]
+    cmd += ["-l"] if files_with else ["-n", "-Z", *_vs.per_file()]
     for t in terms:
         cmd += ["-e", t]
     cmd.append(str(base))
     try:
+        if not files_with:
+            out, rc = _vs.grep_served(cmd, GREP_TIMEOUT)
+            return out if rc >= 0 else []
         p = subprocess.run(cmd, capture_output=True, timeout=GREP_TIMEOUT, check=False)
     except (subprocess.TimeoutExpired, OSError):
         return []
-    out = []
-    for line in p.stdout.decode("utf-8", errors="replace").splitlines():
-        if files_with:
-            out.append((line, 0, ""))
+    out = [(line, 0, "") for line in p.stdout.decode("utf-8", errors="replace").splitlines()]
+    if _vs.VIEW is None:
+        return out
+    # a note the copy serves only in part is named only when a term is in what it serves of it
+    low = [t.lower() for t in terms]
+    keep = []
+    for f, ln, t in out:
+        try:
+            if _vs.VIEW.whole(f) or any(x in _vs.read(f).lower() for x in low):
+                keep.append((f, ln, t))
+        except OSError:
             continue
-        path, sep, rest = line.partition("\0")
-        ln, sep2, text = rest.partition(":")
-        if sep and sep2 and ln.isdigit():
-            out.append((path, int(ln), text))
-    return out
+    return keep
 
 
 def gmail_hits(vault: Path, emails: list[str], names: list[str], limit: int = 10,
@@ -575,7 +599,7 @@ def gmail_hits(vault: Path, emails: list[str], names: list[str], limit: int = 10
     rows = []
     for f in files[:60]:
         try:
-            text = Path(f).read_text(encoding="utf-8", errors="replace")
+            text = _vs.read(f)
         except OSError:
             continue
         fm = _frontmatter(text)
@@ -613,8 +637,7 @@ def domain_emails(vault: Path, word: str) -> list[str]:
     out = []
     for f, _l, _t in _grep(vault / "Gmail", [f"@{w}"], files_with=True)[:40]:
         try:
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                head = fh.read(600)
+            head = _vs.read(f)[:600]
         except OSError:
             continue
         m = re.search(r"^email:\s*(\S+@\S+)", head, re.M)
@@ -645,18 +668,15 @@ def chat_first_last(vault: Path, folder: str) -> tuple[str, str] | None:
     first, last = "", ""
     for f in files:
         try:
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                for i, line in enumerate(fh):
-                    m = _HEADER.match(line)
-                    if m:
-                        first = m.group(1) if not first or m.group(1) < first else first
-                        break
-                    if i > 400:
-                        break
-                fh.seek(0, os.SEEK_END)
-                size = fh.tell()
-                fh.seek(max(0, size - 65536))
-                tail = fh.read()
+            text = _vs.read(f)
+            for i, line in enumerate(io.StringIO(text)):
+                m = _HEADER.match(line)
+                if m:
+                    first = m.group(1) if not first or m.group(1) < first else first
+                    break
+                if i > 400:
+                    break
+            tail = text[-65536:]
             for line in reversed(tail.splitlines()):
                 m = _HEADER.match(line)
                 if m:
@@ -673,7 +693,7 @@ def people_note(vault: Path, pid: str) -> tuple[str, list[str]] | None:
     hits = _grep(vault / "People", [f"person_id: {pid}"], files_with=True)
     for f, _l, _t in hits[:1]:
         try:
-            text = Path(f).read_text(encoding="utf-8", errors="replace")
+            text = _vs.read(f)
         except OSError:
             return None
         card = []
@@ -721,7 +741,7 @@ def default_lexicon(vault_dir: str, engine=None) -> Lexicon:
     """The full lexicon of a running server: the vault's statistics (built in the background), the
     owner's month names, the embedder, the graph's names and the calendar's titles."""
     import lexicon as lx
-    corpus = lx.CorpusStats(Path(vault_dir))
+    corpus = lx.CorpusStats(Path(vault_dir), reader=_vs)
     corpus.ensure()
     emb = lx.Embedder()
     cal = lx.CalendarIndex(Path(vault_dir), emb)
@@ -750,7 +770,7 @@ class Asker:
         self.meetings = MeetingIndex(self.vault)
         if lexicon is None:                     # no network: the vault's statistics and the month names
             import lexicon as lx
-            lexicon = Lexicon(corpus=lx.CorpusStats(self.vault), months=lx.Months(owner_languages()))
+            lexicon = Lexicon(corpus=lx.CorpusStats(self.vault, reader=_vs), months=lx.Months(owner_languages()))
         self.lex = lexicon
         self._variants: dict[str, list[str]] = {}
         self._deadline = 0.0

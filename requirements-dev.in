@@ -4,9 +4,13 @@
 anyascii==0.3.3
 babel==2.19.0          # CLDR names (scripts/maps_timeline.py), at the version the images install
 cryptography==51.0.1   # the connector vault (scripts/connector_vault.py), at the version the scheduler image installs
+idna==3.20             # at the scheduler's version: CI installs this lock and stack/scheduler/requirements.txt together
+mcp==1.30.0            # graph-tools' server, run in-process by tests/test_sealed_copy_routes.py, at the version its image installs
 neo4j==5.28.8
 pytest==9.2.0
 PyYAML==6.0.4
 ruff==0.17.6
+starlette==1.7.0       # the server's routes (mcp's), at the version graph-tools' image installs
 tree-sitter==0.27.0
 tree-sitter-javascript==0.25.0
+tzdata==2026.2         # every time zone name, old ones too, at the version the front desk's image installs

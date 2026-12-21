@@ -1,0 +1,738 @@
+{
+ "about": "frontdesk/canonical.py: in -> out, or refused with a code naming the character. Unicode 14.0.0 (frontdesk/unicode/), form version 1. body_sha256 = dhash({text: out}) (PROTOCOL.md \u00a71, \u00a710). The scripts allowed are Latin plus each language pack's `scripts`.",
+ "passes": [
+  {
+   "body_sha256": "e41a0f2eddb63f7521023b3e9110e6a1e8a094c8bc05d27105b383ac959e67c0",
+   "in": "  Hello,\tworld!  ",
+   "langs": [
+    "en"
+   ],
+   "out": "Hello, world!",
+   "why": "whitespace runs collapse to one space; ends trimmed"
+  },
+  {
+   "body_sha256": "7a1af8d58702a66f54f6b955be5e3808b0318e521124a7f7513c4c6bec0f8ac8",
+   "in": "Line one\r\n\r\nLine two\nthree",
+   "langs": [
+    "en"
+   ],
+   "out": "Line one\n\nLine two\nthree",
+   "why": "two line breaks make a blank line, one a line break"
+  },
+  {
+   "body_sha256": "bc19e1314534d8555379caa168cd87f63902df3156f0ec76e29b55cfad8afed7",
+   "in": "Cafe\u0301 at 9",
+   "langs": [
+    "en"
+   ],
+   "out": "Caf\u00e9 at 9",
+   "why": "NFC composes"
+  },
+  {
+   "body_sha256": "d9aa2dc031bbe8cbddb28527222db720b04de9b10e0fe3dd53fa369b24b7d725",
+   "in": "a\u00a0b\u2003c",
+   "langs": [
+    "en"
+   ],
+   "out": "a b c",
+   "why": "every White_Space character is a space"
+  },
+  {
+   "body_sha256": "635e13cd36ebe721738a5ea013309671bf965225eda0854d6930a924dc243745",
+   "in": "Family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 time",
+   "langs": [
+    "en"
+   ],
+   "out": "Family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 time",
+   "why": "a ZWJ emoji sequence passes whole"
+  },
+  {
+   "body_sha256": "902b69d1f4ac94415b5eb2c7d09ba0288fca8142a2f84558fc7a31362a5db81c",
+   "in": "Flag \ud83c\uddf5\ud83c\uddf9 and \u2764\ufe0f",
+   "langs": [
+    "en"
+   ],
+   "out": "Flag \ud83c\uddf5\ud83c\uddf9 and \u2764\ufe0f",
+   "why": "a flag and an emoji presentation sequence"
+  },
+  {
+   "body_sha256": "c9ef60e2662c1e2c69361d074691c8ef28191c9098228d373e4e2681a54531f7",
+   "in": "Keycap 1\ufe0f\u20e3 and \ud83d\udc4d\ud83c\udffd",
+   "langs": [
+    "en"
+   ],
+   "out": "Keycap 1\ufe0f\u20e3 and \ud83d\udc4d\ud83c\udffd",
+   "why": "a keycap and a skin-tone modifier sequence"
+  },
+  {
+   "body_sha256": "90cc712e1e092a916932f2dc6e5e0f0fc2273e5a76ef604c190f46825a3fad48",
+   "in": "\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc73\udb40\udc63\udb40\udc74\udb40\udc7f",
+   "langs": [
+    "en"
+   ],
+   "out": "\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc73\udb40\udc63\udb40\udc74\udb40\udc7f",
+   "why": "a tag sequence passes whole"
+  },
+  {
+   "body_sha256": "57384773590d212368449720cd4c757f712ad81713482a172f8e6f218ed86c43",
+   "in": "\u041f\u0440\u0438\u0432\u0435\u0442, Dana",
+   "langs": [
+    "ru",
+    "en"
+   ],
+   "out": "\u041f\u0440\u0438\u0432\u0435\u0442, Dana",
+   "why": "the asker's script plus Latin"
+  },
+  {
+   "body_sha256": "1f5b056eeb4910ccfee1d6328cd9c5909b3258c2524e31c7b961712cb17cacd5",
+   "in": "e.g. 3.5 km at 09:30, i.e. soon",
+   "langs": [
+    "en"
+   ],
+   "out": "e.g. 3.5 km at 09:30, i.e. soon",
+   "why": "abbreviations and decimals are not host names"
+  },
+  {
+   "body_sha256": "1250adb993a74ec3d5d558057e8b46693e4c88f2a9c489b0e93ab01828da001a",
+   "in": "The data: see below. Tel: 555 0100",
+   "langs": [
+    "en"
+   ],
+   "out": "The data: see below. Tel: 555 0100",
+   "why": "a word and a colon is not a scheme"
+  },
+  {
+   "body_sha256": "f918e16f64e310d4836f73b91939c46e20101153e5547e156808faf93518c2cf",
+   "in": "Price \u20ac20, \u00bd off \u21165",
+   "langs": [
+    "en"
+   ],
+   "out": "Price \u20ac20, \u00bd off \u21165",
+   "why": "currency, fractions and symbols are Common"
+  },
+  {
+   "body_sha256": "da7ceb63b92f1c8b4f3c3d5b57709681e9fcc443a225279e48acb3dc530105f8",
+   "in": "\ud83e\udee0 melting",
+   "langs": [
+    "en"
+   ],
+   "out": "\ud83e\udee0 melting",
+   "why": "an emoji of Unicode 14.0"
+  },
+  {
+   "body_sha256": "368637879eda8e4f95a2f3f099f1e6daebd256fa6ae39e450a551f3654f12faf",
+   "in": "S\u00ed, ma\u00f1ana",
+   "langs": [
+    "en"
+   ],
+   "out": "S\u00ed, ma\u00f1ana",
+   "why": "Latin with diacritics is always allowed"
+  },
+  {
+   "body_sha256": "ce19e934e6ef75b2b4fa5de97443f31ed1e33bf829eefe768cc63b9a3c61be1a",
+   "in": "The hotel: fine.",
+   "langs": [
+    "en"
+   ],
+   "out": "The hotel: fine.",
+   "why": "a scheme name inside a word is no scheme"
+  },
+  {
+   "body_sha256": "810926b09653a0d9632b571acbeb37f3c6b9e00b67114831758e8dd5e0bb717b",
+   "in": "Ratio 2:1 at 10:30. Note:soon",
+   "langs": [
+    "en"
+   ],
+   "out": "Ratio 2:1 at 10:30. Note:soon",
+   "why": "a word and a colon is no scheme unless it forms a link"
+  },
+  {
+   "body_sha256": "a913b8254fa3b0613dd3cf5ed4ca4b7148b376945651c0007f04f1f1bb0fcd3b",
+   "in": "Info:soon",
+   "langs": [
+    "en"
+   ],
+   "out": "Info:soon",
+   "why": "a registered scheme before a plain word is prose"
+  },
+  {
+   "body_sha256": "903108027c34bc9292371b2953bb105de05c517a9e0acb12b4d8f29d7b3aee33",
+   "in": "Platform:3",
+   "langs": [
+    "en"
+   ],
+   "out": "Platform:3",
+   "why": "a word, a colon and a number is prose"
+  },
+  {
+   "body_sha256": "abfd7fa69c5bd24ff3329f6a40fb0d935fa817092e6f144709df4871791d311c",
+   "in": "Info:",
+   "langs": [
+    "en"
+   ],
+   "out": "Info:",
+   "why": "a colon at the end of the text is prose"
+  },
+  {
+   "body_sha256": "520eacde117df25b0a79395a08b3749633a237426eda46f6609cd68f608a2a44",
+   "in": "(Info:)",
+   "langs": [
+    "en"
+   ],
+   "out": "(Info:)",
+   "why": "a colon before a closing bracket is prose"
+  },
+  {
+   "body_sha256": "c971b8e3f8cde965bf2fe9b8d11f86f9935c5fde815159929d47ede42256fdab",
+   "in": "Info:.",
+   "langs": [
+    "en"
+   ],
+   "out": "Info:.",
+   "why": "a colon before a full stop is prose"
+  },
+  {
+   "body_sha256": "5271ab33c47dafb3ce7235be4ffd62edd2e553d9af42f5ab34e1445f5d2e2151",
+   "in": "Info:, then",
+   "langs": [
+    "en"
+   ],
+   "out": "Info:, then",
+   "why": "a colon before a comma is prose"
+  },
+  {
+   "body_sha256": "4153183aedc527761e7cb3286621e9209edf0559f4d4751883607b475b68e66a",
+   "in": "Go:now",
+   "langs": [
+    "en"
+   ],
+   "out": "Go:now",
+   "why": "a registered scheme before a plain word is prose"
+  },
+  {
+   "body_sha256": "32377e3599d6552337c2a3122086dae3ef85b21e54ee530b6560f8e3364ecfcf",
+   "in": "Data:none",
+   "langs": [
+    "en"
+   ],
+   "out": "Data:none",
+   "why": "data: is a link only with a media type"
+  },
+  {
+   "body_sha256": "6e5f4d370f8bb4e9be565b60f41c3445d639d19a070f73af9e342151b40067b9",
+   "in": "News:none",
+   "langs": [
+    "en"
+   ],
+   "out": "News:none",
+   "why": "news: is a link only with a group or an address"
+  },
+  {
+   "body_sha256": "698023dcfd825dc1a00ef5c770cbad96400bc8e8dc588dfb8dc0b20be2c69509",
+   "in": "Session:2 is fine",
+   "langs": [
+    "en"
+   ],
+   "out": "Session:2 is fine",
+   "why": "a number after a colon is prose"
+  },
+  {
+   "body_sha256": "f2c14a33012be2a5a28076daf5ce3889bbd73bd2500528e13fefe767a800f8d4",
+   "in": "meet at:10",
+   "langs": [
+    "en"
+   ],
+   "out": "meet at:10",
+   "why": "a time after a colon is prose"
+  },
+  {
+   "body_sha256": "aae1d6ed220a476730b3898666b10e702a4159c7591eecf7b69bf07b311ef028",
+   "in": "Info:)",
+   "langs": [
+    "en"
+   ],
+   "out": "Info:)",
+   "why": "a colon before a closing bracket is prose"
+  },
+  {
+   "body_sha256": "be2fd9ead32269a039169d48d2d161f19bd5c0bb4884dcdc62a25b638c7dce6b",
+   "in": "Info:,",
+   "langs": [
+    "en"
+   ],
+   "out": "Info:,",
+   "why": "a colon before a comma is prose"
+  },
+  {
+   "body_sha256": "4416d86ff21f7ae0c5176b43bf64e76e5ee81a9950ffc326ed9f0e32e87898ef",
+   "in": "Is it Info:?",
+   "langs": [
+    "en"
+   ],
+   "out": "Is it Info:?",
+   "why": "a question mark ending the sentence is no query"
+  },
+  {
+   "body_sha256": "0bc7394cb7e3a4fa4ed348d82614aa1f8643a18c326fc42f5904152fb2b1b063",
+   "in": "Ask by tel:.",
+   "langs": [
+    "en"
+   ],
+   "out": "Ask by tel:.",
+   "why": "a scheme apps open is no link with nothing after its colon"
+  }
+ ],
+ "refusals": [
+  {
+   "char": "U+200B",
+   "code": "format",
+   "in": "a\u200bb",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+202E",
+   "code": "bidi",
+   "in": "a\u202eb",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+2066",
+   "code": "bidi",
+   "in": "a\u2066b",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+E0041",
+   "code": "tag",
+   "in": "a\udb40\udc41b",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FE0F",
+   "code": "variation_selector",
+   "in": "a\ufe0fb",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+E0100",
+   "code": "variation_selector",
+   "in": "a\udb40\udd00b",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+E000",
+   "code": "private_use",
+   "in": "a\ue000",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0007",
+   "code": "control",
+   "in": "a\u0007b",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+3164",
+   "code": "default_ignorable",
+   "in": "a\u3164b",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+034F",
+   "code": "default_ignorable",
+   "in": "a\u034fb",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+1FAE8",
+   "code": "unassigned",
+   "in": "shaking \ud83e\udee8",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0378",
+   "code": "unassigned",
+   "in": "a\u0378b",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+041F",
+   "code": "script",
+   "in": "\u041f\u0440\u0438\u0432\u0435\u0442",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0430",
+   "code": "mixed_script",
+   "in": "p\u0430ypal",
+   "langs": [
+    "en",
+    "ru"
+   ]
+  },
+  {
+   "char": "U+1D41A",
+   "code": "script",
+   "in": "\ud835\udc1a bold",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FF11",
+   "code": "mixed_digits",
+   "in": "1\uff11",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0304",
+   "code": "marks",
+   "in": "x\u0300\u0301\u0302\u0303\u0304",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0301",
+   "code": "marks",
+   "in": "x\u0301\u0301",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+1F1F5",
+   "code": "emoji_sequence",
+   "in": "lone \ud83c\uddf5 here",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+002E",
+   "code": "url",
+   "in": "see example.com",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0068",
+   "code": "url",
+   "in": "go https://x",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0077",
+   "code": "url",
+   "in": "www.x",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0031",
+   "code": "url",
+   "in": "at 10.0.0.1",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FF0E",
+   "code": "url",
+   "in": "see example\uff0ecom",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+2024",
+   "code": "url",
+   "in": "see example\u2024com",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0068",
+   "code": "url",
+   "in": "go https\uff1a\uff0f\uff0fx",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006D",
+   "code": "url",
+   "in": "write to mailto:dana",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0074",
+   "code": "url",
+   "in": "call tel:+15550100",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0054",
+   "code": "url",
+   "in": "call Tel:5550100",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0073",
+   "code": "url",
+   "in": "text sms:+15550100",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0063",
+   "code": "url",
+   "in": "ring callto:dana",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0066",
+   "code": "url",
+   "in": "face facetime:dana",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0067",
+   "code": "url",
+   "in": "at geo:0,0",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0073",
+   "code": "url",
+   "in": "ring skype:dana",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0074",
+   "code": "url",
+   "in": "chat tg:resolve",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0062",
+   "code": "url",
+   "in": "pay bitcoin:abc",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FF54",
+   "code": "url",
+   "in": "chat \uff54\uff47\uff1aresolve",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006A",
+   "code": "url",
+   "in": "run javascript:alert",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006D",
+   "code": "url",
+   "in": "write to mailto: dana",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006A",
+   "code": "url",
+   "in": "run javascript: alert",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0066",
+   "code": "url",
+   "in": "open file:/etc/hosts",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0064",
+   "code": "url",
+   "in": "see data:text/plain,hi",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006D",
+   "code": "url",
+   "in": "mail mailto:a@b",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006A",
+   "code": "url",
+   "in": "run javascript:alert(1)",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0064",
+   "code": "url",
+   "in": "see data:text/html,x",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FF4D",
+   "code": "url",
+   "in": "mail \uff4d\uff41\uff49\uff4c\uff54\uff4f\uff1a\uff41\uff20\uff42",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FF54",
+   "code": "url",
+   "in": "call \uff54\uff45\uff4c\uff1a\uff0b\uff11\uff15\uff15\uff15\uff10\uff11\uff10\uff10",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FF44",
+   "code": "url",
+   "in": "see \uff44\uff41\uff54\uff41\uff1a\uff54\uff45\uff58\uff54\uff0f\uff48\uff54\uff4d\uff4c,x",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FF48",
+   "code": "url",
+   "in": "go \uff48\uff54\uff54\uff50\uff53\uff1a\uff0f\uff0fx.example",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006E",
+   "code": "url",
+   "in": "read news:a@b",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0069",
+   "code": "url",
+   "in": "see info:ddc/x",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0068",
+   "code": "url",
+   "in": "go https://x.example",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0301",
+   "code": "marks",
+   "in": "x\u0301\u0300\u0301",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0301",
+   "code": "marks",
+   "in": "\u00e1\u0300\u0301",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "",
+   "code": "empty",
+   "in": " \n\t ",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "",
+   "code": "too_long",
+   "in": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "langs": [
+    "en"
+   ]
+  }
+ ],
+ "unicode": "14.0.0",
+ "version": 1
+}

@@ -407,6 +407,23 @@ def test_a_failed_restart_or_a_refused_batch_is_reported_failed(app, applier, tm
     assert apply_state(rid)["state"] == "failed" and VALUE not in json.dumps(apply_state(rid))
 
 
+def test_circles_parser_key_is_never_staged_from_the_app_or_the_panel(app, applier, tmp_path, monkeypatch):
+    """DESK_LLM_API_KEY is set on the server only (the circles design, §13 "Secrets"): the app's path refuses it before
+    staging, and the applier refuses a batch that names it, set or cleared, writing nothing."""
+    for op, args in (("secret.set", {"key": "DESK_LLM_API_KEY", "value": VALUE}),
+                     ("secret.clear", {"key": "DESK_LLM_API_KEY"})):
+        _, res = panel_send(app, op, args)
+        assert not res["ok"] and "./install secret DESK_LLM_API_KEY" in json.dumps(res)
+    assert not os.path.exists(store.spath("app-staged-secrets.json"))
+    monkeypatch.setattr(applier, "code_ok", lambda c: (True, "totp"))
+    for value in (VALUE, None):
+        (tmp_path / "panel" / "staged.json").write_text(json.dumps({"code": "x", "changes": {"DESK_LLM_API_KEY": value}}))
+        with pytest.raises(SystemExit):
+            applier.main()
+        assert not (tmp_path / "secrets.env").exists() or "DESK_LLM_API_KEY" not in (tmp_path / "secrets.env").read_text()
+    assert VALUE not in (tmp_path / "panel" / "audit.log").read_text()
+
+
 def test_the_applier_and_the_formats_agree_on_what_restarts_nothing(applier):
     assert set(applier.GATEWAY_FREE_PREFIXES) == set(secret_formats.GATEWAY_FREE_PREFIXES)
 

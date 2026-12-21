@@ -4,6 +4,7 @@ backs up, leaves out, reads back in the restore test, scans for SQLite and waits
 description's `backup` block, plus the instance's host extras (config/rules/backup-extra.json, D35) and, until each
 service has its description, backup.py's LEGACY_PARTS. B0 changes nothing: the plan equals today's two lists,
 captured from the code before it (tests/fixtures/extensions/golden/backup)."""
+import ast
 import io
 import json
 import os
@@ -221,6 +222,174 @@ def _cat(*descriptions):
 
 
 SETTINGS = {"PROJECT_ROOT": "/opt/example", "DATA_DIR": "/srv/example/data", "VAULT_HOST_DIR": "/srv/example/vault"}
+
+
+# ── the keyring's directories (docs/CIRCLES.md §11, §4's directory table; connectors/platform/keyring) ─────────────
+KEYRING_KEPT = ("circles/keyring/keyring.db", "circles/keyring/escrow.json",
+                "circles/keyring/escrow.0f3a0f3a0f3a0f3a.json", "circles/sealed/sealed.db",
+                "circles/pub/keyring/key.pub",
+                # the recovery codes' blobs: without a code's blob, the code opens no escrow
+                "circles/anchor/recovery-blob.cbor", "circles/desk/recovery/0f3a.cbor")
+KEYRING_LEFT_OUT = ("circles/keyring/master.key", "circles/keyring/master.key.tmp",
+                    "circles/keyring/master.key.next", "circles/keyring/master.key.lock",
+                    "circles/keyring-sock/graph-tools/sock", "circles/keyring-sock/graph-tools/token",
+                    "circles/keys/keyring/key.pem", "circles/marks/keyring/release.json")
+
+
+def _keyring_backup(cat, settings) -> tuple[list[str], list[str]]:
+    """(kept, left out) of the keyring's files, as the hardened backup decides them: kept is under a source and not
+    excluded (the same matcher find_sqlite uses: absolute paths, their subtrees and globs)."""
+    plan = g.backup_plan(cat, layout="hardened", settings=settings, extra=None).merged_with_legacy(
+        "hardened", b.LEGACY_PARTS)
+    data = settings["DATA_DIR"]
+
+    def kept(rel):
+        p = f"{data}/{rel}"
+        return any(p.startswith(s + "/") for s in plan.sources) and not b.is_excluded_dir(p, plan.excludes)
+    every = KEYRING_KEPT + KEYRING_LEFT_OUT
+    return [r for r in every if kept(r)], [r for r in every if not kept(r)]
+
+
+def test_the_keyring_is_backed_up_without_its_master_key_sockets_signing_key_or_marks(real_catalogue,
+                                                                                      fixture_settings):
+    """The sealed keys, grants and the escrow (keyring.db, escrow.json) and the sealed items go into the backup; the
+    master key never does in clear (keyring/krstore.py: only its escrow, sealed to the recovery key), nor the
+    sockets and per-start tokens, the component key or the marks (§4: keys/<component>/ and marks/<reader>/ are
+    not backed up)."""
+    settings = fixture_settings("hardened")
+    assert _keyring_backup(real_catalogue, settings) == (list(KEYRING_KEPT), list(KEYRING_LEFT_OUT))
+
+    def mutated(change):
+        ext = [json.loads(json.dumps(d)) for d in real_catalogue.extensions]
+        change(next(d for d in ext if d["id"] == "keyring"))
+        return cr.Catalogue(extensions=ext, destinations=list(real_catalogue.destinations))
+
+    # mutant: the master key's exclude is dropped, and it is backed up next to the keys it opens
+    cat = mutated(lambda d: d["backup"].update(exclude=[x for x in d["backup"]["exclude"] if x.get("glob") != "master.key*"]))
+    assert "circles/keyring/master.key" in _keyring_backup(cat, settings)[0]
+    # mutant: the sockets are named a store to back up
+    cat = mutated(lambda d: d["backup"].update(stores=[*d["backup"]["stores"], "sockets"],
+                                               exclude=[x for x in d["backup"]["exclude"] if x["store"] != "sockets"]))
+    assert "circles/keyring-sock/graph-tools/token" in _keyring_backup(cat, settings)[0]
+    # mutant: no keyring description (the circles store alone): the master key in clear and the sockets' tokens are
+    # kept, while the keyring's signing key and marks stay out by the circles description's own `keys` and `marks`
+    cat = cr.Catalogue(extensions=[d for d in real_catalogue.extensions if d["id"] != "keyring"],
+                       destinations=list(real_catalogue.destinations))
+    kept, left_out = _keyring_backup(cat, settings)
+    assert {"circles/keyring/master.key", "circles/keyring-sock/graph-tools/token"} <= set(kept)
+    assert left_out == ["circles/keys/keyring/key.pem", "circles/marks/keyring/release.json"]
+
+
+# ── connected Susliks (docs/CIRCLES.md §10.10, §4; connectors/platform/federation and circles) ────────────────────
+FEDERATION_KEPT = ("federation/mls-durable/state.db", "federation/root-sealed/root.sealed", "circles/desk/peers.db",
+                   "circles/log/askers/0000000001.cbor")
+FEDERATION_LEFT_OUT = ("federation/mls-secrets/state.db", "federation/mls-secrets/state.db-wal", "federation/tip/tip.json",
+                       "federation/marks/restored.json", "circles/marks/federation/restored.json",
+                       "circles/desk-open/peers/open.db", "circles/keys/federation-local/bearer",
+                       "circles/keys/desk-egress-federation/bearer")
+
+
+def test_connected_susliks_are_backed_up_without_the_mls_secrets_the_tip_the_marks_or_the_bearers(real_catalogue,
+                                                                                                  fixture_settings):
+    """A restore brings back who is paired, the sealed root key and desk-core's peers.db. It never brings back MLS
+    secrets, nor the tip and marks that tell federation it was restored; the open words of asks and the bearers
+    (stack-init makes them again) are left out too. Databases that are kept are copied with SQLite's own backup."""
+    settings = fixture_settings("hardened")
+    data = settings["DATA_DIR"]
+
+    def decided(cat):
+        plan = g.backup_plan(cat, layout="hardened", settings=settings, extra=None).merged_with_legacy(
+            "hardened", b.LEGACY_PARTS)
+        kept = [r for r in FEDERATION_KEPT + FEDERATION_LEFT_OUT
+                if any(f"{data}/{r}".startswith(s + "/") for s in plan.sources)
+                and not b.is_excluded_dir(f"{data}/{r}", plan.excludes)]
+        return kept, plan
+    kept, plan = decided(real_catalogue)
+    assert kept == list(FEDERATION_KEPT)
+    for db in (r for r in FEDERATION_KEPT if r.endswith(".db")):
+        assert any(f"{data}/{db}".startswith(root.rstrip("/") + "/") for root in plan.sqlite_roots), db
+
+    # mutants: each of federation's own excludes dropped, and what it guards would be backed up
+    for glob in ("mls-secrets", "tip", "marks"):
+        ext = [json.loads(json.dumps(d)) for d in real_catalogue.extensions]
+        rule = next(d for d in ext if d["id"] == "federation")["backup"]
+        rule["exclude"] = [x for x in rule["exclude"] if x["glob"] != glob]
+        more = decided(cr.Catalogue(extensions=ext, destinations=list(real_catalogue.destinations)))[0]
+        assert [r for r in more if r not in kept] == [r for r in FEDERATION_LEFT_OUT if r.startswith(f"federation/{glob}/")]
+
+
+# ── the front desk's directories (docs/CIRCLES.md §4's directory table; connectors/platform/circles) ──────────────
+# The code's paths: the spec's core/ is desk-core's desk/ (frontdesk/core_desk.py), and core/ and defs/ are the
+# gateway's own store and definitions (suslik/src/contours.js); llm-proxy/ is desk-llm-proxy's
+CIRCLES_KEPT = ("circles/anchor/genesis.cbor", "circles/log/approvers/0000000001.cbor", "circles/log/content/ab.cbor",
+                "circles/desk/circles.db", "circles/day-signer/ledger.db", "circles/desk-export/seq.json",
+                "circles/devices/device.json", "circles/pub/desk-core/key.pub", "circles/pub/desk-llm-proxy/key.pub",
+                "circles/labels/labels.db", "circles/core/store.json", "circles/defs/defs.json",
+                "circles/log/askers/0000000001.cbor", "circles/log/release/0000000001.cbor",
+                "circles/log/changes/0000000001.cbor")
+CIRCLES_LEFT_OUT = ("circles/desk-open/ask.json", "circles/desk-open/out/x", "circles/desk-open/peer-out/x",
+                    "circles/enrol/x", "circles/enrol-in/x", "circles/enrol-app/x", "circles/check-in/flags/x",
+                    "circles/check-in/auto/x", "circles/release/x", "circles/release-head/x",
+                    "circles/days/x", "circles/days-head/x", "circles/calendar/events.jsonl",
+                    "circles/trips-found/candidates.json",
+                    "circles/registry/names.json", "circles/jobs/desk-dirty.json", "circles/queue/x", "circles/log/names/x",
+                    "circles/digest/export/x", "circles/digest/horizon/x",
+                    "circles/llm-proxy/hashes.db", "circles/marks/desk-core/restored.json",
+                    "circles/keys/desk-core/key.pem", "circles/keys/desk-core-desk-llm/bearer",
+                    "circles/keys/desk-llm-proxy/key.pem", "circles/bearer/token")
+
+
+def _kept(cat, settings, files) -> list[str]:
+    """Those of `files` (under DATA_DIR) the hardened backup keeps."""
+    plan = g.backup_plan(cat, layout="hardened", settings=settings, extra=None).merged_with_legacy(
+        "hardened", b.LEGACY_PARTS)
+    paths = {r: f"{settings['DATA_DIR']}/{r}" for r in files}
+    return [r for r, p in paths.items()
+            if any(p.startswith(s + "/") for s in plan.sources) and not b.is_excluded_dir(p, plan.excludes)]
+
+
+def _circles_backup(cat, settings) -> tuple[list[str], list[str]]:
+    every = CIRCLES_KEPT + CIRCLES_LEFT_OUT
+    kept = _kept(cat, settings, every)
+    return kept, [r for r in every if r not in kept]
+
+
+def test_the_front_desk_is_backed_up_as_its_directory_table_says(real_catalogue, fixture_settings):
+    """§4: the chains, desk-core's database, the day signer's and desk-export's sequences (they must never go
+    backwards), the devices, the published keys and the labels are backed up; open asks' clear text, the check-ins
+    and check-outs, what is rebuilt (releases, days, the digests), the calendar and registry copies, the proxy's
+    hashes, the marks (a restore relies on their absence) and the component keys and pair bearers are not."""
+    settings = fixture_settings("hardened")
+    assert _circles_backup(real_catalogue, settings) == (list(CIRCLES_KEPT), list(CIRCLES_LEFT_OUT))
+    # and every key and bearer stack-init makes, not only the two above
+    tree = ast.parse((ROOT / "scripts" / "stack-init.py").read_text(encoding="utf-8"))
+    made = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+            and ast.unparse(n.targets[0]) in ("CIRCLES_COMPONENTS", "CIRCLES_BEARERS")}
+    keys = [f"circles/keys/{c}/key.pem" for c in made["CIRCLES_COMPONENTS"]] \
+        + [f"circles/keys/{p}/bearer" for p in made["CIRCLES_BEARERS"]]
+    assert len(keys) >= 12 and _kept(real_catalogue, settings, keys) == []
+
+    def mutated(change):
+        ext = [json.loads(json.dumps(d)) for d in real_catalogue.extensions]
+        change(next(d for d in ext if d["id"] == "circles"))
+        return cr.Catalogue(extensions=ext, destinations=list(real_catalogue.destinations))
+
+    def without(glob):
+        return mutated(lambda d: d["backup"].update(exclude=[x for x in d["backup"]["exclude"] if x["glob"] != glob]))
+    # mutants: the component keys, graph-tools' bearer, the marks, the proxy's hashes or the check-ins are backed up
+    assert "circles/bearer/token" in _circles_backup(without("bearer"), settings)[0]
+    assert "circles/keys/desk-core/key.pem" in _circles_backup(without("keys"), settings)[0]
+    assert "circles/marks/desk-core/restored.json" in _circles_backup(without("marks"), settings)[0]
+    assert "circles/llm-proxy/hashes.db" in _circles_backup(without("llm-proxy"), settings)[0]
+    assert "circles/check-in/flags/x" in _circles_backup(without("check-in"), settings)[0]
+    assert "circles/queue/x" in _circles_backup(without("queue"), settings)[0]
+    assert "circles/log/names/x" in _circles_backup(without("log/names"), settings)[0]
+    # mutants: desk-export's sequences are left out, and could go backwards after a restore; so are the owner's
+    # contours, or the releases' chain (as `release/` is)
+    for glob, lost in (("desk-export", "circles/desk-export/seq.json"), ("core", "circles/core/store.json"),
+                       ("defs", "circles/defs/defs.json"), ("log/release", "circles/log/release/0000000001.cbor")):
+        cat = mutated(lambda d, glob=glob: d["backup"]["exclude"].append({"store": "circles", "glob": glob}))
+        assert lost in _circles_backup(cat, settings)[1], glob
 
 
 def test_a_store_the_backup_does_not_name_is_left_out():

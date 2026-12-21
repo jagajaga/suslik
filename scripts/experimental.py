@@ -11,11 +11,62 @@
         Skips, and says why, during a live call (tried again every 20 minutes until --until), while the newest
         snapshot is still changing, when free disk would fall below its floor, or when the memory left would be
         too little for the main instance. Exit 0: refreshed; 2: skipped; 1: failed.
+    experimental.py label [--max-usd X] [--dry-run]
+        on the machine (cron, every 10 minutes in the day and right after refresh-graph): one pass of contour-label
+        (graph-tools/contour_label.py, docs/CIRCLES.md §5) where circles is on (SUSLIK_CIRCLES_DIR): it proposes the
+        owner's starter set when he asks and labels his memory (the graph's facts and conversations, and the raw-text
+        units of the vault, mounted read-only) into this instance's own DATA_DIR/circles/labels, never the graph.
+        Quiet when nothing changed; capped per run (--max-usd, else CONTOUR_LABEL_RUN_USD) and per day
+        (CONTOUR_LABEL_DAY_USD). Skips, and says why, during a live call, without a loaded graph, when free disk
+        would fall below its floors or when the memory left would be too little for the main instance.
+        Exit 0: ran (or nothing to do); 2: skipped; 1: failed.
+    experimental.py seal [--dry-run]
+        on the machine (cron, right after each label pass): one pass of contour-seal (graph-tools/contour_seal.py,
+        docs/CIRCLES.md §11, §18 step 6) where circles and the keyring are on (SUSLIK_KEYRING=on): items of the
+        owner's separately kept contours are sealed into this instance's own DATA_DIR/circles/sealed through its own
+        keyring. Never `--delete`: this instance's graph is the main one's snapshot, so nothing is deleted from that
+        snapshot or re-encrypted in it (GRAPH_READ_ONLY_COPY, which the job also checks); instead the pass ends by
+        deleting every sealed item from this Memgraph's copy, in memory only (contour-seal --prune,
+        graph-tools/sealed_copy.py), and graph-tools serves nothing until that copy is clean. Their raw-text units
+        are sealed from the vault mount and withheld by graph-tools' raw-text index and its readers of the vault,
+        never deleted. Resumable, and quiet when nothing changed. The same guards as label. Exit 0: ran; 2: skipped;
+        1: failed.
+    experimental.py desk-dirty | names | horizon [--dry-run]
+        on the machine (cron: the lines `cron-block` prints), where the front desk is on
+        (COMPOSE_PROFILES=experimental-circles): one scheduled job of circles, through scripts/circles-jobs.sh. There is
+        no scheduler and no Google token here. desk-dirty, every minute: desk-export when it is due.
+        names and horizon, twice an hour: the front desk's copy of the main instance's people registry (the folded names)
+        and calendar export, made by the container desk-inputs from read-only mounts (scripts/desk-inputs.py).
+        Conservatively: fields that calendar export lacks read as "not organised by the owner", "made by the assistant"
+        and "shown as busy", so every event counts only once the owner has seen it and any overlap is busy; it reaches 7
+        days. Nothing is pulled, built or started while desk-core is not running, and nothing here costs money. Exit 0:
+        ran; 2: skipped; 1: failed. When each last succeeded: DATA_DIR/circles/jobs/ (./install doctor circles).
+    experimental.py trip-detect [--dry-run]
+        on the machine (cron, daily, after the night's refresh-graph): one pass of trip-detect (graph-tools/trip_detect.py)
+        where the front desk is on and the owner turned it on (SUSLIK_TRIP_DETECT=1; off, it does nothing and says
+        nothing). It writes only this instance's DATA_DIR/circles/trips-found, which the day signer reads, and calls the
+        model at most once a day, on the main instance's assistant's subscription (read-only), as desk-llm-proxy does.
+        The same guards as label, with graph-tools healthy (the graph loaded and checked), and trips-found/ and
+        data/graph-subcap this instance's user's (front-desk makes both). Exit 0: ran (or off); 2: skipped; 1: failed.
+    experimental.py cron-block
+        prints those crontab lines for this checkout, and trip-detect's, between two marker lines. It writes no crontab.
+    experimental.py asker-block
+        where circles is on: prints the asker host's block for the machine's own Caddy, which terminates TLS for
+        ASKER_PUBLIC_NAME and proxies it to desk-edge on 127.0.0.1:EXPERIMENTAL_ASKER_PORT, and the tmpfiles.d line
+        that keeps its access log's directory on /run, a tmpfs (docs/modules/circles.md). Exit 1 without the name.
+    experimental.py front-desk [--dry-run] [--room]
+        on the machine (ship runs it at every ship): where the front desk is on (COMPOSE_PROFILES=experimental-circles),
+        makes its directories, keys and bearers (stack-init.py --front-desk), then starts its services on this
+        release's images and waits until each is healthy. Off: starts nothing. --room changes nothing: it only says
+        whether the memory left to the machine and the free disk stay above the floors with the front desk at its
+        memory caps and a release's images pulled. Exit 0: running (or off, or room enough); 1: refused or failed.
     experimental.py ship --target HOST --target-dir DIR [--release exp-N] [--repo OWNER/NAME] [--dry-run]
         from the operator's computer: the release's images.lock (checked against SHA256SUMS), each image the
         instance runs pulled here by digest and streamed to the machine (docker save | ssh docker load), the
-        instance's checkout moved to the release's commit, the gateway started, and the graph started through
-        refresh-graph (with its guards). Never during a live call.
+        instance's checkout moved to the release's commit, the gateway started, the front desk where it is on
+        (front-desk), and the graph started through refresh-graph (with its guards). Never during a live call. With the
+        front desk on and too little memory or disk for it (front-desk --room, the release's own), it stops before
+        anything there changes. A front desk that does not start holds nothing else up: ship goes on and exits 1.
 
 Settings, in this instance's config/instance.env (beside its own DATA_DIR, STATE_DIR, OPENCLAW_CONFIG_DIR,
 SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
@@ -26,10 +77,14 @@ SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
     EXPERIMENTAL_MIN_FREE_GB        free disk kept where this instance writes (8)
     EXPERIMENTAL_MIN_DOCKER_FREE_GB free disk kept where Docker keeps its data (5)
     EXPERIMENTAL_MIN_MEMORY_LEFT_GB memory left to the machine once this Memgraph is at its cap (4)
+    EXPERIMENTAL_OF_CALENDAR        the main instance's data/calendar-upcoming.jsonl (read-only; horizon)
+    EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL  on: desk-dirty, names and horizon wait during a live call (default: they run)
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -90,6 +145,9 @@ def settings_problems(s: dict[str, str], compose_version: str = "") -> list[str]
         out.append("COMPOSE_PROJECT_NAME is the main instance's")
     if not re.fullmatch(r"\d{2,5}", s.get("EXPERIMENTAL_GATEWAY_PORT", "")):
         out.append("EXPERIMENTAL_GATEWAY_PORT must be a port number")
+    asker = s.get("EXPERIMENTAL_ASKER_PORT", "")
+    if asker and (not re.fullmatch(r"\d{2,5}", asker) or asker == s.get("EXPERIMENTAL_GATEWAY_PORT")):
+        out.append("EXPERIMENTAL_ASKER_PORT must be a port number of its own (circles' asker host)")
     if s.get("STACK_LAYOUT", "legacy") != "hardened":
         out.append("STACK_LAYOUT must be hardened")
     if compose_version:
@@ -101,7 +159,8 @@ def settings_problems(s: dict[str, str], compose_version: str = "") -> list[str]
 
 def current_settings() -> dict[str, str]:
     keys = set(OWN) | {"COMPOSE_PROJECT_NAME", "STACK_NET", "STACK_LAYOUT", "EXPERIMENTAL_OF_DATA_DIR",
-                       "EXPERIMENTAL_OF_ASSISTANT_DIR", "EXPERIMENTAL_OF_PROJECT", "EXPERIMENTAL_GATEWAY_PORT"}
+                       "EXPERIMENTAL_OF_ASSISTANT_DIR", "EXPERIMENTAL_OF_PROJECT", "EXPERIMENTAL_GATEWAY_PORT",
+                       "EXPERIMENTAL_ASKER_PORT"}
     return {k: get(k) for k in keys if get(k)}
 
 
@@ -274,24 +333,327 @@ def refresh_graph(until: str | None, dry_run: bool) -> int:
         log(f"dry run: would load {newest[0]} ({newest[2] / GB:.1f} GB); disk and snapshots fine")
         return 0
     stack("stop", "graph-tools", "memgraph")
+    if why := discard_text_indexes(data):        # rebuilt from this snapshot alone: none from an older one is kept
+        log(f"failed, and this graph stays stopped: {why}")
+        return 1
     with open("/proc/meminfo", encoding="utf-8") as f:
         why = memory_problem(mem_available(f.read()), cap, int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
     if why:
         log(f"skipped, and this graph stays stopped until the next refresh: {why}")
         return 2
-    shutil.rmtree(os.path.join(data, "memgraph", "data", "text_indices"), ignore_errors=True)
     started = time.time()
     stack("up", "-d", "--no-deps", "memgraph")
     if not wait_healthy("memgraph", 3600):
         log("failed: this Memgraph did not become healthy (docker logs " + container("memgraph") + ")")
-        return 1
+        return failed_load(data)
     nodes, held = graph_nodes(), snapshot_files_open()
-    stack("up", "-d", "--no-deps", "graph-tools")
     if not nodes or held:
         log(f"failed: loaded {newest[0]}, nodes {nodes}, snapshot files still open: {held or 'none'}")
-        return 1
+        return failed_load(data)
+    if (why := serve_after_load()) is not None:
+        log(f"failed, and graph-tools stays stopped: {why}")
+        return failed_load(data)
     log(f"refreshed: {newest[0]} ({newest[2] / GB:.1f} GB), {nodes} nodes, in {int(time.time() - started)} s")
     return 0
+
+
+SNAPSHOTS_IN_MEMGRAPH = "/var/lib/memgraph/snapshots"
+
+
+def text_indexes(data: str) -> str:
+    """This Memgraph's text indexes, in this instance's own DATA_DIR (its data directory, stack/compose.yml)."""
+    return os.path.join(data, "memgraph", "data", "text_indices")
+
+
+def discard_text_indexes(data: str) -> None:
+    """They hold every text of the copy as loaded, sealed ones included (an index keeps a deleted text in its files
+    until it merges them): deleted before every load, and after a failed one, so they never hold more than the main
+    snapshot they were built from, which is on this machine anyway. Returns why they are still there, or None."""
+    where = text_indexes(data)
+    shutil.rmtree(where, ignore_errors=True)     # all it can, past the first file it cannot
+    try:
+        shutil.rmtree(where)                     # what is left, if anything, says why
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        return f"the text indexes in {where} could not be deleted: {e}"
+    return f"the text indexes in {where} are still there" if os.path.lexists(where) else None
+
+
+def failed_load(data: str) -> int:
+    """A load that failed: this Memgraph is stopped and its text indexes deleted. graph-tools stays stopped."""
+    stack("stop", "graph-tools", "memgraph", check=False)
+    if why := discard_text_indexes(data):
+        log(f"failed, and this graph stays stopped: {why}")
+    return 1
+
+
+def snapshot_mount_problem(mounts: list) -> str | None:
+    """`docker inspect`'s Mounts of this Memgraph: its snapshot directory must be the main instance's, read-only."""
+    got = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == SNAPSHOTS_IN_MEMGRAPH]
+    if len(got) != 1:
+        return f"{SNAPSHOTS_IN_MEMGRAPH} is not mounted on its own in this Memgraph"
+    if got[0].get("RW") is not False:
+        return f"{SNAPSHOTS_IN_MEMGRAPH} is mounted writable in this Memgraph"
+    return None
+
+
+def memgraph_mounts() -> list:
+    r = subprocess.run(["docker", "inspect", "-f", "{{json .Mounts}}", container("memgraph")], capture_output=True,
+                       text=True, timeout=60)
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 else []
+    except ValueError:
+        return []
+
+
+def serve_after_load(runner=None, mounts=None) -> str | None:
+    """After this instance's Memgraph has loaded the main snapshot, and before graph-tools serves it: the sealed items
+    of the owner's separately kept contours are deleted from this copy (contour-seal --prune; graph-tools/sealed_copy.py),
+    in memory only. The snapshot directory must be read-only (here) and Memgraph must keep no log or snapshot (the job
+    checks). Any failure: graph-tools is not started, and its gate would refuse anyway. None when graph-tools is up."""
+    run = runner or stack
+    if (why := snapshot_mount_problem(memgraph_mounts() if mounts is None else mounts)) is not None:
+        return why
+    r = run("run", "--rm", "--no-deps", "contour-seal", "--prune", check=False, capture=True)
+    if r.returncode != 0:
+        return f"the pass over the sealed items failed (exit {r.returncode}); see the job's output"
+    run("up", "-d", "--no-deps", "graph-tools")
+    return None
+
+
+LABEL_DISK = 512 * 1024 ** 2   # labels.db and the job's own state, with room to spare
+LABEL_MEMORY = "1g"            # contour-label's mem_limit (stack/compose.yml)
+
+
+def free_disk(data: str) -> tuple[int, int]:
+    """Free bytes where this instance writes, and where Docker keeps its data."""
+    docker_root = subprocess.run(["docker", "info", "-f", "{{.DockerRootDir}}"], capture_output=True, text=True).stdout.strip()
+    return shutil.disk_usage(data).free, shutil.disk_usage(docker_root or "/").free
+
+
+def label(max_usd: float | None, dry_run: bool, runner=None) -> int:
+    """One contour-label pass, behind the live-call, graph, disk and memory guards."""
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"label refused: {p}")
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR"):
+        log("label skipped: circles is off on this instance")
+        return 2
+    if live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        log("label skipped: a live call is on in the main instance")
+        return 2
+    free_here, free_docker = free_disk(get("DATA_DIR"))
+    why = disk_problem(free_here, LABEL_DISK, free_docker,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"label skipped: {why}")
+        return 2
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), mem_bytes(LABEL_MEMORY),
+                             int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"label skipped: {why}")
+        return 2
+    if not graph_nodes():
+        log("label skipped: this instance's graph is not loaded")
+        return 2
+    if dry_run:
+        log("dry run: would run contour-label; guards fine")
+        return 0
+    args = ["run", "--rm", "--no-deps", "contour-label", "run"]
+    if max_usd is not None:
+        args += ["--max-usd", f"{max_usd:.2f}"]
+    r = (runner or stack)(*args, check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"label failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"labelled: {result[-1][7:] if result else 'nothing new'}")
+    return 0
+
+
+SEAL_DISK = 256 * 1024 ** 2    # the sealed store: text and embeddings of the separate contours' items, sealed
+
+
+def seal(dry_run: bool, runner=None) -> int:
+    """One contour-seal pass (copy and check only), behind the same guards as label."""
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"seal refused: {p}")
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR") or get("SUSLIK_KEYRING") != "on":
+        log("seal skipped: circles or the keyring is off on this instance")
+        return 2
+    if live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        log("seal skipped: a live call is on in the main instance")
+        return 2
+    free_here, free_docker = free_disk(get("DATA_DIR"))
+    why = disk_problem(free_here, SEAL_DISK, free_docker,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"seal skipped: {why}")
+        return 2
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), mem_bytes(LABEL_MEMORY),
+                             int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"seal skipped: {why}")
+        return 2
+    if not graph_nodes():
+        log("seal skipped: this instance's graph is not loaded")
+        return 2
+    if dry_run:
+        log("dry run: would run contour-seal (no --delete); guards fine")
+        return 0
+    # no --delete, ever, here: GRAPH_READ_ONLY_COPY=1 (the settings fragment) makes the job refuse it anyway
+    r = (runner or stack)("run", "--rm", "--no-deps", "contour-seal", check=False, capture=True)
+    if r.returncode != 0:
+        log(f"seal failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log("sealed: see DATA_DIR/circles/sealed/status.json")
+    return 0
+
+
+TRIP_DISK = 16 * 1024 ** 2     # trips-found/: the trips it found and its memo, with room to spare
+TRIP_MEMORY = "512m"           # trip-detect's mem_limit (stack/compose.yml)
+
+
+def trip_detect(dry_run: bool, runner=None) -> int:
+    """One trip-detect pass (graph-tools/trip_detect.py) where circles and its front desk are on and the owner turned
+    it on (SUSLIK_TRIP_DETECT=1; off, it says nothing). Behind label's guards, with this graph loaded and checked
+    (graph-tools healthy: refresh-graph starts it only after a load, and after the pass over sealed items where there
+    is one), and with the two folders it writes in place and this instance's user's, never one Docker made as root."""
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"trip-detect refused: {p}")
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR") or get("SUSLIK_TRIP_DETECT") != "1" or not front_desk_on():
+        return 0
+    if live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        log("trip-detect skipped: a live call is on in the main instance")
+        return 2
+    free_here, free_docker = free_disk(get("DATA_DIR"))
+    why = disk_problem(free_here, TRIP_DISK, free_docker,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"trip-detect skipped: {why}")
+        return 2
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), mem_bytes(TRIP_MEMORY),
+                             int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"trip-detect skipped: {why}")
+        return 2
+    if not graph_nodes() or not wait_healthy("graph-tools", 1):
+        log("trip-detect skipped: this instance's graph is not loaded and checked (graph-tools is not healthy)")
+        return 2
+    uid = int(get("PUID") or 1000)
+    for d in (os.path.join(_real(get("DATA_DIR")), "circles", "trips-found"), os.path.join(ROOT, "data", "graph-subcap")):
+        if not os.path.isdir(d) or os.stat(d).st_uid != uid:
+            log(f"trip-detect refused: {d} is missing or not owned by uid {uid}; `scripts/experimental.py front-desk` "
+                f"makes it, and one Docker made belongs to root until it is given to {uid}")
+            return 1
+    if dry_run:
+        log("dry run: would run trip-detect; guards fine")
+        return 0
+    r = (runner or stack)("run", "--rm", "--no-deps", "trip-detect", "run", check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"trip-detect failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"trip-detect: {result[-1][7:] if result else 'done'}")
+    return 0
+
+
+# ----------------------------------------------------------------------------- circles' scheduled jobs
+
+def circles_job(mode: str, dry_run: bool, runner=subprocess.run, accept: bool = False) -> int:
+    """One of circles' scheduled jobs (cron_block) through scripts/circles-jobs.sh, which has each job's lock, time
+    limit, log and status file. Quiet where the front desk is off; a run kept back for want of memory or disk is written
+    down as skipped, so it shows with its reason and, after a while, as late."""
+    problems = settings_problems(current_settings())
+    data = _real(get("DATA_DIR"))
+    circles = os.path.realpath(os.path.join(data, "circles"))
+    if not problems and (not _inside(circles, data) or _inside(circles, _real(get("EXPERIMENTAL_OF_DATA_DIR")))):
+        problems = ["DATA_DIR/circles is not under this instance's own DATA_DIR"]
+    if problems:
+        for p in problems:
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {mode} refused: {p}", file=sys.stderr)
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR") or "experimental-circles" not in get("COMPOSE_PROFILES").replace(",", " ").split():
+        return 2
+    why = None
+    if get("EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL") == "on" and live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        why = "a live call is on in the main instance"
+    why = why or disk_problem(shutil.disk_usage(data).free, CIRCLES_JOB_DISK, 1 << 62,
+                              int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB), 0)
+    if not why:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            why = memory_problem(mem_available(f.read()), mem_bytes(CIRCLES_JOB_MEMORY),
+                                 int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if dry_run:
+        print(f"dry run: {mode} would {'be skipped: ' + why if why else 'run; guards fine'}")
+        return 2 if why else 0
+    logs = os.path.join(data, "experimental")
+    with contextlib.suppress(OSError):              # what cron's own lines caught (a start that failed): kept short too
+        if os.path.getsize(os.path.join(logs, "circles-cron.log")) > 1_000_000:
+            os.truncate(os.path.join(logs, "circles-cron.log"), 0)
+    env = {**os.environ, "CIRCLES_JOBS_LOG": os.path.join(logs, "circles-jobs.log")}
+    if why:
+        env["CIRCLES_JOBS_SKIP"] = why
+    if accept:
+        env["CIRCLES_ACCEPT_CALENDARS"] = "1"
+    return runner([os.path.join(ROOT, "scripts", "circles-jobs.sh"), mode], cwd=ROOT, env=env).returncode
+
+
+CIRCLES_JOB_DISK = 64 * 1024 ** 2
+CIRCLES_JOB_MEMORY = "512m"        # each job's own mem_limit (stack/compose.yml)
+# this instance's circles jobs: subcommand -> when, and its mode in circles-jobs.sh. names and horizon twice an hour, so
+# that one that fails is made good long before the day signer calls the calendar old (3 h)
+CRON_BEGIN, CRON_END = "# BEGIN suslik experimental circles jobs", "# END suslik experimental circles jobs"
+CRON = {"desk-dirty": "* * * * *", "names": "7,37 * * * *", "horizon": "12,42 * * * *"}
+DAILY = {"trip-detect": "50 5 * * *"}     # after the night's refresh-graph (02:10) has loaded and checked the graph
+
+
+def accept_calendars() -> int:
+    """The owner unlinked an account or removed a calendar of the main instance on purpose: copy what its export has now,
+    comparing with nothing (scripts/desk-inputs.py), and say where the jobs stand."""
+    circles_job("horizon", False, accept=True)
+    return subprocess.run([sys.executable, os.path.join(ROOT, "frontdesk", "job_status.py"), "show",
+                           os.path.join(_real(get("DATA_DIR")), "circles")]).returncode
+
+
+def cron_mode(cmd: str) -> str:
+    return cmd.removeprefix("desk-")
+
+
+def cron_block(root: str, data: str) -> str:
+    """The crontab lines of this instance's circles jobs, to append by hand: nothing here writes a crontab. Each line
+    stands alone: its own PATH, no PATH= line that other jobs of that crontab would see, and the folder of its log made
+    each time, since the shell starts nothing whose log has no folder."""
+    logs = os.path.join(data, "experimental")
+    for p in (root, logs):
+        if not re.fullmatch(r"/[A-Za-z0-9._/-]+", p):          # cron reads % as a newline, the shell the rest
+            raise ValueError(f"a path no crontab line can hold as it is: {p}")
+    lines = [f"{when} mkdir -p {logs} && (cd {root} && PATH=/usr/local/bin:/usr/bin:/bin python3 "
+             f"scripts/experimental.py {cmd}) >>{logs}/circles-cron.log 2>&1"
+             for cmd, when in {**CRON, **DAILY}.items()]
+    return "\n".join([CRON_BEGIN, *lines, CRON_END]) + "\n"
+
+
+CRON_HOW = """# Before: save a copy (crontab -l > crontab.before-circles) and look whether a line of these jobs is there already;
+# if one is, stop and say so: this block replaces nothing. Then append the block below; no other line changes.
+# To remove it, delete from its BEGIN line to its END line. No job here costs money or starts contour-label; only
+# trip-detect calls a model, at most once a day, and only with SUSLIK_TRIP_DETECT=1 (the owner's subscription).
+"""
 
 
 # ----------------------------------------------------------------------------- ship
@@ -351,6 +713,14 @@ def ssh(target: str, script: str, dry_run: bool = False, capture: bool = False) 
     return subprocess.run(["ssh", target, "bash", "-s"], input=script, text=True, check=True, capture_output=capture)
 
 
+# The circles directories that services mount, also for a keyring switched on later: one that the release adds would
+# otherwise be made by Docker, as root. Only with the release's own flag for it: an older stack-init (a ship back) would
+# do all of its work. A failure stops the ship only where the keyring is on, which needs them.
+CIRCLES_DIRS = ("if grep -q -e --circles-dirs scripts/stack-init.py && ! python3 scripts/stack-init.py --circles-dirs; then "
+                "if grep -qx 'SUSLIK_KEYRING=on' config/instance.env; then exit 1; fi; "
+                "echo 'ship: not every circles folder is there; they are needed before the keyring is switched on' >&2; fi")
+
+
 def ship(target: str, target_dir: str, release: str | None, repo: str, dry_run: bool) -> int:
     with tempfile.TemporaryDirectory(prefix="suslik-exp-ship-") as tmp:
         if not release:
@@ -376,17 +746,27 @@ def ship(target: str, target_dir: str, release: str | None, repo: str, dry_run: 
         lock = lock_lines(lock_bytes.decode())
         d = shlex.quote(target_dir)
         # never during a live call of the main instance; the instance's own settings say which that is
-        ssh(target, f"""set -euo pipefail; cd {d}
+        try:
+            ssh(target, f"""set -euo pipefail; cd {d}
 p="$(sed -n 's/^EXPERIMENTAL_OF_PROJECT=//p' config/instance.env)"; [ -n "$p" ] || {{ echo "no EXPERIMENTAL_OF_PROJECT" >&2; exit 1; }}
 rc=0; docker exec "$p-suslik-gateway-1" suslik-admin live status >/dev/null 2>&1 || rc=$?
 [ "$rc" != {LIVE_CALL} ] || {{ echo "a live call is on in the main instance: not now" >&2; exit 3; }}
 git fetch -q origin "+refs/tags/{release}:refs/tags/{release}" experimental
 [ "$(git rev-parse '{release}^{{commit}}')" = {commit} ] || {{ echo "{release} is not {commit}" >&2; exit 1; }}
+# the front desk's room, by the release's own code from a copy beside the checkout: nothing here has changed yet
+new="$(mktemp -d)"; trap 'rm -rf "$new"' EXIT
+git archive {commit} config scripts stack | tar -x -C "$new"
+if grep -q '^def front_desk_room' "$new/scripts/experimental.py"; then
+  MYBOT_INSTANCE_ENV="$PWD/config/instance.env" MYBOT_CONFIG_DIR="$new/config" python3 "$new/scripts/experimental.py" front-desk --room
+fi
 git rev-parse HEAD > .git/experimental-prev-head
 git checkout -q --detach {commit}
 sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG={release}/' config/instance.env
 grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}' >> config/instance.env
 """, dry_run)
+        except subprocess.CalledProcessError as e:
+            print(f"ship: {release} was not shipped (exit {e.returncode}): the reason is above", file=sys.stderr)
+            return e.returncode
         want = ssh(target, f"cd {d} && scripts/stack config --images", dry_run, capture=True).stdout.split()
         prefix = f"ghcr.io/{repo.lower()}/"
         names = sorted({w[len(prefix):].split(":")[0] for w in want if w.startswith(prefix)})
@@ -411,16 +791,206 @@ grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}'
         finally:
             if not dry_run:
                 subprocess.run(["docker", "logout", "ghcr.io"], env=env, capture_output=True)
+        # before anything starts, so that a failure leaves the instance as it runs
+        ssh(target, f"set -euo pipefail; cd {d}; {CIRCLES_DIRS}", dry_run)
         # the gateway now; the graph through refresh-graph, behind the same live-call, snapshot, disk and memory guards
         ssh(target, f"set -euo pipefail; cd {d}; scripts/stack up -d --no-build --no-deps suslik-gateway", dry_run)
+        # the keyring, where the instance has it on (SUSLIK_KEYRING=on): no network, its own sockets
+        ssh(target, f"set -euo pipefail; cd {d}; if grep -qx 'SUSLIK_KEYRING=on' config/instance.env; then "
+                    "scripts/stack up -d --no-build --no-deps keyring; fi", dry_run)
+        # the front desk, where the instance has it on; a release from before this has no such command
+        rc = 0
+        try:
+            ssh(target, f"set -euo pipefail; cd {d}; if grep -q '^def front_desk_room' scripts/experimental.py; then "
+                        "python3 scripts/experimental.py front-desk; fi", dry_run)
+        except subprocess.CalledProcessError as e:
+            rc = e.returncode
+            print(f"shipped {release}, but the front desk did not start (exit {rc}): the reason is above. The apps say it is "
+                  "not reachable until it runs", file=sys.stderr)
         try:
             ssh(target, f"cd {d} && python3 scripts/experimental.py refresh-graph", dry_run)
         except subprocess.CalledProcessError as e:
             print(f"shipped {release}, but the graph did not start (refresh-graph exit {e.returncode}): see its log line above",
                   file=sys.stderr)
             return e.returncode
+        if rc:
+            return rc
         print(f"shipped {release} ({commit[:12]}) to {target}: {len(names)} images; back: experimental.py ship --release <the previous exp-N>")
     return 0
+
+
+# ----------------------------------------------------------------------------- front-desk: the circles services
+
+FRONT_DESK_PROFILE = "experimental-circles"
+# Each service after those it calls: the way out, the model's path, desk-core, the day signer (no network), then what
+# the world reaches.
+FRONT_DESK = ("desk-egress", "desk-llm-proxy", "desk-llm", "desk-core", "day-signer", "desk-gate", "desk-edge")
+FRONT_DESK_HEALTHY_S = 180
+RELEASE_IMAGES_GB = 3         # what the pull of one release's images may add to Docker's disk, counted in full
+COMPOSE_FILES = ("stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")
+
+
+def front_desk_on() -> bool:
+    """As scripts/stack reads it: the profile named in COMPOSE_PROFILES, by commas, spaces or both."""
+    return FRONT_DESK_PROFILE in get("COMPOSE_PROFILES").replace(",", " ").split()
+
+
+def memory_caps(compose: str) -> dict[str, str]:
+    """service -> its mem_limit as written, in a compose file (no YAML reader on the machine)."""
+    out, service = {}, ""
+    for line in compose[compose.find("\nservices:") + 1:].splitlines():
+        if m := re.match(r"  ([a-z0-9-]+):(\s|$)", line):
+            service = m[1]
+        elif m := re.match(r"    mem_limit: (\S+)", line):
+            out[service] = m[1]
+    return out
+
+
+def room_problem(caps: dict[str, str], available: int, disk: dict[str, int], floors: dict[str, int], images_gb: int) -> str | None:
+    """None when the front desk, and a release's images where they are still to be pulled (images_gb), leave the machine
+    its floors. The caps count in full, also while an older front desk runs. `disk`: free bytes where this instance writes (`data`) and where Docker does (`docker`);
+    `floors`: those two and `memory`."""
+    if uncapped := [s for s in FRONT_DESK if not re.fullmatch(r"\d+(\.\d+)?[bkmgBKMG]?", caps.get(s, ""))]:
+        return f"no memory cap this check can read for {', '.join(uncapped)}"
+    need = sum(mem_bytes(caps[s]) for s in FRONT_DESK)
+    if available - need < floors["memory"]:
+        return (f"{available / GB:.1f} GB of memory are available and the front desk may use {need / GB:.1f} GB, which "
+                f"would leave the main instance less than {floors['memory'] / GB:.0f} GB")
+    if disk["docker"] - images_gb * GB < floors["docker"]:
+        images = f", and a release's images may take {images_gb} GB" if images_gb else ""
+        return (f"{disk['docker'] / GB:.1f} GB are free where Docker keeps its data{images}, which would leave less than "
+                f"{floors['docker'] / GB:.0f} GB")
+    if disk["data"] < floors["data"]:
+        return f"{disk['data'] / GB:.1f} GB are free where this instance writes, less than {floors['data'] / GB:.0f} GB"
+    return None
+
+
+def front_desk_room(images_gb: int) -> str | None:
+    """room_problem of this machine now, for the release this script belongs to."""
+    caps = {}
+    for name in COMPOSE_FILES:
+        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+            caps.update(memory_caps(f.read()))
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        available = mem_available(f.read())
+    docker_root = subprocess.run(["docker", "info", "-f", "{{.DockerRootDir}}"], capture_output=True, text=True).stdout.strip()
+    floor = lambda key, default: int(float(get(key, default)) * GB)          # noqa: E731
+    return room_problem(caps, available,
+                        {"data": shutil.disk_usage(get("DATA_DIR")).free, "docker": shutil.disk_usage(docker_root or "/").free},
+                        {"memory": floor("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4"), "data": floor("EXPERIMENTAL_MIN_FREE_GB", "8"),
+                         "docker": floor("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")}, images_gb)
+
+
+def front_desk(dry_run: bool, room_only: bool = False) -> int:
+    if not front_desk_on():
+        print(f"front-desk: off (COMPOSE_PROFILES has no {FRONT_DESK_PROFILE}); nothing started")
+        return 0
+    problems = settings_problems(current_settings()) + [x for x in [settings.push_hosts_problem(get("DESK_PUSH_HOSTS"))] if x]
+    if not problems and (why := front_desk_room(RELEASE_IMAGES_GB if room_only else 0)):
+        problems = [why]
+    if problems:
+        for p in problems:
+            log(f"front desk refused, nothing changed: {p}")
+        return 1
+    if room_only:
+        return 0
+    if dry_run:
+        print(f"dry run: would make the front desk's directories, then start {' '.join(FRONT_DESK)}")
+        return 0
+    # before any of them starts: Docker would make a missing directory as root, and each reads its bearer at start
+    if subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "stack-init.py"), "--front-desk"], cwd=ROOT).returncode:
+        log("front desk not started: its directories are not in place (the reason is above)")
+        return 1
+    failed = [s for s in FRONT_DESK if stack("up", "-d", "--no-build", "--no-deps", s, check=False).returncode]
+    end = time.time() + FRONT_DESK_HEALTHY_S
+    failed += [s for s in FRONT_DESK if s not in failed and not wait_healthy(s, max(1, int(end - time.time())))]
+    if failed:
+        log(f"front desk: not healthy: {', '.join(failed)} (docker logs {container(failed[0])})")
+        return 1
+    log(f"front desk: {len(FRONT_DESK)} services healthy")
+    return circles_app_path()
+
+
+ENROL_SERVICE = "circles-enrol"          # the app path (frontdesk/circles_setup.py --app); scripts/installer.py's too
+
+
+def circles_app_path() -> int:
+    """CIRCLES_ENROL=app (written on the host only) and no genesis yet: circles-enrol, which lets the app set circles up
+    on first use and ends once it is set up. Nothing otherwise."""
+    if get("CIRCLES_ENROL") != "app" or os.path.exists(os.path.join(get("DATA_DIR"), "circles", "anchor", "genesis.cbor")):
+        return 0
+    # circles-setup has the same address while a login runs in a terminal: that login holds this lock and opens the
+    # app path itself when it ends (scripts/installer.py circles_lock)
+    lock = os.open(os.path.join(ROOT, "scripts"), os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"front desk: a set-up of circles is open in a terminal; it starts {ENROL_SERVICE} itself when it ends")
+            return 0
+        if stack("up", "-d", "--no-build", "--no-deps", ENROL_SERVICE, check=False).returncode or \
+                not wait_healthy(ENROL_SERVICE, FRONT_DESK_HEALTHY_S):
+            log(f"front desk: {ENROL_SERVICE} did not start, so the app cannot set circles up yet "
+                f"(docker logs {container(ENROL_SERVICE)})")
+            return 1
+    finally:
+        os.close(lock)
+    log(f"front desk: circles is not set up yet; {ENROL_SERVICE} takes the app's set-up")
+    return 0
+
+
+# ----------------------------------------------------------------------------- asker-block: the machine's own Caddy
+
+# desk-edge's loopback port when EXPERIMENTAL_ASKER_PORT is unset (stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml)
+ASKER_PORT_DEFAULT = "18794"
+# The access log's directory: on /run, a tmpfs, so the log never reaches a disk or a backup (the circles design §13);
+# systemd-tmpfiles makes it again after every boot.
+ASKER_LOG_DIR = "/run/caddy-asker"
+ASKER_TMPFILES = "/etc/tmpfiles.d/caddy-asker.conf"
+
+
+def asker_tmpfiles_line() -> str:
+    return f"d {ASKER_LOG_DIR} 0750 caddy caddy -"
+
+
+def asker_host_block(name: str, port: str) -> str:
+    """The machine's Caddy site for the asker host. It forwards the client's address as Caddy does by default
+    (desk-edge trusts that one hop and counts each asker); it never trusts or rewrites a forwarded header itself. Its
+    access log is kept as public-edge keeps its own: a roll at midnight, rolled files deleted after 120 h, so no entry
+    is older than 7 days; never a query string, a fragment, a cookie, a referrer or a credential."""
+    return f"""{name} {{
+\trequest_body {{
+\t\tmax_size 64KB
+\t}}
+\treverse_proxy 127.0.0.1:{port}
+\tlog {{
+\t\toutput file {ASKER_LOG_DIR}/asker-access.log {{
+\t\t\troll_at 00:00
+\t\t\troll_interval 24h
+\t\t\troll_keep_for 120h
+\t\t\troll_keep 7
+\t\t\troll_size 6MiB
+\t\t}}
+\t\tformat filter {{
+\t\t\trequest>uri regexp [?#].*$ ""
+\t\t\trequest>headers>Cookie delete
+\t\t\trequest>headers>Referer delete
+\t\t\trequest>headers>Authorization delete
+\t\t\tresp_headers>Set-Cookie delete
+\t\t}}
+\t}}
+}}
+"""
+
+
+def asker_block(settings: dict[str, str]) -> tuple[str, str]:
+    """(what to print, why not): the tmpfiles step and the block, from this instance's settings."""
+    name = settings.get("ASKER_PUBLIC_NAME", "")
+    if not name:
+        return "", "ASKER_PUBLIC_NAME is not set: there is no asker host to proxy"
+    port = settings.get("EXPERIMENTAL_ASKER_PORT") or ASKER_PORT_DEFAULT
+    return (f"# {ASKER_TMPFILES}, then: sudo systemd-tmpfiles --create {ASKER_TMPFILES}\n{asker_tmpfiles_line()}\n\n"
+            f"# the machine's Caddyfile\n{asker_host_block(name, port)}"), ""
 
 
 def main(argv: list[str]) -> int:
@@ -431,6 +1001,20 @@ def main(argv: list[str]) -> int:
     r = sub.add_parser("refresh-graph")
     r.add_argument("--until", default=None, help="HH:MM: keep retrying a live call until then")
     r.add_argument("--dry-run", action="store_true")
+    lb = sub.add_parser("label")
+    lb.add_argument("--max-usd", type=float, default=None, help="this pass's budget (default CONTOUR_LABEL_RUN_USD)")
+    lb.add_argument("--dry-run", action="store_true")
+    se = sub.add_parser("seal")
+    se.add_argument("--dry-run", action="store_true")
+    for cmd in CRON:
+        sub.add_parser(cmd).add_argument("--dry-run", action="store_true")
+    sub.add_parser("trip-detect").add_argument("--dry-run", action="store_true")
+    sub.add_parser("cron-block")
+    sub.add_parser("accept-calendars")
+    fd = sub.add_parser("front-desk")
+    fd.add_argument("--dry-run", action="store_true")
+    fd.add_argument("--room", action="store_true", help="only whether there is room for it; changes nothing")
+    sub.add_parser("asker-block")
     s = sub.add_parser("ship")
     s.add_argument("--target", required=True)
     s.add_argument("--target-dir", required=True)
@@ -445,6 +1029,29 @@ def main(argv: list[str]) -> int:
         return 1 if problems else 0
     if a.cmd == "refresh-graph":
         return refresh_graph(a.until, a.dry_run)
+    if a.cmd == "label":
+        return label(a.max_usd, a.dry_run)
+    if a.cmd == "seal":
+        return seal(a.dry_run)
+    if a.cmd in CRON:
+        return circles_job(cron_mode(a.cmd), a.dry_run)
+    if a.cmd == "trip-detect":
+        return trip_detect(a.dry_run)
+    if a.cmd == "accept-calendars":
+        return accept_calendars()
+    if a.cmd == "cron-block":
+        problems = settings_problems(current_settings())
+        if problems:
+            print("\n".join(f"experimental: {p}" for p in problems), file=sys.stderr)
+            return 1
+        print(CRON_HOW + cron_block(ROOT, _real(get("DATA_DIR"))), end="")
+        return 0
+    if a.cmd == "front-desk":
+        return front_desk(a.dry_run, a.room)
+    if a.cmd == "asker-block":
+        text, why = asker_block({**current_settings(), "ASKER_PUBLIC_NAME": get("ASKER_PUBLIC_NAME")})
+        print(text or f"experimental: {why}", end="" if text else "\n", file=sys.stdout if text else sys.stderr)
+        return 0 if text else 1
     return ship(a.target, a.target_dir, a.release, a.repo, a.dry_run)
 
 

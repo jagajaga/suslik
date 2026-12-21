@@ -1,0 +1,406 @@
+{
+ "about": "C = sha256(dcbor(env without heads.approvers)); leaf hash = sha256(0x00 ‖ dcbor(leaf)); inner = sha256(0x01 ‖ L ‖ R); depth 8, padding listed nowhere (random in real use, fixed here); msg = label ‖ C ‖ heads.approvers ‖ root; sig = ECDSA P-256 SHA-256 raw r||s over msg. Every leaf must verify with its path; every tampered variant must fail.",
+ "cases": [
+  {
+   "name": "one change",
+   "env": {
+    "salt": "ZJB9hHyGXgnvumltcjTCjQ",
+    "id": "87aa6d0147565eb6c6db",
+    "op": "policy.set",
+    "ts": 1765700000000,
+    "nonce": "zjbCwg-w26Y0Jf8v23EI2A",
+    "key": "cdb9407e1585d2156079ef64dcde0eb1",
+    "ctr": 1,
+    "heads": {
+     "approvers": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+     "askers": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+     "release": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+     "changes": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+    }
+   },
+   "C_hex": "cfd7abd9d06a68ae1428093497be2471d19dcc89ed11e2fa6efba13308bd0c7c",
+   "label": "suslik-change-v1",
+   "leaves": [
+    {
+     "leaf": {
+      "t": "change",
+      "salt": "FavIue-cU77v5CJNy6tn0Q",
+      "chain": "release",
+      "op": "policy.set",
+      "obj": "tc_aaaaaaaa",
+      "base_version": 2,
+      "body": {
+       "intents": {
+        "availability": "free_busy_day"
+       },
+       "contours": [
+        "ct_bbbbbbbb"
+       ]
+      }
+     },
+     "leaf_hash": "c3263ea04bcc5186556885ce3ef768e1451ddcfeee54329b9ded225d8d5566fe",
+     "index": 0,
+     "path": [
+      "78b5d8b572e4947cb9efb9a88056ddd29b274aab830384f9d73d38d9e3568505",
+      "786e9343e1fd55e2f4fb315abfff20b355405121d1b407aee8949570e9265f3a",
+      "e47b31f54621395a3159bf1d8d891d60572453389616cc51a09b81af8c8927fe",
+      "2bd1df2c66626e0d34cdb852b60c4626a9d95c962e03086c74c26f5a4cfd3664",
+      "a53999c2b405fbaebfeb484ceb24a73ec3aef3b866d7b4a408952949cc95ceef",
+      "460caee928979cea0cb2108cce140e559284c9b503bd4e1ae9f3b20d975de10f",
+      "4e17177682b546929336793b5c934845e5c1bce6200a3d22a856abe20f972850",
+      "d18c0b86f77e032f2760b8ab83706d923f7c5916e99ae289baf093c40d677a7b"
+     ]
+    }
+   ],
+   "root_hex": "64b561de79d8df8731633d0dcdc1321fcace4356a276f2d8b522829244a31a68",
+   "msg_hex": "7375736c696b2d6368616e67652d7631cfd7abd9d06a68ae1428093497be2471d19dcc89ed11e2fa6efba13308bd0c7ca1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a164b561de79d8df8731633d0dcdc1321fcace4356a276f2d8b522829244a31a68",
+   "pub": "BPeEItmXpSgMKFJL4McnZJE4xXDWkpZP5VsL03f134nYDSx1O1B4W37oIRRpV6EJbrq0k_w9HMxz-mruB-PsM3s",
+   "sig": "wPevA0VrGypwVSXLSwT1iDfM2c4TgTg4Rhdxh4pQuG3_9iJMpIiEQqAd_KOQm0_LvGfz2527bFUBbIIpFkiouA",
+   "tampered": [
+    {
+     "why": "another ts",
+     "env_patch": {
+      "ts": 1765700000001
+     }
+    },
+    {
+     "why": "another heads.approvers",
+     "env_patch": {
+      "heads": {
+       "approvers": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+       "askers": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+       "release": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+       "changes": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+      }
+     }
+    },
+    {
+     "why": "another leaf body",
+     "leaf0_patch": {
+      "salt": "-LPehiWUXzYzZzYhykNz4A"
+     }
+    },
+    {
+     "why": "index off by one",
+     "index0": 1
+    }
+   ]
+  },
+  {
+   "name": "a batch of two decisions",
+   "env": {
+    "salt": "Qtz26AXJlnw6dPZywHMX6A",
+    "id": "ce6fba16e5eb693b1b73",
+    "op": "asks.decide",
+    "ts": 1765700000000,
+    "nonce": "p6hn27L_HzxmVr1JpfO7IA",
+    "key": "cdb9407e1585d2156079ef64dcde0eb1",
+    "ctr": 7,
+    "heads": {
+     "approvers": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+     "askers": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+     "release": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+     "changes": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+    }
+   },
+   "C_hex": "ff41698b78106f20531f5b15d66cc8dd3e1d2580a44265d837a246c0e939d402",
+   "label": "suslik-decide-v1",
+   "leaves": [
+    {
+     "leaf": {
+      "t": "decision.page",
+      "salt": "GK8me2vrigELJdVtJkb9bw",
+      "ask": "ak_qqqqqqq0",
+      "ask_sha256": "0101010101010101010101010101010101010101010101010101010101010101",
+      "body_sha256": "0505050505050505050505050505050505050505050505050505050505050505",
+      "to": {
+       "channel": "link",
+       "asker": "as_aaaaaaaa",
+       "person": "pp_aaaaaaaa"
+      },
+      "heads_approvers": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+     },
+     "leaf_hash": "a3d68137477a14f592dd2d11ec9461d80d447c8e99bddf617dd2df8249068fc5",
+     "index": 0,
+     "path": [
+      "e215345357e2d0dfd1bf3d630135342852f44e317c46c997d0920ff86220753e",
+      "51c8a68d8da5bb8148764f5b3cbbbc9e9c7611ed19c9c2245e19a538da03b1bc",
+      "de00d808c4b29f4d090e0422dd976abd5062c7a72403471085a0e8af379f65d2",
+      "5fc6e36b196421c1be114650dd119faeda5d5744ef971c8dde12f8e9489d2135",
+      "83e0697f9d17a2e9a49a885d10889bff3c0e080a47d5a59db12dc63c0227f47a",
+      "5481e7d807a66a281cf24dfadaba2f7d946f5d209f5789526111ddb18b19d80c",
+      "04c0b26eb24dc6a0aaf9d7f1b107ad013ba032303c0d8e61b54e138f7af97dba",
+      "5b93406c50545a3edbecf9c82dfa1613430c5aeca98e54043abbd339395f5559"
+     ]
+    },
+    {
+     "leaf": {
+      "t": "decision.sender",
+      "salt": "NW1aUZDffX7MyN7Yzt6_PQ",
+      "ask": "ak_qqqqqqq0",
+      "ask_sha256": "0101010101010101010101010101010101010101010101010101010101010101",
+      "do": "send",
+      "kind": "template",
+      "card_sha256": "0909090909090909090909090909090909090909090909090909090909090909",
+      "to": {
+       "channel": "link",
+       "asker": "as_aaaaaaaa",
+       "person": "pp_aaaaaaaa"
+      },
+      "body_sha256": "0505050505050505050505050505050505050505050505050505050505050505",
+      "preview_sha256": "0707070707070707070707070707070707070707070707070707070707070707",
+      "page_leaf": "a3d68137477a14f592dd2d11ec9461d80d447c8e99bddf617dd2df8249068fc5"
+     },
+     "leaf_hash": "e215345357e2d0dfd1bf3d630135342852f44e317c46c997d0920ff86220753e",
+     "index": 1,
+     "path": [
+      "a3d68137477a14f592dd2d11ec9461d80d447c8e99bddf617dd2df8249068fc5",
+      "51c8a68d8da5bb8148764f5b3cbbbc9e9c7611ed19c9c2245e19a538da03b1bc",
+      "de00d808c4b29f4d090e0422dd976abd5062c7a72403471085a0e8af379f65d2",
+      "5fc6e36b196421c1be114650dd119faeda5d5744ef971c8dde12f8e9489d2135",
+      "83e0697f9d17a2e9a49a885d10889bff3c0e080a47d5a59db12dc63c0227f47a",
+      "5481e7d807a66a281cf24dfadaba2f7d946f5d209f5789526111ddb18b19d80c",
+      "04c0b26eb24dc6a0aaf9d7f1b107ad013ba032303c0d8e61b54e138f7af97dba",
+      "5b93406c50545a3edbecf9c82dfa1613430c5aeca98e54043abbd339395f5559"
+     ]
+    },
+    {
+     "leaf": {
+      "t": "decision.page",
+      "salt": "JC-3D5uD38WUBxtCAaXFYQ",
+      "ask": "ak_qqqqqqq1",
+      "ask_sha256": "0202020202020202020202020202020202020202020202020202020202020202",
+      "body_sha256": "0606060606060606060606060606060606060606060606060606060606060606",
+      "to": {
+       "channel": "link",
+       "asker": "as_aaaaaaaa",
+       "person": "pp_aaaaaaaa"
+      },
+      "heads_approvers": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+     },
+     "leaf_hash": "28984ec77c4b976230a974d1ead1f10b6a1c4984ad922cd8d4b0f06c0b1b4e7e",
+     "index": 2,
+     "path": [
+      "c15986dae41cdd5e906f361ea598dd3cecca5487812b5014628c33414ed7bd7a",
+      "0e4fc3a3c0baf638f859c496bde808cc81557ddf69fb2ffbcaa03cd4868a7c45",
+      "de00d808c4b29f4d090e0422dd976abd5062c7a72403471085a0e8af379f65d2",
+      "5fc6e36b196421c1be114650dd119faeda5d5744ef971c8dde12f8e9489d2135",
+      "83e0697f9d17a2e9a49a885d10889bff3c0e080a47d5a59db12dc63c0227f47a",
+      "5481e7d807a66a281cf24dfadaba2f7d946f5d209f5789526111ddb18b19d80c",
+      "04c0b26eb24dc6a0aaf9d7f1b107ad013ba032303c0d8e61b54e138f7af97dba",
+      "5b93406c50545a3edbecf9c82dfa1613430c5aeca98e54043abbd339395f5559"
+     ]
+    },
+    {
+     "leaf": {
+      "t": "decision.sender",
+      "salt": "JDLc6pC-b-xJaCxA2te7SQ",
+      "ask": "ak_qqqqqqq1",
+      "ask_sha256": "0202020202020202020202020202020202020202020202020202020202020202",
+      "do": "send",
+      "kind": "template",
+      "card_sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "to": {
+       "channel": "link",
+       "asker": "as_aaaaaaaa",
+       "person": "pp_aaaaaaaa"
+      },
+      "body_sha256": "0606060606060606060606060606060606060606060606060606060606060606",
+      "preview_sha256": "0808080808080808080808080808080808080808080808080808080808080808",
+      "page_leaf": "28984ec77c4b976230a974d1ead1f10b6a1c4984ad922cd8d4b0f06c0b1b4e7e"
+     },
+     "leaf_hash": "c15986dae41cdd5e906f361ea598dd3cecca5487812b5014628c33414ed7bd7a",
+     "index": 3,
+     "path": [
+      "28984ec77c4b976230a974d1ead1f10b6a1c4984ad922cd8d4b0f06c0b1b4e7e",
+      "0e4fc3a3c0baf638f859c496bde808cc81557ddf69fb2ffbcaa03cd4868a7c45",
+      "de00d808c4b29f4d090e0422dd976abd5062c7a72403471085a0e8af379f65d2",
+      "5fc6e36b196421c1be114650dd119faeda5d5744ef971c8dde12f8e9489d2135",
+      "83e0697f9d17a2e9a49a885d10889bff3c0e080a47d5a59db12dc63c0227f47a",
+      "5481e7d807a66a281cf24dfadaba2f7d946f5d209f5789526111ddb18b19d80c",
+      "04c0b26eb24dc6a0aaf9d7f1b107ad013ba032303c0d8e61b54e138f7af97dba",
+      "5b93406c50545a3edbecf9c82dfa1613430c5aeca98e54043abbd339395f5559"
+     ]
+    }
+   ],
+   "root_hex": "7cda7b664060ee17f10adae95ce988281fecd0339689b10c7e7ae6344dca8ca6",
+   "msg_hex": "7375736c696b2d6465636964652d7631ff41698b78106f20531f5b15d66cc8dd3e1d2580a44265d837a246c0e939d402a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a17cda7b664060ee17f10adae95ce988281fecd0339689b10c7e7ae6344dca8ca6",
+   "pub": "BPeEItmXpSgMKFJL4McnZJE4xXDWkpZP5VsL03f134nYDSx1O1B4W37oIRRpV6EJbrq0k_w9HMxz-mruB-PsM3s",
+   "sig": "idimMcw0OUlYDAphe6Vy6aVZ_HYykib4fqGeUdooNQL2Viukkcl0x54z2R0pdsqbAQyxGbbeJmbH1kaZ39g7kw",
+   "tampered": [
+    {
+     "why": "another ts",
+     "env_patch": {
+      "ts": 1765700000001
+     }
+    },
+    {
+     "why": "another heads.approvers",
+     "env_patch": {
+      "heads": {
+       "approvers": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+       "askers": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+       "release": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+       "changes": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+      }
+     }
+    },
+    {
+     "why": "another leaf body",
+     "leaf0_patch": {
+      "salt": "-LPehiWUXzYzZzYhykNz4A"
+     }
+    },
+    {
+     "why": "index off by one",
+     "index0": 1
+    }
+   ]
+  },
+  {
+   "name": "one card's decision with its change leaf",
+   "env": {
+    "salt": "ItRKz8HteOBN5wvdPpV_xA",
+    "id": "d4997b18702031f0e605",
+    "op": "asks.decide1",
+    "ts": 1765700000000,
+    "nonce": "r_fyiOFRoNPaCVI-R4PThA",
+    "key": "cdb9407e1585d2156079ef64dcde0eb1",
+    "ctr": 8,
+    "heads": {
+     "approvers": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+     "askers": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+     "release": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+     "changes": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+    }
+   },
+   "C_hex": "0658e7b4b4a5cc628da0ff4fec5b7f95a5e4218750d0e505d3d6ad5f976ff20e",
+   "label": "suslik-decide-v1",
+   "leaves": [
+    {
+     "leaf": {
+      "t": "decision.page",
+      "salt": "GK8me2vrigELJdVtJkb9bw",
+      "ask": "ak_qqqqqqq0",
+      "ask_sha256": "0101010101010101010101010101010101010101010101010101010101010101",
+      "body_sha256": "0505050505050505050505050505050505050505050505050505050505050505",
+      "to": {
+       "channel": "link",
+       "asker": "as_aaaaaaaa",
+       "person": "pp_aaaaaaaa"
+      },
+      "heads_approvers": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+     },
+     "leaf_hash": "a3d68137477a14f592dd2d11ec9461d80d447c8e99bddf617dd2df8249068fc5",
+     "index": 0,
+     "path": [
+      "fbd3bd7b7a77f151460bd5966fdc6519a48f7a3d98902f651faa5f9725737db2",
+      "5cd03f0160f3797191bb05e04c3c98f69466e4063d4d643c1e96b50c19c67c12",
+      "2441d09785beb0f79dc9753a4ac92d5237d53d680d2aa647b198c2415aff8278",
+      "5100946541bec7376149bd9691d3d089c156539376af930bfd7b223c8010a5ad",
+      "93b188c1b7ebf248f47d596760443a57eefc45b0eace618ea121fbe49ae767fa",
+      "d5c53b3e81a178f0eac1e86ceefa75ec7a455d9ed900739d34b3d651ec969dac",
+      "74ce86b40308c7e7c1f292c128d2289a719d144b80800cee7ce2bb63dd66f7b6",
+      "0b4526837ebb6b76edc466ba120265b8570320386074b0371033f5177efa7c1d"
+     ]
+    },
+    {
+     "leaf": {
+      "t": "decision.sender",
+      "salt": "NW1aUZDffX7MyN7Yzt6_PQ",
+      "ask": "ak_qqqqqqq0",
+      "ask_sha256": "0101010101010101010101010101010101010101010101010101010101010101",
+      "do": "send",
+      "kind": "template",
+      "card_sha256": "0909090909090909090909090909090909090909090909090909090909090909",
+      "to": {
+       "channel": "link",
+       "asker": "as_aaaaaaaa",
+       "person": "pp_aaaaaaaa"
+      },
+      "body_sha256": "0505050505050505050505050505050505050505050505050505050505050505",
+      "preview_sha256": "0707070707070707070707070707070707070707070707070707070707070707",
+      "page_leaf": "a3d68137477a14f592dd2d11ec9461d80d447c8e99bddf617dd2df8249068fc5",
+      "widen": "9666f33c8ff64a586abe4c6092e9aa30fac2546120d3b0954ad891689479ac3f"
+     },
+     "leaf_hash": "fbd3bd7b7a77f151460bd5966fdc6519a48f7a3d98902f651faa5f9725737db2",
+     "index": 1,
+     "path": [
+      "a3d68137477a14f592dd2d11ec9461d80d447c8e99bddf617dd2df8249068fc5",
+      "5cd03f0160f3797191bb05e04c3c98f69466e4063d4d643c1e96b50c19c67c12",
+      "2441d09785beb0f79dc9753a4ac92d5237d53d680d2aa647b198c2415aff8278",
+      "5100946541bec7376149bd9691d3d089c156539376af930bfd7b223c8010a5ad",
+      "93b188c1b7ebf248f47d596760443a57eefc45b0eace618ea121fbe49ae767fa",
+      "d5c53b3e81a178f0eac1e86ceefa75ec7a455d9ed900739d34b3d651ec969dac",
+      "74ce86b40308c7e7c1f292c128d2289a719d144b80800cee7ce2bb63dd66f7b6",
+      "0b4526837ebb6b76edc466ba120265b8570320386074b0371033f5177efa7c1d"
+     ]
+    },
+    {
+     "leaf": {
+      "t": "change",
+      "salt": "KLNW6IjSjSyyDoFo9Ya8Mw",
+      "chain": "release",
+      "op": "policy.widen",
+      "obj": "widen:pp_aaaaaaaa:whereabouts",
+      "base_version": 0,
+      "body": {
+       "person": "pp_aaaaaaaa",
+       "intent": "whereabouts",
+       "contour": null,
+       "precision": "city",
+       "from_ask": "ak_qqqqqqq0",
+       "once": false,
+       "void": false
+      }
+     },
+     "leaf_hash": "9666f33c8ff64a586abe4c6092e9aa30fac2546120d3b0954ad891689479ac3f",
+     "index": 2,
+     "path": [
+      "ce8e7431e1d38c8f0d2628dda3e3b1f3309a52f23b07d6e3c9255037cb847086",
+      "3bc2990b235cd13c1ce0bcddc3dd56fce94e9002ddf85fc209e8dad820e75b35",
+      "2441d09785beb0f79dc9753a4ac92d5237d53d680d2aa647b198c2415aff8278",
+      "5100946541bec7376149bd9691d3d089c156539376af930bfd7b223c8010a5ad",
+      "93b188c1b7ebf248f47d596760443a57eefc45b0eace618ea121fbe49ae767fa",
+      "d5c53b3e81a178f0eac1e86ceefa75ec7a455d9ed900739d34b3d651ec969dac",
+      "74ce86b40308c7e7c1f292c128d2289a719d144b80800cee7ce2bb63dd66f7b6",
+      "0b4526837ebb6b76edc466ba120265b8570320386074b0371033f5177efa7c1d"
+     ]
+    }
+   ],
+   "root_hex": "e717be8ee74e98a7de46608f162669dd7f6745b18778b764a9df22c1bce600a1",
+   "msg_hex": "7375736c696b2d6465636964652d76310658e7b4b4a5cc628da0ff4fec5b7f95a5e4218750d0e505d3d6ad5f976ff20ea1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1e717be8ee74e98a7de46608f162669dd7f6745b18778b764a9df22c1bce600a1",
+   "pub": "BPeEItmXpSgMKFJL4McnZJE4xXDWkpZP5VsL03f134nYDSx1O1B4W37oIRRpV6EJbrq0k_w9HMxz-mruB-PsM3s",
+   "sig": "TjF1XFEb3OBIaIF19OUYecOUHAgHdfopVqClgaoUbeshYW7KO8amVJd-AFXGYBAr4Gm1MeMTwIYmS5cupiNtxA",
+   "tampered": [
+    {
+     "why": "another ts",
+     "env_patch": {
+      "ts": 1765700000001
+     }
+    },
+    {
+     "why": "another heads.approvers",
+     "env_patch": {
+      "heads": {
+       "approvers": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+       "askers": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+       "release": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+       "changes": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+      }
+     }
+    },
+    {
+     "why": "another leaf body",
+     "leaf0_patch": {
+      "salt": "-LPehiWUXzYzZzYhykNz4A"
+     }
+    },
+    {
+     "why": "index off by one",
+     "index0": 1
+    }
+   ]
+  }
+ ]
+}

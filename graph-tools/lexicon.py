@@ -96,14 +96,18 @@ class CorpusStats:
     COMMON_SHARE = 0.04
     CAPITALISED_SHARE = 0.3
 
-    def __init__(self, vault: Path, sample: int | None = None):
+    def __init__(self, vault: Path, sample: int | None = None, reader=None):
+        """`reader`: graph-tools passes vault_search, whose `head` and `epoch` keep a read-only copy's withheld text out
+        of the counts. Without one the notes are read as they are: this file is also used by itself."""
         self.vault = Path(vault)
+        self.reader = reader
         self.sample = sample or self.SAMPLE
         self.n = 0
         self.df: dict[str, int] = {}
         self.cap: dict[str, tuple[int, int]] = {}         # word -> (capitalised, lower) mid-sentence
         self.words: list[str] = []                         # sorted vocabulary (stem lookups)
         self.built = 0.0
+        self.epoch = None                                  # what the vault withheld when they were counted
         self._lock = threading.Lock()
         self._building = False
 
@@ -120,14 +124,23 @@ class CorpusStats:
             out += fs[::step][:quota]
         return out
 
+    def _epoch(self):
+        return self.reader.epoch() if self.reader is not None else ""
+
+    def _head(self, path) -> str:
+        if self.reader is not None:
+            return self.reader.head(path, self.MAX_CHARS)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read(self.MAX_CHARS)
+
     def build(self) -> None:
+        epoch = self._epoch()
         df: dict[str, int] = defaultdict(int)
         cap: dict[str, list[int]] = defaultdict(lambda: [0, 0])
         n = 0
         for f in self._files():
             try:
-                with open(f, encoding="utf-8", errors="replace") as fh:
-                    text = fh.read(self.MAX_CHARS)
+                text = self._head(f)
             except OSError:
                 continue
             if text.startswith("---"):
@@ -155,11 +168,11 @@ class CorpusStats:
             self.df = dict(df)
             self.cap = {w: (c[0], c[1]) for w, c in cap.items()}
             self.words = sorted(self.df)
-            self.built = time.monotonic()
+            self.built, self.epoch = time.monotonic(), epoch
 
     def ensure(self, wait: float = 0.0) -> bool:
         """Start a (re)build when there is none or it is old; wait up to `wait` seconds for the first."""
-        stale = not self.built or time.monotonic() - self.built > self.REFRESH
+        stale = not self.built or time.monotonic() - self.built > self.REFRESH or self.epoch != self._epoch()
         if stale and not self._building:
             self._building = True
 

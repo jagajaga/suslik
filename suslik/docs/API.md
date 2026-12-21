@@ -76,6 +76,7 @@ works as well.
 | `GET /app/mac/appcast.xml`, `GET /app/mac/<zip>` | the Mac app's Sparkle feed and zips, from its GitHub releases (EdDSA signature checked against the pinned key) |
 | `GET /.well-known/assetlinks.json` | Digital Asset Links: link handling for `me.jagajaga.suslik` with the release certificate (`SUSLIK_ANDROID_CERT_SHA256` overrides it) and passkeys (`SUSLIK_APP_CERT_SHA256`) |
 | `GET /pair?code=` | public landing page for the setup QR code: static HTML, no script, CSP `default-src 'none'` plus one hashed style, `no-referrer`, `no-store`. Never checks or spends the code; its query is never logged. Offers Android's `intent://` link, `suslik://pair` for the iPhone and Mac apps, and each app's download (the iPhone's TestFlight link, or an ask-for-an-invite line while it has no public link) |
+| `GET /peer#<code>` | public landing page for a Suslik-to-Suslik invite (the circles design, §10.4): the same page for every invite, since the code stays in the fragment, which no browser sends. One hashed inline script copies the fragment into the buttons: Android's `intent://peer?c=<code>` and `suslik://peer#<code>` for the iPhone and Mac apps (`suslik-exp` and the `.exp` package on the experimental instance). CSP `default-src 'none'` plus that script and one hashed style, `no-referrer`, `no-store`. A missing or malformed fragment shows "This link is incomplete". Only while the front desk is on (`SUSLIK_DESK_URL`); off, 404 like an unknown path |
 | `POST /api/v1/auth/login` | `{ username, password, totp, deviceName }` → `{ token, owner: {name}, bot: {name} }` |
 | `POST /api/v1/pair` | `{ code, device_name, platform: "android"\|"mac"\|"ios", device_id }` → `{ token, server_url, owner: {name}, bot: {name} }`; `401 { code: "pair_invalid" }`, `429 { code: "pair_rate_limited" }` with `Retry-After` (seconds) |
 | `POST /api/v1/auth/passkey/options` | → `{ requestId, options }` (WebAuthn request options) |
@@ -528,6 +529,11 @@ start, then while the apps ask for them) and answers at once with its last build
 its `builtAt` is the answer's age. Every answer carries `cachedAt` (ISO: when it was built, never later than now) and
 `stale` (older than the view's life above: an app shows it and says it is updating). Errors are `{ error, … }`: 400 bad parameter, 404 unknown person, 409 ambiguous
 name (`candidates: [{id, name, hint}]`), 502 graph query failed, 503 graph unreachable.
+On a read-only copy of the graph (the experimental instance: a pass deletes his sealed items from it) graph-tools
+refuses until that pass has run: `503 { error, not_ready: "copy" }`, passed on as it is, and every cached view is
+dropped (memory and file). Each of the copy's answers names the pass it was built after (`copyPass`); an answer from a
+new pass drops those of the others. With `GRAPH_READ_ONLY_COPY=1` the gateway caches nothing at all (no file, no
+`stale` answer, every request asks graph-tools) and refuses an answer without `copyPass` the same way.
 
 | Endpoint | Parameters | Answer |
 |---|---|---|
@@ -753,6 +759,1303 @@ and facts to itself), after its running feeder finishes; it switches feeding off
 watermark aside, so turning feeding back on feeds everything again from the backup, which is kept. `other` removes
 only namespaces the graph lists outside the named sources. 409 while one is under way, or for an action whose switch
 is off.
+
+## Contours (Memory ▸ Contours; circles phase 1)
+
+The owner's own sensitivity labels on his memory (the circles design, §5 "Contours", jagajaga/suslik#94).
+Suslik proposes a starter set from his own data; he renames, merges, splits, deletes or adds; contour-label (a job of
+the host, `graph-tools/contour_label.py`) labels every fact and conversation with them, the strictest label winning;
+the review page lets him check and fix labels, set where things come from (source floors), write "things people may
+know about me" (statements) and mark facts that may be quoted. **Phase 1 releases nothing to anyone**: there are no
+circles or askers yet. Owner only (another account: 403). A server without circles answers **404** on every route
+here: the apps then show no Contours entry.
+
+Every answer carries the words the apps show (`title`, `text`, `empty`, `words`): the apps format only numbers that come
+as fields (none appear inside a sentence as a date) and the times beside them (`updated`, `at`: unix seconds, shown in
+the device's zone). Reads are ordinary cached reads (ETag). Every write takes an `Idempotency-Key` and is queued
+offline like any other (the review answers, statements, flag and name changes, floors). Four writes need the server
+first and are refused offline with `words.needsServer` (cached from the last read): `POST /api/v1/contours/preview`,
+`POST /api/v1/contours/proposals`, and the `merge`, `split` and description changes whose preview the app must show
+before he confirms.
+
+Ids: contours `ct_` + 8 base32 characters (never derived from a name, never shown); items `edge:<uuid>` (a fact) or
+`episode:<uuid>` (a conversation or note the facts came from). A write that changes a contour carries the `version` it
+saw: a stale one gets `409 {error, contour}` with the contour as it is now, for the app to show again.
+
+### The page
+
+```json
+GET /api/v1/contours → {
+  "state": "start" | "proposing" | "proposal" | "floors" | "labelling" | "ready",
+  "title": "Contours", "text": "<what this page is, one or two sentences>",
+  "banner": null | {"text": "<one sentence>", "tone": "info" | "warning"},
+  "estimate": null | {"items": 12000, "seconds": 5400, "usd": 1.2, "text": "<cost and time of sorting everything, one sentence>"},
+  "progress": {"done": 3400, "total": 12000, "text": "<'3,400 of 12,000 items sorted'>"},
+  "action": null | {"id": "propose" | "proposal" | "floors", "label": "<button>"},
+  "contours": [Contour],
+  "unsorted": {"items": 8600, "queue": 20, "name": "Not sorted yet", "line": "<'8,600 items · 20 to check'>"},
+  "links": [{"id": "statements" | "floors" | "quote", "title", "line"}],
+  "cost": {"usd": 0.42, "text": "<'Sorting has cost about $0.42 so far'>"},
+  "words": Words, "updated": 1795620000 | null }
+Contour = {"id": "ct_…", "name", "description", "version": 3,
+  "items": 1234, "queue": 4, "shares": {"floor": 0.2, "model": 0.7, "owner": 0.1},
+  "line": "<'1,234 items · 4 to check'>",
+  "flags": [{"id": "never_out" | "quotable_ok" | "separate_storage", "label", "on": true, "help": "<one sentence>"}],
+  "badges": ["<'Never leaves'>", "<'May be quoted'>"]}
+```
+
+`state` drives the first run (§15.1 steps 1, 6–8): `start` (no contours yet: show `estimate` and `action` "Suggest my
+contours"), `proposing` (the host is reading a sample of his data; poll every few seconds while shown), `proposal`
+(open the proposal), `floors` (some source has no confirmed floor: nothing from it is sorted until he confirms),
+`labelling` (sorting under way: `progress`), `ready`. The list is his contours in his order (`rank`); `items` counts
+every item whose labels name it, `queue` the items waiting for his review in it.
+
+### Starting: the proposed contours
+
+```json
+POST /api/v1/contours/proposals            → the page (state "proposing"); asks the host for a fresh proposal
+GET  /api/v1/contours/proposals            → {
+  "state": "none" | "working" | "ready" | "failed", "title", "text", "error": null | "<one sentence>",
+  "contours": [{"key": "p1", "name", "description",
+                "never_out": {"on": true, "reason": "<one sentence>"}, "quotable_ok": {"on": false, "reason": "…"}}],
+  "words": Words, "made": 1795620000 | null }
+POST /api/v1/contours {"contours": [{"name", "description", "never_out": bool, "quotable_ok": bool, "separate_storage": bool}]}   → the page
+```
+
+The model proposes six to ten contours from a random sample of his items (a few hundred at most), with generic
+descriptions in his language, each flag with its reason. He accepts, renames, deletes, merges (by editing the list) or
+adds, then saves the list once with `POST /api/v1/contours` (the same call adds a contour later). `quotable_ok` is never
+on unless he turns it on: the proposal's value is a suggestion shown with its reason. 400 for an empty name, a name over
+40 or a description over 300 characters, or two contours with one name.
+
+### Changing a contour
+
+```json
+PATCH  /api/v1/contours/:id {"version": 3, "name"?, "description"?, "never_out"?, "quotable_ok"?, "separate_storage"?, "rank"?}   → the page
+DELETE /api/v1/contours/:id?version=3                                                                         → the page
+POST   /api/v1/contours/merge {"from": "ct_a", "into": "ct_b", "versions": {"ct_a": 2, "ct_b": 5}}            → the page
+POST   /api/v1/contours/split {"id": "ct_a", "version": 2, "into": [{"name", "description"}, {"name", "description"}]} → the page
+POST   /api/v1/contours/preview {"op": "describe" | "merge" | "split" | "delete" | "add", "id"?, "into"?}
+       → {"items": 840, "seconds": 600, "usd": 0.05, "text": "<'840 items will be checked again; about 10 minutes, about $0.05'>",
+          "confirm": "<button>", "narrows": ["<what becomes stricter, one line each>"]}
+```
+
+What each does (§5.5): a rename changes the name only; a new description raises `version` and its items are sorted
+again (unsorted until then); merge gives A's items B, with the strictest flags (`never_out` if either had it,
+`quotable_ok` only if both did) and voids A's and B's quotable marks; split sorts A's items again into the two new
+contours; delete makes **every** item that carried A unsorted until it is sorted again, even with other labels, so a
+delete never weakens an item; adding a contour sorts every item again. Before a description change, merge, split,
+delete or add the app shows `preview`'s `text` and `narrows`, and asks with `confirm`.
+
+**Locked away** (`separate_storage`, circles phase 5, the circles spec §11): the contour's items are sealed under a
+key of its own in the keyring and leave the main graph; only what holds a grant for it can read them. A merge keeps it
+if either contour had it, and a split's parts keep it. The apps show it as one more entry of `flags`, with its `help`.
+It covers facts and conversations, not the vault's notes, and its `help` says so. It is in `flags` only where the
+instance runs the keyring (`SUSLIK_KEYRING=on`); elsewhere only on a contour that already has it (or got it from a
+merge with one), to turn it off, and turning it on is a 400.
+
+### Task profiles: what the owner's assistant may read (circles phase 5)
+
+the circles spec §12b; `src/task-profiles.js`. On only with circles and `SUSLIK_TASK_PROFILES=on`; otherwise every
+route answers 404. Each OpenClaw session is one of four task lines, worked out from what the session is (its key and the
+requester OpenClaw proved), never from its text: `direct` (his own chats: everything), `inbound` (a hook started it,
+such as new mail), `automation` (a scheduled run, unless he moved that job) and `other` (anything else). A restricted
+line reads the contours he allowed it; by default every contour not Locked away.
+
+```json
+GET /api/v1/task-profiles → {"title", "text", "words": {…},
+  "profiles": [{"id": "direct" | "inbound" | "automation" | "other", "name", "text", "full": bool, "version": 0,
+                "editable": bool, "automations": ["<job id>"],
+                "contours": [{"id": "ct_…", "name", "on": bool, "locked_away": bool}]}]}
+PUT /api/v1/task-profiles/:id {"contours": ["ct_…"], "version": 0}    → the page (409 when it changed since)
+PUT /api/v1/task-profiles/automations/:job {"profile": "inbound" | "automation" | "other"}   → the page
+```
+
+No app shows these yet (suslik-android#39, suslik-mac#68): `features.yml` lists them under `gateway_internal` until
+then. Each change is a record in the contours' change log (`profile.set`, `profile.job`). A Locked-away contour is
+read only through the keyring, with a grant the owner signs (`keyring.grant` in the `release` chain), so naming it
+in a restricted line is not enough on its own.
+
+**The bot listener's side.** The suslik-cards plugin's `before_tool_call` hook claims every `graph-tools__*` and
+`graphiti__*` call (except `graphiti__add_memory`, which the memory gate claims) with
+`POST /internal/profiles/claim {sessionKey, toolName, params, requester}` (bot token) → `{ok, profile, reason?}`.
+graphiti's search tools cannot filter by contour, so `ok` is false for them in a restricted task. graph-tools takes
+the claim back for the call it runs with `POST /internal/profiles/take {tool, args}` (the circles bearer, never the
+bot token) → `{profile, token}`; 403 when nobody claimed that call. The token is Ed25519-signed by the gateway
+(`circles/core/profile.key`; public half `circles/defs/profile.pub`):
+`b64url(payload) "." b64url(sig over "suslik-profile-v1\n" ‖ b64url(payload))`, payload
+`{v: 1, profile, allowed: [ids], full, sid, tool, exp}`. It is valid 2 minutes, one claim is used once, and two open
+claims of the same call from different tasks get what both may see. Vector: `test/fixtures/profile-token-vector.json`.
+
+### Where things come from (source floors)
+
+```json
+GET /api/v1/contours/floors → {
+  "title", "text", "words": Words,
+  "sources": [{"id": "groups", "label": "Telegram groups", "items": 5400, "others": true,
+               "floor": ["ct_…"], "suggested": ["ct_…"], "reason": "<why the suggestion, one sentence>" | null,
+               "confirmed": false, "line": "<'5,400 items · not confirmed'>"}],
+  "contours": [{"id", "name"}] }
+PUT /api/v1/contours/floors {"floors": [{"source": "groups", "contours": ["ct_…"]}]}   → the floors answer
+```
+
+A floor is part of every label of every item from that source: a model label only adds to it. `others: true` marks a
+source whose text other people write (chats, groups, mail, meetings, notes): **nothing of a source is sorted until he
+confirms its floor**, and a confirmed floor may be empty. The suggestions come from each source's description, through
+the model; he confirms each (an empty `contours` confirms "no floor").
+
+### The review queue, search and quotable facts
+
+```json
+GET /api/v1/contours/:id/review          (:id a contour, or "unsorted")
+GET /api/v1/contours/:id/search?q=…      (facts of that contour, for "Find items to quote"; q ≥ 2 characters)
+→ {"contour": {"id", "name", "quotable_ok": bool}, "title", "text", "empty": "<when there are no items>",
+   "items": [Item], "more": false, "words": Words}
+Item = {"ref": "edge:<uuid>", "kind": "edge" | "episode", "sha256": "<of the text as labelled>",
+        "text": "<the fact, or the start of the conversation>", "source": "<'Telegram groups'>", "at": 1795620000 | null,
+        "contours": [{"id", "name", "conf": 0.64, "by": "floor" | "model" | "owner"}],
+        "why": "unsure" | "sample" | "unsorted" | "match", "whyText": "<one sentence>",
+        "notes": ["<'Names someone else'>", "<'States an exact time, place or routine'>"],
+        "quote": null | {"on": false, "can": true, "why": null | "<why it cannot be quoted, one sentence>"}}
+POST /api/v1/contours/labels {"items": [{"ref", "sha256", "do": "right" | "move" | "also" | "quote" | "unquote", "contour"?: "ct_…"}]}
+     → {"done": 3, "stale": ["edge:<uuid>"], "refused": [{"ref", "why"}]}
+```
+
+The queue holds the items the model was unsure about (a contour between 0.2 and 0.7), plus a small random sample of
+confident ones, so his answers measure the labeller (§17). "Right" keeps the labels as his own; "Move to…" (`move`,
+`contour`) replaces them with one contour; "Also…" (`also`, `contour`) adds one. His labels never go below a source's
+floor and never clear "names someone else". `stale`: the item changed since it was shown (its text or its labels): show
+the queue again. `quote` (facts only, in a contour with `quotable_ok`) marks a fact "May be quoted"; it is refused (in
+`refused`, with `why`) for a fact that names someone else or carries a contour without `quotable_ok`. In phase 1 a mark
+has no receivers and releases nothing; it lapses when the fact's text changes.
+
+### Things people may know about me (statements)
+
+```json
+GET    /api/v1/statements → {"title", "text", "empty", "words": Words, "contours": [{"id", "name"}],
+                             "statements": [{"id": "st_…", "text", "contours": ["ct_…"], "line": "<the contours' names>", "updated": 1795620000}]}
+POST   /api/v1/statements {"text", "contours": ["ct_…"]}                → the statements answer
+PATCH  /api/v1/statements/:id {"text"?, "contours"?}                    → the statements answer
+DELETE /api/v1/statements/:id                                           → the statements answer
+```
+
+Short sentences in his own words (at most 280 characters, at least one contour), about himself only: a statement that
+names someone else is refused with `400 {error, code: "names_someone"}` (the person check reads his people list and
+the people in memory). The app marks a statement for release with `receivers: "by_part"`: it goes to every circle that
+ticks all of its parts; there is no per-person picker.
+
+`Words` is a flat map of the button and label texts the screens need; an app shows the key's text and never its own,
+and leaves out a control whose key is missing. Every answer carries the same map: `save`, `cancel`, `confirm`, `done`,
+`edit`, `add`, `rename`, `merge`, `split`, `delete`, `describe`, `addContour`, `name`, `description`, `right`, `moveTo`,
+`also`, `quote`, `unquote`, `review`, `findToQuote`, `search`, `floors`, `statements`, `unsorted`, `newStatement`,
+`addStatement`, `statement`, `contours`, `contoursFor`, `confirmFloors`, `noFloor`, `suggested`, `reason`, `propose`,
+`proposeAgain`, `acceptProposal`, `proposal`, `neverOut` and `quotableOk` (the flags' labels on the proposal, whose items
+carry no `label`; also as `never_out`, `quotable_ok`), `byFloor`, `byModel`, `byOwner` (the `shares`), `splitFirst`,
+`splitSecond`, `mergeInto`, `unsure`, `sample`, `unsortedWhy`, `match`, `namesSomeone`, `statesDetail`, `stale`,
+`needsServer`, `offline`.
+
+`preview` bodies: `{"op": "describe" | "delete", "id"}`, `{"op": "merge", "id", "into": "<target id>"}`,
+`{"op": "split", "id", "into": [{name, description}, {name, description}]}`, `{"op": "add"}` (an `into` with the new
+contour is accepted and not needed). The apps treat the preview, asking for a proposal, saving the proposal, and the
+description, merge, split, delete and add that follow a preview as needing the server.
+
+## Circles: asks, approval, circles, askers (circles phases 2 and 3)
+
+People the owner invites ask his Suslik a question by link or QR; the front desk (desk-core, behind these routes)
+drafts an answer from what his policy for that person allows, and **nothing leaves without his signature**, checked by
+the process that sends it (the circles design, jagajaga/suslik#94, §7–§9 and §14.1; the bytes in `frontdesk/PROTOCOL.md`). Phase 3 adds the
+owner's own switch for automatic answers, per circle and kind of question, off by default.
+
+Owner only (another account: 403), device token as everywhere. The gateway passes these routes to desk-core literally
+(`suslik/src/circles-proxy.js`), request and response bodies unchanged; the review, search and suggestion reads stay on
+graph-tools (the Contours section above). A server without the `circles` module answers **404** on every route here, and
+the apps show no Asks section and no Circles settings. desk-core down: `503 {error, code: "desk_down"}` (show `error`;
+reads come from the cache).
+
+**Before the genesis** every route but `/api/v1/circles/genesis` and `/api/v1/circles/state` answers
+`409 {error, code: "no_genesis"}`: open the genesis flow (below).
+
+### Conventions
+
+- **Words.** Every answer carries `title`, `text`, `empty` (where a list may be empty) and `words`, a flat map of the
+  buttons and labels its screen needs; an app shows the key's text and never its own, and leaves out a control whose key
+  is missing. The only words the apps keep themselves are the app-local words of spec §15.2, in
+  `frontdesk/vectors/words.json` (intent and precision ids, risk and reason codes, the approver-state banner, "this card
+  failed verification", "your change has not reached {component}", the head-behind alarm, the trust-on-first-use
+  warning, the set-up number's check (`setupNumber`, `setupNumber.note`), "Update the app to decide this card", and
+  "Add to calendar" with the accepted slot's event title, `calendar.add` and `calendar.title`), whose ids appear in answers as codes. Dates inside cards are
+  `YYYY-MM-DD` (the ask's own days) or epoch fields (`at`, `*_at`: milliseconds in cards and records, seconds elsewhere,
+  as named below); the app formats them in the device's zone.
+- **Names** (people, circles, contours) are never taken from an answer: the app reads them from the verified `changes`
+  records (`GET /api/v1/logs`). Answers carry `names` only as a cache hint, for screens drawn before the logs are
+  replayed; a name that the logs do not confirm is shown as "Unverified" (`words.unverified`).
+- **Signed writes** take PROTOCOL.md §3's wire envelope as the body: `{"env", "leaves": [{leaf, index, path}], "sig"}`,
+  plus, where a leaf points at free text by hash, `"content": {"<hash>": {"salt", "text"}}` (the salted rows of
+  `log/content/`, hash = hex(sha256(dCBOR(row))); desk-core refuses a row whose hash does not match, and a leaf whose
+  hash has no row and no stored copy). One biometric covers one envelope. The app builds every leaf itself from what
+  it verified and showed; desk-core verifies the envelope against the chains (`frontdesk/chains.py`) and appends each
+  `change` leaf as a record of its chain. A route accepts only the ops listed for it (others: `400 {code:
+  "op_not_here"}`).
+- **The answer to a signed write** is the route's resource, plus
+  `"applied": {"records": [{"chain", "seq", "hash"}], "heads": {chain: hex}, "marks": [{obj, sig, by}]}`: the new heads,
+  and every reader's signed mark (PROTOCOL.md §9 "Reader mark"), so the app can show "your change has not reached
+  {component}" for a reader whose mark stays behind. After every signed change the app also posts `heads.min` on the
+  direct path (desk-gate's `POST /v1/narrow`, below).
+- **Refusals of a signed write:** `400 {error, code: "bad_envelope" | "bad_leaf" | "bad_content" | "op_not_here"}`;
+  `403 {error, code: "not_approver"}` (the key is not a valid approver at the head it signed, or is revoked, suspended
+  or provisional for this op); `409 {error, code: "stale", versions: {"<chain>:<obj>": n}}` (a `base_version` is not
+  current: replay the logs and sign again); `409 {error, code: "heads"}` (a head in `env.heads` is not in its chain;
+  or, with the current `heads` and `seqs`, a change signed against a `release` head older than the newest
+  `heads.accept`: re-sign it against the returned heads and send it again, as for `stale`. A decision queued offline
+  from before a restore that carries a change leaf is signed again the same way. One signed at that head but dated
+  before the `heads.accept` is a clock behind: 422 `clock` with `server_time`, and the one retry signs at it);
+  `409 {error, code: "replay"}` (a reused `(key, ctr)`, nonce or envelope id); `422 {error, code, ...}` with the
+  route's own codes. A refusal changes nothing; nothing in a refused envelope is applied.
+- **Ids** are made by the app, never derived from a name and never shown: people `pe_`, trust circles `tc_`, askers
+  `as_`, trips `tr_`, statements stay `st_` and contours `ct_` (phase 1), each + 8 base32 characters
+  (`ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`). Asks are `ak_` + 16 base32 (made by desk-gate), cards `cd_` + 16 (desk-core).
+- **What each route takes** is listed in `frontdesk/vectors/writes.json`, generated from the server's handlers: its ops,
+  each op's object, which may come only once, and which needs another before it.
+- **`obj` and `base_version`.** Each change leaf names the object it changes (`obj`, below per op);
+  `base_version` is the number of earlier records with the same `(chain, obj)`, which the app counts from the logs.
+  Leaves are appended in the order of `leaves`: one for an object an earlier leaf of the same envelope changes counts
+  that leaf too (`asker.pending` at n, then `asker.nonce` at n + 1). An `approvers` change and a decision's change
+  leaves have no such second one: it is `stale`.
+- **Counted words.** A word with a count (`{n}`) has no bare key: the words carry `<key>#<form>` for each CLDR
+  plural form of their language (en `one`, `other`; ru `one`, `few`, `many`, `other`), and each language's words carry
+  `lang`, the language actually served (English when the owner's is not there). The app picks the form for `lang` and
+  `n` and fills the placeholders; `frontdesk/plural_vectors.json` holds the cases every reader must give, and
+  `frontdesk/plural.py` is the server's. Below, such a word is listed by its bare key: `sendReady`, `line.asks`,
+  `summary.line`, `summary.fell_back`, `learned.line`, `auto.line`, `collapsed.line`, `lines.expiring`, `lines.held`,
+  `lines.no_draft`, `lines.review` and the asker page's `asker.counter`.
+- **`Words` keys** on the circles screens (each answer carries the ones its screen uses): `send`, `sendReady`
+  ("Send {n} ready"), `edit`, `deny` ("Decline"), `declined`, `declined.line`, `tellNo` ("Tell {person} no"), `more`,
+  `later`, `undo`, `adjust`, `addSentence`,
+  `writeOwn`, `draftAbove`, `sendPartsICan`, `sendAtPrecisionOnce`, `dismissNoDraft`, `releaseHold`, `liftSuspension`,
+  `revoke`, `review`, `noAi`, `checking`, `checkFailed`, `held`, `confirmHeld`, `noOverlap`, `touches`, `namesSomeone`,
+  `willSendOnline`, `decideAgain`, `askChanged`, `expiresTomorrow`, `answerSeenOn` ("{person} sees 'No answer' on
+  {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
+  `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`,
+  `sendNumber` (the signing sheet's line for sending a phone the number to confirm it), `cannotConfirm`,
+  `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
+  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them in a circle that blocks), `circle.member.blocked` ("Blocked by {circle}: gets nothing", beside each person a circle's or the people list's "blocked" names; {circle} the blocking lists' names), `circle.member.blocked.accept` (an accepted proposal refused because it keeps such a person), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
+  `answers.approve` and `answers.auto` and its `answers.auto.line`, and `circle.oldForm`, the banner over a circle
+  saved in the old form; the circles answer adds the registry's own words for circles, kinds, levels, presets and the
+  never list, from frontdesk/circle_parts.json), the circle editor's (`circle.count` ("{n} people", the count and its
+  noun joined by a no-break space), `circle.empty` and `circle.empty.line` (a circle that shares nothing: it blocks
+  nobody), `circle.blocked.hint` (under the Blocked switch), `circle.blocks` and `circle.blocks.line` (a circle signed
+  with the Blocked marker), `circle.alsoIn` ("Also in {circles}: gets what each circle shares"), `members.edit`), a
+  person's (`person.circles`, `person.together` over what all their circles give together, `person.blocked` ("…they
+  are in {circles}, which blocks"), `person.noCircle`, `person.nothingOn`) and a part's kind (`part.kind`,
+  `part.kind.work`, `part.kind.interests`, `part.kind.personal_life`, `part.kind.none` and its `part.kind.none.line`,
+  and `part.kind.unsigned` for a part whose name is not confirmed yet),
+  `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
+  `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
+  `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `askerHost`,
+  `autoSwitch`, `autoRecommended`, `learnedFrom`, `dailySummary`, `save`, `cancel`, `confirm`, `done`,
+  `delete`, `newCircle`, `people`, `enrol` (the button that sets circles up on this device: the genesis, or joining as
+  an approver), `scan`, `recover`, `recoveryShown`, `recoveryTypeBack`, `devices`, `history`, `name`,
+  `needsServer`, `offline`, `unverified`, `stopAll`, `liftStop`, `addTrip`, `tripFormat` (an example of the typed
+  trip line: dates, country, city), `label.inYourLanguage` (the card's preview: the same answer rendered in the
+  owner's language from the same values, never a translation), `label.machineTranslation` (desk-llm's translation of
+  a question in a language the owner does not read, shown only inside the "someone else's words" component),
+  `line.asks` ("{n} waiting for you"), `line.asks.none` (no questions yet) and `line.asks.allClear` (all answered),
+  `empty.calendars` and `empty.trips` (what Settings shows for an empty list), and for the owner's own text that can't go
+  as typed: `body.url`, `body.long`, `body.char` ("This text has a character that can't be sent: {char}") and
+  `body.proposed` (the text as canonical.py writes it is shown for approval). In Settings the server fills each
+  calendar's, trip's and the asker address's line from these words: `calendar.mine`, `calendar.shared`,
+  `calendar.not_mine` or `isThisYourCalendar`,
+  `line.trip.confirmed`, `line.trip.found` or `line.trip.held`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.
+  `device.passkey` ("Passkey · added {date}") titles a device row, {date} being its registration. The asker page's
+  own words (every key starting with "asker.", in every language here) are the source of its pinned words.js.
+  Limits (budgets.set): `budget.asks_day`, `budget.asks_month`, `budget.first_week_day`, `budget.first_week_total`,
+  `budget.days_ask`, `budget.days_month`, `budget.quotes_week`, `budget.repeat_days`, `budget.gate_share`,
+  `budget.global_days_month` label each field of Budgets; its value reads with the counted `budget.questions`
+  (asks_*, first_week_*), `budget.days` (days_*, repeat_days, global_days_month), `budget.quotes` (quotes_week) or
+  `budget.percent` (gate_share), and `budget.noLimit` for a null; `budget.scope.default`, `budget.scope.circle` and
+  `budget.scope.person` ("{person}'s own limits") name the scope, `budget.useDefault` drops a scope's own limits.
+  Home and parts of the day (home.set): `homeTimeZone`, `homeTimeZone.unset` (the line under it before he picks one:
+  without a zone the day signer writes no days), `segment.morning`, `segment.afternoon`, `segment.evening`,
+  `segment.span` ("{from}–{to}"), `segment.fallback` (a day with no entry), `segment.everyDay` (one set of hours for
+  all seven days), and `weekday.1` … `weekday.7` (Monday first, the full names). Wording (wording.set): each template is labelled by its pack text (its defaults entry),
+  `wording.edited` marks one the owner changed, `wording.useDefault` drops his change. A template may use
+  only the placeholders of its pack text (the cards ignore any other change): an app refuses one that names another
+  with `wording.placeholders` ({list} being those it may use), or `wording.noPlaceholders` when its pack text has none.
+  The digest's calendar rows always keep the pack's text: they stand under a signature.
+  Signing: `sign.cancelled` (he cancelled the prompt), `sign.keyGone` (the device's key no longer works),
+  `grant.unshown` (the app can't show an item it would sign, so it refuses), `grant.unnamed` (something in it has no
+  signed name), `name.unsigned` (beside such a name in a list), `leftOut` (over the parts that don't go out),
+  `withdrawQuote` (the button for a lapsed quote), `on` and `off`. A narrowing on its way (Stop all, a revoke, an undo):
+  `narrow.waiting` until a path has confirmed it, `narrow.server` and `narrow.page` once that path has, and
+  `narrow.no_page` with no asker address to send it to. When the page took it and desk-core refused it (a 4xx), the app
+  shows `narrow.server_refused` in place of `narrow.page`, without its tick. A signed write the server keeps refusing or failing on stays in
+  sight with `queue.discard`, the button that drops it; `queue.expired` is the line for a decision not sent within its
+  24 hours, and `queue.taken_back` the one for a decision he took back while it was still in the app's queue, whose
+  sending may have got through all the same.
+  The apps' own circles screens take their words from here too, each group under its prefix: start, setup, genesis
+  and recovery for setting up; confirm for confirming a phone by its number (`confirm.call`, `confirm.call.note`: the
+  number is said on a call or in person, never sent in a message); hub, card, found, own, held, days and ago for the
+  Questions tab (`ago.now`, and the counted `ago.min`, `ago.h` and `ago.d`); settings, quiet, summary, you and travel
+  for Settings; contour.name for confirming the names of parts. A circle's block: `circle.blocks.old` (a circle saved
+  in the old form that shares nothing: it blocks until he changes it), `circle.blockedPeople.line`,
+  `first.choose.blocked`, `proposal.leftOut`, and `circle.unblocked` with `circle.unblocked.nobody` and the counted
+  `circle.unblocked.line` and `circle.unblocked.waits` ({n} being how many people {people} names). `members.takeOut`
+  is the signing sheet's line beside someone a change of a circle's members takes out of it (`removePerson` removes the
+  person). Only the apps' clipboard words stay in the apps.
+  Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
+  `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
+  `date.weekday_day` (the cards' form) and `date.range` (with its own dash and spacing), the same names and forms
+  as the language pack the cards are rendered with; `frontdesk/vectors/dates.json` pins the output.
+  `digest.unverified` stands in for a digest question that fails its check.
+  `{…}` placeholders in the words are filled by the app from fields beside them. Words are in sentence case; an app that
+  title-cases its buttons (macOS) does so itself, for English only.
+- **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an
+  `Idempotency-Key`, and are refused when stale and shown again (§15.4). Approver changes are the exception: they
+  are signed at send time and never queued. Refused offline, with `words.needsServer`:
+  `POST /api/v1/circles/people/:id/preview`, `POST /api/v1/askers/invites`, "Send at this precision once",
+  `POST /api/v1/asks/:id/check` (deprecated, old builds only: it waits, "checking when online"), and every
+  approvers-chain route:
+  `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:key`, `POST /api/v1/approvers/recovery/rotate` and
+  `POST /api/v1/approvers/recovery/cancel`. A revocation still goes to the direct path at once ("The direct path",
+  below).
+- **Lines.** A `line` or `text` the server returns is already filled, except these, which the app fills from a
+  field beside the line, in its own zone and from its own names: `decided.line` ({time}, from `slot_at`; with `slot_at`
+  null the line has no {time}), an invite's `line` ({date}, from `opened_at`), and the `line` of a collapsed group, a
+  declined card, a phone to confirm (`to_confirm`) and a first-time asker's `suggested` circle (`first_asks`;
+  {person}, from the row's `person`).
+- **Versions.** Cards, records and leaves carry `v: 1`. An app that meets a `v` it does not know shows "Update the
+  app to decide this card" (`card.update`, app-local) and offers nothing but Deny.
+
+### The state, and the genesis (§8.2)
+
+```json
+GET /api/v1/circles/state → {
+  "genesis": "none" | "waiting" | "done",
+  "host_path": "terminal" | "app",
+  "fingerprint": "<hex sha256 of anchor/genesis.cbor>" | null, "short_fingerprint": "12345 67890 12345 67890" | null,
+  "asker_host": null | "<the asker host name>", "can_invite": false, "invite_refused": null | "<why, one sentence>",
+  "approver": "approver" | "provisional" | "suspended" | "revoked" | "not_approver" | null,
+  "readers": [Reader], "jobs": [Job], "unset": [{"id": "owner_name" | "home_zone", "line": "<one sentence>"}],
+  "title", "text", "words": Words }
+Reader = {"reader": "desk-gate", "name": "<the answer page>",
+          "state": "ok" | "again" | "waiting" | "refused" | "not_started" | "unreachable",
+          "since": 1795620000000 | null, "again_at": 1795620000000 | null, "why": "<one sentence>" | null,
+          "mark": {"obj", "sig", "by"} | null, "late_after_s": 60 | null }
+Job = {"job": "desk-export", "name": "<List of quotes>",
+       "state": "ok" | "idle" | "waiting" | "failed" | "late" | "never",
+       "at": 1795620000000 | null, "ok_at": 1795620000000 | null, "failed_at": 1795620000000 | null,
+       "late_after_s": 1800 | null, "line": "<one sentence>" | null }
+```
+
+**`readers`** are the parts that check the signed changes themselves, each always in the list; before the genesis it
+is empty. While one is not `ok`, answers that need it stay on the server, and nothing is lost.
+
+- `waiting`: its marks are gone (a restore). It goes on after `heads.accept`; `since` is when it found them missing.
+- `again`: no fault. The device that signed the set-up has a clock slightly ahead of the server's; the reader looks
+  again by itself at `again_at`, at most two minutes later. Offer nothing to sign.
+- `refused`: the changes it reads contradict its marks. `not_started`: it has not looked yet. `unreachable`: a part of
+  federation's gives no answer.
+- `mark` is the reader's own signed mark: check it with the pinned key. One behind the logs for longer than
+  `late_after_s` is late; `null` there means that an old mark is normal.
+
+An app shows a `state` it does not know with its `why`, and never as a fault of its own. The same goes for **`jobs`**,
+the scheduled ones: `at` is the last run, `ok_at` the last that did what was due. `idle` (nothing to do so far) and
+`waiting` are no faults. **`unset`** lists what the owner has to set before any draft is possible.
+
+`host_path` says how this server runs the genesis: `terminal` (a server with a shell: the owner runs
+`./install module login circles` on the host) or `app` (a server made by the setup page's cloud path or the Mac app,
+`SETUP_ORIGIN=cloud|mac` in `config/instance.env`, or a self-hosted one whose installer wrote `CIRCLES_ENROL=app`:
+trust on first use, through suslik-connect's once-only `circles` login). The genesis answer's `path` (below) is the one
+to follow: desk-core does not read these settings.
+
+**The set-up number** is `short_fingerprint`: Settings ▸ Circles shows it once circles is set up, and
+`./install module status circles` prints the same number on the host. Comparing the two, at any time, is on the app
+path what the QR and the number in the terminal did at set-up. `approver` is the server's view of the key in `X-Approver-Key` (the requesting device's approver key id, sent
+on every circles request once the device has one); the app works the banner out itself from the chain, and the field is
+only a hint.
+
+**The terminal path.**
+
+1. On the host: `./install module login circles`. Every component makes its key in `keys/<component>/` and publishes
+   it in `pub/<component>/key.pub`. The login picks a one-time 128-bit **enrolment secret** and prints:
+   - a QR whose text is `suslik-genesis:v1:<secret as 26 base32 characters>:<components hash>`, where the components
+     hash is hex(sha256(dCBOR(`{name: pub}` of every published component))), 64 hex digits;
+   - the **typed code**: the same 26 characters (`proto.typed_code`), in groups of 5 for reading, for the Mac;
+   - the short fingerprint of each component key, for a person to compare if he wants.
+
+   The genesis names every phase-2 component: `desk-core`, `desk-gate`, `desk-export`, `day-signer`,
+   `desk-llm-proxy` and `draft-check`, so the apps pin them all from the QR. (draft-check itself is gone; its key
+   stays in the genesis and signs only the compatibility `proceed` of `GET /api/v1/asks/:id/check`, below.) It writes `circles/enrol/session.json`
+   (no secret in it): `{v: 1, id, components: {name: pub}, mac, expires_at}`,
+   with `mac` = base64url(HMAC-SHA256(secret, `"suslik-components-v1"` ‖ dCBOR(components))). It waits 15 minutes.
+2. The app scans the QR (phones) or takes the typed code (the Mac), then reads the session:
+
+   ```json
+   GET /api/v1/circles/genesis → {
+     "state": "none" | "waiting" | "received" | "confirmed" | "done" | "expired" | "refused",
+     "path": "terminal" | "app",
+     "session": "<id>" | null,
+     "components": {"desk-core": "<pub>", "desk-gate": "<pub>", …} | null,
+     "components_mac": "<base64url>" | null,
+     "tofu_secret": null,
+     "fingerprint": null | "<hex>", "short_fingerprint": null | "…",
+     "expires_at": 1795620000 | null,
+     "form": 2,                        // what a genesis must hold on this server (1, which no server says: no agree_sha256)
+     "title", "text", "words": Words }
+   ```
+
+   A change to what a genesis must hold raises `form`, in every state; `GET /api/v1/circles/state` has the same number as
+   `genesis_form`. An app that makes another form says that it or the server needs an update, before it asks for a code.
+
+   It **pins the components from the QR or the code, never from this answer**: from the QR it checks the components
+   hash; from the typed code it checks `components_mac` under the secret. A mismatch stops the flow with
+   `words.componentsMismatch`. `state`: `none` (no login running: show `text`, which says what to run on the host),
+   `waiting` (the login waits for the app), `received` (a bundle arrived: compare fingerprints), `confirmed` (the owner
+   confirmed in the terminal; the anchor is being written), `done`, `expired`, `refused` (the terminal refused the
+   bundle: start again).
+3. The app makes the approver key, the audit key, the recovery code (shown once, typed back), the recovery approver key
+   and the recovery blob (PROTOCOL.md §6; its pins are `{components: hex(sha256(dCBOR(components))), recovery_pub}`,
+   PROTOCOL.md §14: the genesis fingerprint itself would be circular, since the genesis binds the blob's hash), and
+   posts the **genesis bundle** (PROTOCOL.md §4), its `hmac` under the
+   enrolment secret:
+
+   ```json
+   POST /api/v1/circles/genesis {"session": "<id>", "bundle": {"v": 1, "approvers": [{"key", "pub", "kind": "hardware", "agree_sha256"}, {"key", "pub", "kind": "recovery"}],
+        "audit_pub", "recovery_pub", "components": {name: pub}, "blob_sha256", "ts", "hmac"},
+        "blob": "<base64url of anchor/recovery-blob.cbor: dCBOR {v, salt, nonce, ct}>",
+        "agree_pubs": {"<key id>": "<the device's key-agreement key, base64url, 1216 bytes>"}}
+   → the genesis answer (state "received"), 400 {code: "bad_bundle" | "bad_blob"}, 409 {code: "anchored"} (a genesis
+     exists) or {code: "no_session"} (no login is waiting, or another one than `session`: GET again),
+     422 {code: "clock", "server_time": 1795620000000}
+   ```
+
+   `ts` is the device's own time. One more than 10 minutes behind the server's clock or 2 minutes ahead of it gets 422
+   `clock`: the app signs the bundle again at `server_time`, with the same recovery code and the same keys. The terminal
+   refuses a bundle more than 30 minutes old when the owner confirms.
+
+   `blob_sha256` = hex(sha256(blob bytes)). The terminal checks the HMAC and that `components` is exactly what it
+   published, then shows the fingerprint (hex(sha256(dCBOR(bundle)))), as `short_fingerprint`; the app shows the same
+   number, computed itself. The owner confirms in the terminal; the login writes `anchor/genesis.cbor` and
+   `anchor/recovery-blob.cbor`. The app polls `GET /api/v1/circles/genesis` (every 2 s while shown) until `done`, then
+   checks that `fingerprint` is its own.
+
+**The app path** (`path: "app"`, trust on first use: "Turn on circles" is one tap). `GET /api/v1/circles/genesis`
+answers with `path: "app"`, the components as published, `components_mac: null`, and `tofu_secret`: a fresh enrolment
+secret that suslik-connect made for this attempt (base64url, 16 bytes). The app shows the one-line trust-on-first-use
+warning (`text`) before anything else, then posts the same bundle, its `hmac` under `tofu_secret`. suslik-connect
+writes `anchor/` only if it does not exist (once only: no reset, no delete; switching the module off never clears it),
+and answers `state: "done"` (through circles-enrol on an experimental instance: `confirmed` until desk-core has read
+it) with the fingerprint, which the app checks is its own. A second bundle gets
+`409 {code: "anchored", fingerprint, short_fingerprint}`, those of the genesis that is there: when it is not the app's
+own, someone set this server up first, and the app says so and stops. Refused (`409 {code: "not_app_path"}`) unless
+`SETUP_ORIGIN` says `cloud` or `mac`, or `CIRCLES_ENROL` says `app`, and always where `CIRCLES_ENROL` says `terminal`.
+Only the host writes `CIRCLES_ENROL` (`./install module add circles` writes `app` when it is empty; `--reset-approvers`
+writes `terminal`, as a lost phone may still be signed in; the setup page's answers never carry it). While a login
+waits in the terminal (`./install module login circles`, also `--reset-approvers`), its session answers instead, with
+`path: "terminal"`.
+
+**Re-runs on the host.** `./install module login circles --new-recovery-code` (the owner lost the code, still has the
+server: a new blob, signed `recovery.rotate` from the host terminal's own one-time recovery approver, shown with the
+fingerprint to confirm) and `--reset-approvers` (lost the code and every device: a new genesis, re-signing a snapshot
+of the policies, contours, statements and bindings after he confirms; "Re-invite everyone" follows). Neither exists in
+the apps.
+
+### Approvers and the recovery code
+
+```json
+GET /api/v1/approvers → {
+  "approvers": [{"key": "<key id>", "kind": "hardware" | "recovery", "added_seq": 0, "added_at": 1795620000000 | null,
+                 "state": "active" | "provisional" | "suspended" | "revoked",
+                 "provisional_until": null | 1795880000000, "label_sha": null | "<content hash of its name>"}],
+  "rotation": null | {"seq": 7, "effective_at": 1795700000000, "cancellable": true},
+  "revocations": [{"seq": 9, "key": "<key id>", "effective_at": 1795960000000}],
+  "counters": {"<key id>": 41},
+  "title", "text", "words": Words }
+POST   /api/v1/approvers              signed: approver.add (approvers) [+ approver.name (changes)], body + "agree_pub", "wraps"
+DELETE /api/v1/approvers/:key         signed: approver.revoke (approvers), body + "wraps"
+GET    /api/v1/approvers/audit-keys → {"audit_pub": "<the audit key in force>", "recovery_pubs": ["<in force>", "<a pending rotation's>"],
+                                       "agree_pubs": {"<key id>": "<base64url>"},
+                                       "generations": [{"seq", "op", "audit_pub": "<base64url>" | null, "wraps_sha256",
+                                                        "wraps": Wraps | null}]}
+GET    /api/v1/approvers/recovery  → {"blob": "<base64url recovery-blob.cbor>", "blob_sha256", "seq": 0,
+                                       "audit_wraps": ["<seal(recovery_pub, \"audit\", audit seed)>"], "words": Words}
+POST   /api/v1/approvers/recovery/rotate   signed: recovery.rotate (approvers), body + "blob": "<base64url new blob>", "wraps"
+POST   /api/v1/approvers/recovery/cancel   signed: recovery.cancel (approvers), body + "wraps"
+Wraps = {"v": 1, "devices": {"<key id>": "<wrap>"}, "recovery": {"<sha256 of the recovery key>": "<wrap>"}}
+```
+
+**The audit key changes with every revocation, every new recovery code and every cancel of one** (PROTOCOL.md §14, which says whom each
+record carries a wrap for, and `frontdesk/vectors/devices.json`). `agree_pub` and `wraps` are posted beside the signed
+envelope, in the same JSON object; the record names them by hash.
+- **To sign one,** the app reads `GET /api/v1/approvers/audit-keys`, checks each key against its `agree_sha256` in the
+  signed chain, draws the new seed and wraps it. A revocation is wrapped for a pending rotation's recovery key, or for
+  the one in force when none is pending; `recovery_pubs` lists the one in force first.
+- **A lost file never stops a revocation.** `agree_pubs` leaves out a key the server has lost, and `wraps` is null for a
+  file it has lost. The app keeps its last verified copy of every `agree_pub` and wraps from that. Without one it signs
+  without that device and shows `audit_key.left_out`. A device that has no seed for the audit key in force shows
+  `audit_key.missing`.
+- **A revocation goes to the direct path at once,** before and whatever desk-core answers, also after a 422 `bad_wraps`
+  ("The direct path", below).
+- **To read,** each device opens its own entry in every item of `generations`, in order, and adds the seeds it does not
+  have. It does this whenever the approvers chain has grown, before it opens anything sealed.
+- 422 `bad_wraps`: what came beside the record does not match it, or is not for exactly the right devices (another
+  device was added or revoked meanwhile). Read the chain and the keys again, then sign again.
+- 409 `heads`, with the current `heads` and `seqs`: a revocation (`approver.revoke`) not signed at the newest approvers
+  record. Read the chain and the keys again, then sign again.
+- One approvers change at a time (400 `bad_leaf`).
+
+**Adding a device by typed code** (PROTOCOL.md §14; the gateway and desk-core only relay, each entry expires after 15
+minutes and is read once):
+
+```json
+POST /api/v1/approvers/pending       {"pub", "agree_pub", "mac"}     → {"ok": true, "expires_in": 900}   (the new device)
+GET  /api/v1/approvers/pending       → {"pending": null | {"pub", "agree_pub", "mac"}}                (the enrolled device)
+POST /api/v1/approvers/pending/pins  {"pins": {"fingerprint"}, "mac"} → {"ok": true}                 (the enrolled device)
+GET  /api/v1/approvers/pending/pins  → {"pins": null | {"pins", "mac"}}                              (the new device)
+```
+
+`mac` = base64url(HMAC-SHA256(secret, `"suslik-approver-v1"` ‖ dCBOR({pub, agree_pub}))) and, for the pins,
+HMAC(secret, `"suslik-pins-v1"` ‖ dCBOR(pins)), with the 128-bit secret the new device shows as its typed code or QR.
+`agree_pub` is an X-Wing key (PROTOCOL.md §14), 1622 characters.
+The enrolled device checks the mac, shows both fingerprints for comparison, signs `approver.add` and posts it, with
+`agree_pub` and `wraps` beside it, to `POST /api/v1/approvers`.
+
+**Component keys enrolled later** (federation in phase 4 and later): the host's `./install module login <module>`
+shows a typed code and publishes `{name, pub, mac, expires_at}`, `mac` = base64url(HMAC-SHA256(secret,
+`"suslik-component-v1"` ‖ dCBOR({name, pub}))). The app reads it with `GET /api/v1/circles/components/pending` →
+`{"pending": null | {name, pub, mac, expires_at}}`, checks the mac with the code the terminal shows, and pins the key;
+until then a later `component.add` is unpinned in the app.
+
+**The 72-hour rules** (the circles design, §8.2; chains.py `approver_rule`, which every reader applies on replay):
+- A device the recovery key added is `provisional` until `provisional_until`, 72 hours after it was added. Until then
+  it cannot revoke an older approver or cancel anything, and a device it adds is provisional until the same moment.
+- The recovery key's `approver.revoke` of a hardware approver enrolled more than 72 hours ago waits 72 hours, and is
+  listed in `revocations`. Its target is `suspended` at once: until the revocation is cancelled it signs nothing but
+  `stop.all`, `asker.revoke` and `asker.suspend` (403 `suspended`), and no send. The wait is skipped when the target
+  revoked another approver within the last 72 hours. `asker.suspend` counts only when it suspends (`on: true`); lifting
+  a suspension widens. Once the 72 hours are over the target signs nothing at all.
+- Another hardware approver enrolled more than 72 hours ago cancels it with `recovery.cancel {seq, wraps_sha256}` (the
+  revocation's `seq`). The target never cancels its own revocation, and a suspended device cancels nothing.
+- `recovery.cancel {seq, audit_pub, wraps_sha256}` of a rotation is signed by a hardware approver that is not provisional, never by the
+  recovery key (a leaked code would veto every rotation away from it). A second `recovery.rotate` while one is
+  pending is refused: the first in the chain wins.
+- The approvers chain takes no future `env.ts`. An approvers change signed more than 2 seconds after desk-core's
+  clock, or more than 30 seconds before it, is refused: 422 `{"error": "This device's clock is wrong. Set its time
+  automatically, then try again.", "code": "clock", "server_time": 1795620000000}`, so the app can say how far off
+  its clock is. `error` is desk-core's words in the owner's language (`approvers.refused.clock`).
+- desk-core judges every time rule at the change's signed time and at its own clock. When the two outcomes differ
+  (for example, a cancel signed just before a revocation's due time and sent after it), it answers the same 422
+  `clock` with `server_time`: the app re-signs at the server's time. A device's clock need not be wrong for this, and
+  after that one retry the change gets the rule's own outcome at the server's time (for that cancel, `bad_cancel`:
+  the revocation has taken effect), not `clock` again.
+- An approvers change signed more than 5 seconds before the newest approvers record is refused: 422 `{"error":
+  "This device's clock is behind. Set its time automatically, then try again.", "code": "ts_order", "server_time":
+  1795620000000, "last_ts": 1795620004000}`, where `last_ts` is that record's `env.ts` and `error` is
+  `approvers.refused.ts_order` in the owner's language. A device whose clock is behind signs again once its clock is
+  right.
+- Apps sign approver changes at send time and never queue a signed approver record offline. On a 422 `clock`, the
+  app re-signs once with a time based on `server_time` and sends again. If that also fails, it shows the owner's
+  words from `error`. The 10-minute and 2-second bounds are desk-core's, at write time: a replay never applies them.
+- The other refusals answer 422 with `approver_rule`'s code: `bad_body`,
+  `not_approver` (the signer is gone, through a revocation or a rotation that took effect), `not_recovery` (a
+  rotation not signed by the recovery key), `unknown_key`, `recovery_approver`, `pending`, `provisional`,
+  `rotation_pending`, `bad_cancel`, `not_seasoned`.
+
+`counters` is the highest `ctr` the chains hold per key: an app that lost its own counter (a reinstall keeps the key
+only on the same device) continues above it. `blob` is the recovery blob in force: the genesis one, or the one the
+newest `recovery.rotate` that has taken effect names by `blob_sha256`, whose `seq` it gives. While a rotation waits its
+24 hours (`rotation` above) the old blob is served, because the old code still holds, and a cancelled rotation's blob is
+deleted. The app checks the blob's hash against the chain before deriving anything, and the blob is authenticated by a
+key only the code gives, so the gateway cannot forge it. `audit_wraps`: every wrap to the recovery
+key in force, oldest first; each opens to a list of seeds, and the app keeps the union of them and the blob's. Adding a device both ways (a phone scans the new device's QR,
+or a Mac shows its own QR and typed code) happens between the two devices; the enrolled one posts `approver.add`.
+
+### Asks
+
+```json
+GET /api/v1/asks?state=open|closed&cursor= → {
+  "title", "text", "empty", "words": Words, "banner": null | {"text", "tone": "info" | "warning"},
+  "cards": [CardItem], "collapsed": [Collapsed], "cursor": null | "<opaque>", "updated": 1795620000,
+  "to_confirm": [ToConfirm], "first_asks": [FirstAsk],          // the open list's to-dos above the cards; [] when closed
+  "registry_circles": {"family_friends": "tc_…"} }              // ready-made circle id → his circle of that name
+ToConfirm = {"asker": "as_…", "person": "pe_…", "circle": "tc_…" | null, "circles": ["tc_…"], "cred_sha256": "<hex>",
+             "cred_pub": "<base64url SEC1>", "state": "registered" | "pending" | "nonce_sent",
+             "opened_at": 1795620000000,                        // when the phone opened the invite (its passkey came)
+             "held": 1,                                         // its questions that wait for the confirm
+             "line": "<'The phone that opened {person}'s invite asked 1 question. It reaches you once …'>"}
+FirstAsk = {"person": "pe_…", "registry_id": null | "<id>", "circle": null,
+            "asks": ["ak_…"], "count": 1, "asked_at": 1795620000000,   // the oldest waiting question's time
+            "first": true,                                      // nothing asked before, as far as desk-core can know
+            "suggested": null | {"circle": "tc_…", "kind": "family_friends" | "known",
+                                 "reason": "weekly" | "messaged", "line": "<'Suggested because you message {person} every week.'>"},
+            "line": "<'Their question waits until you choose.'>"}
+CardItem = {
+  "card": {"obj": Card, "sig": "<base64url>", "by": "desk-core"},
+  "card_sha256": "<hex>",
+  "previous": null | {"ask": "ak_…", "question": "<text>", "body": "<text>" | null, "at": 1795620000000},
+  "receipt": null | {"obj", "sig", "by": "desk-gate"},
+  "refusal": null | {"text", "preview"},
+  "partial": null | {"parts": [{"n": 0}], "text", "preview"},
+  "learned": null | Learned,
+  "auto": null | {"goes": true, "release_at": 1795622700000, "why": null}      // an automatic circle's ask: see below
+        | {"goes": false, "release_at": null, "why": "<code>"},
+  "unset": ["owner_name"], "waits_for": ["day-signer"], "waits_line": null | "<one sentence>",   // what holds its draft up
+  "names": {"person": "<hint>", "circle": "<hint>" | null},
+  "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",    // null: it is open
+             "slot_at": 1795620000000 | null,         // the sender's own time; null until it has told it
+             "line": "<one sentence>",
+             "waits_for"?: ["day-signer"]},           // only while a queued answer waits for these components to take
+                                                      // in the owner's last change; "line" names the first
+  "declined": null | {"until": 1795620900000,         // a card he declined just now: "Tell {person} no" until then
+             "person": "pe_…",                        // whose name fills {person} in its words
+             "title": "<'You declined just now'>", "line": "<what {person} sees>", "tell_no": "<'Tell {person} no'>"} }
+Collapsed = {"person": "pe_…", "count": 14, "asks": ["ak_…"], "line": "<'Dana sent 14 more'>", "held": true}
+```
+
+`Card` is PROTOCOL.md §10's card exactly (`{v, k: "card", id, ask, channel, asker, person, circle, question, parse,
+parts, body, flag, device, first, widen, risk, ready, ready_reason, state, received_at, expires_at, heads,
+export_seq}`), signed by desk-core with kind `card` (§5). The app **verifies every card and refuses one that fails**
+(`card.failed`, app-local): desk-core's signature against `components["desk-core"]` in the genesis; the question's
+asker assertion against the credential in the `askers` chain (or a peer's co-signature, phase 4); the parse against
+desk-llm-proxy's key; the flag against the day signer's. It renders intents, precision, risk lines and the ready reason
+from its own words for those codes, names from the `changes` records, and the question, body and preview literally.
+It works out "ready" itself from the signed inputs (§15.2), whatever `ready` says; `ready_reason` only explains.
+
+**A peer's ask** (phase 4, Suslik to Suslik: the peers module mounted in desk-core, jagajaga/suslik#127) is a card with `channel:
+"group"`: `ask` is the frame id (32 hex digits), `asker` the `as_…` id that `asker.peer` binds to that Suslik's root,
+`question` is `{frame, group, root_pub}` (no assertion; the app checks the frame's co-signature against the root that
+`asker.peer` pins, as desk-llm-proxy does), `ask_sha256` = dhash(frame), and the card carries `"bodies": ["owner"]`:
+the app offers only "Write my own" for now (the peer's fed-signer co-signs owner bodies only). Until the owner compares
+safety numbers (`peer.verify` in `changes`, undone by `peer.remove`) every part is `no_draft` with reason `unverified`.
+A decision names `to: {channel: "group", asker, person}`; desk-core hands it to the peers module, never to desk-gate,
+and answers `409 {code: "no_peers"}` when that module is not running. Undo is refused (`too_late`): federation has it.
+
+- **Parts** (`parts[]`): `{n, intent, range: {from, to} | null, slot: {start, minutes} | null, precision, status:
+  "draft" | "no_draft", reason, rows: [ids], quotes: [ids]}`; `reason` is one of PROTOCOL.md §10's codes (app words:
+  `reason.<code>`).
+- **Risk lines** (`risk[]`): `{code, dates: ["YYYY-MM-DD"], blocking}`; app words `risk.<code>`, with `{from}` and
+  `{to}` the first and last of `dates`, `{n}` their count. A `blocking` line makes the card sign alone.
+- **`widen`** ("add …?" for this answer, §8.4): `null` or `{person, intent, contour: null | "ct_…", precision, was,
+  once_ok: bool}`: the smallest widening that would have drafted the part, signed with `once: true` for this answer
+  only; the app renders the diff in its own words (`widen.once`, app-local). There is no "Remember for them": a circle
+  is one level of access, and a person who should get more belongs in another circle.
+- **`previous`** is this person's last ask and the answer that went (owner-visible clear text until `ask_ttl`).
+- **`refusal`**: the polite no, rendered from the language pack (and the owner's wording) for this asker; the app
+  shows it literally and signs `kind: "refusal"` with `body_sha256` = `dhash({"text": text})` and `preview_sha256` =
+  `dhash({"text": preview})`. The sender renders it again and refuses any byte of difference.
+- **`partial`** ("Send the parts I can answer", only when some parts have a draft and some do not): the body of the
+  drafted parts alone; the app signs it as a template decision with the sender leaf's `parts` = `partial.parts`.
+- **Part numbers.** `parts[].n` is the part's index in the parse's `asks` (from 0), as Adjust names them.
+- **`receipt`**: desk-gate's signed receipt for this person, if any: the app's "not the first answered ask" (§15.2).
+- **The open list** (`state=open`) holds the open asks, and the answers the owner has sent that have not gone yet, with
+  their card and `decided` (`queued`, `undoing`, `suspended`): that is where "Will send at" and Undo belong. One leaves
+  it when desk-gate says that it has gone. Such an entry never counts as a waiting ask: not in the digest's counts, not
+  in `collapsed`, and an app's own count takes only entries with `decided: null`. An ask that came back (an undo, a
+  refusal) is open like any other: `decided` is null. Automatic answers on their way are in the digest's `summary`
+  instead. `updated` is the server's time of this answer in whole seconds, not of the last change.
+- **`state`**: `open`, `sent`, `closed`, `changed` ("This ask changed": the rows, recipients or the person's state
+  changed between signing and sending; decide again).
+- **The to-dos above the cards** (the Questions tab, `frontdesk/desk_todo.py`). An open question that is not a card
+  yet is in neither `cards`, `collapsed` nor any count of the digest, and nothing of it reaches a model: desk-core
+  neither reads it (the parse) nor drafts for it until he confirms the phone or places the person. The confirm or
+  the place reads it then and there, and the draft follows as for any new question:
+  - **`to_confirm`**, a phone to confirm: every device that opened an invite of a link asker not revoked, that he has
+    neither confirmed nor revoked, and whose passkey is not flagged as copied (that one's row on the person says so).
+    `held` counts the questions it asked that wait for the confirm: those desk-gate holds while the askers chain does
+    not name the device (its `held` item, PROTOCOL.md §12) and those desk-core has from it while it is `pending` or
+    `nonce_sent`. "Confirm it's {person}" is the commit before reveal below (`POST /api/v1/askers/:id/nonce`, then
+    the number he taps, `POST /api/v1/askers/:id/confirm`); `asker.confirm` redrafts them, and they come as cards. The
+    words are `confirm.title`, `confirm.button` and `line` (`{person}` filled by the app).
+  - **`first_asks`**, a person to place: everyone in no circle whose question waits (from a confirmed device, or a
+    connected Suslik), the oldest first. There is no default circle: nothing is shared with a person in no circle.
+    The question waits until he puts them in one or more circles, `POST
+    /api/v1/circles/people/:id/place` (below), whose answer lists the questions that became cards. A circle he
+    deleted places nobody. `first` is true
+    only when nothing was asked before and the person's first invite is inside the window desk-core keeps asks for
+    (`AUDIT_DAYS`): older, an ask may be forgotten, so the app says `first.title.again`, never "for the first time".
+    `suggested` is filled by the gateway, never by desk-core, which never reads his messages: graph-tools'
+    `POST /circles/contact {ids}` reads, from his Telegram and WhatsApp chat notes, the days he himself wrote to the
+    person's registry id. `weekly` (he wrote in each of the last 4 weeks, counted back from today) suggests Friends
+    and family, `messaged` (he wrote at least once) People I know. It names a circle only through
+    `registry_circles`: each ready-made circle of `frontdesk/circle_parts.json` that exactly one of his circles is
+    named as, in a language Suslik speaks. A circle he renamed, a person with no registry id, one he never wrote to,
+    graph-tools not answering within 4 s: `suggested` is null, and the app asks `first.question.none` with "Choose a
+    circle" alone. A reason is shown only with its circle, in `suggested.line`. Words: `first.title`,
+    `first.question` (`{circle}` the circle's name), `first.yes`, `first.choose`, `line`.
+- **`learned`** (phase 3, "Rules learned from approvals"): see below.
+- **`auto`** (an ask whose person's circle answers by itself; `null` for every other ask, and once it is decided): in
+  an automatic circle what goes when the owner does not answer is **Suslik's written answer**, the card's
+  `suggestion` text exactly, never a template sentence. `goes: true`: that text leaves at `release_at` (ms, a whole
+  minute) unless he answers first; the app shows the one text (the draft) and the words `auto.goes` ("Goes
+  automatically at {time} unless you answer first"), filling `{time}` from `release_at` in its own zone. `release_at`
+  is the release moment (the digest's time plus 45 minutes) of the first digest at or after the question, its ready
+  draft and this `goes: true` itself were all there. `goes: false`: nothing goes by itself, and the question waits
+  for him. That stays true when the reason clears without him (a draft arriving): an answer
+  goes only at the release of a digest since whose time the card has said `goes: true` of that very text, without a
+  break, so he always has "Goes automatically at {time}" in front of him for the whole 45 minutes before anything
+  goes, and the app may say "Nothing goes out until you tap Send" whenever `goes` is false. Only a digest that went
+  out on time releases anything: after desk-core was down over a digest, or once he moves his digest times to a time
+  already past, `release_at` is the next digest's release. A change of his digest times or home zone starts the
+  card's word again, so `release_at` may move later, never earlier than 45 minutes from the change. `why` says why (app words
+  are not needed; the card's own lines say what he must do): `unavailable`, `hold`, `suspended`, `over_budget`,
+  `writing` (an old build posted a text of his own to `…/check` in the last 30 minutes), `undone` (he
+  took its answer back), `first_ask` and `no_approval` (a first answer to a person always waits for him),
+  `no_draft`, `not_an_answer` (a holding reply or a polite no), `auto_uncited` (the draft tells nothing of what it
+  was given), `later`, `substitute`, `auto_ungranted` (the
+  circle shares nothing of this kind of question), any `ready_reason` of an automatic answer (`unconfirmed`,
+  `quote`, `today`, `blocking`, `auto_blocked`, `policy_precision`), or a code of the senders' check of the draft
+  (`auto_context`: what it was written from changed; `policy_contour`, `row_precision`, …; PROTOCOL.md §10).
+
+```json
+GET /api/v1/asks/digest → {
+  "title", "text", "words": Words,
+  "at": 1795620000, "next_at": 1795663200, "release_at": 1795622700 | null,
+  "ready": ["cd_…"], "counts": {"ready": 3, "no_draft": 2, "review": 2, "held": 1, "expiring": 1},
+  // each open card counts in the group frontdesk/vectors/digest_groups.json gives its ready_reason: ready, held,
+  // needs_answer (counts.no_draft: no template draft at all) or review (a full template draft to check first); the
+  // apps' Asks row groups by the same table
+  "lines": [{"id": "expiring" | "no_draft" | "review" | "held" | "unsorted", "text": "<one sentence>"}],
+  "expiring": ["cd_…"],
+  "questions": [{"id", "from": "day-signer" | "desk-export", "item": {"obj", "sig", "by"}, "sealed": "<base64url>"}],
+  // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9. Empty today: the day
+  // signer decides whose each calendar is and reads it as it is now, and desk-export asks nothing about a lapsed
+  // mark, so neither publishes a question (each run clears what an older one left)
+  "marks": [{"obj", "sig", "by"}],
+  "summary": null | AutoSummary }
+```
+
+The digest is the owner's batch moment (§8.5): default 09:00 and 19:00, his times in `circles-settings`. "Send N
+ready" opens a sheet listing **every** ready card's full body and recipient (from the cards), above one Send and one
+biometric. `questions` are questions signed by the component that made them and sealed to the approver devices
+(purpose `digest`): desk-core relays them and cannot read them; the app verifies the signature, opens the seal, and
+shows the words inside it. None is asked today (the calendar, "Seen all" and lapsed-mark questions are gone: the
+server decides those itself, PROTOCOL.md §9). An open card with no draft because his rows or his name were
+missing is redrafted within half a minute of their coming, and one whose flag statement is about to end is redrafted over
+the newest rows; neither is pushed again, and a card whose text an old build posted to `…/check` in the last 30 minutes stays.
+A decision signed over the card before answers `changed`, and the ask stays open.
+`marks`: every reader's signed mark, for the head-behind alarm.
+`release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers
+go out: Suslik's written answers to the questions that were in this digest with their draft (each card's own
+`auto.release_at`). An answer he signs goes out at once (`decided.slot_at`, the moment desk-gate stored it).
+
+```json
+POST /api/v1/asks/decisions      signed: op "asks.decide" (PROTOCOL.md §3 and §10)
+→ {"results": [{"ask": "ak_…", "state": "queued" | "changed" | "refused", "code": null | "<why>",
+               "slot_at": 1795620000000 | null,       // null for a link answer: desk-gate sends it at once and tells the time a moment later
+               "line": "<one sentence>"}],
+   "applied": {...}, "words": Words}
+```
+
+One envelope holds one or more decisions, two leaves each (`decision.page`, `decision.sender`), with `to: {channel:
+"link", asker, person}`. Both leaves name the card's ask id as `ask` (PROTOCOL.md §3); a page leaf naming another ask,
+or none, is refused as `bad_leaf`. Only a single card's decision may carry change leaves: "add …?" for this answer
+(`policy.widen` with `once: true` and `from_ask` this ask, whose leaf hash is the sender leaf's `widen`; one without
+`once: true` is refused as `not_once`), an accepted slot (`slot.accept`), or "No AI reads this" (`parse.substitute`). `kind: "owner"` bodies are signed one at a time (below).
+`kind: "refusal"` is the polite no (the card item's `refusal`, re-rendered by the sender). `parts` on the sender leaf
+is "Send the parts I can answer" and Adjust (`[{n, precision?, range?, meeting?: "accept" | "suggest"}]`, narrowing
+only). "Add a sentence" is a template decision with `body: {text}` (the owner's sentence alone, in canonical form like an
+owner body); the signed body is the template body, a blank line, then the sentence. A card
+with a blocking flag is signed alone, its sender leaf carrying `flagged: true`. A single card's decision puts the page
+leaf at index 0 and the sender leaf at 1, its change leaves after them. A decision
+stays valid for 24 hours; desk-core accepts a queued offline one if the card's body and the rows behind it are
+unchanged, otherwise the card returns as `changed` ("Decide again"). A decision is taken signed up to 5 minutes after
+desk-core's clock (the senders allow the same): a phone's clock drifts, and the margin only stretches the decision's
+own 24 hours. A decision for an ask with an undo must be signed at release heads that hold it: 409 `{code: "heads",
+heads, seqs}` otherwise, and the app replays the logs and signs again. It never outlives its key: the signer's key is judged when the decision arrives, at the current
+approvers head and at the one it names, on a state settled by desk-core's clock (403 once revoked or suspended), and
+the senders judge it again when it is released. Every other deadline is desk-core's clock too, never the signed ts: the ask's
+expiry and open state (`expired`, `decided`), holds
+and the asker's suspension, the card's freshness (`changed`) and the peer approval window. `results[].code`: `changed`, `decided` (decided
+already), `declined` (he declined the card: only "Tell {person} no" is taken, until `declined.until`), `expired`,
+`stale_card` (the card was redrafted: `card_sha256` differs), `not_once` (a widening not for this answer alone),
+`batch_change` (a change leaf in a
+batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_batch`, `unconfirmed` (the phone
+that asked is one he has not confirmed by its number).
+
+**Nothing goes to an unconfirmed phone.** A phone the askers chain names but has not confirmed, or never named, gets
+no answer of any kind: a template, parts of one, his own words, the polite no ("Tell {person} no" too), a card in a
+batch, or an automatic answer. desk-core refuses the decision as `unconfirmed` and queues nothing. The senders refuse
+any such answer that still reaches them with the same code (PROTOCOL.md §10 "Recipients' devices"), and a revoked
+phone keeps `device_revoked`. The refusal is final, not a hold: once he confirms the phone, the card is drafted again
+and he decides again. Its question still comes to him under `to_confirm`, where the app offers confirming the phone
+and Decline.
+
+```json
+POST /api/v1/asks/dismiss {"asks": ["ak_…"]}                → {"dismissed": ["ak_…"], "words": Words}
+POST /api/v1/asks/:id/undo       signed: asks.undo (release) → {"applied": {"records", "heads", "marks"}, "ask": "ak_…",
+                                     "decided": {"state", "slot_at", "line"}}
+POST /api/v1/asks/:id/release-hold   signed: hold.lift (changes) → {"person", "released": ["ak_…"], "applied", "words"}
+POST /api/v1/asks/:id/check      (deprecated) signed: op "draft.check", one text leaf; + {"text": "<body>", "lang": "<tag>"}
+     → {"state": "done", "body": "<the canonical form>", "body_sha256", "words"}
+     | 422 {error, code: "not_canonical", "char": "U+202E", "at": 12}
+GET  /api/v1/asks/:id/check      (deprecated) → {"state": "none" | "done" | "failed", "body_sha256",
+                                     "verdict": null | {"obj", "sig", "by": "draft-check"}, "words"}
+```
+
+- **Dismiss** is Decline, quiet: unsigned, sends nothing; the asker's page shows "No answer" when the ask closes on
+  desk-gate's clock at `ask_ttl`. A card from an invite link stays in the open list for 15 minutes with `declined`, so
+  the app can offer "Tell {person} no": a signed `kind: "refusal"` decision, the card's `refusal`, one signature. Then
+  the card goes, and desk-core and desk-gate drop the question's text. A connected Suslik's card goes at once. "Dismiss
+  all no-draft asks" sends the list.
+- **Undo** until the answer has left: the app signs `asks.undo` (`obj: "undo:<ask>"`, body `{ask}`) and posts it here
+  **and** on the direct path (desk-gate `POST /v1/narrow`), so the sender holds it back even if desk-core does not pass
+  it on. Only desk-gate knows whether it came in time, so `decided.state` is `undoing` until it has said: then
+  `undone`, with the card `open` again, or `sent`. An answer known to have gone is refused as `too_late`. To decide the
+  card again, the app signs at the release head of `applied.heads` (or a later one); an undo that reached only the
+  direct path stops a new decision until it is posted here too.
+- **Release hold** lifts the probe hold of the ask's person (`obj: "hold:<person>"`, body `{person}`); the held asks
+  are redrafted.
+- **Owner-written bodies** (Send of Suslik's draft, Edit, "Add a sentence") go with no check: the decision the
+  owner signs is the authority. The body is in the canonical form (PROTOCOL.md §11), which desk-core and the
+  senders check again (`not_canonical`). The decision is `kind: "owner"`, `body: {text}`, posted directly.
+- **The check routes are deprecated**, kept only for app builds from before draft-check was removed: they still sign
+  a text leaf (op `draft.check`, `sha256` = the body's `body_sha256`, `dhash({"text": body})`, PROTOCOL.md §13),
+  post it here with the text, poll `GET`, and verify the verdict against the pinned `draft-check` key before they
+  sign the decision. The server puts the text in the canonical form and answers it, and at once signs a `proceed`
+  verdict `{v, k: "verdict", body_sha256, class: "proceed", at}` with the draft-check component key, so `state` is
+  `done` from the first poll (`failed` only on a server without that key). Such a build's decision still carries
+  `check` (the verdict's hash) and perhaps `second`; desk-core and the senders ignore both. New builds skip these
+  routes.
+
+### "What would Dana get for…?" (previews)
+
+```json
+POST /api/v1/circles/people/:id/preview   signed: op "preview", one text leaf;
+     + {"ask": {"text", "owner_only": false, "lang": "<tag>", "tz": "<IANA zone>"}}
+→ {"card": {"obj": Card, "sig", "by": "desk-core"}, "card_sha256", "title", "text", "words"}
+```
+
+The leaf's `sha256` is the canonical ask's `ask_sha256` (PROTOCOL.md §7). desk-llm-proxy parses only a text with an
+asker's assertion or such a preview signature, and nothing else accepts op `preview`. desk-core drafts exactly as for a
+real ask by that person, with `state: "open"`, `ask: "preview"`, and sends nothing; nothing counts against the
+person's budget or ledger. Needs the server (refused offline).
+
+### Trust circles and policies
+
+```json
+GET /api/v1/trust-circles → {
+  "title", "text", "empty", "words": Words,
+  "circles": [Circle],
+  "intents": [{"id": "availability", "precisions": ["none", "free_busy_day", "free_busy_travel_day", "segments"]}, …],
+  "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true, "kind": "work" | "interests" | "personal_life" | null}],
+  "several": [{"person": "pe_…", "circles": ["tc_…", "tc_…"], "blocked": []}],
+  "versions": {"<chain>:<obj>": n} }
+Circle = {"id": "tc_…", "members": ["pe_…"], "blocked": [{"person": "pe_…", "by": ["tc_…"]}],
+          "policy": Policy, "urgent": false,
+          "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
+          "ticks": {"levels": {"availability": 2, "whereabouts": 1, "contact": "ask"}, "parts": {"ct_…": 1},
+                    "automatic": false}, "form": "ticks" | "old"}
+          // ticks also has "blocked": true for a policy.set2 with the Blocked marker or an old-form block (no key
+          // otherwise)
+Policy = {"contours": ["ct_…"], "intents": {"availability": "free_busy_day", "whereabouts": "country"},
+          "trip_lead_days": 3, "quotes_auto": false}
+POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set or policy.set2 (release)
+                                          [+ circle.members (release)]
+                                          [+ auto_switch.set (release) for the same circle]
+PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set, policy.set2, circle.members, budgets.set,
+                                          auto_switch.set: one Save is one envelope
+DELETE /api/v1/trust-circles/:id          signed: circle.delete (release)
+PUT    /api/v1/trust-circles/:id/members  signed: circle.members (release)
+PUT    /api/v1/trust-circles/:id/policy   signed: policy.set or policy.set2 (release)
+                                          (a policy.set2 body no reader reads as signed, `ticks.readable`, on any
+                                          of these routes: 422 bad_policy, nothing appended)
+GET    /api/v1/trust-circles/suggestions  (graph-tools) unnamed suggested groups, never applied by themselves
+GET    /api/v1/trust-circles/proposals    → {"title", "empty", "words": Words, "people_known": true,
+                                             "proposals": [Proposal]}
+POST   /api/v1/trust-circles/proposals/:id/accept  signed: circle.name (changes) + policy.set2 (release), exactly the
+                                          proposal's ticks for a new circle [+ circle.members (release)] → {"applied",
+                                          "circle"}; 409 `blocked_member` {"blocked": [{"person", "by"}]} when a
+                                          person kept is on a list that blocks
+POST   /api/v1/trust-circles/proposals/:id/rename  {"name"} → {"renamed": id}   (unsigned: nothing is shared)
+POST   /api/v1/trust-circles/proposals/:id/delete  {} → {"deleted": id}          (unsigned: nothing is shared)
+Proposal = {"id": "pp_ct_…", "part": "ct_…", "kind": "work" | "interests" | "personal_life",
+            "ticks": {"levels": {…}, "parts": {"ct_…": 2, …}, "automatic": false},
+            "name": {"key": "proposal.work", "part": "ct_…", "text": "<his rename>" | null},
+            "why": {"key": "proposal.work.why", "part": "ct_…"},
+            "people": [{"id": "pe_…", "facts": 4, "why": {"key": "proposal.people.why", "part": "ct_…"}}]}
+```
+
+**Proposed circles.** Circles are independent sets: none contains another, and a person in several gets the union of
+what each allows. When he first opens Circles, Suslik proposes circles from his own parts, one per job, per hobby and
+per family group: one per part whose kind (signed by his app in `contours.set`) the registry's `proposals` lists, with
+that part alone on at the kind's `own` level, every other part off, the kind levels the registry sets for it, and
+Answers: I approve each (`ticks.proposals`; the apps' copy is `frontdesk/vectors/ticks.json`). A part of no kind, never
+shared or deleted, a part some circle already has on alone, and a proposal he accepted or deleted are never proposed; a
+circle of several parts (a Work circle of both jobs) does not stop a part from getting its own. The app shows `name`
+and `why` as the registry's words with the part's own name in `{part}`, or his rename (`name.text`). `people` are the
+people the facts surely sorted into that part name: graph-tools gives the registry people the linker tied to those
+facts (never a name read from a text; the owner and records that are not people left out), and each one desk-core
+already has as a person with that registry id is suggested, most facts first, with `proposal.people.why`. Without
+graph-tools `people` is empty and `people_known` false. Under a proposal's name the app may show short lines from the
+registry's words: `proposal.shares` ("Shares: {what}") and `proposal.asksFirst` ("Asks you first: {what}"), with
+`{what}` its own list of the registry's kind and part words for the levels on and those at `ask`, and
+`proposal.people` ("Suggested people: {people}"). Nothing is signed or shared until he accepts: Accept signs a
+new circle with his name for it, exactly the `ticks` offered (`ticks.set2_body`; ticks that differ, for example
+because his parts changed since, are refused as 409 `proposal_changed`, and the app reloads) and the people he keeps,
+all in one envelope; to change the ticks he edits the circle afterwards. Rename and Delete are kept by desk-core and
+sign nothing; a proposal accepted or deleted is never offered again, even when that circle is deleted later. A
+name is 1 to 80 characters, NFC, with no control or hidden characters (422 `bad_name`); an id not offered now is 404
+`no_proposal`.
+
+An intent missing from `intents` is not allowed; `"none"` is the same as leaving it out. `contours`
+lists the contours (his parts) that quotes may come from: a quote is released only where **all** of its contours are
+allowed, and never from a `never_out` contour, whatever is listed. A confirmed trip needs whereabouts above `none` and
+every contour it carries allowed (a trip of a part this circle has off shows only as busy; a trip of no part goes with
+whereabouts alone, but only to a circle saved in the registry's form, `registry` in its `policy.set`: a circle signed
+before still needs a part), and none of them `never_out` or deleted. `policy.set` may carry `registry` (the
+registry's version, an integer, written by the apps' registry form); without it the circle reads back as
+`form: "old"`, each kind rounded up to the level that covers what goes, and each part it lists at least on whenever
+its trips go (whereabouts above none). A circle saved with `policy.set2` also lets the drafter read his facts sorted
+into a part it has on, up to the detail its level's `facts` tier allows and never one of the never-without-asking
+categories (desk-export's part rows); one saved with `policy.set` gets only the facts he marked.
+
+**The circles registry.** The owner never picks intents or precisions. `frontdesk/circle_parts.json` (the apps take it
+from `frontdesk/vectors/ticks.json`, pinned in their own code, never from this answer) defines the kinds of his data
+and their levels: Availability, Whereabouts and Contact details have one level per circle; Work, Interests and
+Personal life hold his own parts (his contours, each job and each hobby separately), each with its own level per
+circle, Off in every circle until he turns it on. Each level is marked `enforced`; the apps never offer one that is
+not, and show `level.notYet` beside it. A circle's choice (`ticks`: `levels` per kind, `parts` per contour, and
+Answers: I approve each or Automatic) is turned by that table into the `policy.set2` body (the levels themselves,
+`ticks.set2_body`; apps that predate it sign the `policy.set` body) and one `auto_switch.set` per automatic intent, signed with the name and the people in one envelope to `PATCH` (or `POST` for a new circle).
+The registry also holds the ready-made circles (Inner circle, Friends and family, one Work circle per job part, People
+I know, and a Blocked list, whose choice carries `blocked: true` and signs the marker; there is no "Anyone else": a person in no circle gets nothing), the presets Private, Balanced (the default) and Open, and the data never
+shared without asking. `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records
+are not exactly what their read-back signs (a circle saved before the registry, or a part since marked never shared,
+or an old-form circle that shares nothing, which blocks until he saves it: its `ticks` carry `blocked: true` with
+nothing ticked, so saving them as they are keeps the block, and the app asks him whether it blocks, signing
+`blocked: true` with nothing ticked, or simply shares nothing, signing no `blocked`; a policy.set carrying `blocked` is
+422 `bad_policy`):
+the app shows `circle.oldForm` with the choice pre-filled, and nothing changes until he saves. The app reads the
+choice back from the verified chain itself; `ticks` and `form` only spare it the work. **Circles are independent sets.** A
+circle is a set of his parts and a set of people; none contains another. A person may be on several circles' lists
+and gets the union of what each circle allows, and no more: anything of his parts (a trip, a quote, a fact for the
+drafter) goes only where one circle allows all of it alone, so a part never reaches someone through a circle that
+has it off because another circle of theirs tells something else (PROTOCOL.md §4). `circle.members` is a circle's whole
+list, `{circle, people}`, each person once; any other body is refused (422 `bad_members`). Adding a person to a circle
+voids their widenings (the app lists them first) and redrafts their open asks; so does a move, which is the
+`circle.members` of the circle left and of the circle joined in one envelope to `POST /api/v1/circles/changes`, taken
+together or not at all. Deleting a circle takes its members out of it. A person in no circle gets nothing released:
+their question waits, and nothing is shared until the owner places them. Clock hours on day rows go only where one
+circle tells both the segments and the city, never from one circle's segments and another's city. A list that
+blocks gives anyone on it nothing from any circle, however many others they are in: no data, no automatic answer, no
+widening, only the polite no (PROTOCOL.md §4). A circle blocks when its policy.set2, as signed, carries the marker
+`blocked: true` (the registry's Blocked circle), or when its policy is an old-form policy.set that shares nothing
+(until he saves it again: its `form` is `"old"`, and the app asks whether it blocks or simply shares nothing). A
+policy.set2 with nothing ticked and no marker blocks nobody: it simply shares nothing, and its people get what
+their other circles allow. `several` lists
+everyone in more than one circle: records signed before circles were sets may have put someone on two lists (a move
+whose old list was never re-signed), and such a person now gets what both circles allow, so the app shows the list
+under `circle.several` for the owner to check. `blocked` names those of their circles that block: such a
+person gets nothing at all, and the app shows them once with `circle.several.blocked` (`{circles}` their other
+circles, `{blocked}` the ones that block) so he can take them off one list. Each circle's own `blocked` lists those of
+its people another list blocks (`by`), and the people list's `blocked` the lists that block each person: the app
+shows such a person with `circle.member.blocked` (Friends' screen, under its Automatic switch, does not show them as
+an ordinary member: they get nothing from it, automatic answers included). An accepted proposal that keeps such a
+person is refused (409 `blocked_member`, `blocked` naming who and by which list, its `error` the words of
+`circle.member.blocked.accept`), and nothing is appended. Their questions never reach a model (no parse, no
+draft) and are never urgent: the card says `ready_reason: "blocked"` and its suggestion `failed` with `why:
+"blocked"`; the owner can still say no. An automatic answer goes through one circle and takes that circle's
+own budgets (then the person's own), not the largest of their circles. When no circle lets a thing go, the
+reason given is that of a circle that shares it and refuses it for something else (its whereabouts, say), before one
+that has it off.
+
+### People who can ask (askers)
+
+```json
+POST /api/v1/circles/people     signed: person.name (changes) [+ circle.members (release)] [+ person.registry (changes)]
+     → the person (below)
+POST /api/v1/circles/people/:id/place   signed: circle.members (release), one for each circle: its people as they
+     are and this person   → {"applied", "person": "pe_…", "circles": ["tc_…"], "released": ["ak_…"],
+     "words"}
+GET  /api/v1/askers → {"title", "text", "empty", "words": Words, "host": "<asker host>" | null,
+                       "can_invite": true, "invite_refused": null | "<why>", "people": [Person]}
+Person = {"id": "pe_…", "circles": ["tc_…"], "circle": "tc_…" | null, "blocked": ["tc_…"],
+  "registry_id": null | "<id>", "names": {"person": "<hint>"},
+  // blocked: the lists that block them (they get nothing from any circle; circle.member.blocked)
+  "widenings": [{"intent" | "contour", "precision", "made_from_ask": "ak_…" | null, "seq": 12}],
+  "invites": [{"asker": "as_…", "state": "not_opened" | "used" | "awaiting_confirmation" | "expired" | "revoked",
+               "expires_at": 1795620000000, "opened_at": 1795620000000 | null, "line": "<one sentence>"}],
+  // opened_at: when the first device registered from the link; a line's {date} is filled from it
+  // circles: every circle they are in, sorted; circle: that one when there is exactly one, else null (older apps)
+  "devices": [{"asker": "as_…", "cred_sha256": "<hex>", "cred_pub": "<base64url SEC1>" | null,
+               "state": "registered" | "pending" | "nonce_sent" | "confirmed" | "revoked" | "cannot_confirm",
+               "registered_at": 1795620000000, "copied_at": 1795620000000 | null, "line": "<one sentence>"}],
+  // copied_at: when desk-gate refused a sign-in whose passkey may have been copied (its line says so), until the
+  // device is revoked or the asker invited again
+  "budgets": Budgets | null, "held": false, "summary": {"released_days": 12, "released_trips": 1, "line"} }
+POST   /api/v1/askers/invites           signed: asker.invite (askers)            → {"asker", "host", "fingerprint", "expires_at"}
+POST   /api/v1/askers/:id/nonce         signed: asker.pending, then asker.nonce (askers; one envelope or two)
+POST   /api/v1/askers/:id/confirm       signed: asker.confirm (askers)
+DELETE /api/v1/askers/:id[?device=<cred_sha256>]   signed: asker.revoke (askers; a peer asker's: the whole peer only)
+POST   /api/v1/askers/reinvite-all      signed: asker.invite (askers), one leaf per person
+GET    /api/v1/circles/people/:id/asks  → {"items": [{"ask", "at", "sealed": "<base64url>"}], "words"}  (sealed history; the app opens it)
+```
+
+**Inviting** (§9.1): the app picks the asker id and a 128-bit invite token, signs `asker.invite` with
+`token_sha256` = hex(sha256(token)) (the token itself never reaches the server), and builds the link itself:
+
+```
+https://<host>/#i=<asker id>&t=<token, base64url>&f=<genesis fingerprint, hex>
+```
+
+shown as a link and a QR, for the owner to pass on by a channel he trusts. The fragment never reaches a server.
+`can_invite: false` with `invite_refused` when no asker host is set (or the main name is the owner's own and none is
+set, or a home address may change). A person has one live link asker: "Re-invite" signs `asker.invite` for the
+same asker id with a new token, and every earlier link of it stops opening (only the newest invite's token opens it).
+An invite that names a new asker id for a person whose link asker is not revoked as a whole is refused: 422
+`{"error": "<server words: invite.refused.person_has_asker>", "code": "person_has_asker"}`, and nothing is applied.
+A peer asker for the same person is another channel and is not counted.
+
+**Confirming a device, commit before reveal** (§9.1 point 5): a new passkey shows on the person as a device with
+`state: "registered"`, its `cred_sha256` and `cred_pub` (the app checks that sha256 of `cred_pub` is `cred_sha256`).
+The app records the hash, signs `asker.pending {asker, cred_sha256}` first, and only then picks a random 64-bit nonce
+and signs `asker.nonce {asker, cred_sha256, nonce, ts}`; desk-gate relays the signed nonce to the page, which shows the
+6-digit code (PROTOCOL.md §7). The owner types the code the asker reads out; the app checks it against
+`proto.confirmation_code(cred_pub, asker, nonce)` and signs `asker.confirm`. Pending devices get no drafts;
+confirming redrafts their held asks. Until then the device is on `GET /api/v1/asks`'s `to_confirm`, and its questions
+are not cards.
+
+**Placing someone who asked for the first time** ("Put Nina in Friends and family?", `first_asks` on
+`GET /api/v1/asks`): Yes, or the circles he chooses (one or more: a person may be in several, and gets what any of
+them allows), signs each circle's `circle.members` with its people as they are and the person, to `POST
+/api/v1/circles/people/:id/place`. Refused: 404 `unknown_person` or `unknown_circle` (a deleted one too), 409 `placed`
+when the person is in a circle already (changing their circles is `POST /api/v1/circles/changes`, which lists their
+widenings first), 422 `bad_members` for a list that drops or adds anyone else, 400 `op_not_here` for another op. Applied, the person's waiting questions are drafted and come as cards: `released`.
+
+### Settings ▸ Circles
+
+```json
+GET   /api/v1/circles-settings → {
+  "title", "text", "words": Words,
+  "owner_name": {"value": "<as signed>" | null},
+  "digest": {"times": ["09:00", "19:00"]}, "quiet": {"from": "22:00", "to": "08:00"} | null,
+  "delivery": "slots", "send_now_line": "<that answers go out at once, one sentence>",
+  "urgent": ["tc_…"],
+  "wording": [{"lang": "en", "templates": {"<template id>": "<text>"}, "defaults": {"<template id>": "<text>"}}],
+                                             // every language there is a pack for; templates {}: he changed none
+  "calendars": [{"id", "class": "mine" | "shared" | "not_mine" | null, "line"}],
+            // only the classes an older app signed (calendar.classify): the day signer decides each calendar
+            // itself (PROTOCOL.md §9 "Whose calendar it is"), and the apps no longer ask
+  "segments": {"tz": "<IANA zone>" | null, "days": [{"weekday": 1, "morning": ["08:00", "13:00"], …}]},
+  "trips": [{"id": "tr_…", "sha", "state": "confirmed", "sources": [], "line"}
+            | {"id": "tf_…", "sha": null, "state": "candidate" | "held", "from", "to",
+               "country": "<ISO 3166-1 alpha-2>", "city": null | "<as some circle may hear it>",
+               "sources": ["calendar"] | ["notes"] | ["calendar", "notes"], "line"}],
+            // `sources`: what the trip's evidence came from, an event of his calendar and/or a fact of his memory
+            // (his notes), in that order; the app names the source from it alone. [] for a trip he confirmed.
+            // a trip Suslik found in his calendar and notes (he is never asked "Is this a trip?"): candidate, the
+            // day signer signed it for someone; held, it told no one and its days show busy to everyone. "Not
+            // right?" signs trip.confirm {trip: <its id>, contours: [], deleted: true, from, to, country} (its
+            // dates: its id is the hash of its evidence and changes with it, his word on those days does not), and
+            // an edit one with his own content and dates: either way no found trip on those days is signed or
+            // listed again, nor on the days the found trip had (the day signer keeps them, also once its id has
+            // changed). This matches the days only, never the country: "Not right?" on DE 25-27 Jan also keeps a
+            // found FR 26-28 Jan out (it fails closed; `country` is recorded, not compared). Every trip.confirm may
+            // carry `from` and `to`.
+  "budgets": Budgets, "asker_host": {"name": null | "<host>", "can_set": false, "line"},
+  "auto_explainer": {"title", "text"} }
+POST  /api/v1/circles/changes   signed: any of the ops in the table below marked "changes route"
+```
+
+Settings are saved as signed changes through `POST /api/v1/circles/changes`; each Save of a screen is one envelope.
+`delivery` is always `slots` (a name kept for older apps): an answer he sends leaves at once, and the gate takes no
+instruction about it. A
+`settings.set` of `delivery` to anything else is 409 `delivery_unavailable` (its `error` is `send_now_line`), and a
+value stored before is ignored. The apps show `send_now_line` under Delivery and offer no other choice.
+Times are the owner's own home zone (`segments.tz`). `asker_host`: set on the host (the installer asks), or before the
+first invite through suslik-connect's signed `asker_host.set` where the server allows it (`can_set`); on the
+experimental instance it is set on the host only.
+
+### The logs (the app verifies everything itself)
+
+```json
+GET /api/v1/logs?since=approvers:3,askers:0,release:12,changes:40 → {
+  "genesis": "<base64url anchor/genesis.cbor>",
+  "records": {"approvers": ["<base64url record .cbor>"], "askers": […], "release": […], "changes": […]},
+  "from": {"approvers": 4, "askers": 1, "release": 13, "changes": 41},
+  "content": {"<hash>": "<base64url content row .cbor>"},
+  "heads": {"approvers": "<hex>", …}, "marks": [{"obj", "sig", "by"}], "words": Words }
+```
+
+Records from each chain's `since` + 1 on (all of them without `since`), each the exact file bytes, and the content rows
+the returned records point to (rows already deleted are left out; their hash stays). The app replays them
+(`frontdesk/chains.py`'s rules, ported) from the genesis it pinned, refuses any rewrite below what it saw, and alarms
+when a head or a reader's mark is behind the head it last saw (`heads.behind`, app-local; pushed through quiet hours).
+After a restore, readers release nothing until the app signs `heads.accept` with the heads it checked. It is signed
+alone, within 30 seconds before desk-core's clock and 2 seconds after it (422 `clock` with `server_time`, as for
+approvers changes), and names every chain's current head and seq: otherwise `409 {error, code: "heads", heads, seqs}`
+with the current ones, to check and sign again. A reader takes only one naming the heads at its own position, so an
+older one never vouches for a rolled-back chain. A change signed before the newest `heads.accept` (queued offline,
+or from a second device) is refused with 409 `heads` rather than taken, so one `heads.accept` after a restore is
+enough: re-signed at the returned heads, the change is taken and every reader resumes. A change dated before it on a
+clock behind gets 422 `clock` with `server_time` instead (never earlier than the `heads.accept`'s own time, which may
+be up to 2 seconds ahead of desk-core's clock), and its one retry, signed at that time, is taken.
+
+### Ops: what each signed leaf holds
+
+Every change leaf is `{t: "change", salt, chain, op, obj, base_version, body}` (PROTOCOL.md §3). The bodies, by chain;
+`<…_sha>` fields are content hashes whose rows ride in `content`. Routes: **C** = `POST /api/v1/circles/changes`;
+otherwise the route named above.
+
+| Chain | Op | obj | body | Route |
+|---|---|---|---|---|
+| approvers | `approver.add` | `approver:<key>` | `{key, pub, kind: "hardware", agree_sha256, wraps_sha256}` | `POST /approvers` |
+| approvers | `approver.revoke` | `approver:<key>` | `{key, audit_pub, wraps_sha256}` | `DELETE /approvers/:key` |
+| approvers | `component.add` | `component:<name>` | `{name, pub}` | host only |
+| approvers | `recovery.rotate` | `recovery` | `{new: {key, pub}, recovery_pub, audit_pub, wraps_sha256, blob_sha256}` | `…/recovery/rotate` |
+| approvers | `recovery.cancel` | `recovery` | of a rotation `{seq, audit_pub, wraps_sha256}`, of a revocation `{seq, wraps_sha256}` | `…/recovery/cancel` |
+| askers | `asker.invite` | `<asker>` | `{asker, person, token_sha256, expires_at, fingerprint}` | `POST /askers/invites` |
+| askers | `asker.pending` | `<asker>` | `{asker, cred_sha256}` | `…/:id/nonce` |
+| askers | `asker.nonce` | `<asker>` | `{asker, cred_sha256, nonce, ts}` (nonce: 8 bytes, base64url) | `…/:id/nonce` |
+| askers | `asker.confirm` | `<asker>` | `{asker, cred_sha256}` | `…/:id/confirm` |
+| askers | `asker.revoke` | `<asker>` | `{asker, cred_sha256: null \| hex}` (null: every device and the invite) | `DELETE /askers/:id` |
+| askers | `asker.suspend` | `<asker>` | `{asker, on: bool}` | C |
+| askers | `asker.peer` | `<asker>` | `{person, root}` (phase 4) | `/peers/*` |
+| askers | `root.pin` | our root fingerprint | `{}` (phase 4) | `/peers/*` |
+| release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted, kind?}]}` (`kind`: `work`, `interests`, `personal_life` or null, the registry kind the part belongs to) | C (after every contour change, and at genesis) |
+| release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto, registry?: int}` (`registry`: saved in the registry's form) | trust-circle routes |
+| release | `policy.set2` | `policy:<circle>` | `{circle, kinds: {kind: level \| "ask" \| "never"}, parts: {ct: level}, registry: int}`, plus `blocked: true` for a circle that blocks (every kind `ask`/`off`/`never`, `parts: {}`; with anything ticked 422 `bad_policy`; no other circle carries the key) (the levels themselves; every reader derives the intents and contours by frontdesk/circle_parts.json and the newest `contours.set`, `ticks.derive`; the newest of it and `policy.set` is the circle's policy) | trust-circle routes |
+| release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions ("add …?": `once: true` only), C (`void: true` only: removes one remembered before) |
+| release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | trust-circle routes, people, C |
+| release | `circle.delete` | `circle:<circle>` | `{circle}` | `DELETE /trust-circles/:id` |
+| release | `wording.set` | `wording:<lang>` | `{lang, templates: {id: text}}` (empty map: the pack's own) | C |
+| release | `budgets.set` | `budgets:default`, `budgets:<circle>` or `budgets:<person>` | `Budgets` + `{scope}` | C, `PATCH /trust-circles/:id` |
+| release | `owner.name` | `owner.name` | `{name, lang}` (his display name, and the language his previews are in) | C |
+| release | `statement.mark` | `statement:<st>` | `{sha, contours, receivers: "by_part" \| {circles: [tc], people: [pe]}}` (`"by_part"`: every circle whose policy ticks all of `contours`, whoever is in it now) | C |
+| release | `quote.mark` | `quote:<key>` | `{key: "edge:<uuid>", sha256, contours, receivers}` | C |
+| release | `trip.confirm` | `trip:<tr>` | `{trip, sha, contours, receivers?, deleted: bool, from?, to?, country?}` (content: `{from, to, country, city}` as JSON text; without `receivers`, everyone whose policy allows some whereabouts and has every contour it carries on: a trip of a part a circle has off is plain busy there, and a trip of no contour goes only to circles saved in the registry's form; a contour of it never shared or deleted holds it from everyone; `from`, `to` (YYYY-MM-DD), the trip's days, required on "Not right?" for a found trip: no found trip on those days is signed again) | C |
+| release | `auto_switch.set` | `auto:<circle>:<intent>` | `{circle, intent, on: bool}` | `PUT …/auto` (phase 3) |
+| release | `stop.all` | `stop` | `{on: true}` | C, and the direct path |
+| release | `lift.stop` | `stop` | `{stop: "<record hash>"}` | C |
+| release | `heads.min` | `heads.min` | `{heads: {chain: hex}, seqs: {chain: n}}` | C, and the direct path |
+| release | `heads.accept` | `heads.accept` | `{heads, seqs}` | C |
+| release | `asks.undo` | `undo:<ask>` | `{ask}` | `POST /asks/:id/undo`, and the direct path |
+| release | `parse.substitute` | `parse:<ask>` | `{ask, ask_sha256, parse}` (§6.3's schema) | decisions, single card |
+| changes | `person.name` | `person:<pe>` | `{person, name_sha}` | people routes |
+| changes | `person.registry` | `registry:<pe>` | `{person, registry_id}` | people routes |
+| changes | `circle.name` | `circle:<tc>` | `{circle, name_sha, urgent: bool}` | trust-circle routes |
+| changes | `approver.name` | `approver:<key>` | `{key, name_sha}` | `POST /approvers`, C |
+| changes | `hold.lift` | `hold:<pe>` | `{person}` | `…/release-hold` |
+| changes | `settings.set` | `settings:<key>` | `{key: "digest" \| "quiet" \| "delivery", value}` | C |
+| changes | `home.set` | `home` | `{sha}` (content, JSON text: `{"tz": "<IANA>", "days": [7 entries, Monday first, each [[from, to], [from, to], [from, to]] in hours (a number or "HH:MM")]}`: the home zone and the morning, afternoon and evening of each weekday; a missing or malformed entry falls back to 08–13, 13–18, 18–23) | C |
+| changes | `calendar.classify` | `calendar:<calendar>` | `{calendar, class: "mine" \| "shared" \| "not_mine"}`, `calendar` = hex sha256 of the calendar's id (no address in the log); his word on that calendar, over the day signer's own decision. No app asks it any more | C (older apps) |
+| changes | `calendar.seen` | `seen` | `{items: [[event id, updated, event_sha]]}`, a seen deletion `[event id, "", ""]`. Taken, read by no one: a change he has not looked at holds no day | C (older apps) |
+| changes | `slot.accept` | `slot:<ask>` | `{ask, sha}` (content: `{start, minutes, tz}` as JSON text, salted; `tz` the asker's zone) | decisions (meeting Accept) |
+| changes | `peer.invite` | `invite:<invite>` | `{invite: 32 hex, person?}` (phase 4) | `/peers/*` |
+| changes | `peer.accept` | `peer:<fp>` | `{group, fp, person}` (phase 4; `fp` = hex(sha256(root pub)), 64 digits) | `/peers/*` |
+| changes | `peer.remove` | `peer:<peer>` | `{peer, block: bool}` (phase 4) | `/peers/*` |
+| changes | `peer.verify` | `verify:<peer>` | `{peer, fp_self, fp_peer, version: 1}` (phase 4: safety numbers compared) | `/peers/*` |
+| changes | `peer.rejoin` | `rejoin:<group>` | `{group}` (phase 4) | `/peers/*` |
+| changes | `peer.add` | `add:<group>:<peer>` | `{group, peer}` (phase 4) | `/peers/*` |
+| changes | `peer.ask` | `ask:<body_sha256>` | `{peer, type, body_sha256}` (phase 4: verified as the owner's approval, never appended) | `/peers/*` |
+| changes | `peer.revocation` | `revocation:<first 32 hex of sha256(agree_pub)>` | `{agree_pub}` (phase 4: the signing device's own P-256 key-agreement key, SEC1, base64url; verified as an approval, never appended) | `/peers/revocation` |
+
+`Budgets = {asks_day, asks_month, first_week_day, first_week_total, days_ask, days_month, quotes_week, repeat_days,
+gate_share, global_days_month: null | n}` (defaults 10, 40, 5, 10, 120, 180, 5, 7, 100 (%), null).
+
+Text leaves (`{t: "text", salt, sha256}`) are not records: op `preview` (sha256 = the canonical ask's `ask_sha256`)
+and op `draft.check` (sha256 = `body_sha256` = `dhash({"text": body})` of the canonical body). Decision leaves bind `body_sha256` and `preview_sha256` the same way (PROTOCOL.md §10, "Hashes the leaves bind").
+
+### Phase 3: automatic answers, by the owner's switch
+
+```json
+GET /api/v1/trust-circles/:id/auto → {
+  "title", "text", "words": Words,
+  "explainer": "<what spec §7.2 and W4 say: an automatic answer is verified by the asker page as automatic, so an
+                 ask that falls back to approval tells the asker something stopped the automatic path>",
+  "rows": [Auto] }
+Auto = {"intent": "availability", "on": false, "allowed": true,
+        "unedited_in_row": 7, "recommended": false,
+        "line": "<'7 of the recommended 20 unedited sends in a row'>"}
+PUT /api/v1/trust-circles/:id/auto   signed: auto_switch.set (release), one leaf per changed intent
+```
+
+**Not available yet.** Until the sender signs the daily summary and the apps check it, desk-core runs without its
+`AUTO_ANSWERS` setting, and then every row has `allowed: false` and `recommended: false`, a leaf with `on: true` is
+409 `auto_unavailable` (its `error` is the line for the owner; `on: false` is still taken), no switch that was signed
+releases anything, and `explainer` here and `auto_explainer.text` in the settings answer say so in one line.
+
+Once available, only template intents (`availability`, `whereabouts`, `plans`, `meeting_request`) can be switched on; quote intents
+never (`allowed: false`), nor an intent the circle shares nothing of (`allowed: false`; a leaf with `on: true` is 422
+`auto_ungranted`, judged by the circle's policy after the save, its own `policy.set`/`policy.set2` leaf included). "≥ 20 unedited sends in a row" is a recommendation shown beside the switch, never a lock.
+Switching off also goes on the direct path. Automatic answers are composed only at digest release moments, go out
+only at the circle's own precision, to a confirmed device, never to a first ask, never about today, and fall back to an
+ordinary card on any blocking flag or other reason (the card's `ready_reason` says which).
+
+```json
+AutoSummary = {"day": "YYYY-MM-DD", "sent": 2, "fell_back": 1,      // counts
+               "sealed": ["<base64url>"]}
+// one part per release run, sealed to the audit key (PROTOCOL.md §6, purpose "digest"); the app opens each and
+// merges them: dCBOR({v: 1, k: "auto_summary", day, sent: [{ask: "ak_…", person: "pe_…", intent, body: "<as sent>",
+//                     preview: "<the card's body.preview: the same answer in the owner's language>"}],
+//                     fell_back: [{ask, person, reason: "<code>"}]})
+// a part written before `preview` existed has none: show the body alone
+Learned = {"prefill": true, "ticked": true, "from": ["ak_…"],
+           "line": "<'Filled in from your last 3 answers to Dana'>"}
+```
+
+**Rules learned from approvals.** From the owner's own past signed decisions, desk-core proposes pre-filled drafts
+(`learned` on a card); it suggests no widenings. They may pre-fill and pre-tick a draft, and are always labelled; in v1 mode
+they never send: only a signed `auto_switch` lets the senders release without a decision. The digest carries the daily
+`summary` of what went automatically.
+
+### Connected Susliks (phase 4)
+
+Settings ▸ Connected Susliks pairs this Suslik with another owner's (the circles design, §10.4, §14.1, §15). The
+gateway passes these routes to desk-core's peers module literally, as above; desk-core talks to federation. A server
+without federation answers **404** on every route here and the apps show no entry; federation down is `502`/`503`.
+Every write carries `signed`, the owner's envelope (`{env, leaves, sig, content?}`) over the ops named. Times of asks and
+answers (`sent_at`, `send_at`, `answered_at`) are epoch **ms**, like every time of the front desk; an invite's `expires`, a
+peer's `paired_at` and a card's `at` are epoch **seconds**, as federation gives them.
+
+```json
+POST   /api/v1/peers/invites            signed: peer.invite → {"code", "payload": {v, endpoint, group, token, fp, suite},
+                                         "expires": <epoch s>}
+POST   /api/v1/peers/accept             signed: peer.accept + asker.peer [+ person.name], "code" → {peer, group,
+                                         "verified": false}
+GET    /api/v1/peers                    → {"self": {fp, endpoint}, "peers": [{fp, endpoint, verified, blocked,
+                                         "paired_at": <epoch s>, group, hub, state, person, asker}]}
+GET    /api/v1/peers/:fp/safety         → {"self": {fp, root}, "peer": {fp, root}, "version": 1, verified, groups}
+POST   /api/v1/peers/:fp/verify         signed: peer.verify → {peer, "verified": true}
+POST   /api/v1/peers/:fp/bind           signed: asker.peer [+ person.name] → {peer, person}
+DELETE /api/v1/peers/:fp                signed: peer.remove + asker.revoke → {"removed": true, …} (202: federation was down;
+                                         the binding is gone anyway)
+POST   /api/v1/peers/:fp/asks           signed: peer.ask, "text" (≤ 1000 characters), "owner_only", "lang"?, "now"? →
+                                         {id, "send_at": <epoch ms>, "state": "queued"}
+GET    /api/v1/asks/outgoing            → {"asks": [{id, peer, person, "sent_at": <epoch ms>, "send_at": <epoch ms>, state,
+                                         "answered_at": <epoch ms> | null, text, lang, answer}]}
+GET    /api/v1/peers/cards              → {"cards": [{id, kind, group, peer, "at": <epoch s>, data}]}
+POST   /api/v1/peers/cards/:id/dismiss  {} → {}
+POST   /api/v1/peers/rejoin             signed: peer.rejoin: after a restore, rejoin one quarantined group
+POST   /api/v1/peers/rejoin/accept      signed: peer.add: the hub's owner takes a restored Suslik back
+POST   /api/v1/peers/revocation         signed: peer.revocation {agree_pub} → {wrapped, fp}: the pre-signed
+                                         revocation (§10.7), wrapped to the device's key-agreement key
+```
+
+`groups` in the safety answer is for tests: the app works the safety number out itself. A card's `kind` is `paired`,
+`rejoin`, `restored`, `quarantined`, `removed`, `epoch_mismatch`, `endpoint.moved` or `keypackage.request`; show an
+unknown kind generically.
+
+### Push and the inbox
+
+New digests and urgent asks reach the owner as inbox items of kind `asks` (no question text; their own limit, outside
+the shared 6 a minute / 40 an hour; a dedupe key per digest) with the target `suslik://asks`, pushed as
+`{kind: "asks"}`: an alert on APNs, opening Asks directly. Probe alerts, a new approver key, a log head behind what
+the app saw, and a restore that needs signed heads go through quiet hours (§8.1). The gateway long-polls desk-core for
+these; the apps only see inbox items and pushes.
+
+### The direct path (not through the gateway)
+
+The app also posts narrowings straight to desk-gate on the asker host, bypassing the gateway and desk-core:
+`POST https://<asker host>/v1/narrow` with the same signed envelope (`asker.revoke`, `approver.revoke`,
+`auto_switch.set` with `on: false`, `stop.all`, `heads.min`, `asks.undo`). An `approver.revoke` goes there as the signed
+envelope alone, without `wraps`: desk-gate takes no other field. `202 {applied}`: it is kept. `503 {error: "busy"}`:
+desk-gate cannot read the set-up right now (while the owner starts over on the host) and has kept nothing: post it
+again, as after a `429`. Any other 4xx is final. Recorded in `suslik/features.yml` as `direct` calls.
+
+If the server is taken over, the app posts the stored pre-signed revocation, unchanged, straight to each connected
+Suslik: `POST <peer endpoint>/notice` (`direct: "POST federation:/notice"`). Peers answer `202`, or the same `404` for
+anything they refuse.
 
 ## Secrets (Settings → Secrets)
 

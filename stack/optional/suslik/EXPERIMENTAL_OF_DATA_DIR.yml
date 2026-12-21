@@ -12,12 +12,34 @@
 x-off: &off
   profiles: !override ["experimental-off"]
 
+# Circles (phases 2 and 3: the front desk), off unless the instance's own settings switch it on deliberately with
+# COMPOSE_PROFILES=experimental-circles (scripts/stack takes only `experimental-*` profiles from it, and only here).
+# What it costs when on (docs/CHANNELS.md "Circles"): memory caps of about 2 GB in all with no swap (desk-gate 256m,
+# desk-core 512m, desk-llm 192m, desk-llm-proxy 256m, desk-egress 128m, the day signer 512m, desk-edge 64m), CPU caps
+# of 3.75 cores, a few MB of disk in this instance's own DATA_DIR/circles, and model calls on the Claude subscription
+# of the main instance's assistant (its token, read-only) when AI_PROVIDER=claude-subscription here, then on
+# DESK_LLM_API_KEY when set, for what the subscription refuses (one parse per question that allows it). Nothing lives in this instance's Memgraph. The
+# run-on-demand jobs (desk-export, desk-inputs) have the `jobs` profile: no `up` starts them here either,
+# cron does (the lines of `scripts/experimental.py cron-block`).
+x-circles: &circles
+  profiles: !override ["experimental-circles"]
+  oom_score_adj: 1000
+
 services:
   # The main instance's graph, loaded from its newest snapshot: the snapshot directory is mounted read-only, and
   # this Memgraph writes no durability file at all (no write-ahead log, no periodic snapshot, none on exit), so its
-  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes are
-  # rebuilt in its own data directory.
+  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes are rebuilt
+  # at each start in its own data directory, from the snapshot alone: refresh-graph deletes them before every load
+  # and after a failed one, and nothing backs this instance up. An index keeps a deleted text in its files until it
+  # merges them, so they may hold what the pass deleted: never more than the main snapshot beside them holds.
   memgraph:
+    # Every start deletes them first, a restart after a crash or a reboot too (restart: unless-stopped), which
+    # refresh-graph never sees; one it cannot delete starts no Memgraph.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - d=/var/lib/memgraph/text_indices; rm -rf "$$d" && test ! -e "$$d" && exec /usr/lib/memgraph/memgraph "$$@"
+      - memgraph
     command:
       - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-4608}
       - --telemetry-enabled=false
@@ -40,6 +62,10 @@ services:
     cpus: 2
 
   graph-tools:
+    environment:
+      # The copy's gate (graph-tools/sealed_copy.py): nothing is read from this graph until a pass has deleted the
+      # sealed items from it (in memory) and marked it, after every load (scripts/experimental.py refresh-graph).
+      GRAPH_READ_ONLY_COPY: "1"
     volumes:
       - ${EXPERIMENTAL_OF_DATA_DIR:?}/home/.local/state/suslik/roster:/roster:ro
       - ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry:/people-db:ro
@@ -56,11 +82,33 @@ services:
       # the experimental apps' builds only (suslik/src/app-releases.js)
       SUSLIK_APP_CHANNEL: experimental
       SUSLIK_TELEGRAM_MIRROR: "0"
+      # graph-tools serves a read-only copy: no memory view is cached or kept on disk here (suslik/src/graphs.js)
+      GRAPH_READ_ONLY_COPY: "1"
+      # suslik-connect is off here, so the app's genesis bundle goes to circles-setup, which runs only while a set-up
+      # is open in the terminal, or to circles-enrol at the same address, the app path until circles is set up.
+      # scripts/stack-init.py writes the bearer under the name given here.
+      SUSLIK_CIRCLES_SETUP_URL: http://${STACK_NET:-10.213.7}.229:8795
+      SUSLIK_CIRCLES_SETUP_BEARER_FILE: /keys/circles-setup.token
     ports:
       - "127.0.0.1:${EXPERIMENTAL_GATEWAY_PORT:?}:8000"
     memswap_limit: 512m
     oom_score_adj: 1000
     cpus: 1
+
+  # The keyring (SUSLIK_KEYRING=on; docs/CIRCLES.md §11): this instance's own, with its own master key and sealed
+  # store in this instance's DATA_DIR. The kernel picks it first if memory runs out.
+  keyring:
+    oom_score_adj: 1000
+
+  # contour-seal (scripts/experimental.py seal, and --prune after each load): seals and checks, and never --delete.
+  # The graph here is the main instance's snapshot, in this Memgraph's memory only: each pass then deletes every sealed
+  # item from that copy (graph-tools/sealed_copy.py), so it answers as the main instance does.
+  contour-seal:
+    environment:
+      GRAPH_READ_ONLY_COPY: "1"
+    mem_limit: 512m
+    memswap_limit: 512m
+    oom_score_adj: 1000
 
   openclaw-gateway: *off
   graphiti-mcp: *off
@@ -74,3 +122,237 @@ services:
   connectors-proxy: *off
   public-edge: *off
   setup-status: *off
+
+  desk-gate: *circles
+  desk-core: *circles
+  desk-llm: *circles
+  desk-llm-proxy: *circles
+  desk-egress: *circles
+  day-signer: *circles
+
+  # run-on-demand, as in stack/compose.yml; the kernel takes them first
+  desk-export:
+    oom_score_adj: 1000
+
+  # What the front desk needs of the main instance (scripts/desk-inputs.py): the folded names of its people registry
+  # and its calendar export. Its files are only ever opened in here, through read-only mounts; a source that is not
+  # there is an error, never a directory Docker makes in the main instance's folders. No network. Started by
+  # scripts/circles-jobs.sh names and horizon.
+  desk-inputs:
+    security_opt:
+      - no-new-privileges:true
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    network_mode: none
+    healthcheck:
+      disable: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777,noexec          # the registry is copied here before SQLite opens it
+    volumes:
+      - type: bind
+        source: ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry
+        target: /main/people-registry
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EXPERIMENTAL_OF_CALENDAR:-/dev/null}
+        target: /main/calendar-upcoming.jsonl
+        read_only: true
+        bind:
+          create_host_path: false
+      # beside it, which accounts that export reached (scripts/circles-jobs.sh sets it from EXPERIMENTAL_OF_CALENDAR)
+      - type: bind
+        source: ${EXPERIMENTAL_OF_CALENDAR_SETTINGS:-/dev/null}
+        target: /main/calendar-settings.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./scripts/desk-inputs.py:/scripts/desk-inputs.py:ro
+      - ./scripts/registry-snapshot.py:/scripts/registry-snapshot.py:ro
+      - ${DATA_DIR:?}/circles/registry:/circles/registry
+      - ${DATA_DIR:?}/circles/calendar:/circles/calendar
+    entrypoint: ["python3", "/scripts/desk-inputs.py"]
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    memswap_limit: 512m
+    oom_score_adj: 1000
+    cpus: 1
+    pids_limit: 64
+
+  # Setting circles up (the genesis), here only: elsewhere suslik-connect does both. No `up` starts either: `./install
+  # module login circles` (scripts/installer.py) starts circles-setup, runs circles-login in the terminal and removes
+  # both at the end. circles-setup takes the app's bundle from the gateway and leaves it for the login, which checks
+  # it and writes anchor/ (frontdesk/circles_setup.py, genesis.py). Their image is the front desk's, which ship
+  # delivers; nothing is pulled or built here.
+  circles-setup:
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["experimental-off"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    mem_limit: 96m
+    memswap_limit: 96m
+    oom_score_adj: 1000
+    cpus: 0.25
+    pids_limit: 64
+    environment:
+      CIRCLES_DIR: /circles
+      SETUP_LISTEN: ${STACK_NET:-10.213.7}.229:8795
+    volumes:
+      - ${DATA_DIR}/circles/enrol:/circles/enrol:ro
+      - ${DATA_DIR}/circles/enrol-in:/circles/enrol-in
+      - ${DATA_DIR}/circles/keys/suslik-gateway-circles-setup:/circles/keys/suslik-gateway-circles-setup:ro
+    command: ["circles_setup.py"]
+    healthcheck:
+      test: ["CMD", "python3", "circles_setup.py", "--check"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    networks:
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.229
+
+  # The app path, only with CIRCLES_ENROL=app (written on the host only) and only while anchor/ holds no genesis: the
+  # front desk's start (scripts/experimental.py front-desk) starts it, a login in the terminal removes it while it runs
+  # (same address as circles-setup) and starts it again after when circles is still not set up. It checks the app's
+  # bundle and writes anchor/ once itself (hence anchor/, devices/, enrol-app/, and the readers' marks and the
+  # questions of an old set-up, which a genesis written after a reset clears), then ends; set up already or without
+  # the setting it serves nothing. Its profile keeps it out of `scripts/stack config`, so `./install set CIRCLES_ENROL=...`
+  # removes it by name and starts it again only for app while not set up (scripts/installer.py app_path_follows);
+  # `--reset-approvers` writes CIRCLES_ENROL=terminal and removes it.
+  circles-enrol:
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["experimental-off"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    mem_limit: 96m
+    memswap_limit: 96m
+    oom_score_adj: 1000
+    cpus: 0.25
+    pids_limit: 64
+    environment:
+      CIRCLES_DIR: /circles
+      SETUP_LISTEN: ${STACK_NET:-10.213.7}.229:8795
+      CIRCLES_ENROL: ${CIRCLES_ENROL:-}
+    volumes:
+      - ${DATA_DIR}/circles/enrol:/circles/enrol:ro
+      - ${DATA_DIR}/circles/keys/suslik-gateway-circles-setup:/circles/keys/suslik-gateway-circles-setup:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/enrol-app:/circles/enrol-app
+      - ${DATA_DIR}/circles/anchor:/circles/anchor
+      - ${DATA_DIR}/circles/devices:/circles/devices
+      - ${DATA_DIR}/circles/marks:/circles/marks
+      - ${DATA_DIR}/circles/digest:/circles/digest
+    command: ["circles_setup.py", "--app"]
+    healthcheck:
+      test: ["CMD", "python3", "circles_setup.py", "--check"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    networks:
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.229
+
+  # trip-detect (scripts/experimental.py trip-detect, daily from cron, with SUSLIK_TRIP_DETECT=1): the graph-tools
+  # image, run only, reading this instance's graph and calendar copy and writing its circles/trips-found. Its model is
+  # the owner's subscription, through the main instance's assistant's token (read-only), as desk-llm-proxy's here.
+  # No swap: the machine's belongs to the main instance; the kernel picks this one first if memory runs out.
+  trip-detect:
+    volumes:
+      - type: bind
+        source: ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/state
+        target: /oc-state
+        read_only: true
+        bind:
+          create_host_path: false
+    memswap_limit: 512m
+    oom_score_adj: 1000
+    cpus: 1
+
+  circles-login:
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["experimental-off"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    network_mode: none
+    mem_limit: 128m
+    memswap_limit: 128m
+    oom_score_adj: 1000
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CIRCLES_DIR: /circles
+    volumes:
+      # all of it: it makes missing component keys, writes anchor/, and a reset moves anchor/ and log/ aside
+      - ${DATA_DIR}/circles:/circles
+      - ./scripts/qr_text.py:/scripts/qr_text.py:ro        # the QR, drawn in the terminal (genesis.py qr_symbol)
+    command: ["genesis.py", "login"]
+
+  # The asker host's edge, here only: public-edge is off, so the machine's own Caddy terminates TLS for the asker name
+  # and proxies it to this port on the loopback; this serves the static page and forces the headers on /v1/*
+  # (stack/public/asker-edge.Caddyfile). EXPERIMENTAL_ASKER_PORT: the loopback port, set on the machine.
+  desk-edge:
+    build:
+      context: ./stack/public-edge
+      labels:
+        me.jagajaga.suslik.keep: "true"            # stack/compose.yml's x-image-labels: an image prune keeps it
+    image: ${IMAGE_PREFIX:-mybot}/public-edge:${IMAGE_TAG:-latest}
+    profiles: ["experimental-circles"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      XDG_CONFIG_HOME: /tmp/config
+      XDG_DATA_HOME: /tmp/data
+      # the one hop it believes X-Forwarded-For from: the `public` network's gateway, where Docker's port forward from
+      # the machine's own Caddy arrives (measured; scripts/stack-init.py edge_upstream() is the same address)
+      EDGE_UPSTREAM: ${STACK_NET:-10.213.7}.113/32
+    volumes:
+      - ./stack/public/asker-edge.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./stack/public/asker:/srv/asker:ro
+    tmpfs:
+      - /tmp:size=4m,mode=1777,noexec
+    ports:
+      - "127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"
+    cap_drop:
+      - ALL
+    mem_limit: 64m
+    memswap_limit: 64m
+    oom_score_adj: 1000
+    cpus: 0.25
+    pids_limit: 64
+    # the static page from its own listener: healthy while desk-gate is down too (the page then says so)
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/index.html"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # desk-public to reach desk-gate; `public` because Docker publishes no port from an internal network alone.
+    # desk-public is a /29: .233 its gateway, .234 public-edge, .235 desk-gate, .236 desk-egress; .237 and .238 are
+    # free. This edge takes public-edge's .234, which is off here, so the two can never both hold it, and a fixed
+    # address never lands on another service's the way Docker's pick of a free one could.
+    networks:
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.234
+      public:

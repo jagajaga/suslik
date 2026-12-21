@@ -32,10 +32,12 @@ from __future__ import annotations
 
 import fcntl
 import getpass
+import importlib.util
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -265,6 +267,9 @@ def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: st
 
 # Which releases this server takes (docs/UPDATES.md "Channels"): stable (full releases) or upstream (every build of main).
 UPDATE_CHANNELS = ("stable", "upstream")
+# How circles takes its genesis (config/instance.example.env; frontdesk/genesis.py app_path): app = in the app, one tap
+# (trust on first use); terminal or empty = through ./install module login circles only. Written on the host only.
+CIRCLES_ENROL_VALUES = ("", "app", "terminal")
 
 
 def validate_settings(s: dict[str, str]) -> list[str]:
@@ -283,6 +288,8 @@ def validate_settings(s: dict[str, str]) -> list[str]:
         errors.append("AUTH_MODE must be local or domain")
     if s.get("UPDATE_CHANNEL", "stable") not in UPDATE_CHANNELS:
         errors.append("UPDATE_CHANNEL must be stable or upstream")
+    if s.get("CIRCLES_ENROL", "") not in CIRCLES_ENROL_VALUES:
+        errors.append("CIRCLES_ENROL must be app, terminal or empty")
     if bind not in ("127.0.0.1", "::1", "localhost") and mode != "domain":
         errors.append("EDGE_BIND other than 127.0.0.1 needs AUTH_MODE=domain: local mode is one "
                       "password over plain HTTP and must not face a network")
@@ -774,6 +781,24 @@ MODULES: dict[str, dict] = {
                 "(install-cli, ./install module login logins, scripts/logins check); ./install doctor logins checks "
                 "it. Read docs/modules/logins.md before scripts/logins enable",
     },
+    "circles": {
+        "what": "the front desk: people you invite ask through a page with a passkey; answers leave only after "
+                "the rules you signed",
+        "secrets": [], "requires": ["suslik"],
+        "next": "Set ASKER_PUBLIC_NAME to the asker page's own host name and point it at this machine. Questions are "
+                "read on your Claude subscription when Suslik runs on it; ./install secret DESK_LLM_API_KEY sets a key "
+                "that answers whenever the subscription refuses (its limit), or alone otherwise. Turn circles on in "
+                "the app (Settings ▸ Circles) when CIRCLES_ENROL is app; ./install module status circles then shows "
+                "the set-up number the app shows. Read docs/modules/circles.md before inviting anyone",
+    },
+    "federation": {
+        "what": "Suslik to Suslik: connected Susliks ask yours and get the answers you approve, end to end "
+                "encrypted (MLS); your root key stays in fed-signer, which has no network",
+        "secrets": [], "requires": ["circles"],
+        "next": "Pair from the app: Connected Susliks, then the other owner scans your code or you both compare the "
+                "safety number. FEDERATION_PUBLIC_NAME gives it a host name of its own; empty, peers reach "
+                "/federation/v1/ on SUSLIK_PUBLIC_NAME. Read docs/modules/federation.md first",
+    },
 }
 
 
@@ -829,6 +854,12 @@ STATES: dict[str, tuple[str, str]] = {
     "logins": ("experimental", "never run by the test: proven on the first host only, with fake password managers "
                                "and a test site. Filling logins needs the older layout for now: here the module "
                                "sets the password manager up and checks it, and scripts/logins enable refuses"),
+    "circles": ("experimental", "never run by the test with a real asker: passkeys, the gate and the release are "
+                                "tested with a virtual authenticator and stand-ins; it refuses the legacy layout, "
+                                "Google actions and a Docker older than the DNS fix"),
+    "federation": ("experimental", "never run by the test between two real hosts: two Susliks end to end, MLS's "
+                                   "RFC 9420 vectors and the adversarial cases run in CI (the federation workflow); "
+                                   "pair one test Suslik before anyone real"),
 }
 
 
@@ -1230,6 +1261,23 @@ def changed_only(settings: dict[str, str], current: dict[str, str], given: dict[
 # Data directories of root containers with every capability dropped (public-edge's certificate
 # store): without CAP_DAC_OVERRIDE such a root cannot read a uid-1000 0700 tree, so they stay root's.
 ROOT_OWNED_DATA = ("public-edge",)
+# Data directories with an ownership map of their own (the circles design §13): stack-init gives each directory its
+# owner, group and mode (desk-llm's bearer is group PGID, fed-signer's key has a UID of its own), so the ownership
+# pass leaves them out and puts back what it found there when it has to sweep them (DATA_DIR inside the checkout).
+OWN_MAP_DATA = ("circles", "federation")
+
+
+def _owners_under(paths) -> dict[str, tuple[int, int]]:
+    """{path: (uid, gid)} of every entry under each existing directory in `paths`, symlinks not followed."""
+    out = {}
+    for top in paths:
+        if not os.path.isdir(top) or os.path.islink(top):
+            continue
+        for d, dirs, files in os.walk(top):
+            for p in [d, *(os.path.join(d, n) for n in dirs + files)]:
+                st = os.lstat(p)
+                out[p] = (st.st_uid, st.st_gid)
+    return out
 
 
 def openclaw_home(settings: dict[str, str]) -> str:
@@ -1245,18 +1293,21 @@ def take_ownership(settings: dict[str, str]) -> None:
         os.makedirs(path, exist_ok=True)
     owner = f"{CONTAINER_UID}:{CONTAINER_UID}"
     data = settings["DATA_DIR"]
+    mapped = _owners_under(os.path.join(data, entry) for entry in OWN_MAP_DATA)
     home = openclaw_home(settings)          # the assistant's home, when it is kept outside the checkout
     for path in (ROOT, settings["VAULT_HOST_DIR"], *([home] if os.path.isdir(home) and not (home + os.sep).startswith(ROOT + os.sep) else [])):
         subprocess.run(["chown", "-R", owner, path], check=True)
     subprocess.run(["chown", owner, data], check=True)
     for entry in sorted(os.listdir(data)):
-        if entry not in ROOT_OWNED_DATA:
+        if entry not in ROOT_OWNED_DATA and entry not in OWN_MAP_DATA:
             subprocess.run(["chown", "-R", owner, os.path.join(data, entry)], check=True)
     for entry in ROOT_OWNED_DATA:
         # Also when DATA_DIR sits inside the checkout, or an older installer handed it over.
         path = os.path.join(data, entry)
         if os.path.isdir(path) and not os.path.islink(path):
             subprocess.run(["chown", "-R", "0:0", path], check=True)
+    for path, (uid, gid) in mapped.items():   # swept with the checkout when DATA_DIR is inside it: put them back
+        os.chown(path, uid, gid, follow_symlinks=False)
     subprocess.run(["git", "config", "--global", "--add", "safe.directory", ROOT], check=False)
     say(f"  running as root: the checkout and the data directories now belong to user {CONTAINER_UID}")
 
@@ -1542,6 +1593,10 @@ def cmd_module(args: list[str]) -> int:
         say("Maps Timeline is not a module: three scripts over an export (docs/modules/timeline.md; experimental).")
         say("State = what the from-scratch install test shows (docs/INSTALL.md, section 6).")
         return 0
+    if action == "login" and args[1:2] == ["circles"]:
+        return circles_login(settings, args[2:])
+    if action == "status" and args[1:2] == ["circles"]:
+        return circles_status(settings)
     if len(args) < 2 or args[1] not in MODULES:
         raise Stop(f"usage: ./install module {action} NAME   (names: {', '.join(MODULES)})")
     name = args[1]
@@ -1562,6 +1617,8 @@ def cmd_module(args: list[str]) -> int:
         if values:
             set_secrets(values)
         set_settings({"MODULES": ",".join(new)})
+        if "circles" in added and not settings_now().get("CIRCLES_ENROL"):
+            set_settings({"CIRCLES_ENROL": "app"})      # one tap in the app; ./install set CIRCLES_ENROL=terminal undoes it
         say(f"MODULES is now: {', '.join(new)}" + (f"  (added {', '.join(added)})" if len(added) > 1 else ""))
         for mod in [name] if name in enabled else added:
             module_questions(mod, asker)
@@ -1597,11 +1654,14 @@ def cmd_module(args: list[str]) -> int:
             stack("--profile", name, "--profile", "google", "--profile", "authelia", "rm", "-sf", *gone,
                   check=False, quiet=True, timeout=300)
             say(f"stopped and removed: {', '.join(gone)}")
+        if name == "federation" and "--no-start" not in args:
+            # desk-core's peers routes and desk-egress's federation client go with it: their settings changed
+            stack("up", "-d", "--no-build", "--no-deps", "desk-core", "desk-egress", quiet=True, timeout=300)
         say(f"MODULES is now: {', '.join(new) or '(core only)'}. The module's data was not touched.")
         return 0
     if action == "login":
         return module_login(name, settings)
-    raise Stop("usage: ./install module list|add|remove|login NAME")
+    raise Stop("usage: ./install module list|add|remove|login NAME, or ./install module status circles")
 
 
 def backup_target(remote: str, data_dir: str) -> str:
@@ -1741,6 +1801,203 @@ TELEGRAM_APP_STEPS = ("Telegram signs the backup in with your own Telegram appli
 # what the apps say (Settings ▸ Connections ▸ Telegram account asks for the two keys by these labels)
 TELEGRAM_APP_HELP = (TELEGRAM_APP_STEPS + " Copy App api_id (a number) into Telegram api_id and App api_hash "
                      "(32 characters) into Telegram api_hash, then sign in again.")
+
+
+CIRCLES_LOGIN_FLAGS = ("--reset-approvers", "--new-recovery-code")
+
+
+def circles_login(settings: dict[str, str], flags: list[str]) -> int:
+    """The circles genesis on the host (frontdesk/genesis.py; suslik/docs/API.md "The state, and the genesis"): the
+    component keys, the enrolment QR text and typed code, the app's bundle, the fingerprint compared here, anchor/.
+    It runs in suslik-connect's image (Python with cryptography), with the data directory at its host path, so the
+    files it writes are the ones the front desk reads. An experimental instance has no suslik-connect:
+    circles_login_experimental."""
+    bad = [f for f in flags if f not in CIRCLES_LOGIN_FLAGS]
+    if bad:
+        raise Stop(f"usage: ./install module login circles [{' | '.join(CIRCLES_LOGIN_FLAGS)}]")
+    data = settings.get("DATA_DIR", "")
+    if not data:
+        raise Stop("DATA_DIR is not set in config/instance.env")
+    # two installations may share this machine, and the command is the same in both: say which, before any code
+    main = settings.get("EXPERIMENTAL_OF_PROJECT", "") if settings.get("EXPERIMENTAL_OF_DATA_DIR") else ""
+    which = f"{settings.get('COMPOSE_PROJECT_NAME', 'mybot')} in {ROOT}" + \
+            (f" (the experimental instance beside {main or 'the main one'})" if settings.get("EXPERIMENTAL_OF_DATA_DIR") else "")
+    if not stack_init().circles_on(lambda k, d="": settings.get(k) or d, set(csv(settings.get("MODULES", "")))):
+        raise Stop(f"circles is not switched on in {which}: nothing was started and nothing written")
+    if settings.get("EXPERIMENTAL_OF_DATA_DIR"):     # before any write: its folders must not be the main instance's
+        version = out_of(["docker", "compose", "version", "--short"])
+        if run([sys.executable, os.path.join(ROOT, "scripts", "experimental.py"), "check-settings", version],
+               check=False).returncode:
+            raise Stop(f"the settings of {which} could touch the main instance (the reason is above): nothing was "
+                       "started and nothing written")
+    if "--reset-approvers" in flags:
+        close_app_path(settings)
+    say(f"Setting up circles for {which}.\nIts data: {os.path.join(data, 'circles')}")
+    if settings.get("EXPERIMENTAL_OF_DATA_DIR"):
+        return circles_login_experimental(settings, flags)
+    os.makedirs(os.path.join(data, "circles"), mode=0o700, exist_ok=True)
+    take_ownership(settings)
+    rc = 1
+    try:
+        rc = stack("run", "--rm", "--no-deps", "-e", f"CIRCLES_DIR={os.path.join(data, 'circles')}", "suslik-connect",
+                   "python3", "frontdesk/genesis.py", "login", *flags, check=False).returncode
+        return rc
+    finally:        # expired, refused or Ctrl-C: suslik-connect answers the app path again at once (it reads the setting)
+        if rc and app_enrol_open(settings_now()):
+            say(APP_PATH_OPEN)
+
+
+APP_PATH_OPEN = "Circles is not set up: the app can set it up again (Settings ▸ Circles, CIRCLES_ENROL=app)."
+
+
+def close_app_path(settings: dict[str, str]) -> None:
+    """`--reset-approvers`: the owner lost the code and every device, maybe a phone still signed in to this server.
+    Until a genesis is written again, the app path would let any signed-in app set circles up and be its only
+    approver, so it closes here on the host before anything else: CIRCLES_ENROL=terminal, written for good (an
+    expired or interrupted login must not reopen it), and circles-enrol stopped. Only `./install set
+    CIRCLES_ENROL=app` opens it again (frontdesk/genesis.py app_path)."""
+    if settings.get("CIRCLES_ENROL") != "terminal":
+        set_settings({"CIRCLES_ENROL": "terminal"})
+        settings["CIRCLES_ENROL"] = "terminal"
+    if settings.get("EXPERIMENTAL_OF_DATA_DIR"):
+        quiet_remove(f"{settings.get('COMPOSE_PROJECT_NAME', '')}-{ENROL_SERVICE}-1")
+    say("The app path is closed (CIRCLES_ENROL=terminal): from now on only a login in this terminal sets circles up,\n"
+        "never a tap in the app. A lost phone stays signed in to this server until you sign it out: unpair the lost\n"
+        "phone first (the app's list of signed-in devices, on another phone). The one tap opens again only with\n"
+        "./install set CIRCLES_ENROL=app.")
+
+
+def circles_status(settings: dict[str, str]) -> int:
+    """`./install module status circles`: whether circles is set up, and its set-up number, the one the app shows in
+    Settings ▸ Circles (frontdesk/genesis.py status). Read where the login runs (Python with cryptography), from this
+    installation's own data; nothing is written and nothing is pulled. 0 when set up."""
+    data = settings.get("DATA_DIR", "")
+    if not data:
+        raise Stop("DATA_DIR is not set in config/instance.env")
+    if not stack_init().circles_on(lambda k, d="": settings.get(k) or d, set(csv(settings.get("MODULES", "")))):
+        say("Circles is not switched on here: ./install module add circles")
+        return 2
+    how = ["-e", f"SETUP_ORIGIN={settings.get('SETUP_ORIGIN') or 'linux'}",
+           "-e", f"CIRCLES_ENROL={settings.get('CIRCLES_ENROL', '')}"]
+    if settings.get("EXPERIMENTAL_OF_DATA_DIR"):
+        return stack("run", "--rm", "--no-deps", "--pull", "never", *how, LOGIN_SERVICE, "genesis.py", "status",
+                     check=False).returncode
+    return stack("run", "--rm", "--no-deps", *how, "-e", f"CIRCLES_DIR={os.path.join(data, 'circles')}",
+                 "suslik-connect", "python3", "frontdesk/genesis.py", "status", check=False).returncode
+
+
+def stack_init():
+    """scripts/stack-init.py, for the rules it and this script share."""
+    spec = importlib.util.spec_from_file_location("stack_init", os.path.join(ROOT, "scripts", "stack-init.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SETUP_SERVICE, LOGIN_SERVICE, ENROL_SERVICE = "circles-setup", "circles-login", "circles-enrol"
+SETUP_LAST_LOOK_S = 6          # the app asks every 2 s: it still sees how the login ended
+
+
+def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> int:
+    """The circles genesis on an experimental instance (stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml): the login
+    in the front desk's own image, and beside it, only while it runs, the small service that takes the app's bundle
+    from the gateway. Nothing is pulled or built: ship delivered the image. Only this instance's own circles
+    directories are made or handed over (never take_ownership: the notes may be the main instance's)."""
+    project = settings.get("COMPOSE_PROJECT_NAME", "")
+    login, setup, enrol = f"{project}-{LOGIN_SERVICE}", f"{project}-{SETUP_SERVICE}-1", f"{project}-{ENROL_SERVICE}-1"
+    one = circles_lock()                    # held until this ends, however it does
+    if one is None:
+        raise Stop("a set-up of circles is already open in another terminal: finish it there, or stop it with "
+                   "Ctrl-C")
+    if run([sys.executable, os.path.join(ROOT, "scripts", "stack-init.py"), "--front-desk"], check=False).returncode:
+        raise Stop("circles may not run here (the reason is above)")
+
+    def interrupted(*_):
+        raise KeyboardInterrupt
+    before = {s: signal.signal(s, interrupted) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        # what a killed command left behind: its session, which the app would see until the new one opens, and its login
+        try:
+            os.unlink(os.path.join(settings["DATA_DIR"], "circles", "enrol", "session.json"))
+        except FileNotFoundError:
+            pass
+        # and the app path, which has circles-setup's address: while a login runs, only its session is answered
+        quiet_remove(login, enrol)
+        if stack("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--wait", "--wait-timeout", "60", SETUP_SERVICE,
+                 check=False).returncode:
+            raise Stop(f"{SETUP_SERVICE} did not start, so the app could not reach this login. Its image is the front "
+                       "desk's, which the deploy brings: deploy this release first (scripts/experimental.py ship)")
+        rc = stack("run", "--rm", "--no-deps", "--pull", "never", "--name", login, LOGIN_SERVICE, "genesis.py", "login", *flags,
+                   check=False).returncode
+        time.sleep(SETUP_LAST_LOOK_S)
+        return rc
+    finally:
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)                   # a second Ctrl-C must not leave the service running
+        quiet_remove(login, setup)
+        # CIRCLES_ENROL=app as the file says now (`./install set` may have changed it meanwhile; --reset-approvers
+        # wrote terminal), and still not set up: the app path, open again
+        if app_enrol_open(settings_now()):
+            say(APP_PATH_OPEN if start_app_path() else f"Circles is not set up, and {ENROL_SERVICE} did not start again: "
+                "the app cannot set it up until the front desk starts (scripts/experimental.py front-desk).")
+        for s, h in {**before, signal.SIGINT: signal.default_int_handler}.items():
+            signal.signal(s, h)
+        os.close(one)
+
+
+def app_enrol_open(settings: dict[str, str]) -> bool:
+    """Does the app path wait for the app here: CIRCLES_ENROL=app, and no genesis in anchor/ (frontdesk/genesis.py)?"""
+    return settings.get("CIRCLES_ENROL") == "app" and not os.path.exists(
+        os.path.join(settings.get("DATA_DIR", ""), "circles", "anchor", "genesis.cbor"))
+
+
+def start_app_path() -> bool:
+    """circles-enrol, up (an experimental instance; the caller holds circles_lock and checked app_enrol_open)."""
+    try:
+        return stack("up", "-d", "--pull", "never", "--no-build", "--no-deps", ENROL_SERVICE, check=False,
+                     quiet=True, timeout=180).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+def circles_lock() -> int | None:
+    """The lock on scripts/ that a circles set-up in the terminal holds while it runs: circles-setup and circles-enrol
+    share one address, so whatever starts circles-enrol takes it too (cmd_set; scripts/experimental.py
+    circles_app_path). None when another holds it. Nothing is written."""
+    fd = os.open(os.path.join(ROOT, "scripts"), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def app_path_follows(settings: dict[str, str]) -> None:
+    """`./install set CIRCLES_ENROL=...` on an experimental instance. circles-enrol has the profile experimental-off,
+    which `scripts/stack config` never lists, so the recreate in cmd_set never sees it: it goes here, whatever ran, and
+    comes back only for app while circles is not set up. A login open in a terminal holds the address and reads the
+    setting when it ends."""
+    lock = circles_lock()
+    if lock is None:
+        say("A set-up of circles is open in a terminal: it follows the new CIRCLES_ENROL when it ends.")
+        return
+    try:
+        quiet_remove(f"{settings.get('COMPOSE_PROJECT_NAME', '')}-{ENROL_SERVICE}-1")
+        if app_enrol_open(settings):
+            say(f"{ENROL_SERVICE} started: the app can set circles up (Settings ▸ Circles)." if start_app_path() else
+                f"{ENROL_SERVICE} did not start: the app cannot set circles up until the front desk starts "
+                "(scripts/experimental.py front-desk).")
+        elif os.path.exists(os.path.join(settings.get("DATA_DIR", ""), "circles", "anchor", "genesis.cbor")):
+            say(f"Circles is set up already: {ENROL_SERVICE} has nothing to do.")
+        else:
+            say(f"{ENROL_SERVICE} stopped: only ./install module login circles sets circles up here.")
+    finally:
+        os.close(lock)
+
+
+def quiet_remove(*containers: str) -> None:
+    subprocess.run(["docker", "rm", "-f", *containers], capture_output=True, text=True, check=False)
 
 
 def module_login(name: str, settings: dict[str, str]) -> int:
@@ -2110,6 +2367,17 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
         for line_ok, text, fix, advice in backup_report(read_status(data, "backup-status.json"), time.time()):
             _check(line_ok, text, fix, advice=advice)
             ok &= line_ok or advice
+    elif name == "circles":      # each reader of the signed logs: one that waits lets no answer out, so it is said here
+        r = stack("exec", "-T", "desk-core", "python3", "/app/core_readers.py", check=False, quiet=True)
+        ok &= _check(r.returncode == 0, "every part that checks your signatures follows them: "
+                     + ("; ".join(r.stdout.split("\n")).strip("; ") or "desk-core does not answer"),
+                     "docs/modules/circles.md, \"When nothing goes out\"")
+        # and when each scheduled job last succeeded (frontdesk/job_status.py): one that stopped leaves only its age
+        r = run([sys.executable, os.path.join(ROOT, "frontdesk", "job_status.py"), "show",
+                 os.path.join(settings.get("DATA_DIR", ""), "circles")], check=False, quiet=True)
+        ok &= _check(r.returncode == 0, "the scheduled jobs do their work: "
+                     + ("; ".join((r.stdout or "").split("\n")).strip("; ") or "their state cannot be read"),
+                     "docs/modules/circles.md, \"When nothing goes out\"")
     elif name == "tailnet":
         ok &= _check(running("ts-openclaw"), "tailscale sidecar is running", "scripts/stack logs ts-openclaw")
     elif name == "logins":       # the selected password manager's own checks, one line each
@@ -2119,7 +2387,8 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
     elif name in ("people", "proactive"):
         ok &= _check(os.path.isdir(os.path.join(openclaw_home(settings), "people-registry")), "people registry directory exists",
                      "scripts/stack-init.py")
-    ok &= doctor_jobs(name, settings)
+    if not (name == "circles" and experimental_circles(settings)):
+        ok &= doctor_jobs(name, settings)
     return ok
 
 
@@ -2189,10 +2458,19 @@ def media_roundtrip(settings: dict[str, str], runner=subprocess.run) -> bool:
         and not stored_plain
 
 
+def experimental_circles(settings: dict[str, str]) -> bool:
+    """An experimental instance whose settings switch the front desk on: there it is a profile, not a module, and cron
+    starts its jobs, not the scheduler (docs/CHANNELS.md)."""
+    return bool(settings.get("EXPERIMENTAL_OF_DATA_DIR")) \
+        and "experimental-circles" in csv(settings.get("COMPOSE_PROFILES", "").replace(" ", ","))
+
+
 def cmd_doctor(args: list[str]) -> int:
     refuse_legacy()
     settings, states = settings_now(), service_states()
     enabled = csv(settings.get("MODULES", ""))
+    if experimental_circles(settings):
+        enabled.append("circles")
     names = args[:1] if args else ["core"] + enabled
     ok = True
     for name in names:
@@ -2219,6 +2497,8 @@ def cmd_secret(args: list[str]) -> int:
     value = sys.stdin.readline().rstrip("\n") if not sys.stdin.isatty() else getpass.getpass(f"{args[0]}: ")
     if not value:
         raise Stop("empty value; nothing changed")
+    if settings_now().get("EXPERIMENTAL_OF_DATA_DIR") and args[0] in FRONT_DESK_SECRETS:
+        return front_desk_secret(args[0], value, "--no-start" not in args)
     set_secrets({args[0]: value})
     say(f"{args[0]} stored in secrets.env.")
     graph_changed = update_graph_state()
@@ -2228,6 +2508,31 @@ def cmd_secret(args: list[str]) -> int:
             # SUSLIK_GRAPH_STATE is the gateway's environment: recreate it so /graphs and its notice follow
             stack("up", "-d", "--no-deps", "suslik-gateway", quiet=True, check=False)
     return 0
+
+
+# The front desk's own keys, each read by its own scope's file alone (stack-init.py SCOPES; the circles design §13
+# "Secrets"). On an experimental instance (docs/CHANNELS.md) secrets.env is not the way: there is no assistant and no
+# model key of its own, so sync-secrets.sh stops before any file is written, and stack-init's --secrets would write
+# every scope's file again from secrets.env alone, emptying the ones set by hand (graph.env, contour labelling's key).
+FRONT_DESK_SECRETS = {"DESK_LLM_API_KEY": "desk-llm"}
+
+
+def front_desk_secret(key: str, value: str, start: bool) -> int:
+    """An experimental instance: `key` into its scope's file only (STATE_DIR/secrets/<scope>.env, mode 600, other
+    lines kept), never secrets.env; then the front desk again (experimental.py front-desk), which recreates the one
+    service that reads it, where the front desk is on. Its exit status is this command's."""
+    if "\n" in value or "\r" in value:
+        raise Stop(f"{key}: a secret cannot contain a line break")
+    settings = settings_now()
+    path = os.path.join(settings.get("STATE_DIR") or os.path.join(ROOT, "state"), "secrets", f"{FRONT_DESK_SECRETS[key]}.env")
+    write_file(path, merge_env(read_file(path), {key: value}, quote=lambda v: v), 0o600)
+    say(f"{key} stored in {path} (this experimental instance's front desk reads it from there; secrets.env is not used).")
+    if not start:
+        return 0
+    if "experimental-circles" not in settings.get("COMPOSE_PROFILES", "").replace(",", " ").split():
+        say("  the front desk is off here; it reads the key when it starts.")
+        return 0
+    return run([sys.executable, os.path.join(ROOT, "scripts", "experimental.py"), "front-desk"], check=False).returncode
 
 
 def update_graph_state() -> bool:
@@ -2430,7 +2735,10 @@ def cmd_set(args: list[str]) -> int:
     if restart:
         say("Restarting " + ", ".join(restart) + "...")
         stack("restart", *restart, quiet=True, timeout=900)
-    if not recreate and not restart:
+    circles = "CIRCLES_ENROL" in values and bool(current.get("EXPERIMENTAL_OF_DATA_DIR"))
+    if circles:
+        app_path_follows(settings_now())
+    if not recreate and not restart and not circles:
         say("No running service reads it at start; jobs read it on their next run.")
     return 0
 

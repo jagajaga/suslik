@@ -76,7 +76,7 @@ for containers the scheduler starts).
 | `scheduler` | core | egress, control, addonmail |
 | `docker-proxy` | core | control |
 | `edge` | `auth` | gateway, edge |
-| `public-edge` | `public` | public |
+| `public-edge` | `public` | public, desk-public |
 | `setup-status` | `public` | public |
 | `authelia` | `authelia` | edge |
 | `secrets-panel` | `auth` | edge |
@@ -85,10 +85,19 @@ for containers the scheduler starts).
 | `bridge` | `sync` | sync |
 | `media-proxy` | `media` | edge, egress |
 | `meeting-sync` | `meetings` | edge, egress, suslik |
-| `suslik-gateway` | `suslik` | suslik, public, connect |
+| `suslik-gateway` | `suslik` | suslik, public, connect, desk |
 | `suslik-connect` | `suslik` | connect, control, egress, addonmail |
 | `cx-egress` | `suslik` | cx-sandbox, egress |
+| `fed-signer` | `federation` | — |
+| `federation` | `federation` | desk, desk-public |
 | `connectors-proxy` | `suslik` | mcp |
+| `desk-gate` | `circles` | desk-public, desk-core |
+| `desk-core` | `circles` | desk, desk-core, desk-llm |
+| `desk-llm` | `circles` | desk-llm |
+| `desk-llm-proxy` | `circles` | desk-llm |
+| `desk-egress` | `circles` | desk-public, desk-llm, egress |
+| `desk-export` | `jobs` | graph |
+| `day-signer` | `circles` | — |
 | `ts-openclaw` | `tailnet` | browser |
 | `google-actions` | `google` | mcp, egress, contacts, addonmail |
 | `browser-helper` | `selfadmin` | — |
@@ -102,9 +111,13 @@ for containers the scheduler starts).
 | `notes-feeder` | `feeder` | graph, egress |
 | `meetings-feeder` | `feeder` | graph, egress |
 | `connectors-feeder` | `feeder` | graph, egress |
+| `contour-label` | `feeder` | graph, egress |
+| `trip-detect` | `feeder` | graph, egress |
 | `gmail-feeder` | `feeder` | graph, egress |
 | `whatsapp-feeder` | `feeder` | graph, egress |
 | `maps-feeder` | `feeder` | graph, egress |
+| `keyring` | `feeder` | — |
+| `contour-seal` | `feeder` | graph |
 <!-- /generated:services -->
 
 ### The graph in detail
@@ -271,9 +284,11 @@ Every workflow, generated from its header comment and triggers:
 |---|---|---|
 | `cancel-closed-full.yml` | pull_request | The same for the full tier's group of test.yml ("-full": a label or ready for review; see test.yml's concurrency): a workflow is in one group, so each tier's group has its own cancelling run … |
 | `cancel-closed.yml` | pull_request | A pull request that is merged or closed stops its CI at once. |
+| `circles-e2e.yml` | push, workflow_dispatch | The circles front desk end to end, on the CI server (tests/e2e/circles_run.py): the real images from this checkout, compose's own front-desk services with the run's override … |
 | `cla.yml` | issue_comment | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
 | `experimental.yml` | workflow_run, schedule, workflow_dispatch | The experimental channel (docs/CHANNELS.md): the branch `experimental` is main plus the features under trial. |
+| `federation.yml` | workflow_call, workflow_dispatch | Suslik-to-Suslik over MLS (federation/): its lints and tests, RFC 9420's vectors, two Susliks end to end. |
 | `full-ci.yml` | pull_request | Run the optional full suite when someone adds the full-ci label to a pull request. |
 | `images.yml` | push, schedule, workflow_dispatch, workflow_call | Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only for a full release — publish it. |
 | `install.yml` | workflow_call, push, workflow_dispatch | The from-scratch install test (scripts/e2e-install-test.sh): a nested Docker daemon with nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and the model, … |

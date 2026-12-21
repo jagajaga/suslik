@@ -12,7 +12,7 @@ import {
 } from '@simplewebauthn/server';
 import { AuthError, OWNER_ID } from './auth.js';
 import { PairError } from './pairing.js';
-import { pairPage, assetLinks } from './pair-page.js';
+import { pairPage, peerPage, assetLinks } from './pair-page.js';
 import { linkedDiagram, toolFields } from './agent-diagram.js';
 import { BridgeError } from './bridge.js';
 import { mergeDuplicateReplies } from './reply-dupes.js';
@@ -36,11 +36,14 @@ import { registerUpdates } from './updates.js';
 import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
+import { Contours, registerContours } from './contours.js';
+import { CirclesDesk, registerCircles, pollDeskEvents, deskEventItem } from './circles-proxy.js';
+import { registerTaskProfiles, TaskProfilesError } from './task-profiles.js';
 import { HEADER as ZONE_HEADER, OwnerZone, registerOwnerZone } from './owner-zone.js';
 import { registerLive } from './live.js';
 import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
-import { ConnectError, registerConnect, registerGoogleCallback, registerGoogleSetupLink } from './connect.js';
+import { ConnectClient, ConnectError, registerConnect, registerGoogleCallback, registerGoogleSetupLink } from './connect.js';
 import { registerConnectors, registerConnectorCallback, registerBotConnectors } from './connectors.js';
 import { Extensions, registerExtensions } from './extensions.js';
 import { registerCompression } from './compress.js';
@@ -205,7 +208,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, ownerZone = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, contours = null, circlesDesk = null, taskProfiles = null, ownerZone = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -278,8 +281,24 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   /** A new bot notification: live sockets get it at once, the rest a content-free push. */
   app.decorate('deliverInbox', async (userId, item) => {
     broadcast({ type: 'inbox', item: { id: item.id } }, userId);
-    if (push) await push.wake(userId, { kind: 'inbox', id: item.id });
+    // circles' items push as `asks` (an alert on APNs that opens Asks), everything else as `inbox` (§8.1)
+    if (push) await push.wake(userId, { kind: item.kind === 'asks' ? 'asks' : 'inbox', id: item.id });
   });
+
+  // Circles (src/circles-proxy.js): desk-core behind the owner's routes, and its events as inbox items of kind `asks`.
+  const theDesk = circlesDesk || new CirclesDesk({ url: config.desk?.url || '', bearerFile: config.desk?.bearerFile || '', connect,
+    setup: config.desk?.setup?.url ? new ConnectClient(config.desk.setup) : null,
+    log: requestLog || (() => {}) });
+  if (theDesk.enabled && inbox && config.desk?.poll !== false) {
+    const stop = pollDeskEvents(theDesk, {
+      log: requestLog || (() => {}),
+      notify: async (ev) => {
+        const { item, created } = inbox.create(1, deskEventItem(ev));
+        if (created) await app.deliverInbox(1, item);
+      },
+    });
+    app.addHook('onClose', async () => stop());
+  }
 
   /** Admin test: a notification to one device, by its push (Google or Apple) if it has a token and over its live socket if open. */
   app.decorate('notifyTest', async (deviceId) => {
@@ -376,6 +395,23 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
       experimental: config.appReleases.channel === 'experimental', basePath: config.basePath });
     return reply
       .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+      .header('Referrer-Policy', 'no-referrer')
+      .header('Cache-Control', 'no-store')
+      .header('Vary', 'User-Agent')
+      .header('X-Content-Type-Options', 'nosniff')
+      .type('text/html; charset=utf-8')
+      .send(html);
+  });
+
+  // A Suslik-to-Suslik invite's landing page (docs/CIRCLES.md §10.4): the code is in the fragment, never sent here.
+  // Only while the front desk is on (SUSLIK_DESK_URL: module circles, or an experimental instance's trial); off, it
+  // answers like an unknown path.
+  app.get('/peer', async (req, reply) => {
+    if (!config.desk.url) return reply.callNotFound();
+    const { html, styleHash, scriptHash } = peerPage({ userAgent: req.headers['user-agent'],
+      experimental: config.appReleases.channel === 'experimental' });
+    return reply
+      .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; script-src 'sha256-${scriptHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
       .header('Referrer-Policy', 'no-referrer')
       .header('Cache-Control', 'no-store')
       .header('Vary', 'User-Agent')
@@ -875,6 +911,15 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     const memorySources = sources || new Sources({ dir: config.sourcesDir, graphs, memoryImport: theImport, transcription });
     if (!sources && fs.existsSync(path.join(config.sourcesDir, 'status.json'))) memorySources.warm();
     registerSources(api, memorySources);
+    // Memory ▸ Contours (src/contours.js; circles phase 1, docs/CIRCLES.md §5): his own labels, the review, statements.
+    const theContours = contours || Contours.from(config, requestLog || (() => {}));
+    registerContours(api, theContours);
+    // Asks, approval, circles and askers (src/circles-proxy.js; circles phases 2 and 3): passed to desk-core literally,
+    // but for a first-time asker's suggested circle, from graph-tools (src/contours.js contact), and the proposed
+    // circles' people, which their parts' facts name (graph-tools through the contours routes' bearer).
+    registerCircles(api, theDesk, { contact: typeof theContours?.contact === 'function' ? (ids) => theContours.contact(ids) : null,
+      contours: theContours });
+    registerTaskProfiles(api, taskProfiles);
     registerOwnerZone(api, zones);
     // Personal agents (src/agents-contract.js): the agents/v1 contract the apps vendor.
     registerAgentsContract(api);
@@ -1144,13 +1189,17 @@ export async function botNotify ({ inbox, bridge = null, deliver, log = () => {}
   return { id: item.id, created, chatId: chat?.id ?? null, sessionKey: chat?.session_key ?? null };
 }
 
-export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, ownerZone = null, log = () => {} }) {
+/** graph-tools's route for taking a task-profile claim back (src/task-profiles.js); it takes the circles bearer. */
+export const PROFILES_TAKE_PATH = '/internal/profiles/take';
+
+export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, taskProfiles = null, circlesBearer = () => '', ownerZone = null, log = () => {} }) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   app.addHook('onRequest', async (req, reply) => {
     const h = req.headers.authorization || '';
     const given = Buffer.from(h.startsWith('Bearer ') ? h.slice(7).trim() : '');
     // The Mac tools' MCP endpoint has a secret of its own (the bot's MCP config holds it, not the bot's skills).
-    const secret = req.url.startsWith(MAC_MCP_PATH) ? macToolsToken : token;
+    // graph-tools takes task-profile claims back with the circles bearer (it holds that one, not the bot's secret).
+    const secret = req.url.startsWith(MAC_MCP_PATH) ? macToolsToken : req.url.startsWith(PROFILES_TAKE_PATH) ? circlesBearer() : token;
     const want = Buffer.from(secret || '');
     if (!secret || given.length !== want.length || !crypto.timingSafeEqual(given, want)) return reply.code(401).send({ error: 'bad token' });
   });
@@ -1261,6 +1310,21 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
   app.post('/internal/memory/claim', async (req) => {
     if (!memoryGate) return { ok: false, reason: 'Memory writes cannot be checked here, so nothing is saved.' };
     return memoryGate.claim(req.body || {});
+  });
+  // Least privilege for the owner's agent (src/task-profiles.js): the plugin's hook claims each memory tool call, and
+  // graph-tools takes the claim back, with its own bearer, for the call it is running.
+  app.post('/internal/profiles/claim', async (req) => {
+    if (!taskProfiles) return { ok: true };
+    return taskProfiles.claim(req.body || {});
+  });
+  app.post('/internal/profiles/take', async (req, reply) => {
+    try {
+      if (!taskProfiles?.enabled) return reply.code(404).send({ error: 'Not found' });
+      return taskProfiles.take(req.body || {});
+    } catch (e) {
+      if (e instanceof TaskProfilesError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
   });
   app.post('/internal/cards/telegram', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');

@@ -14,6 +14,13 @@
 // and the section's own views (not one person's or a path) are kept in a file, so a restart of the gateway starts
 // with them instead of seconds of waiting. A fix of the people registry (forget) drops every answer and builds the
 // ones that were kept again at once, so the next request waits only for what is left of that.
+//
+// The experimental instance reads a read-only copy of the main instance's graph, from which a pass deletes the owner's
+// sealed (locked-away) items. Until a pass has done that graph-tools refuses (503 `not_ready: "copy"`): every cached
+// answer, in memory and in the file, is dropped then, and the refusal reaches the app. Each answer from the copy names
+// the pass it was built after (`copyPass`); an answer from a new pass drops those of the others. On the copy
+// (GRAPH_READ_ONLY_COPY=1) the gateway caches nothing at all: no file, no stale answer, no answer kept between
+// requests (graph-tools keeps its own builds per pass), and an answer that names no pass is refused.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +41,11 @@ export const FACT_ACTIONS = ['date', 'remove', 'fine'];
 /** A fact's id as the graph keeps it (a UUID); never a path or a query of its own. */
 const FACT_ID = /^[0-9A-Za-z][0-9A-Za-z_-]{7,63}$/;
 const ISSUE_KINDS = ['stale_source', 'junk_person', 'duplicate', 'unnamed_group', 'stray_namespace', 'bad_date'];
+
+/** What the app is told while the read-only copy is not ready (graph-tools' own words stay in the log). */
+const NOT_READY = 'Memory is being prepared. Try again in a minute.';
+/** The pass a read-only copy's answer was built after, or null (the main instance's answers name none). */
+const passOf = (body) => (typeof body?.copyPass === 'string' && body.copyPass ? body.copyPass : null);
 
 /** view → upstream parameters (name → [min, max] for numbers, 'id' for a person id or name), cache lifetime, and
  *  whether it is one of the section's own views, kept in the cache file (a person's ties and paths are per question). */
@@ -80,9 +92,13 @@ export function cleanQuery (view, query = {}) {
 export class Graphs {
   /** @param circles names for the circles (src/circle-names.js); null: the places' headings */
   /** @param file where the section's views are kept across restarts (null: memory only) */
+  /** @param readOnlyCopy graph-tools serves a read-only copy (GRAPH_READ_ONLY_COPY=1): nothing is cached, no file */
   constructor ({ url, fetchImpl = globalThis.fetch, log = () => {}, now = () => Date.now(), timeoutMs = 30_000, maxEntries = 200, circles = null,
-    file = null, maxStaleMs = MAX_STALE_MS, saveDelayMs = 1000 }) {
+    file = null, maxStaleMs = MAX_STALE_MS, saveDelayMs = 1000, bearerFile = '', readOnlyCopy = false }) {
     this.url = String(url || '').replace(/\/+$/, '');
+    // graph-tools's plain routes take the circles bearer when task profiles are on (docs/CIRCLES.md §12b): sent
+    // whenever the gateway has it, so the assistant, which reaches graph-tools too, cannot use them without it
+    this.bearerFile = bearerFile;
     this.circles = circles;
     this.fetch = fetchImpl;
     this.log = log;
@@ -90,14 +106,68 @@ export class Graphs {
     this.timeoutMs = timeoutMs;
     this.maxEntries = maxEntries;
     this.maxStaleMs = maxStaleMs;
-    this.file = file;
+    this.copy = !!readOnlyCopy;
+    this.file = this.copy ? null : file;
     this.saveDelayMs = saveDelayMs;
-    this.cache = new Map();   // key → { at, body, view, q }
+    this.cache = new Map();   // key → { at, body, view, q, pass }
     this.pending = new Map(); // key → Promise<entry>
     this.saveTimer = null;
     this.generation = 0;
+    this.pass = null;         // the copy pass the cached answers were built after (null: none named yet)
     this.restore();
+    // A file from before (the main instance's, or one written before this mode) may hold sealed text.
+    if (this.copy && file) this.removeFile(file);
   }
+
+  /** Deletes the cache file and any half-written one beside it. */
+  removeFile (file) {
+    try {
+      const dir = path.dirname(file);
+      const base = path.basename(file);
+      fs.rmSync(file, { force: true });
+      for (const f of fs.readdirSync(dir)) if (f.startsWith(`${base}.`) && f.endsWith('.tmp')) fs.rmSync(path.join(dir, f), { force: true });
+    } catch (e) {
+      if (e.code !== 'ENOENT') this.log(`graphs: cache file: ${e.message}`);
+    }
+  }
+
+  /**
+   * graph-tools' read-only copy is not ready (a pass has not deleted his sealed items from it yet): every cached view
+   * is dropped, in memory and in the file, nothing is built again, and loads on their way are not stored. Returns the
+   * 503 for the app.
+   */
+  notReady (view, why) {
+    this.log(`graphs: ${view}: the copy is not ready (${why}); every cached view dropped`);
+    this.cache.clear();
+    this.generation += 1;
+    this.pending.clear();
+    this.pass = null;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    if (this.file) this.removeFile(this.file);
+    return new GraphsError(503, NOT_READY, { not_ready: 'copy' });
+  }
+
+  /** An answer from another pass than the cached ones: those are dropped, and loads on their way are not stored. */
+  newPass (pass) {
+    this.log(`graphs: copy pass ${pass}; the answers of other passes dropped`);
+    this.pass = pass;
+    for (const [key, e] of this.cache) if (e.pass !== pass) this.cache.delete(key);
+    this.generation += 1;
+    this.pending.clear();
+    this.saveSoon();
+  }
+  /** The circles bearer, when the gateway has one (SUSLIK_CIRCLES_BEARER_FILE). */
+  auth () {
+    if (!this.bearerFile) return {};
+    try {
+      const t = fs.readFileSync(this.bearerFile, 'utf8').trim();
+      return t ? { authorization: `Bearer ${t}` } : {};
+    } catch {
+      return {};
+    }
+  }
+
 
   get enabled () { return !!this.url; }
 
@@ -112,8 +182,10 @@ export class Graphs {
     this.generation += 1;
     this.pending.clear();
     this.saveSoon();
+    const generation = this.generation;
     (async () => {
       for (const [key, e] of was) {
+        if (this.generation !== generation) return; // the copy is not ready, or a new pass came: nothing rebuilt
         if (!isKept(e.view) || this.cache.has(key)) continue;
         await this.load(e.view, e.q, key).catch((err) => this.log(`graphs: rebuild ${e.view}: ${err.message}`));
       }
@@ -179,9 +251,10 @@ export class Graphs {
   /**
    * A view's cached answer at any age, never waiting on the graph: null when there is none yet. An answer past its
    * lifetime starts a refresh in the background (the next peek has it). For views served without decoration.
+   * Always null on the read-only copy, which caches nothing (the caller asks with get).
    */
   peek (view, query = {}) {
-    if (!this.enabled) return null;
+    if (!this.enabled || this.copy) return null;
     const q = cleanQuery(view, query);
     const key = `${view}?${new URLSearchParams(Object.entries(q).sort()).toString()}`;
     const hit = this.cache.get(key);
@@ -203,16 +276,26 @@ export class Graphs {
     return { ...body, cachedAt: new Date(entry.at).toISOString(), stale };
   }
 
-  /** One upstream call per key at a time; only 200 answers are cached. */
+  /** One upstream call per key at a time; only 200 answers are cached, and none on the read-only copy. */
   load (view, q, key) {
     if (this.pending.has(key)) return this.pending.get(key);
     const generation = this.generation;
     const p = this.fetchView(view, q).then((body) => {
+      const pass = passOf(body);
+      // the copy's every answer names its pass: one that does not may predate the deletion of his sealed items
+      if (this.copy && !pass) throw this.notReady(view, 'an answer without copyPass');
       // graph-tools serves its last answer at once while it builds a fresh one (`builtAt`): the answer is as old as
       // that build, so it is shown as stale and asked for again, never passed off as new.
       const built = Date.parse(body?.builtAt);
-      const entry = { at: Number.isFinite(built) ? Math.min(this.now(), built) : this.now(), body, view, q };
-      if (generation !== this.generation) return entry; // asked before a fix: answers its own request only
+      const entry = { at: Number.isFinite(built) ? Math.min(this.now(), built) : this.now(), body, view, q, pass };
+      if (generation !== this.generation) {
+        // asked before a fix, a refusal or a new pass: never cached. One built after a pass known to be over (or
+        // before a refusal) is not shown either; otherwise it answers its own request only.
+        if (pass && pass !== this.pass) throw new GraphsError(503, NOT_READY, { not_ready: 'copy' });
+        return entry;
+      }
+      if (pass && pass !== this.pass) this.newPass(pass);
+      if (this.copy) return entry; // the copy keeps no answer between requests
       this.cache.delete(key);
       this.cache.set(key, entry);
       while (this.cache.size > this.maxEntries) this.cache.delete(this.cache.keys().next().value);
@@ -240,7 +323,7 @@ export class Graphs {
     let r;
     try {
       r = await this.fetch(`${this.url}/graphs/facts/${encodeURIComponent(uuid)}/${action}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(out),
+        method: 'POST', headers: { 'content-type': 'application/json', ...this.auth() }, body: JSON.stringify(out),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (e) {
@@ -273,7 +356,7 @@ export class Graphs {
     const t0 = this.now();
     let r;
     try {
-      r = await this.fetch(`${this.url}/memory/ask?${qs}`, { signal: AbortSignal.timeout(timeoutMs) });
+      r = await this.fetch(`${this.url}/memory/ask?${qs}`, { headers: this.auth(), signal: AbortSignal.timeout(timeoutMs) });
     } catch (e) {
       this.log(`graphs: memory ask: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
       throw new GraphsError(503, 'Memory is not reachable right now.');
@@ -289,13 +372,14 @@ export class Graphs {
     const t0 = this.now();
     let r;
     try {
-      r = await this.fetch(`${this.url}/graphs/${view}${qs ? `?${qs}` : ''}`, { signal: AbortSignal.timeout(this.timeoutMs) });
+      r = await this.fetch(`${this.url}/graphs/${view}${qs ? `?${qs}` : ''}`, { headers: this.auth(), signal: AbortSignal.timeout(this.timeoutMs) });
     } catch (e) {
       this.log(`graphs: ${view}: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
       throw new GraphsError(503, 'Memory is not reachable right now. Try again in a minute.');
     }
     const body = await r.json().catch(() => null);
     this.log(`graphs: ${view} ${r.status} ms=${this.now() - t0}`);
+    if (body?.not_ready === 'copy') throw this.notReady(view, `${r.status}: ${String(body.error || '').slice(0, 300)}`);
     if (r.ok && body && typeof body === 'object') return body;
     if (r.status >= 400 && r.status < 500 && body?.error) {
       const { error, ...extra } = body;

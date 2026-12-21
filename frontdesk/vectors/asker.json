@@ -1,0 +1,26 @@
+{
+ "ask": {
+  "text": "Is Alex free on the 9th in the evening?",
+  "owner_only": false,
+  "lang": "en",
+  "tz": "Europe/Lisbon"
+ },
+ "ask_sha256": "790ce2816f707ef82207af1d2ea7a913c4fc7ed8112db8e761255a9d750855c1",
+ "ask_cbor_hex": "a462747a6d4575726f70652f4c6973626f6e646c616e6762656e64746578747827497320416c65782066726565206f6e207468652039746820696e20746865206576656e696e673f6a6f776e65725f6f6e6c79f4",
+ "webauthn": {
+  "gate_nonce": "CjlJ-P9-_r9HM60xZaK51g",
+  "ts": 1765700000000,
+  "challenge_b64u": "ytKPcgjXIRWpfTRSOnbGt66fovfKUQ9j-ElgdPykt4Y"
+ },
+ "confirm": {
+  "cred_pub": "BL0X2COL3zXxmn3K4Hc5XY6DBFNiuGMLRQb8cRlSG9tEOTXLae5ULHoMz04PKPakG6JU3jS4NMjLeOOXwg5gdos",
+  "cred_hash": "88b87510a9321c2b241c8cde3daf9692947eda1b57d2655a51ff54d4a44c1128",
+  "asker": "as_aaaaaaaa",
+  "nonce": "bii8LHYhpkY",
+  "code": "788169"
+ },
+ "typed_code": {
+  "secret_hex": "94dc0b2272f3846eded7e8cae846ab58",
+  "code": "STOAWITS6OCG5XWX5DFOQRVLLA"
+ }
+}

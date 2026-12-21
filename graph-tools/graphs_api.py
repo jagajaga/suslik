@@ -38,6 +38,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import evidence as _ev
 import network as _nw
+import vault_search as _vs
 
 MAX_NODES = 80
 DEFAULT_NODES = 60
@@ -348,12 +349,16 @@ class TelegramTitles:
         self.root = os.path.join(vault_dir, "Telegram") if vault_dir else ""
         self.titles: dict[str, str] = {}
         self.at = 0.0
+        self.epoch = ""
         self.lock = threading.Lock()
 
     def get(self, chat_id: str) -> str | None:
         with self.lock:
-            if time.monotonic() - self.at > self.TTL or not self.at:
-                self.titles = self._read()
+            epoch = _vs.epoch()
+            if epoch is None:                   # what a read-only copy withholds cannot be told: no title
+                return None
+            if time.monotonic() - self.at > self.TTL or not self.at or epoch != self.epoch:
+                self.titles, self.epoch = self._read(), epoch
                 self.at = time.monotonic()
             return self.titles.get(str(chat_id))
 
@@ -370,8 +375,7 @@ class TelegramTitles:
             # one note per chat, or one per year ("Name (2019).md"): the first that says which chat it is
             for f in sorted(files, key=lambda f: (f != slug + ".md", f))[:4]:
                 try:
-                    with open(os.path.join(d, f), encoding="utf-8") as fh:
-                        head = fh.read(2000)
+                    head = _vs.head(os.path.join(d, f), 2000)
                 except OSError:
                     continue
                 cid = re.search(r"^chat_id:\s*(-?\d+)\s*$", head, re.M)
@@ -406,6 +410,7 @@ class TelegramSenders:
         self._CHANNEL = re.compile(r"^> " + re.escape(app) + r" · channel\b", re.M)
         self.files: dict[str, tuple[float, str | None, set]] = {}   # path -> (mtime, chat id, senders)
         self.titles: dict[str, str] = {}                              # chat id -> the note's title
+        self.epoch = ""                                               # what the vault withheld when they were read
         self.lock = threading.Lock()
 
     def all(self) -> dict[str, set]:
@@ -413,13 +418,18 @@ class TelegramSenders:
         return {cid: c["writers"] for cid, c in self.chats().items() if c["kind"] == "group"}
 
     def chats(self) -> dict[str, dict]:
-        """chat id -> {kind: group|private|channel, writers: {names}, days: {YYYY-MM-DD},
+        """chat id -> {kind: group|private|channel, writers: {names}, days: {YYYY-MM-DD}, mine: {YYYY-MM-DD},
         talk: {owner, other, commands}} for every chat note (talk: messages the owner and the others
-        wrote, and how many of the owner's were bot commands)."""
+        wrote, and how many of the owner's were bot commands; mine: the days the owner wrote in it)."""
         out: dict[str, dict] = {}
         if not self.root or not os.path.isdir(self.root):
             return out
         with self.lock:
+            epoch = _vs.epoch()
+            if epoch is None or epoch != self.epoch:
+                self.files, self.titles, self.epoch = {}, {}, epoch
+            if epoch is None:                   # what a read-only copy withholds cannot be told: none
+                return out
             seen = set()
             for dirpath, _, files in os.walk(self.root):
                 for f in files:
@@ -435,12 +445,13 @@ class TelegramSenders:
                     if not hit or hit[0] != m:
                         hit = (m, *self._read(path))
                         self.files[path] = hit
-                    _, cid, kind, writers, days, talk = hit
+                    _, cid, kind, writers, days, talk, mine = hit
                     if cid:
-                        c = out.setdefault(cid, {"kind": kind, "writers": set(), "days": set(),
+                        c = out.setdefault(cid, {"kind": kind, "writers": set(), "days": set(), "mine": set(),
                                                  "talk": {"owner": 0, "other": 0, "commands": 0}})
                         c["writers"] |= writers
                         c["days"] |= days
+                        c["mine"] |= mine
                         for k, v in talk.items():
                             c["talk"][k] += v
             for gone in set(self.files) - seen:
@@ -448,18 +459,18 @@ class TelegramSenders:
         return out
 
     _DAY = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2}) \d{2}:\d{2} · ", re.M)
+    _DAY_SENDER = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2}) \d{2}:\d{2} · (.+?)\*\*\s*$", re.M)
 
     def _read(self, path: str):
-        none = (None, None, set(), set(), {})
+        none = (None, None, set(), set(), {}, set())
         try:
-            with open(path, encoding="utf-8") as fh:
-                head = fh.read(1500)
-                cid = re.search(r"^chat_id:\s*(-?[\w-]+)\s*$", head, re.M)
-                kind = ("group" if self._HEAD.search(head) else "private" if self._PRIVATE.search(head)
-                        else "channel" if self._CHANNEL.search(head) else None)
-                if not cid or not kind:
-                    return none
-                text = head + fh.read()
+            head = _vs.head(path, 1500)
+            cid = re.search(r"^chat_id:\s*(-?[\w-]+)\s*$", head, re.M)
+            kind = ("group" if self._HEAD.search(head) else "private" if self._PRIVATE.search(head)
+                    else "channel" if self._CHANNEL.search(head) else None)
+            if not cid or not kind:
+                return none
+            text = _vs.read(path)
         except OSError:
             return none
         alias = re.search(r'^aliases:\s*\["([^"]+)"', head, re.M)
@@ -475,8 +486,12 @@ class TelegramSenders:
                     talk["commands"] += 1
             else:
                 talk["other"] += 1
+        # the notes name who wrote, never an id: a private chat with someone of his own name (its title) cannot tell
+        # his days from theirs, so none are his there
+        same = kind == "private" and alias is not None and alias.group(1).strip() == self.owner
+        mine = {d for d, n in self._DAY_SENDER.findall(text) if self.owner and n.strip() == self.owner and not same}
         return (cid.group(1).lstrip("-"), kind, {n.strip() for n in self._SENDER.findall(text) if n.strip()},
-                set(self._DAY.findall(text)), talk)
+                set(self._DAY.findall(text)), talk, mine)
 
 
 def _common_labels(names: list[str]) -> tuple[str, ...]:
@@ -499,11 +514,15 @@ class MailThreads:
         self.root = os.path.join(vault_dir, "Gmail")
         self.at = 0.0
         self.share: dict[str, float] = {}
+        self.epoch = ""
         self.lock = threading.Lock()
 
     def pairs(self) -> dict[str, float]:
         with self.lock:
-            if self.at and time.monotonic() - self.at < self.TTL:
+            epoch = _vs.epoch()
+            if epoch is None:                   # what a read-only copy withholds cannot be told: none
+                return {}
+            if self.at and time.monotonic() - self.at < self.TTL and epoch == self.epoch:
                 return self.share
             people: dict[str, set] = defaultdict(set)
             tied: dict[str, set] = defaultdict(set)
@@ -512,8 +531,7 @@ class MailThreads:
                     if not f.endswith(".md"):
                         continue
                     try:
-                        with open(os.path.join(dirpath, f), encoding="utf-8", errors="replace") as fh:
-                            m = self._EMAILS.search(fh.read(3000))
+                        m = self._EMAILS.search(_vs.head(os.path.join(dirpath, f), 3000))
                     except OSError:
                         continue
                     if not m:
@@ -528,7 +546,7 @@ class MailThreads:
                         ordered = sorted(es)
                         tied[d] |= {(a, b) for i, a in enumerate(ordered) for b in ordered[i + 1:]}
             self.share = {d: len(tied[d]) / (len(ps) * (len(ps) - 1) // 2) for d, ps in people.items() if len(ps) >= 2}
-            self.at = time.monotonic()
+            self.at, self.epoch = time.monotonic(), epoch
             return self.share
 
 
@@ -635,6 +653,10 @@ class Graphs:
         self._queued: set = set()
         self._asked: dict = {}                  # (view, query) -> when the apps last asked (monotonic)
         self._tl = threading.local()
+        # () -> what changes when the graph under these caches is replaced, raising while it may not be read
+        # (server.py: sealed_copy.Gate.check on a read-only copy). Every cached answer is dropped when it changes.
+        self.epoch = None
+        self.not_ready = "Your memory is being prepared. Try again in a few minutes."   # 503's message (server.py)
 
     # ── who actually shares a place with whom (evidence.py) ───────────────────────────────────────
     def contexts(self) -> _ev.Contexts:
@@ -720,9 +742,7 @@ class Graphs:
             wa = {}
         phones = {k: v for k, v in (wa.get("phones") or {}).items() if isinstance(v, dict)}
         wa_chats = self.wa_senders.chats()
-        # WhatsApp's export writes a line into every chat on the day it was made: that day is no sign of life
-        wa_ends = Counter(max(c["days"]) for c in wa_chats.values() if c["days"])
-        wa_export = next((d for d, n in wa_ends.most_common(1) if n >= 5 and n * 4 >= len(wa_chats)), None)
+        wa_export = wa_export_day(wa_chats)
 
         def wa_days(cid):
             days = sorted(wa_chats[cid]["days"])
@@ -857,13 +877,28 @@ class Graphs:
             with self._lock:
                 self._asked[(view, tuple(sorted(q.items())))] = time.monotonic()
         self._tl.built = None
+        before = self._epoch_now()
         body = self._view(view, q)
         built = self._tl.built
         out = dict(body)
+        if before is not None:
+            # a pass while it was built: parts of it may be from the graph before (the gateway keys its cache on this)
+            if self._epoch_now() != before:
+                raise ApiError(503, self.not_ready, not_ready="copy")
+            out["copyPass"] = before
         out["builtAt"] = datetime.fromtimestamp(
             time.time() - (time.monotonic() - built if built is not None else 0), tz=timezone.utc
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
         return out
+
+    def _epoch_now(self):
+        """The graph's epoch (a read-only copy's pass id), None without one; ApiError 503 while it may not be read."""
+        if self.__dict__.get("epoch") is None:
+            return None
+        try:
+            return self.epoch()
+        except Exception as e:                       # noqa: BLE001 - not ready is not "no data"
+            raise ApiError(503, self.not_ready, not_ready="copy") from e
 
     def _view(self, view: str, q: dict) -> dict:
         self.eng.reload_if_changed()
@@ -892,12 +927,16 @@ class Graphs:
         """`build()`'s value, kept for `ttl` seconds. Past that, with the background worker on (start_background), a
         request gets the old value at once and the worker builds a new one; without it (tests, tools), or for a value
         never built, the caller builds it. One build per key at a time: concurrent callers wait for the same build."""
+        epoch = self._epoch_now()                       # raises: nothing is read
         gone = self._not_people()
         tl = self.__dict__.setdefault("_tl", threading.local())
         flights = self.__dict__.setdefault("_flights", {})
         with self._lock:
+            if self._cache.get("_epoch") != epoch:         # another graph: nothing cached from the last one is kept
+                self._meeting_ids, self._names, self._totals = None, {}, {}
+                self._cache = {"_not_people": gone, "_epoch": epoch}
             if self._cache.get("_not_people") != gone:   # the owner marked or unmarked a "person": every view changes
-                self._cache = {"_not_people": gone}
+                self._cache = {"_not_people": gone, "_epoch": epoch}
             hit = self._cache.get(key)
             if hit and time.monotonic() - hit[0] < ttl:
                 tl.built = hit[0]               # the outermost call returns last: its time is the answer's
@@ -906,10 +945,10 @@ class Graphs:
                 self._enqueue(key, ttl, build)
                 tl.built = hit[0]
                 return hit[1]
-            flight = flights.get(key)
+            flight = flights.get((epoch, key))           # a build from the graph before is not joined
             own = flight is None
             if own:
-                flight = flights[key] = _Flight()
+                flight = flights[(epoch, key)] = _Flight()
         if not own:
             flight.done.wait()
             if flight.error is not None:
@@ -920,13 +959,14 @@ class Graphs:
             flight.value = build()
             flight.at = time.monotonic()
             with self._lock:
-                self._cache[key] = (flight.at, flight.value)
+                if self._cache.get("_epoch") == epoch:   # not if a pass came while it was built: that is the old graph
+                    self._cache[key] = (flight.at, flight.value)
         except BaseException as e:
             flight.error = e
             raise
         finally:
             with self._lock:
-                flights.pop(key, None)
+                flights.pop((epoch, key), None)
             flight.done.set()
         tl.built = flight.at
         return flight.value
@@ -1431,8 +1471,7 @@ class Graphs:
                     if not f.endswith(".md"):
                         continue
                     try:
-                        with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
-                            text = fh.read(6000)
+                        text = _vs.head(os.path.join(dirpath, f), 6000)
                     except OSError:
                         continue
                     fm = re.match(r"\A---\n(.*?)\n---\n", text, re.S)
@@ -1833,6 +1872,53 @@ class Graphs:
         memo[pid] = why
         return why
 
+    # ── the circle Suslik suggests for someone who asks for the first time (frontdesk/desk_todo.py) ──
+    def contact(self, ids) -> dict:
+        """{people: {registry id: {circle, reason}}} for those of `ids` (at most CONTACT_IDS) the owner writes to in
+        their own chat (Telegram or WhatsApp): `weekly` (he wrote to them in each of the last CONTACT_WEEKS weeks,
+        counted back from today) suggests Friends and family, `messaged` (he wrote to them at least once) People I
+        know. Any other id, and anyone he never wrote to, is left out: no reason, no suggestion. Only the days he
+        wrote count, never theirs, so "you message Nina every week" is true; with no OWNER_NAME none are known."""
+        ids = [i for i in (ids or [])[:CONTACT_IDS] if isinstance(i, str) and _PERSON_ID.fullmatch(i)]
+        if not ids:
+            return {"people": {}}
+        pl = self.eng._people()
+        tg = self.senders.chats()
+        wa = self.wa_senders.chats()
+        wa_export = wa_export_day(wa)
+        try:
+            with open(self.wa_meta_file, encoding="utf-8") as fh:
+                phones = {k: v for k, v in (json.load(fh).get("phones") or {}).items() if isinstance(v, dict)}
+        except (OSError, ValueError, AttributeError):
+            phones = {}
+        today = self.now().date()
+        out = {}
+        for pid in dict.fromkeys(ids):
+            try:
+                p = pl.person(pid)
+            except Exception:
+                p = None
+            if p is None or getattr(p, "owner", False):
+                continue
+            days = set()
+            for uid in getattr(p, "tg", ()) or ():
+                c = tg.get(str(uid).lstrip("-"))
+                if c and c["kind"] == "private":
+                    days |= c["mine"]
+            for cid, c in wa.items():
+                phone = re.sub(r"\D", "", cid)
+                if c["kind"] == "private" and phone and (phones.get(phone) or {}).get("person") is not None:
+                    try:
+                        q = pl.person(phones[phone]["person"])
+                    except Exception:
+                        q = None
+                    if q is not None and q.id == p.id:
+                        days |= c["mine"] - {wa_export}
+            reason = contact_reason(days, today)
+            if reason:
+                out[pid] = {"circle": CONTACT_CIRCLES[reason], "reason": reason}
+        return {"people": out}
+
     def is_junk(self, pid) -> bool:
         return self.junk_of(pid) is not None
 
@@ -1964,6 +2050,8 @@ class Graphs:
         where = ("WHERE coalesce(e.date_ok, false) = false AND e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL "
                  "AND e.invalid_at < e.valid_at AND e.valid_at >= $recent")
         recent = now - timedelta(days=REVIEW_DAYS)
+        with self._lock:
+            epoch = self._cache.get("_epoch")             # the graph this count is read from (a copy's pass)
         with self.eng.driver.session() as s:
             rows = [r.data() for r in s.run(
                 "MATCH (a:Entity)-[e:RELATES_TO]->(b:Entity) " + where + " "
@@ -1974,7 +2062,9 @@ class Graphs:
         for r in rows:
             pl = place(self.eng, r["g"] or "", self.titles)
             out.append(date_issue(r, pl, place_text(pl)))
-        self._totals["bad_date"] = max(int(total or 0), len(out))
+        with self._lock:
+            if self._cache.get("_epoch") == epoch:       # not over a newer pass's: this count is from the graph before
+                self._totals["bad_date"] = max(int(total or 0), len(out))
         return out
 
     HISTORY_TTL = 3600.0
@@ -2130,6 +2220,36 @@ def junk_reason(name: str) -> str | None:
         if rx.search(name or ""):
             return why
     return None
+
+
+CONTACT_IDS = 50                 # people one contact() call answers for
+CONTACT_WEEKS = 4                # "every week": he wrote to them in each of the last this many weeks
+CONTACT_CIRCLES = {"weekly": "family_friends", "messaged": "known"}    # frontdesk/circle_parts.json's circle ids
+_PERSON_ID = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+
+
+def wa_export_day(wa_chats: dict) -> str | None:
+    """WhatsApp's export writes a line into every chat on the day it was made: that day is no sign of life. It is the
+    newest day of most chats (5 at least, a quarter of them)."""
+    ends = Counter(max(c["days"]) for c in wa_chats.values() if c["days"])
+    return next((d for d, n in ends.most_common(1) if n >= 5 and n * 4 >= len(wa_chats)), None)
+
+
+def contact_reason(days: set, today: date) -> str | None:
+    """Why Suslik suggests a circle, from the days (YYYY-MM-DD) the owner wrote to someone: "weekly" when he wrote in
+    each of the last CONTACT_WEEKS weeks (week k is the 7 days ending 7k days before today), "messaged" when he wrote
+    at least once, else None. A day after today (a clock behind) counts for nothing."""
+    seen = set()
+    for d in days:
+        try:
+            ago = (today - date.fromisoformat(d)).days
+        except (TypeError, ValueError):
+            continue
+        if ago >= 0:
+            seen.add(ago // 7)
+    if all(k in seen for k in range(CONTACT_WEEKS)):
+        return "weekly"
+    return "messaged" if seen else None
 
 
 def chat_junk_reason(chat: dict | None) -> str | None:

@@ -38,8 +38,8 @@ HOST_SCRIPTS = ["scripts/ci-image-scan.sh", "scripts/ci-browsers.sh", "scripts/c
                 "setup/gate/scripts/check-subset.sh", "scripts/dev", "scripts/e2e-install-test.sh",
                 "scripts/e2e-modules.sh", "setup/gate/wasm/build.sh", "scripts/ci-containers.sh",
                 "telegram-backup/tools/release-build.sh", "scripts/ci-buildkit.sh", "scripts/ci-tmpfs.sh",
-                "scripts/ci-slot.sh", "scripts/ci-images.sh", "scripts/ci-janitor.sh", "scripts/ci-push-base.sh",
-                "scripts/ci-offline-browser.sh", "scripts/ci-venv.sh"]
+                "scripts/ci-slot.sh", "scripts/ci-images.sh", "scripts/ci-janitor.sh", "tests/federation_kat.sh",
+                "scripts/ci-push-base.sh", "scripts/ci-offline-browser.sh", "scripts/ci-venv.sh"]
 
 # A stop, kill or removal whose target is computed (a filter, a list, a project, a prune) instead of
 # a name the job gave its own container.
@@ -703,7 +703,19 @@ def test_every_attestation_pushed_to_a_registry_reads_its_jobs_own_login():
 # "Runners"). In Docker's default place, system.slice, none of the runners' weights or limits held: on 14 Dec the go
 # tools' build kept 55 threads runnable and the install test's nested daemon 22, on the box's 20 cores.
 SLICED = re.compile(r'--cgroup-parent (?:ghr-(?:jobs|browsers)\.slice|"\$CGROUP_PARENT")[\s}]')
-CAPPED = re.compile(r'--cpus (?:[1-8]\b|"\$CPUS")')
+CAPPED = re.compile(r'--cpus (?:[1-8]\b|"\$CPUS"|"\$\{FEDERATION_CPUS:-[1-8]\}")')   # the federation jobs' default
+
+
+def test_the_federation_jobs_cpu_setting_stays_within_the_cap():
+    """CAPPED trusts `--cpus "${FEDERATION_CPUS:-N}"`: a workflow that sets FEDERATION_CPUS must keep it to 1..8 too."""
+    seen = 0
+    for name in NAMES:
+        with open(os.path.join(WF, name), encoding="utf-8") as f:
+            text = f.read()
+        for found in re.findall(r"FEDERATION_CPUS:\s*[\"']?([^\"'\s#]+)", text):
+            seen += 1
+            assert found.isdigit() and 1 <= int(found) <= 8, (name, found)
+    assert seen >= 1
 
 
 def test_every_container_ci_starts_runs_in_a_runners_slice_with_a_cap_on_its_cores():
@@ -723,7 +735,7 @@ def test_every_container_ci_starts_runs_in_a_runners_slice_with_a_cap_on_its_cor
             if "ghr-browsers.slice" in code:
                 browsers += 1
                 assert "-e LP_NUM_THREADS=2 " in code, (where, code.strip())
-    assert found >= 18 and browsers == 5
+    assert found >= 18 and browsers == 5   # with the asker page's browser (test.yml harness)
     with open(os.path.join(ROOT, "scripts", "ci-buildkit.sh"), encoding="utf-8") as f:
         text = f.read()
     assert "\nCGROUP_PARENT=ghr.slice\n" in text and re.search(r"\nCPUS=[1-8]\n", text)

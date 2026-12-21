@@ -1217,7 +1217,8 @@ def test_a_key_that_may_use_no_model_fails_the_install_before_anything_is_built(
     w.boot.run_from("certificate")
     st = w.setup.status(0)
     assert st["done"] is False and st["failed"]["step"] == "install"
-    assert w.fake.index("install", "--answers") == -1 and w.fake.index("build") == -1
+    # no build command (an argument "build"); pulling a pinned builder base image (caddy:…-builder) is no build
+    assert w.fake.index("install", "--answers") == -1 and not [c for c in w.fake.calls if "build" in c]
     assert st["failed"]["message"].startswith("The OpenAI API key cannot use any model the assistant runs on (gpt-5.6-sol")
     assert "SECRETSECRET" not in json.dumps(st)
     assert w.fake.index("setup-owner") == -1
@@ -1236,7 +1237,8 @@ def test_a_key_the_model_listing_refuses_fails_the_install_before_anything_is_bu
     assert f"HTTP {refused}" in st["failed"]["log_tail"]
     assert st["failed"]["retry"] == "answers"
     assert ANTHROPIC not in json.dumps(st)
-    assert w.fake.index("install", "--answers") == -1 and w.fake.index("build") == -1 and w.key_checks == []
+    # no build command (an argument "build"); pulling a pinned builder base image (caddy:…-builder) is no build
+    assert w.fake.index("install", "--answers") == -1 and not [c for c in w.fake.calls if "build" in c] and w.key_checks == []
 
 
 def test_an_owner_bot_model_or_a_provider_that_does_not_answer_keeps_the_installer_s_model(tmp_path):

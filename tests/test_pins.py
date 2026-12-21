@@ -73,7 +73,7 @@ def test_the_line_reader_agrees_with_a_yaml_parser():
 
 
 def test_the_build_matrix_covers_every_dockerfile_of_the_public_tree():
-    built = {os.path.join(m["context"], m["dockerfile"]) for m in pins.build_matrix()}
+    built = {os.path.normpath(os.path.join(m["context"], m["dockerfile"])) for m in pins.build_matrix()}
     # the A/B feeder image and the first host's browser image belong to its own compose file (the
     # first host's LinkedIn MCP image is built from files outside this repository)
     # the examples of the owner's own modules are his to build (tests/test_owner_modules.py)
