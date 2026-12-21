@@ -635,6 +635,11 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(1)        # the unit restarts on every new file: at most one pass a second
         return 0
     if cmd == "serve":
+        try:
+            from . import proton_link
+            proton_link.serve()
+        except (ImportError, OSError):
+            print("Proton Pass link unavailable", file=sys.stderr)
         while True:
             try:
                 ops = Ops()

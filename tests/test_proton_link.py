@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""A browser login through both phone protocols, with a fake CLI and no Proton account."""
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from test_connector import C, conn, host  # noqa: F401
+from test_selfadmin import env  # noqa: F401
+from selfadmin import logins, passvault, proton_link as link, store
+
+URL = "https://account.proton.me/desktop/login?app=pass#abc123456789Example"
+KEY = "pst_mock::secret"
+
+
+@pytest.fixture
+def api(env, host, conn, tmp_path, monkeypatch):
+    folder = tmp_path / "private"
+    binary = tmp_path / "pass-cli"
+    binary.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+import os, sys, time
+args = sys.argv[1:]
+here = Path(__file__).parent
+if args == ["login"]:
+    if os.getenv("PROTON_PASS_PERSONAL_ACCESS_TOKEN"):
+        sys.exit(0 if os.getenv("PROTON_PASS_PERSONAL_ACCESS_TOKEN") == "pst_mock::secret" else 1)
+    print("open link")
+    print("https://account.proton.me/desktop/login?app=pass#abc123456789Example", flush=True)
+    while not (here / "authorized").exists():
+        time.sleep(0.01)
+elif args[:3] == ["item", "list", "Bot"]:
+    print('{"items": []}')
+elif args[:2] == ["pat", "create"] and args[-2:] == ["--expiration","3m"]:
+    print("PROTON_PASS_PERSONAL_ACCESS_TOKEN=pst_mock::secret")
+elif args[:3] == ["pat", "access", "grant"]:
+    assert args[-4:] == ["--vault-name","Bot","--role","viewer"]
+    sys.exit(1 if (here / "refuse").exists() else 0)
+elif args == ["logout"]:
+    pass
+else:
+    sys.exit(2)
+""")
+    binary.chmod(0o700)
+    for k, v in {"SUSLIK_PROTON_HOME": str(folder), "LOGINS": "on", "LOGINS_PASS_CLI": str(binary),
+                 "LOGINS_PROVIDER": "protonpass", "STACK_LAYOUT": "hardened", "DOCKER_HOST": "tcp://docker-proxy:2375"}.items():
+        monkeypatch.setenv(k, v)
+    host._settings["PROTON_PASS_ADDON_DIR"] = str(folder)
+    monkeypatch.setattr(link, "login", link.Login())
+    worker = link.serve()
+    http = ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: "test"))
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+
+    def call(method, path, body=None, auth="test"):
+        req = urllib.request.Request(f"http://127.0.0.1:{http.server_port}/v1/" + path, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"authorization": "Bearer " + auth, "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        yield call
+    finally:
+        link.login.cancel()
+        http.shutdown()
+        http.server_close()
+        worker.shutdown()
+        worker.server_close()
+
+
+def wait_state(state):
+    for _ in range(250):
+        if link.call()["state"] == state:
+            return
+        time.sleep(0.02)
+    assert link.call()["state"] == state
+
+
+START = {"device": "7", "way": "oauth2"}
+PATH = "ext/proton-pass"
+
+
+def test_browser_to_scoped_vault_and_disconnect(api, tmp_path):
+    assert api("POST", PATH + "/signin", START, auth="wrong")[0] in (401, 403)
+    assert api("GET", PATH)[1]["state"] == "needs_signin"
+    assert any(r["id"] == "proton-pass" for r in api("GET", "ext")[1]["extensions"])
+    assert any(r["id"] == "proton-pass" for r in api("GET", "connectors")[1]["connectors"])
+    status, row = api("POST", PATH + "/signin", START)
+    assert status == 200 and row["signin"]["login"]["url"] == URL, row
+    assert api("POST", "connectors/proton-pass/oauth", {"device": "7"})[1] == {"url": URL}
+    assert api("POST", PATH + "/signin", {**START, "device": "8"})[0] == 409
+    for route in [PATH, PATH + "/signin", "ext", "connectors", "state"]:
+        assert URL not in str(api("GET", route))
+    (tmp_path / "authorized").touch()
+    wait_state("connected")
+    assert api("GET", PATH)[1]["accounts"][0]["label"] == "bot"
+    assert api("POST", PATH + "/signin", START)[0] == 409
+    logins._gate()
+    token = Path(passvault.provider().pat_path())
+    assert token.read_text() == KEY
+    assert api("DELETE", PATH + "/accounts/bot")[1]["state"] == "needs_signin"
+    assert not token.exists()
+    assert not os.path.exists(store.spath("app-staged-secrets.json"))
+    for f in tmp_path.rglob("*"):
+        if f.is_file() and f.name != "pass-cli":
+            assert KEY.encode() not in f.read_bytes() and URL.encode() not in f.read_bytes()
+
+
+def test_cancel_timeout_and_rejected_grant(api, tmp_path, monkeypatch):
+    assert api("POST", PATH + "/signin", START)[0] == 200
+    assert api("DELETE", PATH + "/signin")[0] == 200
+    wait_state("needs_signin")
+    with monkeypatch.context() as m:
+        m.setattr(link, "TIMEOUT", .05)
+        assert api("POST", PATH + "/signin", START)[0] == 200
+        wait_state("failed")
+        assert "expired" in link.call()["detail"]
+    (tmp_path / "refuse").touch()
+    (tmp_path / "authorized").touch()
+    assert api("POST", "connectors/proton-pass/oauth", START)[0] == 200
+    wait_state("failed")
+    assert not logins.proton_field()["set"]
+    assert api("DELETE", "more/proton-pass?account=bot")[0] == 200
+
+
+def test_private_client_forbids_untrusted_login_links():
+    for bad in [URL.replace("https:", "http:"), URL.replace(".me/", ".me.evil.org/"),
+                URL.replace("account.", "attacker@account."), URL.split("#")[0]]:
+        assert not link.LOGIN_URL.fullmatch(bad.encode())

@@ -265,10 +265,25 @@ executable at `pass-cli` inside it and create `state/` there with mode 700, owne
 Set `PROTON_PASS_ADDON_DIR` to that absolute directory and `LOGINS=on`, with the Proton Pass provider.
 Recreate selfadmin with the browser helper and updated secrets panel. Only selfadmin mounts this directory.
 
-In **Secrets → API keys & secrets → Proton Pass**, save a [personal access token](https://developer.proton.me/pass-cli/reference/pat)
-with Viewer access to the Bot vault only. The worker checks the named vault before replacing a token.
-Use the same field to rotate or remove it. Removal clears local access, the site index and login grants.
-Revoke the token in Proton to invalidate it elsewhere. Existing website sessions need their own logout.
+In **Settings → Connections → Add a service → Proton Pass**, choose **Sign in with Proton**.
+Use a separate Proton account with Viewer access to the shared Bot vault. Complete the
+[browser login](https://developer.proton.me/pass-cli/reference/login) on Proton's site and return
+to Suslik. The page checks the result automatically. The link expires after five minutes at most.
+Opening it again on the same device while waiting reuses the active request.
+
+The owner starts sign-in through the authenticated Connections API. Only that start response
+contains the Proton URL. The temporary account session runs inside selfadmin in memory-backed
+storage. It creates a three-month Viewer token for the configured vault. The worker verifies
+that token before saving it and drops the temporary session. Suslik does not renew the token
+on its own. Disconnect and sign in again when it expires.
+
+If the account cannot grant Viewer access or needs a separate Pass password, use the signed
+**Secrets → API keys & secrets → Proton Pass** field to save a
+[personal access token](https://developer.proton.me/pass-cli/reference/pat) with Viewer access
+only to Bot. Never send the token, password or browser sign-in URL in chat.
+
+Disconnect clears local access, the site index and login grants. Revoke the token in Proton to
+invalidate it elsewhere. Existing website sessions need their own logout.
 
 ## Tests
 

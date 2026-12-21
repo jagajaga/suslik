@@ -240,6 +240,7 @@ GOOGLE_APIS = (
 # the installed apps draw (extensions[] and more.connectors[]), whose oauth2 sign-in asks Google for the full drive scope
 # on top of what the account allows (docs/modules/google.md "Google Drive"). GOOGLE_DRIVE_READ_<LABEL>=on in
 # secrets.env is the gate google-actions checks; removing the access clears it.
+PROTON_ID = "proton-pass"
 DRIVE_ID = "google-drive"
 DRIVE_GATE = "GOOGLE_DRIVE_READ_"
 DRIVE_APIS = "drive.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com"
@@ -1191,8 +1192,67 @@ class Connector:
                 "on": on, "needs": [], "signin": {"ways": [], "login": None}, "accounts": [], "stores": [], "runs": [],
                 "memory": None, "backup": None, "settings": [], "actions": []}
 
+    def proton(self, kind, action="status", device=""):
+        """Both installed app protocols use the same private login worker."""
+        settings = self.host.settings()
+        if not settings.get("PROTON_PASS_ADDON_DIR"):
+            if action == "status":
+                return None
+            raise Refused(404, "unknown", "Proton Pass is not enabled")
+        try:
+            # Older workers have no link module during a rolling update.
+            from selfadmin import proton_link
+            result = proton_link.call(action, device)
+        except (ImportError, ValueError, OSError):
+            result = {}
+        if result.get("error"):
+            raise Refused(409, "proton_login", result["error"])
+        if not result and action != "status":
+            raise Refused(503, "unavailable", "The Proton Pass worker is unavailable. Try again.")
+        if kind == "oauth":
+            return {"url": result["url"]}
+        state = "connecting" if result.get("url") else result.get("state", "unavailable")
+        connected = state == "connected"
+        vault = settings.get("LOGINS_VAULT") or "Bot"
+        way = {"kind": "oauth2", "label": "Sign in with Proton",
+               "steps": [f"Use a separate Proton account with Viewer access to the shared {vault} vault.",
+                         "Finish signing in at Proton, then return to Suslik. No code to copy."]}
+        row = {"id": PROTON_ID, "title": "Proton Pass", "state": state, "on": connected,
+               "blurb": f"Use saved website logins from your {vault} vault.",
+               "reads": f"The server uses a temporary account session to create 3 months of Viewer access to {vault}. "
+                        "Disconnect removes the saved token here. You can revoke it in Proton.",
+               "detail": result.get("detail", "Finish signing in at Proton." if result else "Login service unavailable."),
+               "accounts": [{"label": "bot", "name": f"{vault} vault"}] if connected else [], "needsKeys": []}
+        if kind == "more":
+            return {**row, "kind": "form", "source": "catalog", "auth": [way], "fields": [],
+                    "state": {"connecting": "waiting", "needs_signin": "off"}.get(state, state),
+                    "steps": way["steps"], "multiple": False, "needsSignin": not connected,
+                    "addon": {"reads": [f"{vault} vault"], "writes": [], "schedule": "On request", "recipe": "proton-pass"}}
+        login = None
+        if result.get("url"):
+            login = {"kind": "oauth2", "state": "open_url", "url": result["url"], "fields": [], "detail": row["detail"]}
+        elif connected:
+            login = {"kind": "oauth2", "state": "done", "detail": row["detail"], "fields": []}
+        return {**row, "icon": {"sf": "key.fill", "material": "vpn_key"}, "source": "builtin",
+                "account": None, "order": 66, "facets": ["tools", "addon"], "actions": ["signin"],
+                "needs": [], "signin": {"ways": [{**way, "fields": []}], "login": login}, "stores": [], "runs": [],
+                "memory": None, "backup": None, "settings": []}
+
+    def proton_route(self, method, rest, body):
+        if method == "POST" and rest == ["signin"] and body.get("way") == "oauth2":
+            return self.proton("ext", "start", body.get("device"))
+        if method == "DELETE" and rest == ["accounts", "bot"]:
+            return self.proton("ext", "disconnect")
+        if (method == "GET" and rest in ([], ["signin"])) or (method == "DELETE" and rest == ["signin"]):
+            row = self.proton("ext", "cancel" if method == "DELETE" else "status")
+            if row:
+                return row["signin"] if rest else row
+        raise Refused(404, "unknown", "No such Proton Pass action")
+
     def with_drive(self, more: dict) -> dict:
         """`more` with the Google Drive row after its connectors, or as it was when the row cannot be made."""
+        if row := self.proton("more"):
+            more = {**more, "connectors": [*more.get("connectors", []), row]}
         try:
             if not self.drive_shown():
                 return more
@@ -1203,6 +1263,8 @@ class Connector:
 
     def with_shown(self, out: dict) -> dict:
         """The overview with these rows after its own, or exactly as it was when they cannot be added."""
+        if row := self.proton("ext"):
+            out = {**out, "extensions": [*out["extensions"], row]}
         try:
             if self.drive_shown():
                 out = {**out, "extensions": [*out["extensions"], self.drive_ext(), self.assistant_ext()]}
@@ -2745,6 +2807,8 @@ def make_handler(conn: Connector, token: callable):
             reg = conn.more.registry
             if method == "GET" and not rest:
                 return conn.with_drive(conn.more.state())
+            if rest == [PROTON_ID, "oauth"] and method == "POST":
+                return conn.proton("oauth", "start", self._body().get("device"))
             if rest[:1] == [DRIVE_ID] and rest[1:] == ["oauth"]:
                 return conn.drive_route(method, "oauth", [], self._body(), {})
             if rest[:1] == ["proposals"]:
@@ -2809,6 +2873,8 @@ def make_handler(conn: Connector, token: callable):
         def _ext(self, method: str, rest: list[str]) -> dict:
             """/v1/ext/...: the one extension standard's routes (scripts/extension_api.py checks the rest)."""
             ext = conn.ext
+            if rest[:1] == [PROTON_ID]:
+                return conn.proton_route(method, rest[1:], self._body() if method == "POST" else {})
             if rest[:1] == [DRIVE_ID]:
                 return conn.drive_route(method, "ext", rest[1:], self._body() if method in ("POST", "PUT") else {}, {})
             if rest[:1] == [ASSISTANT_ID]:
@@ -2904,6 +2970,11 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.login(c))
                     if len(parts) == 3 and method == "DELETE":
                         return self._send(200, conn.cancel_login(c))
+                if parts == ["v1", "more", PROTON_ID] and method == "DELETE":
+                    account = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("account", [""])[0]
+                    if account not in ("", "bot"):
+                        raise Refused(404, "unknown", "No such Proton Pass account")
+                    return self._send(200, conn.proton("more", "disconnect"))
                 if parts[:2] == ["v1", "more"] and len(parts) == 3 and parts[2] == DRIVE_ID:
                     query = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
                     return self._send(200, conn.drive_route(method, "more", [], {}, query))

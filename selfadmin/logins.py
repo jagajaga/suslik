@@ -104,9 +104,12 @@ def proton_field() -> dict | None:
             "last4": None, "changed": None, "set": os.path.isfile(provider.pat_path())}
 
 
-def change_proton(ops, token: str | None) -> str:
+def change_proton(ops, token: str | None, *, from_link: bool = False) -> str:
     if not proton_addon():
         raise ValueError("Proton Pass is not enabled on this install.")
+    if not from_link:
+        from . import proton_link
+        proton_link.login.cancel()
     try:
         passvault.provider().replace_token(token)
     except (vaults.ProviderError, OSError):
