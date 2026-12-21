@@ -2966,6 +2966,21 @@ def test_an_old_build_gets_a_proceed_at_once_and_its_check_means_nothing(kit):
     assert _result(kit, _leaves(kit, b, kind="owner", body_text=text, extra=extra))["state"] == "queued"
 
 
+
+def test_a_check_left_waiting_by_the_removed_job_is_answered_when_an_old_build_polls_it(kit):
+    """A request draft-check took before its removal and never finished stays "checking": an old build polling GET
+    /check gets the `proceed` for that very text, so it signs and sends instead of waiting for ever."""
+    import proto as P
+    a = ready_ask(kit)
+    sha = P.dhash({"text": "Yes, Wednesday works."})
+    kit.desk.db.x("INSERT INTO checks(ask, body_sha256, signed, verdict, state, at) VALUES(?,?,?,?,?,?)",
+                   a, sha, "{}", None, "checking", 1)
+    s, out = kit.call("GET", f"/v1/asks/{a}/check")
+    v = out["verdict"]
+    assert s == 200 and out["state"] == "done" and v is not None and v["obj"]["body_sha256"] == sha, out
+    assert v["obj"]["class"] == "proceed"
+    assert P.component_verify(kit.owner.state().components["draft-check"], "draft-check", "verdict", v["obj"], v["sig"])
+
 def _copied(kit, body):
     return kit.call("POST", "/v1/inbound", body, router=kit.gate)
 
