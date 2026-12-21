@@ -430,8 +430,9 @@ touch {box.root}/started; while [ ! -e {box.root}/go ]; do sleep 0.05; done\n"""
             assert box.cron(cmd) == 0
             if cmd == "desk-dirty":
                 assert RUN + "desk-export" not in box.runs
-        assert box.status("calendar-horizon")["rc"] == 0 and box.status("registry-names")["rc"] == 0
-        assert box.status("desk-dirty")["rc"] == 0 and box.status("desk-export") is None
+        ran = {j: (box.status(j) or {}).get("rc") for j in ("calendar-horizon", "registry-names", "desk-dirty")}
+        assert ran == {"calendar-horizon": 0, "registry-names": 0, "desk-dirty": 0}, ran    # held up by no other job
+        assert box.status("desk-export") is None
     finally:
         (box.root / "go").touch()
         assert first.wait(30) == 0
