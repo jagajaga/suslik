@@ -48,8 +48,18 @@
         model at most once a day, on the main instance's assistant's subscription (read-only), as desk-llm-proxy does.
         The same guards as label, with graph-tools healthy (the graph loaded and checked), and trips-found/ and
         data/graph-subcap this instance's user's (front-desk makes both). Exit 0: ran (or off); 2: skipped; 1: failed.
+    experimental.py parts [--dry-run]
+        on the machine (cron, daily, after the night's refresh-graph, before trip-detect): one pass of the automatic
+        parts (`contour-label parts`, graph-tools/contour_parts.py) where circles and its front desk are on: the owner's topic parts, made by
+        clustering his memory's facts by their embeddings (read-only), one model call a new part for its name and the
+        labeller's questions (tier, never) a hundred facts a call, on the main instance's assistant's subscription
+        (read-only), under CONTOUR_PARTS_RUN_USD and CONTOUR_PARTS_DAY_USD. It writes only this instance's
+        DATA_DIR/circles/labels (parts.json, which the gateway adds to his parts; labels.db) and contour-label's
+        state. About 10 minutes and 0.8 GB for 400k facts, and up to its time limit (3 h) the first time, for the
+        model's questions. The same guards as trip-detect. Exit 0: ran (or off); 2: skipped; 1: failed.
     experimental.py cron-block
-        prints those crontab lines for this checkout, and trip-detect's, between two marker lines. It writes no crontab.
+        prints those crontab lines for this checkout, and the daily ones (parts, trip-detect), between two marker
+        lines. It writes no crontab.
     experimental.py asker-block
         where circles is on: prints the asker host's block for the machine's own Caddy, which terminates TLS for
         ASKER_PUBLIC_NAME and proxies it to desk-edge on 127.0.0.1:EXPERIMENTAL_ASKER_PORT, and the tmpfiles.d line
@@ -423,7 +433,7 @@ def serve_after_load(runner=None, mounts=None) -> str | None:
 
 
 LABEL_DISK = 512 * 1024 ** 2   # labels.db and the job's own state, with room to spare
-LABEL_MEMORY = "1g"            # contour-label's mem_limit (stack/compose.yml)
+LABEL_MEMORY = "1536m"         # contour-label's mem_limit (stack/compose.yml)
 
 
 def free_disk(data: str) -> tuple[int, int]:
@@ -573,6 +583,58 @@ def trip_detect(dry_run: bool, runner=None) -> int:
     return 0
 
 
+PARTS_DISK = 512 * 1024 ** 2    # labels.db, the mail's vectors and the job's answers, with room to spare
+PARTS_MEMORY = "1536m"         # contour-label's mem_limit (stack/compose.yml), which the parts need
+
+
+def parts(dry_run: bool, runner=None) -> int:
+    """One pass of the automatic parts (graph-tools/contour_parts.py) where circles and its front desk are on: behind
+    trip-detect's guards (no live call, disk and memory, the graph loaded and checked), with the folders it writes in
+    place and this instance's user's, never ones Docker made as root."""
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"parts refused: {p}")
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR") or not front_desk_on():
+        return 0
+    if live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        log("parts skipped: a live call is on in the main instance")
+        return 2
+    free_here, free_docker = free_disk(get("DATA_DIR"))
+    why = disk_problem(free_here, PARTS_DISK, free_docker,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"parts skipped: {why}")
+        return 2
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), mem_bytes(PARTS_MEMORY),
+                             int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"parts skipped: {why}")
+        return 2
+    if not graph_nodes() or not wait_healthy("graph-tools", 1):
+        log("parts skipped: this instance's graph is not loaded and checked (graph-tools is not healthy)")
+        return 2
+    uid = int(get("PUID") or 1000)
+    for d in (os.path.join(_real(get("DATA_DIR")), "circles", "labels"), os.path.join(ROOT, "data", "graph-subcap")):
+        if not os.path.isdir(d) or os.stat(d).st_uid != uid:
+            log(f"parts refused: {d} is missing or not owned by uid {uid}; `scripts/experimental.py front-desk` "
+                f"makes it, and one Docker made belongs to root until it is given to {uid}")
+            return 1
+    if dry_run:
+        log("dry run: would run contour-label parts; guards fine")
+        return 0
+    r = (runner or stack)("run", "--rm", "--no-deps", "contour-label", "parts", check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"parts failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"parts: {result[-1][7:] if result else 'done'}")
+    return 0
+
+
 # ----------------------------------------------------------------------------- circles' scheduled jobs
 
 def circles_job(mode: str, dry_run: bool, runner=subprocess.run, accept: bool = False) -> int:
@@ -620,7 +682,8 @@ CIRCLES_JOB_MEMORY = "512m"        # each job's own mem_limit (stack/compose.yml
 # that one that fails is made good long before the day signer calls the calendar old (3 h)
 CRON_BEGIN, CRON_END = "# BEGIN suslik experimental circles jobs", "# END suslik experimental circles jobs"
 CRON = {"desk-dirty": "* * * * *", "names": "7,37 * * * *", "horizon": "12,42 * * * *"}
-DAILY = {"trip-detect": "50 5 * * *"}     # after the night's refresh-graph (02:10) has loaded and checked the graph
+# after the night's refresh-graph (02:10) has loaded and checked the graph; trip-detect reads the parts' labels
+DAILY = {"parts": "20 3 * * *", "trip-detect": "50 5 * * *"}
 
 
 def accept_calendars() -> int:
@@ -651,8 +714,9 @@ def cron_block(root: str, data: str) -> str:
 
 CRON_HOW = """# Before: save a copy (crontab -l > crontab.before-circles) and look whether a line of these jobs is there already;
 # if one is, stop and say so: this block replaces nothing. Then append the block below; no other line changes.
-# To remove it, delete from its BEGIN line to its END line. No job here costs money or starts contour-label; only
-# trip-detect calls a model, at most once a day, and only with SUSLIK_TRIP_DETECT=1 (the owner's subscription).
+# To remove it, delete from its BEGIN line to its END line. No job here starts contour-label. Two call a model, on the
+# owner's subscription: parts, once a night, one call a new part and one a hundred new facts, under its budgets; and
+# trip-detect, at most once a day, and only with SUSLIK_TRIP_DETECT=1.
 """
 
 
@@ -1009,6 +1073,7 @@ def main(argv: list[str]) -> int:
     for cmd in CRON:
         sub.add_parser(cmd).add_argument("--dry-run", action="store_true")
     sub.add_parser("trip-detect").add_argument("--dry-run", action="store_true")
+    sub.add_parser("parts").add_argument("--dry-run", action="store_true")
     sub.add_parser("cron-block")
     sub.add_parser("accept-calendars")
     fd = sub.add_parser("front-desk")
@@ -1037,6 +1102,8 @@ def main(argv: list[str]) -> int:
         return circles_job(cron_mode(a.cmd), a.dry_run)
     if a.cmd == "trip-detect":
         return trip_detect(a.dry_run)
+    if a.cmd == "parts":
+        return parts(a.dry_run)
     if a.cmd == "accept-calendars":
         return accept_calendars()
     if a.cmd == "cron-block":

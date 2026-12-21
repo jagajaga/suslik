@@ -10,7 +10,8 @@
 //                                 come with phase 2, which re-signs a snapshot of this state after he confirms it)
 //   <circles>/defs/defs.json      what the host's labelling job and graph-tools read, rewritten after every change
 //   <circles>/labels/*            the labelling job's (graph-tools/contour_label.py): status.json, proposals.json,
-//                                 floors.json, labels.db; read here, never written
+//                                 floors.json, labels.db; and parts.json, the automatic parts (graph-tools/
+//                                 contour_parts.py, added here by syncAuto); read here, never written
 // The review queue, search, counts and the person check come from graph-tools's /circles/* routes, with a bearer the
 // assistant does not hold (graph-tools/circles_api.py): review items are memory's own text.
 //
@@ -47,6 +48,7 @@ export const NAME_MAX = 40;
 export const DESCRIPTION_MAX = 300;
 export const STATEMENT_MAX = 280;
 const MAX_CONTOURS = 30;
+const AUTO_ID = /^ct_[a-z2-7]{12}$/;   // graph-tools/contour_parts.py new_id
 const GENESIS = '0'.repeat(64);
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const SUMMARY_MS = 20_000;
@@ -323,7 +325,42 @@ export class Contours {
     return null;
   }
 
+  /** The parts made automatically from his memory (graph-tools/contour_parts.py writes labels/parts.json): each one
+   *  this store has never had is added, named and described as the job named it, with origin "auto" and every flag
+   *  off. Nothing else is ever done with them here: a part he renamed, changed, merged or deleted is his, and an id
+   *  this store has had is never added again. Up to MAX_CONTOURS live parts in all; a name he already uses is skipped.
+   *  The apps list each new one to confirm before any circle can share it (a signed name and kind). */
+  syncAuto () {
+    const list = this.labels('parts.json')?.parts;
+    if (!Array.isArray(list) || !list.length) return 0;
+    const have = new Set(this.all().map((c) => c.id));
+    const live = this.live();
+    const names = new Set(live.map((c) => c.name.normalize('NFKC').toLocaleLowerCase()));
+    const add = [];
+    for (const p of list) {
+      const id = String(p?.id ?? '');
+      if (!AUTO_ID.test(id) || have.has(id) || live.length + add.length >= MAX_CONTOURS) continue;
+      let c;
+      try { c = this.input({ name: p.name, description: p.description }); } catch { continue; }
+      const folded = c.name.normalize('NFKC').toLocaleLowerCase();
+      if (names.has(folded)) continue;
+      names.add(folded);
+      have.add(id);
+      add.push({ id, name: c.name, description: c.description });
+    }
+    if (!add.length) return 0;
+    this.change('contour.auto', { contours: add.map((c) => ({ id: c.id, name: c.name, description: sha(c.description) })) }, 'contour-parts', (seq, at) => {
+      let rank = (live.at(-1)?.rank ?? -1) + 1;
+      for (const c of add) {
+        this.db.prepare("INSERT INTO contour (id, name, description, rank, never_out, quotable_ok, separate_storage, version, created_seq, origin, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0, 0, 1, ?, 'auto', ?, ?)")
+          .run(c.id, c.name, c.description, rank++, seq, at, at);
+      }
+    });
+    return add.length;
+  }
+
   async page () {
+    this.syncAuto();
     const status = this.labels('status.json') || {};
     const live = this.live();
     const sum = live.length ? await this.summary() : null;
