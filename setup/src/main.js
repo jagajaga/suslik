@@ -279,7 +279,7 @@ function runPage(gate) {
         const v = stepCard({
           path, at: 1,
           title: 'How will Suslik think?',
-          lede: 'Suslik answers you with an AI model. Use a Claude plan you already pay for, or pay as you go with an API key.',
+          lede: 'Choose one provider. API keys are billed by usage.',
           time: 'about 2 minutes',
           body: [ai.parts.think, para(VAULT_NOTE, 'note vault-note')],
           next: { label: 'Continue', onClick: () => { if (stepReady(ai.model(), 'think')) step(2); }, testid: 'step-next' },
@@ -387,7 +387,7 @@ function runPage(gate) {
         // Only notify when the server is ready to receive the code.
         if (action && action.kind === 'sign-in' && !signinNotified) {
           signinNotified = true;
-          notify('Suslik needs you for a minute', 'Sign in with Claude to let setup finish.');
+          notify('Claude sign-in needed', 'Open the setup tab to authorize this server.');
         }
       },
       subscribe: (cb) => gate.onOutput(cb),

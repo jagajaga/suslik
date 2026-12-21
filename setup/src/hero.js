@@ -36,9 +36,9 @@ export function renderHero(onChoose) {
   const question = document.createElement('h2');
   question.textContent = 'Where should Suslik run?';
   return card('Set up Suslik', [
-    para('A private assistant on a server of your own. Five short steps in the cloud, six on your own Linux machine; this page tells you what to do at each one.'),
-    needs(),
+    para('Five short steps in the cloud, six on your own Linux machine.'),
     question,
     block('option-list paths', HERO_PATHS.map((p) => optionButton(p, () => onChoose(p.id)))),
+    needs(),
   ], { level: 1 });
 }
