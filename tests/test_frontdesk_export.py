@@ -291,9 +291,10 @@ def _labels(C, items):
 
 def test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list(shop):
     """For a circle signed with policy.set2, desk-export signs each fact the labeller sorted into parts that circle has
-    on, at a tier its level's `facts` allows (work level 1: general facts), about him alone, on no never-list
-    category, not in separate storage, and naming no one; the newest first. A circle signed with policy.set gets
-    none; a fact labelled before the labeller asked its tier gets none either."""
+    on, at a tier its level's `facts` allows (work level 1: general facts), on no never-list category and not in
+    separate storage; the newest first. A fact that names someone else is one too: "Where do you know Dana from?" is
+    answered from the parts his circles share (the owner, 2026-12-21), and every draft from it waits for his approval.
+    A circle signed with policy.set gets none; a fact labelled before the labeller asked its tier gets none either."""
     C = EX.contours_rule()
     items = [("u-general", WORK, ["ct_open"], 1, [], False),
              ("u-specific", "Alex leads the night shift this month.", ["ct_open"], 2, [], False),
@@ -317,9 +318,10 @@ def test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_
 
     assert texts() == []                                           # policy.set: no part rows
     _set2(shop, {"ct_open": 1})
-    assert texts() == [WORK]
+    assert texts() == ["Alex works with Dana.", "Alex works with a friend.", WORK]
     _set2(shop, {"ct_open": 2})
-    assert texts() == ["Alex leads the night shift this month.", WORK]
+    assert texts() == ["Alex works with Dana.", "Alex works with a friend.", "Alex leads the night shift this month.",
+                       WORK]
     _set2(shop, {"ct_open": 2, "ct_hobby": 1})
     assert "Alex rows on the river." in texts()
     rel = S.release_state(shop.w.state())
