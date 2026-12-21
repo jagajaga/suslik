@@ -29,11 +29,26 @@ test('sizes under 2 GB and deprecated ones are hidden and 2-4 GB are labelled mi
   assert.ok(!hz().sizes.find((s) => s.id === 'm4').label.includes('minimum'));
 });
 
-test('default size is the cheapest with at least 4 GB in the region', () => {
+test('default is 16 GB, then the nearest smaller size in that region', () => {
   const c = hz();
-  assert.equal(defaultSize(c.sizes, 'nbg9'), 'm4');
-  assert.equal(defaultSize(c.sizes, 'hel9'), 'hel-only-4');
+  assert.equal(defaultSize(c.sizes, 'nbg9'), 'xl16');
+  assert.equal(defaultSize(c.sizes, 'hel9'), 'l8');
   assert.equal(defaultSize(c.sizes, 'nowhere'), null);
+});
+
+test('only orderable plans compete at each region’s monthly price', () => {
+  const plan = (name, cores, a, b) => ({
+    name, cores, memory: 16,
+    prices: [{ location: 'nbg9', price_monthly: { gross: a } }, { location: 'hel9', price_monthly: { gross: b } }],
+  });
+  const { sizes } = hetznerCatalog(load('hetzner-locations.json'), { server_types: [
+    plan('one', 8, 24, 21), plan('two', 4, 20, 25),
+    { ...plan('unavailable', 8, 1, 1), locations: [{ name: 'nbg9', available: false }] },
+    { ...plan('retired', 8, 1, 1), deprecation: { announced: 'yesterday' } },
+  ] });
+  assert.equal(defaultSize(sizes, 'nbg9'), 'two');
+  assert.equal(defaultSize(sizes, 'hel9'), 'one');
+  assert.equal(defaultSize(sizes.map((s) => ({ ...s, memGb: 32 })), 'nbg9'), 'two');
 });
 
 test('default size falls back to the cheapest when nothing has 4 GB', () => {
@@ -44,10 +59,10 @@ test('default size falls back to the cheapest when nothing has 4 GB', () => {
 test('do catalog keeps only sizes available in the region, priced in dollars', () => {
   const c = dg();
   assert.deepEqual(c.regions.map((r) => r.id), ['ex1', 'ex2']);
-  assert.deepEqual(sizesIn(c.sizes, 'ex1').map((s) => s.id), ['s-2vcpu-2gb', 's-2vcpu-4gb']);
+  assert.deepEqual(sizesIn(c.sizes, 'ex1').map((s) => s.id), ['s-2vcpu-2gb', 's-2vcpu-4gb', 's-8vcpu-16gb']);
   assert.deepEqual(sizesIn(c.sizes, 'ex2').map((s) => s.id), ['s-2vcpu-4gb', 's-4vcpu-8gb-b']);
   assert.equal(sizesIn(c.sizes, 'ex1')[1].label, '4 GB · 2 vCPU · $24.00/month');
-  assert.equal(defaultSize(c.sizes, 'ex1'), 's-2vcpu-4gb');
+  assert.equal(defaultSize(c.sizes, 'ex1'), 's-8vcpu-16gb');
 });
 
 test('catalogs accept the gate\'s raw bytes', () => {
@@ -57,13 +72,13 @@ test('catalogs accept the gate\'s raw bytes', () => {
 });
 
 // The live Hetzner list of 2026-12 had 20 sizes, three of them "4 GB · 2 vCPU" at €5.49, €5.99 and €19.49, and a
-// 2 GB "minimum" at €11.49, dearer than the 4 GB default: only sizes nothing beats are offered.
+// 2 GB "minimum" at €11.49, dearer than the 4 GB plan: only sizes nothing beats are offered.
 test('a size another beats on memory, vCPUs and price is not offered', () => {
   const at = (id, memGb, vcpus, price) => ({ id, memGb, vcpus, priceMonthly: price, priceByRegion: null, label: id, regions: ['r'] });
   const sizes = [at('cx23', 4, 2, 5.49), at('cax11', 4, 2, 5.99), at('cx33', 8, 4, 8.49), at('cpx12', 2, 1, 11.49),
     at('cpx22', 4, 2, 19.49), at('ccx13', 8, 2, 42.99), at('ccx43', 64, 16, 275.99), at('twin', 4, 2, 5.49)];
   assert.deepEqual(sizesIn(sizes, 'r').map((s) => s.id), ['cx23', 'cx33', 'ccx43']);
-  assert.equal(defaultSize(sizes, 'r'), 'cx23');
+  assert.equal(defaultSize(sizes, 'r'), 'cx33');
   // a 2 GB size cheaper than every 4 GB one stays: it is the minimum, for less
   assert.deepEqual(sizesIn([at('s2', 2, 1, 3.79), at('m4', 4, 2, 5.49)], 'r').map((s) => s.id), ['s2', 'm4']);
 });

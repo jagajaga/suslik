@@ -136,7 +136,7 @@ def sizing(ram_mb: int, disk_free_gb: float, installed: bool = False) -> dict:
     still work, so a full disk is a warning, not a stop."""
     out = {"errors": [], "warnings": [], "settings": {}}
     if ram_mb < 1900:
-        out["errors"].append(f"{ram_mb} MB of memory: the core needs at least 2 GB (4 GB recommended)")
+        out["errors"].append(f"{ram_mb} MB of memory: the core needs at least 2 GB (16 GB recommended)")
         return out
     if ram_mb < LOCAL_EMBEDDER_MIN_RAM_MB:
         graph, ceiling, browser = "512", "1g", "0"

@@ -11,6 +11,8 @@
  {"id":4,"name":"l8","cores":4,"memory":8,"deprecated":false,"prices":[
   {"location":"nbg9","price_monthly":{"net":"11.0000","gross":"13.0900"}},
   {"location":"hel9","price_monthly":{"net":"11.0000","gross":"13.0900"}}]},
+ {"id":7,"name":"xl16","cores":8,"memory":16,"deprecated":false,"prices":[
+  {"location":"nbg9","price_monthly":{"net":"20.0000","gross":"23.8000"}}]},
  {"id":5,"name":"old4","cores":2,"memory":4,"deprecated":true,"prices":[
   {"location":"nbg9","price_monthly":{"net":"1.0000","gross":"1.1900"}}]},
  {"id":6,"name":"hel-only-4","cores":2,"memory":4,"deprecated":false,"prices":[
