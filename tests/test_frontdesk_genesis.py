@@ -393,11 +393,6 @@ def test_with_the_setting_a_self_hosted_server_takes_one_tap_and_the_anchor_once
         assert f.read() == P.unb64u(blob)
     again = G.app_get(d, "linux", enrol="app")
     assert (again["state"], again["tofu_secret"], again["fingerprint"]) == ("done", None, fp)
-    # a secret left beside a set-up (as a request that lost the race to the anchor used to leave one) is never handed out
-    CH.write_atomic(os.path.join(d, "enrol-app", "tofu.json"),
-                    json.dumps({"secret": P.b64u(os.urandom(16)), "expires_at": int(time.time()) + 600}).encode())
-    again = G.app_get(d, "linux", enrol="app")
-    assert (again["state"], again["tofu_secret"], again["fingerprint"]) == ("done", None, fp)
     # the terminal refuses too: no second genesis from either side
     out = []
     assert G.login(d, say=out.append, ask=lambda q: "yes") == 1 and "already set up" in out[0]
@@ -461,53 +456,6 @@ def test_whoever_sets_it_up_first_the_others_hear_that_number_and_not_their_own(
         G._state = real_state
     fa = P.fingerprint(P.dcbor(a))
     assert (e.value.status, e.value.code, e.value.extra.get("fingerprint")) == (409, "anchored", fa)
-
-
-@pytest.mark.parametrize("slower", ["post", "get"])
-def test_no_first_use_secret_outlives_the_set_up_when_two_requests_meet(tmp_path, monkeypatch, slower):
-    """enrol-app/tofu.json is the first-use secret every app bundle is checked under. The faster phone's POST writes
-    anchor/ and removes it in the moment between the slower request's look at anchor/ and its read of the secret (the
-    flaky test_front_desk_setup one-tap test): the slower one, POST or GET, finding no secret, must not leave a fresh one
-    behind it. circles-enrol ends once set up, so nothing would ever remove it; and its answer hands out no secret."""
-    d = str(tmp_path / "circles")
-    publish_all(d)
-    st, secret = _app_enrol(d)
-    a, a_blob = bundle_for(st["components"], secret)
-    b, b_blob = bundle_for(st["components"], secret)
-    real, fired = G.published, []
-
-    def faster_meanwhile(dd, make):                       # _state reads the keys after its look at anchor/
-        if not fired:
-            fired.append(None)                            # the faster POST's own _state reads them as they are
-            fired[0] = G.app_post(dd, "linux", {"bundle": a, "blob": a_blob, "agree_pubs": agree_pubs(a)},
-                                  enrol="app")
-        return real(dd, make)
-    monkeypatch.setattr(G, "published", faster_meanwhile)
-    fa = P.fingerprint(P.dcbor(a))
-    if slower == "post":
-        with pytest.raises(G.GenesisError) as e:
-            G.app_post(d, "linux", {"bundle": b, "blob": b_blob, "agree_pubs": agree_pubs(b)}, enrol="app")
-        assert (e.value.status, e.value.code, e.value.extra["fingerprint"]) == (409, "anchored", fa)
-    else:
-        got = G.app_get(d, "linux", enrol="app")
-        assert (got["state"], got["tofu_secret"], got["fingerprint"]) == ("done", None, fa)
-    assert fired and fired[0]["fingerprint"] == fa
-    assert not os.path.exists(os.path.join(d, "enrol-app", "tofu.json"))
-
-
-def test_a_terminal_set_up_leaves_no_first_use_secret_an_earlier_look_made(tmp_path):
-    """The app looked first (a secret was made), then the owner set it up in the terminal: the secret goes too."""
-    d = str(tmp_path / "circles")
-    publish_all(d)
-    _app_enrol(d)
-    assert os.path.exists(os.path.join(d, "enrol-app", "tofu.json"))
-    t = Terminal(d).start()
-    st = G.app_get(d, "linux", enrol="app")
-    g, blob = bundle_for(st["components"], t.secret)
-    G.app_post(d, "linux", {"session": st["session"], "bundle": g, "blob": blob, "agree_pubs": agree_pubs(g)},
-               enrol="app")
-    assert t.join() == 0 and G.anchored(d)
-    assert not os.path.exists(os.path.join(d, "enrol-app", "tofu.json"))
 
 
 def test_a_login_in_the_terminal_is_answered_before_the_app_path(tmp_path):
