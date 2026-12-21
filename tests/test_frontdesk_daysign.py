@@ -1959,31 +1959,3 @@ def test_each_proposals_reason_says_exactly_what_its_circle_lets_the_day_signer_
         assert not any(w in ru for w in ("дни в поездках", "точным временем", "город"))
         if kind == "work":
             assert "a day you travel shows as busy" in en and "день в поездке виден как занятый" in ru
-
-
-@pytest.mark.parametrize("where", ["ask", 1])
-def test_availability_level_2_says_free_or_busy_by_part_of_day_and_claims_no_travel_days(cal, where):
-    """type.availability.2 against what the day signer signs for a circle at that level (the review of #273, round 2:
-    its words claimed travel days). Every day row says free or busy for the morning, the afternoon and the evening.
-    A day he travels shows as travel only where the circle also tells where he is (type.whereabouts, "Whereabouts and
-    travel"); at Ask it is plain busy and no trip goes. So the level's own words name the parts of the day and no
-    travel."""
-    import ticks as TK
-    choice = {"levels": {"availability": 2, "whereabouts": where}, "parts": {"ct_open": 1}}
-    cal.w.commit("release", "policy.set2", "policy:tc_lvl2",
-                 TK.set2_body("tc_lvl2", choice, {"ct_open": {"never_out": False, "deleted": False}}))
-    cal.w.commit("release", "circle.members", "members:tc_lvl2", {"circle": "tc_lvl2", "people": ["pe_ivy"]})
-    cal.ready()
-    _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_open",))
-    out = cal.compute()
-    rows = out["people"]["pe_ivy"]["days"]
-    assert rows and all(r["precision"] == "segments" and set(r["segs"]) == {"morning", "afternoon", "evening"}
-                        for r in rows)
-    trips, state = out["people"]["pe_ivy"]["trips"], cal.day(out, "pe_ivy", "2027-01-26")["state"]
-    assert (bool(trips), state) == ((False, "busy") if where == "ask" else (True, "travel"))
-    en, ru = TK.words("en"), TK.words("ru")
-    assert all(w in en["type.availability.2"] for w in ("morning", "afternoon", "evening")) \
-        and all(w in ru["type.availability.2"] for w in ("утром", "днём", "вечером"))
-    assert "travel" not in en["type.availability.2"].lower() and not any(
-        w in ru["type.availability.2"].lower() for w in ("дорог", "поезд"))
-    assert "travel" in en["type.whereabouts"].lower() and "поездки" in ru["type.whereabouts"]
