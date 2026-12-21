@@ -7,6 +7,7 @@ cryptography==51.0.1   # the connector vault (scripts/connector_vault.py), at th
 idna==3.20             # at the scheduler's version: CI installs this lock and stack/scheduler/requirements.txt together
 mcp==1.30.0            # graph-tools' server, run in-process by tests/test_sealed_copy_routes.py, at the version its image installs
 neo4j==5.28.8
+numpy==2.5.5           # graph-tools/contour_parts.py (the automatic parts), at the version graph-tools' image installs
 pytest==9.2.0
 PyYAML==6.0.4
 ruff==0.17.6

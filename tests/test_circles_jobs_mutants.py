@@ -40,6 +40,9 @@ TRIP_OFF = [X + f"test_trip_detect_does_nothing_and_says_nothing_unless_the_owne
             for c in ("never turned on", "turned off", "not 1")]
 TRIP_SKIP = X + "test_trip_detect_skips_rather_than_risk_the_main_instance"
 TRIP_ROOT = X + "test_trip_detect_refuses_where_docker_would_make_a_folder_as_root"
+PARTS_RUNS = X + "test_parts_runs_contour_parts_once_and_says_how_many"
+PARTS_SKIP = X + "test_parts_skips_rather_than_risk_the_main_instance"
+PARTS_ROOT = X + "test_parts_refuses_where_docker_would_make_a_folder_as_root"
 
 # (what breaks, file, text, replacement, the tests that must fail)
 MUTANTS = [
@@ -259,6 +262,22 @@ MUTANTS = [
      [X + "test_trip_detect_dry_run_and_a_failed_run"]),
     ("trip-detect's result is not said", EX, "    log(f\"trip-detect: {result[-1][7:] if result else 'done'}\")",
      "    log(\"trip-detect: done\")", [TRIP_RUNS]),
+    # the automatic parts (scripts/experimental.py parts)
+    ("the parts read a graph that is not checked", EX, 'if not (graph_nodes() and wait_healthy("graph-tools", 1)):',
+     "if not graph_nodes():", [PARTS_SKIP + "[graph not checked]"]),
+    ("the parts write a folder of someone else's", EX,
+     "        if not (os.path.isdir(d) and os.stat(d).st_uid == uid):", "        if not os.path.isdir(d):",
+     [PARTS_ROOT + "[someone else's folders]"]),
+    ("the parts run during a live call", EX,
+     '    if live_call(get("EXPERIMENTAL_OF_PROJECT")):\n        log("parts skipped: a live call',
+     '    if False:\n        log("parts skipped: a live call', [PARTS_SKIP + "[live call]"]),
+    ("the parts' memory is not looked at", EX, "why = memory_problem(mem_available(f.read()), mem_bytes(PARTS_MEMORY),",
+     "why = None and memory_problem(mem_available(f.read()), mem_bytes(PARTS_MEMORY),", [PARTS_SKIP + "[memory]"]),
+    ("a failed parts run counts as done", EX,
+     '        log(f"parts failed (exit {r.returncode}); see docker logs of the run")\n        return 1',
+     '        log(f"parts failed (exit {r.returncode}); see docker logs of the run")\n        return 0', [X + "test_a_failed_parts_run_is_a_failure"]),
+    ("the crontab has no parts line", EX, 'DAILY = {"parts": "20 3 * * *", ', "DAILY = {",
+     [J + "test_the_block_is_marked_and_each_line_stands_alone"]),
     ("the crontab has no trip-detect line", EX, "for cmd, when in {**CRON, **DAILY}.items()]",
      "for cmd, when in CRON.items()]", [J + "test_the_block_is_marked_and_each_line_stands_alone"]),
     ("two calendars of one name keep a role", DI, "    return ({k: v for k, v in roles.items() if k not in twice},",

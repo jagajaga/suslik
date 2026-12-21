@@ -226,11 +226,13 @@ def test_every_mode_has_a_timer_on_both_kinds_of_instance():
 
 
 def test_the_crontab_lines_start_only_circles_own_three_jobs(box):
-    """Never contour-label (it costs money and the owner has not approved its schedule) nor anything that runs it."""
+    """Never contour-label (it costs money and the owner has not approved its schedule) nor anything that runs it. The
+    automatic parts run nightly through their own guarded subcommand (the owner asked for them, 2026-12-21), which
+    starts nothing here: this box has no graph loaded, so it skips."""
     box.set_up()
     seen = set()
     for cmd in box.lines():
-        assert box.cron(cmd) == 0
+        assert box.cron(cmd) == (2 if cmd == "parts" else 0), cmd
         seen |= set(box.runs)
     assert seen == {RUN + "desk-export", RUN + "desk-inputs names", RUN + "desk-inputs calendar"}
     box.marks()
@@ -261,9 +263,12 @@ def test_the_block_is_marked_and_each_line_stands_alone(box):
     how, block = out.split(exp.CRON_BEGIN)
     assert all(line.startswith("#") for line in how.splitlines()) and "crontab -l >" in how and "stop and say so" in how
     lines = block.split(exp.CRON_END)[0].strip().splitlines()
-    assert len(lines) == 4 and block.rstrip().endswith(exp.CRON_END)
+    assert len(lines) == 5 and block.rstrip().endswith(exp.CRON_END)
     assert [line.split(None, 5)[:5] for line in lines if "experimental.py trip-detect)" in line] == [
         ["50", "5", "*", "*", "*"]]
+    # the automatic parts: nightly, after the graph's refresh (02:10) and before trip-detect, which reads their labels
+    assert [line.split(None, 5)[:5] for line in lines if "experimental.py parts)" in line] == [
+        ["20", "3", "*", "*", "*"]]
     for line in lines:
         assert "%" not in line and "/dev/null" not in line and f" mkdir -p {box.data}/experimental && (" in line
         assert "PATH=/usr/local/bin:/usr/bin:/bin python3" in line
