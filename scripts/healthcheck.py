@@ -1006,8 +1006,9 @@ def summary_text(problems: list[Problem], state: dict, now: float) -> str:
             lines.append(f"• {p.msg}{tag}")
     if st.get("last_backup_ok"):
         repo = bs.get("repo_stats", {})
+        size = f"{repo['total_size'] / 1e9:.1f} GB" if "total_size" in repo else "size unknown"
         lines.append(f"\nBackup: last ok {(now - st['last_backup_ok']) / H:.0f}h ago, "
-                     f"repo {repo.get('total_size', 0) / 1e9:.1f} GB, "
+                     f"repo {size}, "
                      f"graph {bs.get('graph_counts', {}).get('episodes', '?')} episodes; "
                      f"restore test {st.get('last_restore_result', 'never')} "
                      f"({rs.get('snapshot_id', '-')}).")

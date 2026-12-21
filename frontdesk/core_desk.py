@@ -1164,8 +1164,8 @@ class Desk:
                                     his if isinstance(his, dict) else None)
         reason = self._ready_reason(parts, body, flag, first, dev, v, circles, stale, rng is not None, held, proof,
                                     self._unread(r, o), his == "stale", blocked)
-        # someone on a list that blocks gets nothing, widenings included (sender.blocked_by): none to offer
-        widen = None if policy.get("blocked") else self._widen(parts, v, person)
+        # someone on a list that blocks gets nothing, widenings included (sender.blocked_by): no part, none to offer
+        widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
                 "channel": "group" if group else "link", "asker": asker, "person": person,

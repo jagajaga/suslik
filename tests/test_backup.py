@@ -636,6 +636,51 @@ def test_a_backup_without_room_for_its_copies_fails_plainly_before_copying(tmp_p
     assert h.cmd_run(manual=True) == 0 and staged and h.load_status()["consecutive_failures"] == 0
 
 
+def test_a_written_and_checked_snapshot_is_not_failed_by_its_size_query(tmp_path, monkeypatch):
+    """restic stats is the weekly line's repository size. It failed once in the nightly install test after the
+    snapshot was written and checked (its stderr was swallowed): it is tried twice, and if both fail the run is
+    still ok, with why recorded and logged."""
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    _backup_step(h, tmp_path, monkeypatch)
+    real, asked, logged = h.restic, [], []
+    monkeypatch.setattr(h, "log", logged.append)
+
+    def flaky(args, **kw):
+        r = real(args, **kw)
+        if args[0] == "stats":
+            asked.append(kw.get("check"))
+            if len(asked) == 1 or fail_both:
+                r.returncode, r.stderr, r.stdout = 1, "Fatal: unable to open repository\n", ""
+            else:
+                r.stdout = json.dumps({"total_size": 5})
+        return r
+    monkeypatch.setattr(h, "restic", flaky)
+    fail_both = False
+    stats = h.do_backup({}, 2, manual=True)
+    assert asked == [False, False] and stats["repo_stats"] == {"total_size": 5} and "repo_stats_error" not in stats
+    asked.clear()
+    fail_both = True
+    stats = h.do_backup({}, 2, manual=True)
+    assert asked == [False, False] and "repo_stats" not in stats
+    assert stats["repo_stats_error"] == "restic stats exited 1: Fatal: unable to open repository"
+    assert any("Fatal: unable to open repository" in m for m in logged)
+
+
+def test_a_failed_command_says_what_it_printed_on_stderr(tmp_path, monkeypatch):
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    os.makedirs(h.STATE_DIR)
+    logged = []
+    monkeypatch.setattr(h, "log", logged.append)
+    monkeypatch.setattr(h, "ensure_dirs", lambda: None)
+
+    def broken(st, weekday, manual=False):
+        raise h.subprocess.CalledProcessError(1, ["restic", "backup"], "", "Fatal: wrong password\n")
+    monkeypatch.setattr(h, "do_backup", broken)
+    assert h.cmd_run(manual=True) == 1
+    assert h.load_status()["last_backup_error"].endswith("(Fatal: wrong password)")
+    assert any("its stderr: Fatal: wrong password" in m for m in logged)
+
+
 def test_a_restore_test_without_room_fails_plainly_instead_of_filling_the_disk(tmp_path, monkeypatch):
     import collections
     h, *_ = _hardened(tmp_path, monkeypatch)
