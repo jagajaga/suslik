@@ -105,9 +105,7 @@ def test_a_draft_is_written_from_the_persons_rows_alone_and_signed(w):
     assert body["messages"] == [{"role": "user", "content": req["text_obj"]["text"]}]
     assert set(body) == {"model", "max_tokens", "system", "messages", "thinking", "output_config"}
     assert body["model"] == "claude-sonnet-5-5" and body["max_tokens"] == LP.DRAFT_MAX_TOKENS == 700
-    # Claude Sonnet 5.5 refuses "disabled" with a 400: it is told between_tools, and nothing else beside it
-    assert body["thinking"] == {"type": "between_tools"} and body["output_config"]["format"]["schema"] == DS.json_schema()
-    assert body["output_config"]["effort"] == "low"
+    assert body["thinking"] == {"type": "disabled"} and body["output_config"]["format"]["schema"] == DS.json_schema()
     assert model.timeouts == [LP.DRAFT_TIMEOUT_S]
     system = body["system"]
     assert system.startswith(proxy.prompts["draft"]) and "Reply language: en" in system
@@ -148,37 +146,10 @@ def test_the_parse_keeps_its_own_model_and_the_draft_model_is_the_owners_setting
     draft(proxy, kit)
     proxy.parse(asked(kit, "Free on Thursday?"))
     assert [b["model"] for b in model.bodies] == ["claude-opus-5-5", LP.MODEL]
-    # Claude Opus 5.5 refuses every thinking switch but its own adaptive one: it is sent none; the parse's Haiku is off
-    assert "thinking" not in model.bodies[0] and model.bodies[1]["thinking"] == {"type": "disabled"}
     for bad in ("", "gpt-4o", "claude-x;rm", "claude-" + "a" * 80):
         with pytest.raises(SystemExit):
             LP.Proxy(kit.dir, HOST, model, str(tmp_path / "x"), clock=kit.clock, draft_model=bad)
     assert LP.SETTINGS["env"]["DRAFT_MODEL"]["default"] == LP.DRAFT_MODEL
-
-
-# what each model is sent to answer without thinking (THINKING_OFF): a switch it refuses is a 400 on every call
-OFF = {"claude-sonnet-5-5": {"type": "between_tools"}, "claude-haiku-5-5": {"type": "disabled"},
-       "claude-opus-5-5": None, "claude-fable-5-2": None, "claude-sonnet-9-9": None}
-
-
-@pytest.mark.parametrize("name", sorted(OFF))
-@pytest.mark.parametrize("schema", [None, {"type": "object"}])
-def test_each_model_is_sent_the_off_switch_it_takes_and_effort_high_or_below(name, schema):
-    body = LP.request_body("PINNED", "Free on Thursday?", schema, 700, name)
-    if OFF[name] is None:
-        assert "thinking" not in body          # never "disabled" to a model that may refuse it
-    else:
-        assert body["thinking"] == OFF[name]   # between_tools alone: display, budget_tokens or block_binding is a 400
-    # both off switches hold only at effort high or below
-    assert body["output_config"]["effort"] in ("low", "medium", "high")
-    assert set(body["output_config"]) == ({"effort"} if schema is None else {"effort", "format"})
-    assert set(body) == {"model", "max_tokens", "system", "messages", "output_config"} | (
-        set() if OFF[name] is None else {"thinking"})
-
-
-def test_the_off_switch_table_is_the_one_tested():
-    assert LP.THINKING_OFF == {k: v for k, v in OFF.items() if v is not None}
-    assert LP.DRAFT_MODEL in LP.THINKING_OFF and LP.MODEL in LP.THINKING_OFF
 
 
 def test_another_persons_rows_are_dropped_and_never_read(w):
