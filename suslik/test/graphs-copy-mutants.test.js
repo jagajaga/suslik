@@ -38,7 +38,7 @@ const MUTANTS = [
 function runCopy (mutate) {
   const dir = fs.mkdtempSync(path.join(PKG, '.mutant-'));
   try {
-    for (const d of ['src', 'assets', 'connectors']) fs.cpSync(path.join(PKG, d), path.join(dir, d), { recursive: true });
+    for (const d of ['src', 'assets', 'connectors', 'contracts']) fs.cpSync(path.join(PKG, d), path.join(dir, d), { recursive: true });
     fs.cpSync(path.join(PKG, 'test'), path.join(dir, 'test'), { recursive: true, filter: (p) => !/mutants/.test(path.basename(p)) });
     if (mutate) mutate(dir);
     const env = { ...process.env };

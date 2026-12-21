@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Every guard of the task profiles (src/task-profiles.js, the bot listener's take route in src/server.js, the plugin's
-// hook) can fail: each mutant copies src/, test/ and the plugin inside the package, breaks one rule in the copy, and
+// hook) can fail: each mutant copies src/, test/, contracts/ and the plugin inside the package, breaks one rule in the copy, and
 // test/task-profiles.test.js must then fail.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,7 +32,7 @@ const MUTANTS = [
 function runCopy (mutate) {
   const dir = fs.mkdtempSync(path.join(PKG, '.mutant-'));
   try {
-    for (const d of ['src', 'assets', 'connectors', 'openclaw-plugin']) fs.cpSync(path.join(PKG, d), path.join(dir, d), { recursive: true });
+    for (const d of ['src', 'assets', 'connectors', 'contracts', 'openclaw-plugin']) fs.cpSync(path.join(PKG, d), path.join(dir, d), { recursive: true });
     fs.cpSync(path.join(PKG, 'test'), path.join(dir, 'test'), { recursive: true, filter: (p) => !/mutants/.test(path.basename(p)) });
     if (mutate) mutate(dir);
     const env = { ...process.env };

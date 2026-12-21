@@ -43,7 +43,7 @@ const MUTANTS = [
 function runCopy (mutate) {
   const dir = fs.mkdtempSync(path.join(PKG, '.mutant-'));
   try {
-    for (const d of ['src', 'assets', 'connectors']) fs.cpSync(path.join(PKG, d), path.join(dir, d), { recursive: true });
+    for (const d of ['src', 'assets', 'connectors', 'contracts']) fs.cpSync(path.join(PKG, d), path.join(dir, d), { recursive: true });
     fs.cpSync(path.join(PKG, 'test'), path.join(dir, 'test'), { recursive: true, filter: (p) => !/mutants/.test(path.basename(p)) });
     if (mutate) mutate(path.join(dir, 'src', 'contours.js'));
     // a test runner of its own, reporting in TAP (inside node --test a child would otherwise report to this one)
