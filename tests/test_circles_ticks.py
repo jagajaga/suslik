@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 import chains as CH
-import core_routes as CR
 import proto as P
 import ticks as TK
 from frontdesk_core_kit import Kit
@@ -493,28 +492,6 @@ def test_an_accept_signs_exactly_the_proposal_as_offered_or_nothing_is_appended(
     assert s == 200, out
     ids = [p["id"] for p in _proposals(kit)["proposals"]]
     assert "pp_ct_job1" not in ids and "pp_ct_job2" in ids
-
-
-def test_an_accept_never_puts_someone_blocked_in_the_new_circle(kit):
-    """The review of #265, round 3 (what could confuse the owner, 4): someone on a list that shares nothing would get
-    nothing in the new circle, while its reason says what it shares. Accept refuses them (409 `blocked_member`, who
-    and by which list, with circle.member.blocked.accept) and appends nothing; without them it goes."""
-    kit.setup_person()
-    _kinds(kit, **PARTS)
-    cs = kit.desk.view().contours
-    rowing = next(p for p in _proposals(kit)["proposals"] if p["id"] == "pp_ct_rowing")
-    blocked = "tc_CCCCCCCC"
-    kit.owner.commit("release", "policy.set", f"policy:{blocked}", {"circle": blocked, "intents": {}, "contours": [],
-                                                                    "trip_lead_days": 3})
-    kit.owner.commit("release", "circle.members", f"members:{blocked}", {"circle": blocked, "people": ["pe_BBBBBBBB"]})
-    before = sorted(str(p) for p in Path(kit.dir, "log").rglob("*.cbor"))
-    s, out = _accept(kit, "pp_ct_rowing", OTHER, rowing["ticks"], cs, people=["pe_AAAAAAAA", "pe_BBBBBBBB"])
-    assert (s, out["code"]) == (409, "blocked_member"), out
-    assert out["blocked"] == [{"person": "pe_BBBBBBBB", "by": [blocked]}]
-    assert out["error"] == CR.words("en")["circle.member.blocked.accept"]
-    assert sorted(str(p) for p in Path(kit.dir, "log").rglob("*.cbor")) == before
-    s, out = _accept(kit, "pp_ct_rowing", OTHER, rowing["ticks"], cs, people=["pe_AAAAAAAA"])
-    assert s == 200, out
 
 
 def test_he_renames_or_deletes_a_proposal_and_nothing_is_signed_or_shared(kit):

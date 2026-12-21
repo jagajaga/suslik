@@ -51,7 +51,6 @@ WORDS = "test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn"
 UNTICKED = "test_a_ready_draft_whose_days_he_no_longer_shares_is_withdrawn_after_the_third"
 GAP_POLICY = "test_in_his_midnight_gap_a_ready_draft_stays_only_under_the_same_policy"
 FOUND = "test_a_found_trip_reaches_the_writer_outside_the_lead_time_only"
-READING = "test_a_draft_reads_only_the_proxys_own_reading_of_that_very_ask"
 
 # (what breaks, file, text, replacement, the test that must fail)
 MUTANTS = [
@@ -67,9 +66,8 @@ MUTANTS = [
      '                    SND._need(manifest is not None and SND.in_manifest(manifest, obj["date"], now), '
      '"outside_manifest")', "                    pass", MANIFEST),
     ("the policy is wider than the person's", "llmproxy.py",
-     '        policy = SND.draft_policy(rel, person, self.reading(req["parse"], rel, h, who))',
-     '        policy = {**SND.draft_policy(rel, person, self.reading(req["parse"], rel, h, who)), '
-     '"intents": {"availability": "segments"}}', POLICY),
+     "        policy = rel.policy_for(person)     # this person's own",
+     '        policy = {**rel.policy_for(person), "intents": {"availability": "segments"}}  #', POLICY),
     ("a his-days statement for another question is read", "llmproxy.py",
      '\n                          and o.get("ask_sha256") == ask_hash and isinstance(', "\n                          and isinstance(",
      HIS),
@@ -190,14 +188,6 @@ MUTANTS = [
     ("desk-core checks a found trip with no today", "core_desk.py",
      'told = {"trips": [], "from": manifest["obj"]["from"]} if manifest else {"trips": []}',
      'told = {"trips": []}', FOUND),
-    # the reading desk-core names for an automatic circle's draft (review #265, round 3)
-    ("the proxy reads a reading of another ask", "llmproxy.py",
-     'SND._need(o.get("k") == "parse" and o.get("ask_sha256") == h and o.get("asker") == who["asker"], "parse")',
-     'SND._need(o.get("k") == "parse" and o.get("asker") == who["asker"], "parse")', READING),
-    ("the proxy reads a reading it did not sign", "llmproxy.py",
-     '            o = SND._signed(signed, "parse", rel, "desk-llm-proxy")', '            o = signed["obj"]', READING),
-    ("the proxy reads a reading of no question", "llmproxy.py", '            return SND.check_parse(o.get("parse"))',
-     '            return o.get("parse")', READING),
 ]
 NODES = sorted({m[4] for m in MUTANTS})
 CHUNK = 6

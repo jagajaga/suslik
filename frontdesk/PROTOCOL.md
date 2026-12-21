@@ -349,23 +349,15 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   item, at that circle's own policy alone (`sender.auto_policy`, through `sender._auto_policy`): every row of it is
   checked against that circle, and desk-core runs the same `sender.auto_draft` before it binds one, so an answer
   whose rows tell more (another circle's country, clock hours) stays a card at once, rather than be handed on for a
-  co-signature that will not come. Its draft is written from that same circle's own policy (`sender.draft_policy`):
-  desk-core hands the proxy its own signed reading of the ask (`parse`, §12), both pick the circle by `auto_circle`
-  over its intents, and both read the rows and the parts not shared (the context hash) under that circle alone, as the
-  senders check it, so an answer for someone in two circles is not refused for the other circle's parts.
-  Budgets: each the largest of the person's circles', then the person's own; an automatic answer takes its own
-  circle's budgets alone, then the person's own (`ReleaseState.budget(person, circle)`). A person in no circle gets
-  nothing.
+  co-signature that will not come.
+  Budgets: each the largest of the person's circles', then the person's own. A person in no circle gets nothing.
 - **A list that shares nothing blocks** (`sender.ReleaseState.blocked_by`, `ticks.shares_nothing`): a circle whose
   newest policy record, as signed, turns nothing on (a `policy.set2` whose every kind and part is `ask`, `off` or
   `never`, or a `policy.set` with no intent above `none` and no contour) is a block list, as Blocked is in the
   registry. Anyone on it gets nothing from any circle, however many others they are in: `policy_for` gives them
   nothing (no widening counts either) and `auto_circle` no circle, in the senders, the day signer (no rows) and
   desk-core alike; only the polite no goes. What he signed decides, never what it releases today, so a circle
-  whose parts were deleted since is no block. desk-core lists such a person under `several` with `blocked`, under
-  each circle's `blocked` and in the people list's `blocked` (the lists that block them), and refuses them in an
-  accepted proposal (409 `blocked_member`). No question of theirs reaches a model (no parse, no draft, the card's
-  `ready_reason` is `blocked` and its suggestion `failed` with `why: "blocked"`), and none is urgent.
+  whose parts were deleted since is no block. desk-core lists such a person under `several` with `blocked`.
 - A `policy.widen` signed before the person's newest join into a circle they are in now is void, as is one naming a
   contour whose version changed, or that was deleted, merged or split, after it was signed. `once` widenings count
   only for `from_ask`.
@@ -746,8 +738,7 @@ release objects:
   drafter, an owner's preview, an ask held or over its budget. `drafting`: not written yet (desk-core writes it after
   the card, once the question is read). `ready`: `signed` is the proxy-signed draft. `failed` with `why`: `paused`
   (the model or the subscription's allowance is not reachable now; desk-core asks again after 1, 5, 15 and 60 minutes,
-  then hourly, and the card is signed again when it comes), `no_ai` (the asker asked that no AI reads it), `blocked`
-  (the person is on a list that shares nothing: no model reads their question, and only the polite no goes), `changed`
+  then hourly, and the card is signed again when it comes), `no_ai` (the asker asked that no AI reads it), `changed`
   (a ready draft withdrawn: a fact it was written from is no longer among the person's current rows as it was, and no
   new draft replaced it; or those rows cannot be read now), `model` or `unsafe_text` (`signed` then carries the
   proxy's draft with no text). desk-core drafts only while the person's signed rows are there and fresh (not between
@@ -774,9 +765,6 @@ release objects:
   from a statement made for this very ask, its `asked_at`, zone and reading; until one is there, the part waits
   (`stale`) and the card is drafted again when it comes. An answer leaves with the statement of the day signer's
   newest run, and only while it says what the card's said; otherwise the card goes back to the owner.
-- **Someone on a list that shares nothing** (§4): `parts` is empty, `body` null and `ready_reason` is `blocked`,
-  whether or not the question was read before they were put on it; nothing of it goes to a model and it is never
-  urgent. The owner can still say no (or write his own words). Taken off that list, it is read and drafted as any.
 - **A question that was not read.** `parse` is null and `parts` is empty in two cases, and `ready_reason` says which.
   - `owner_only`: the asker chose that no AI reads it (`risk` has `no_ai`).
   - `unread`: the model was out of reach, too slow or busy. desk-core asks again after 1, 5, 15 and 60 minutes, then
@@ -1455,14 +1443,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   with a token file beside it: `POST /v1/unwrap {items: [{ref, envelope}]}` returns `{items: [{ref, data} | {ref,
   error}]}`. A ref is `edge:<uuid>` or `episode:<uuid>`. desk-export exports no item the keyring refuses, and never
   holds a contour key.
-- **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/draft {text_obj, signature, rows, manifest, hisdays,
-  parse}`: the same signed ask (an asker's or a peer's; an owner preview is refused, `asker`), the rows desk-core read
-  for it from the release store (`[{obj, sig, by}]`, at most 200), the person's day manifest and the his-days
-  statement (each `{obj, sig, by}` or null), and `parse`: null, or the proxy's own signed parse of this very ask and
-  asker (a link ask's, never one the owner substituted), whose intents pick the circle that answers it by itself
-  (`sender.draft_policy`): the draft is then written from that circle's own policy, never more than the union. A
-  parse not signed by the proxy, or for another ask or asker, is refused (403 `parse`) before the model is asked. It
-  returns `{obj, sig, by}` (the draft, §9). It answers 409 `served` for a second draft of
+- **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/draft {text_obj, signature, rows, manifest, hisdays}`: the
+  same signed ask (an asker's or a peer's; an owner preview is refused, `asker`), the rows desk-core read for it from
+  the release store (`[{obj, sig, by}]`, at most 200), the person's day manifest and the his-days statement (each
+  `{obj, sig, by}` or null). It returns `{obj, sig, by}` (the draft, §9). It answers 409 `served` for a second draft of
   the same ask from the same facts and 409 `drafts` after 3 drafts of one ask, 503 `provider` when the model gave no
   answer (that try is not counted), 403 with the code of any other refusal. Its record names a draft by
   `served_name("draft", <the ask's served name>, context_sha256)` and keeps the count under `served_name("drafts",

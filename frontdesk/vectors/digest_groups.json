@@ -8,7 +8,6 @@
   "review"
  ],
  "reasons": {
-  "blocked": "needs_answer",
   "blocking": "review",
   "check_held": "held",
   "checking": "review",

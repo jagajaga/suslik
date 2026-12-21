@@ -90,9 +90,8 @@ PARSE_MAX_TOKENS, TRANSLATE_MAX_TOKENS = 1024, 2048
 DRAFT_MAX_TOKENS = 700
 LANGS = ("en", "ru")
 REQUEST_KEYS = {"text_obj", "signature"}
-# a draft's request: the signed ask, the rows desk-core read for it from the release store, each checked here, and
-# this proxy's own signed reading of the ask where an automatic circle may answer it (else null)
-DRAFT_KEYS = REQUEST_KEYS | {"rows", "manifest", "hisdays", "parse"}
+# a draft's request: the signed ask, and the rows desk-core read for it from the release store, each checked here
+DRAFT_KEYS = REQUEST_KEYS | {"rows", "manifest", "hisdays"}
 DRAFTS_PER_ASK = 3                         # a new draft only for new facts, and at most this many per signed ask
 DRAFT_KEEP_MS = 15 * 60_000                # a signed draft is given again for the same ask and facts, in memory only
 DRAFTS_KEPT = 256
@@ -542,9 +541,7 @@ class Proxy:
         if a is None or a["revoked"]:
             raise Refused("asker")
         person = a["person"]                # from the asker the proxy verified, never from desk-core
-        # this person's own (a widening for one other ask is not this one's); where one of their circles answers the
-        # ask by itself, that circle's own policy alone, the one the senders check an automatic answer against
-        policy = SND.draft_policy(rel, person, self.reading(req["parse"], rel, h, who))
+        policy = rel.policy_for(person)     # this person's own; a widening for one other ask is not this one's
         facts, refs, kept, his, dropped = self.facts(req, rel, person, policy, h)
         unticked = DS.not_ticked(policy)
         ctx = DS.context_sha256(kept, his, unticked)
@@ -557,20 +554,6 @@ class Proxy:
         finally:
             with self.lock:
                 self.drafting.discard(one)
-
-    @staticmethod
-    def reading(signed, rel, h: str, who: dict) -> dict | None:
-        """The parse desk-core names for a draft (`parse`): null, or one this proxy signed for this very ask and
-        asker, whose intents pick the automatic circle (sender.draft_policy). It can only narrow what the draft is
-        written from (one circle's own policy, never more than the union), and anything else is refused (`parse`)."""
-        if signed is None:
-            return None
-        try:
-            o = SND._signed(signed, "parse", rel, "desk-llm-proxy")
-            SND._need(o.get("k") == "parse" and o.get("ask_sha256") == h and o.get("asker") == who["asker"], "parse")
-            return SND.check_parse(o.get("parse"))
-        except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError) as e:
-            raise Refused("parse") from e
 
     def _write_draft(self, ask, h, name, one, ctx, owner_lang, who, asked_at, facts, refs, unticked, dropped) -> dict:
         today = dt.datetime.fromtimestamp(asked_at // 1000, P.zone(ask["tz"])).date()     # the day it was asked

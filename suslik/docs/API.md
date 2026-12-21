@@ -1031,7 +1031,7 @@ reads come from the cache).
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
   `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
-  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them on a list that shares nothing), `circle.member.blocked` ("Blocked by {circle}: gets nothing", beside each person a circle's or the people list's "blocked" names; {circle} the blocking lists' names), `circle.member.blocked.accept` (an accepted proposal refused because it keeps such a person), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
+  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them on a list that shares nothing), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
   `answers.approve` and `answers.auto` and its `answers.auto.line`, and `circle.oldForm`, the banner over a circle
   saved in the old form; the circles answer adds the registry's own words for circles, kinds, levels, presets and the
   never list, from frontdesk/circle_parts.json),
@@ -1604,8 +1604,7 @@ GET /api/v1/trust-circles → {
   "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true, "kind": "work" | "interests" | "personal_life" | null}],
   "several": [{"person": "pe_…", "circles": ["tc_…", "tc_…"], "blocked": []}],
   "versions": {"<chain>:<obj>": n} }
-Circle = {"id": "tc_…", "members": ["pe_…"], "blocked": [{"person": "pe_…", "by": ["tc_…"]}],
-          "policy": Policy, "urgent": false,
+Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": false,
           "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
           "ticks": {"levels": {"availability": 2, "whereabouts": 1, "contact": "ask"}, "parts": {"ct_…": 1},
                     "automatic": false}, "form": "ticks" | "old"}
@@ -1626,8 +1625,7 @@ GET    /api/v1/trust-circles/proposals    → {"title", "empty", "words": Words,
                                              "proposals": [Proposal]}
 POST   /api/v1/trust-circles/proposals/:id/accept  signed: circle.name (changes) + policy.set2 (release), exactly the
                                           proposal's ticks for a new circle [+ circle.members (release)] → {"applied",
-                                          "circle"}; 409 `blocked_member` {"blocked": [{"person", "by"}]} when a
-                                          person kept is on a list that shares nothing
+                                          "circle"}
 POST   /api/v1/trust-circles/proposals/:id/rename  {"name"} → {"renamed": id}   (unsigned: nothing is shared)
 POST   /api/v1/trust-circles/proposals/:id/delete  {} → {"deleted": id}          (unsigned: nothing is shared)
 Proposal = {"id": "pp_ct_…", "part": "ct_…", "kind": "work" | "interests" | "personal_life",
@@ -1699,15 +1697,7 @@ everyone in more than one circle: records signed before circles were sets may ha
 whose old list was never re-signed), and such a person now gets what both circles allow, so the app shows the list
 under `circle.several` for the owner to check. `blocked` names those of their circles that share nothing: such a
 person gets nothing at all, and the app shows them once with `circle.several.blocked` (`{circles}` their other
-circles, `{blocked}` the ones that block) so he can take them off one list. Each circle's own `blocked` lists those of
-its people another list blocks (`by`), and the people list's `blocked` the lists that block each person: the app
-shows such a person with `circle.member.blocked` (Friends' screen, under its Automatic switch, does not show them as
-an ordinary member: they get nothing from it, automatic answers included). An accepted proposal that keeps such a
-person is refused (409 `blocked_member`, `blocked` naming who and by which list, its `error` the words of
-`circle.member.blocked.accept`), and nothing is appended. Their questions never reach a model (no parse, no
-draft) and are never urgent: the card says `ready_reason: "blocked"` and its suggestion `failed` with `why:
-"blocked"`; the owner can still say no. An automatic answer goes through one circle and takes that circle's
-own budgets (then the person's own), not the largest of their circles. When no circle lets a thing go, the
+circles, `{blocked}` the ones that block) so he can take them off one list. When no circle lets a thing go, the
 reason given is that of a circle that shares it and refuses it for something else (its whereabouts, say), before one
 that has it off.
 
@@ -1721,9 +1711,7 @@ POST /api/v1/circles/people/:id/place   signed: circle.members (release), one fo
      "words"}
 GET  /api/v1/askers → {"title", "text", "empty", "words": Words, "host": "<asker host>" | null,
                        "can_invite": true, "invite_refused": null | "<why>", "people": [Person]}
-Person = {"id": "pe_…", "circles": ["tc_…"], "circle": "tc_…" | null, "blocked": ["tc_…"],
-  "registry_id": null | "<id>", "names": {"person": "<hint>"},
-  // blocked: the lists that share nothing they are on (they get nothing from any circle; circle.member.blocked)
+Person = {"id": "pe_…", "circles": ["tc_…"], "circle": "tc_…" | null, "registry_id": null | "<id>", "names": {"person": "<hint>"},
   "widenings": [{"intent" | "contour", "precision", "made_from_ask": "ak_…" | null, "seq": 12}],
   "invites": [{"asker": "as_…", "state": "not_opened" | "used" | "awaiting_confirmation" | "expired" | "revoked",
                "expires_at": 1795620000000, "opened_at": 1795620000000 | null, "line": "<one sentence>"}],

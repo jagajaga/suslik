@@ -457,10 +457,10 @@ class Kit:
         self.model = DraftModel(answer)
         proxy = LP.Proxy(self.dir, HOST, self.model, os.path.join(self.state, "proxy"), clock=self.clock)
 
-        def drafter(ask, sig, rows, manifest, hisdays, parse=None):
+        def drafter(ask, sig, rows, manifest, hisdays):
             try:
                 return proxy.draft({"text_obj": ask, "signature": sig, "rows": rows, "manifest": manifest,
-                                    "hisdays": hisdays, "parse": parse})
+                                    "hisdays": hisdays})
             except LP.Refused as e:
                 raise NoReading(e.code, final=e.code != "provider") from e
         self.desk.drafter = drafter

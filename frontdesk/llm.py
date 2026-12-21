@@ -39,7 +39,7 @@ WORKER_ENV = ("PROXY_URL", "PROXY_BEARER_FILE")
 
 # each route's body, exactly these fields, forwarded unchanged to the same path of the proxy
 ROUTES = {"/v1/parse": {"text_obj", "signature"},
-          "/v1/draft": {"text_obj", "signature", "rows", "manifest", "hisdays", "parse"}}
+          "/v1/draft": {"text_obj", "signature", "rows", "manifest", "hisdays"}}
 
 
 def worker(path: str = "/v1/parse") -> int:

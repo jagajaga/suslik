@@ -1514,8 +1514,8 @@ def test_a_re_sign_counts_its_own_days_once_so_a_budget_it_filled_exactly_still_
     assert len(led.ledger.released) == 1 and DS._without(led, led.binds["ak_1"]).released == []
     assert len(led.ledger.released) == 1                                   # a copy, not the ledger
     real = S.ReleaseState.budget
-    monkeypatch.setattr(S.ReleaseState, "budget", lambda self, p, circle=None: {**real(self, p, circle),
-                                                                                  "days_month": days, "gate_share": 100})
+    monkeypatch.setattr(S.ReleaseState, "budget", lambda self, p: {**real(self, p), "days_month": days,
+                                                                     "gate_share": 100})
     r = DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir)
     assert r["refused"] == {} and _out(cal) is not None
 

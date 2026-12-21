@@ -180,7 +180,7 @@ empty), `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.token`, the gateway on `desk` t
 | env | `DESK_LLM_KEYS=/keys`, `LLM_LISTEN=<its address on desk-llm>:8793` (unset or a wildcard address stops it), `PROXY_URL=http://<desk-llm-proxy's address>:8794` |
 | healthcheck | `python llm.py --check` |
 | limits | 128 MB, 0.5 CPU, 32 processes (one fresh `python -I` worker per request) |
-| routes | `POST /v1/parse {text_obj, signature}` and `POST /v1/draft {text_obj, signature, rows, manifest, hisdays, parse}`, each forwarded unchanged to the same path of the proxy; any other field is refused (400) |
+| routes | `POST /v1/parse {text_obj, signature}` and `POST /v1/draft {text_obj, signature, rows, manifest, hisdays}`, each forwarded unchanged to the same path of the proxy; any other field is refused (400) |
 | cost | idle: one Python process; per parse or draft one worker for the length of the provider call |
 
 ## desk-llm-proxy (`python llmproxy.py`)
