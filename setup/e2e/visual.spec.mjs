@@ -161,6 +161,7 @@ const BACKUP_ON = { state: 'on', where: 'a Hetzner Storage Box', first: 'ok', me
 // (flow.spec.mjs and services.spec.mjs click them for real).
 async function decideService(page, testid) {
   const b = page.getByTestId(testid);
+  await b.evaluate((el) => { el.closest('details').open = true; });
   await b.evaluate((el) => el.click());
   await expect(b).toHaveAttribute('aria-pressed', 'true');
 }
@@ -323,11 +324,11 @@ const STATES = {
   // Connect your services, under the install: as it opens, and part way (a key checked, Google's client typed, a
   // WhatsApp key with a mistake, some skipped); then the server waiting on it.
   services: async (page) => {
-    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
     await expect(page.getByTestId('services-card')).toBeVisible();
   },
   'services-open': async (page) => {
-    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
     await decideService(page, 'service-gmail-connect');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
     await decideService(page, 'service-whatsapp-connect');
@@ -341,11 +342,11 @@ const STATES = {
   },
   'services-late': async (page) => {
     await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
-    await expect(page.getByText('Suslik is installed. Finish Connect your services below', { exact: false })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('services-continue')).toBeVisible({ timeout: 30_000 });
   },
   // a module the apps cannot add yet (its guide), and Fireflies with its key, connected
   'services-guide': async (page) => {
-    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
     await decideService(page, 'service-obsidian-connect');
     await decideService(page, 'service-fireflies-connect');
     await page.getByTestId('more-key-fireflies-api-key').fill('ff-' + 'a1b2'.repeat(8));
@@ -397,10 +398,11 @@ const STATES = {
     // the server finishes once Gmail is chosen and its client typed: a slow browser still at it when a fixed next poll
     // said done found the services step gone (CI, 13 Dec)
     let typed = false;
-    await created(page, () => (typed ? doneStatus(SERVER_URL, {}, { connect_links: { google: GOOGLE_LINK } }) : status(['done', 'done', 'done', 'running'])));
+    await created(page, () => (typed ? doneStatus(SERVER_URL, {}, { connect_links: { google: GOOGLE_LINK } }) : status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })));
     await decideService(page, 'service-gmail-connect');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
     await page.getByTestId('more-key-google-oauth-client-secret').fill('GOCSPX-' + 'x'.repeat(28));
+    await page.getByTestId('services-continue').click();
     typed = true;
     await expect(page.getByTestId('done-google-link')).toBeVisible({ timeout: 60_000 });
   },

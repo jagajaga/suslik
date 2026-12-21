@@ -290,9 +290,15 @@ export async function fillExtraKeys(page, keys, secrets) {
 // its own Connect and Skip, and the server's late keys round waits until each is decided. A service whose key the run
 // gives is connected and its key typed (Gmail, Calendar and Contacts share the Google client); every other one is
 // skipped, the ones finished in the app too. A page without the step (an older release, the fake page) is left alone.
+const pendingServices = new WeakMap();
 const GOOGLE_ROWS = ['service-gmail', 'service-calendar', 'service-contacts'];
 export async function decideServices(page, keys, secrets) {
   if (await tid(page, 'services').count() === 0) return;
+  const guided = await tid(page, 'services-continue').count() !== 0;
+  if (guided && !await tid(page, 'services').isVisible()) {
+    pendingServices.set(page, {keys, secrets});
+    return;
+  }
   for (const [name, value] of Object.entries(keys)) secrets.add(`more-key-${name}`, value);
   const rows = await page.locator('[data-testid^="service-"][data-testid$="-skip"]').evaluateAll((els) =>
     els.map((e) => e.getAttribute('data-testid').slice(0, -'-skip'.length)));
@@ -304,8 +310,12 @@ export async function decideServices(page, keys, secrets) {
     }
     const google = GOOGLE_ROWS.includes(row) && keys.GOOGLE_OAUTH_CLIENT_ID && keys.GOOGLE_OAUTH_CLIENT_SECRET;
     if (own.length === 0 && !google) {
-      await tid(page, `${row}-skip`).click();
+      if (!guided) await tid(page, `${row}-skip`).click();
       continue;
+    }
+    if (guided) {
+      const group = page.locator('details[data-testid^="service-group-"]').filter({has: tid(page, row)});
+      if (!await group.evaluate((d) => d.open)) await group.locator('summary').first().click();
     }
     await tid(page, `${row}-connect`).click();
     const names = google ? [...own, 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'] : own;
@@ -315,6 +325,7 @@ export async function decideServices(page, keys, secrets) {
       await setField(page, extraKeyTestId(name), keys[name], secrets);
     }
   }
+  if (guided) await tid(page, 'services-continue').click();
 }
 
 // Check token: the page checks a typed token by itself once typing stops, and the button goes with the check; a
@@ -460,6 +471,11 @@ export async function awaitOutcome(page, {timeoutMs, logEveryMs = 60_000, pollMs
   let last = null;
   for (;;) {
     if (await tid(page, 'done').isVisible()) return 'done';
+    if (pendingServices.has(page) && await tid(page, 'services').isVisible()) {
+      const {keys, secrets} = pendingServices.get(page);
+      pendingServices.delete(page);
+      await decideServices(page, keys, secrets);
+    }
     if (await tid(page, 'failure').isVisible()) {
       // A failed step has a step and a log tail. A server that stopped answering has, on the real
       // page, the step it stalled in and the page's own log (kind "unanswered"); an older page shows

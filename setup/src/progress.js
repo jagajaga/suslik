@@ -51,7 +51,7 @@ export const PROGRESS_TEXT = {
   finished: 'This setup is finished and its result was already collected (an app connected, or a day passed). Sign in with the owner credentials instead.',
   unanswered: 'The server has not answered for 20 minutes.',
   slow: 'This is taking longer than usual.',
-  deleted: 'Deleted. Nothing more is billed for it.',
+  deleted: 'Server deleted. Backup storage may still be billed separately.',
   startAgain: 'Start again',
   waiting: 'Waiting for the server to answer',
   // the failure panel's chip for the same wait: short enough to stay one line on a phone
@@ -73,15 +73,15 @@ export const PROGRESS_TEXT = {
   answersAgain: 'Your server asks for your answers again. Check them and send them.',
   sendingKeys: 'Sending your extra keys to your server…',
   // The late round (status action keys, late): everything else is done, and the services step below still has open rows.
-  servicesOpen: 'Suslik is installed. Finish Connect your services below, Connect or Skip on each, and setup completes.',
+  servicesOpen: 'Choose services or continue without them.',
   sendingServices: 'Sending what you connected to your server…',
   // The provider says the new server is off: its cloud-init switches it off when setup stops before the
   // server can answer this page (the download, Docker, fetching Suslik, the certificate).
   switchedOff: 'Switched off',
   stoppedEarly: 'Setup stopped on your new server before it could report back, so the server switched itself off.',
-  stoppedEarlyHint: 'It could not download Suslik, install Docker or get its secure address. That is usually a passing problem at the provider or at GitHub.',
-  tryAgain: 'Try again',
-  tryAgainHint: 'Try again deletes this server and creates a new one with the same answers.',
+  stoppedEarlyHint: 'It could not download Suslik, install Docker or get its secure address.',
+  tryAgain: 'Replace server',
+  tryAgainHint: 'Replacing deletes this server and creates a new one with the same settings.',
   late: 'This is taking longer than usual. Likely causes:',
 };
 
@@ -112,11 +112,11 @@ export const PROGRESS_LATE_CAUSES = {
 // the person types a code shown here into the provider's page instead (user_code).
 export const PROGRESS_SIGNIN = {
   title: 'Sign in with your Claude account',
-  waits: 'Setup waits here until you do. It takes about a minute.',
+  waits: 'Use the link below so the code matches this server.',
   pasteSteps: [
-    'Click Open the sign-in page. A Claude page opens in a new tab: sign in with the account you pay for, and click Authorize.',
-    'Claude then shows a code. Copy all of it: it has a # in the middle.',
-    'Come back to this tab, paste the code in the box below and click Send.',
+    'Open Claude in a new tab and click Authorize.',
+    'Claude shows a code. Copy all of it, including the #.',
+    'Come back to this tab, paste the code and click Send.',
   ],
   codeSteps: [
     'Click Open the sign-in page. A page opens in a new tab: sign in with the account you pay for.',
@@ -270,7 +270,7 @@ function progressStepFailure(m, failed) {
     message: progressSentence(String(failed.message || '')),
     logTail: String(failed.log_tail || ''),
     answers,
-    actions: answers ? (cloud ? ['answers', 'delete'] : ['answers']) : cloud ? ['retry', 'delete', 'keep'] : ['retry'],
+    actions: answers ? (cloud ? ['answers', 'delete'] : ['answers']) : cloud ? ['retry', 'delete'] : ['retry'],
     hint: answers ? (cloud ? PROGRESS_CLOUD_ANSWERS_HINT : null) : cloud ? null : 'Or fix the machine and run the command again.',
   };
 }
@@ -393,7 +393,9 @@ function progressRows(m, now) {
     const shown = id === 'backups' && state === 'done' && m.backup && m.backup.state === 'off' ? 'skipped' : state;
     const waiting = id === 'assistant' && state === 'running' && m.action?.kind === 'sign-in';
     const label = waiting ? (m.action.provider === 'claude-subscription' ? 'Waiting for Claude sign-in' : 'Waiting for sign-in')
-      : PROGRESS_LABELS[id] || String(id);
+      : id === 'assistant' && state === 'running' ? 'Starting the assistant'
+        : id === 'suslik' && state === 'running' ? 'Preparing your account'
+          : PROGRESS_LABELS[id] || String(id);
     rows.push({ id: s.id, label, state: shown, elapsed: note ? null : elapsed, note });
   }
   return rows;
@@ -553,8 +555,8 @@ export function renderProgress(model, deps) {
   let m = model || progressModel(null, { type: 'start', mode: deps.mode, provider: deps.provider }, now());
   const root = progressEl(doc, 'div', null, null, 'progress');
   const slots = {};
-  for (const name of ['address', 'rows', 'notice', 'action', 'failure', 'confirm']) {
-    slots[name] = { el: progressEl(doc, 'div', null, null, 'progress-slot'), sig: null };
+  for (const name of ['address', 'confirm', 'failure', 'action', 'notice', 'rows']) {
+    slots[name] = { el: progressEl(doc, 'div', null, null, 'progress-slot progress-' + name + '-slot'), sig: null };
     root.append(slots[name].el);
   }
   let timer = null;
@@ -656,13 +658,13 @@ export function renderProgress(model, deps) {
       answersRetryAt = 0;
       answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
     }
-    const late = Boolean(m.action && m.action.kind === 'keys' && m.action.late);
-    if (m.action && m.action.kind === 'keys' && !late && input.type === 'status' && now() >= keysNextAt
+    const late = Boolean(!m.failure && !m.done && !m.deleted && m.action && m.action.kind === 'keys' && m.action.late);
+    if (!m.failure && !m.done && !m.deleted && m.action?.kind === 'keys' && !m.action.late && input.type === 'status' && now() >= keysNextAt
         && typeof deps.sendKeys === 'function') {
       keysNextAt = now() + PROGRESS_KEYS_RETRY_MS;
       deps.sendKeys();
     }
-    // The late round waits for the services step: every row connected or skipped (main.js servicesReady).
+    // The late round waits for the services step: explicit confirmation (main.js servicesReady).
     if (late && input.type === 'status' && now() >= keysNextAt && typeof deps.sendKeysLate === 'function'
         && (typeof deps.servicesReady !== 'function' || deps.servicesReady())) {
       keysNextAt = now() + PROGRESS_KEYS_RETRY_MS;
@@ -888,8 +890,8 @@ export function renderProgress(model, deps) {
       }
       if (hint && !hintFirst) box.append(progressEl(doc, 'p', hint));
       const buttons = [];
-      if (again) {
-        const b = deps.ui.button(PROGRESS_TEXT.tryAgain, () => { confirming = false; if (deps.onTryAgain()) feed({ type: 'deleting' }); });
+      if (again && !confirming) {
+        const b = deps.ui.button(PROGRESS_TEXT.tryAgain, () => { confirming = 'replace'; draw(); });
         b.setAttribute('data-testid', 'failure-again');
         buttons.push(b);
       }
@@ -913,7 +915,7 @@ export function renderProgress(model, deps) {
       if (f.actions.includes('keep')) {
         buttons.push(deps.ui.button('Keep it', () => { confirming = false; feed({ type: 'keep' }); }, { kind: 'quiet' }));
       }
-      if (buttons.length) box.append(progressActions(doc, buttons));
+      if (buttons.length && !confirming && !m.deleting) box.append(progressActions(doc, buttons));
       if (details) box.append(details);           // last: what to do comes first
       kids.push(box);
     }
@@ -937,13 +939,27 @@ export function renderProgress(model, deps) {
 
   function drawConfirm() {
     const name = m.server ? m.server.name : 'this server';
-    const sig = confirming && !m.deleted ? name : '';
+    if (!m.failure || m.deleted || m.deleting) confirming = false;
+    const replace = confirming === 'replace';
+    const sig = confirming ? String(confirming) + name : '';
     progressSwap(slots.confirm, sig, () => {
       if (!sig) return [];
       const box = progressEl(doc, 'div', null, null, 'failure');
-      box.append(progressEl(doc, 'p', 'Delete ' + name + '? It is removed from your provider and nothing more is billed for it.'));
+      box.append(progressEl(doc, 'p', (replace ? 'Delete and replace ' : 'Delete ') + name + '? This permanently removes its data. Backup storage may still be billed separately.'));
+      const confirm = deps.ui.button((replace ? 'Delete and replace ' : 'Delete ') + name, () => {
+        if (!confirming || m.deleting || m.deleted || !m.failure) return;
+        confirming = false;
+        if (replace) {
+          if (deps.onTryAgain()) feed({ type: 'deleting' });
+          else draw();
+        } else {
+          feed({ type: 'deleting' });
+          deps.api.deleteServer();
+        }
+      }, { kind: 'danger' });
+      confirm.setAttribute('data-testid', replace ? 'confirm-replace' : 'confirm-delete');
       box.append(progressActions(doc, [
-        deps.ui.button('Delete ' + name, () => { confirming = false; feed({ type: 'deleting' }); deps.api.deleteServer(); }, { kind: 'danger' }),
+        confirm,
         deps.ui.button('Cancel', () => { confirming = false; draw(); }, { kind: 'quiet' }),
       ]));
       return [box];

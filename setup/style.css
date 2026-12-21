@@ -301,3 +301,10 @@ code { font-family: var(--font-mono); }
 .service-guide { display: flex; flex-direction: column; gap: 0.5rem; }
 .service-guide .key-link { font-size: 0.9rem; }
 @media (max-width: 30rem) { .service-actions { flex: 1 1 100%; } .service-actions .button { flex: 1 1 0; } }
+
+.progress.choosing-services > .progress-slot:not(.progress-address-slot),
+.progress.choosing-services + .note,
+.optional-services[hidden], .services-summary[hidden] { display: none; }
+.optional-services .services-step { gap: 0.4rem; }
+.optional-services .disclosure-note:empty { display: none; }
+.optional-services .disclosure > summary { min-height: 2.75rem; padding-block: 0.65rem; }

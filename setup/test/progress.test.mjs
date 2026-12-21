@@ -81,7 +81,7 @@ test('a failed step shows its log tail and delete/keep', () => {
   assert.equal(m.failure.step, 'install');
   assert.equal(m.failure.message, 'Compose up failed', 'a sentence: a capital first letter, the rest as the server wrote it');
   assert.equal(m.failure.logTail, 'line 1\nline 2 [hidden]');
-  assert.deepEqual(m.failure.actions, ['retry', 'delete', 'keep']);
+  assert.deepEqual(m.failure.actions, ['retry', 'delete']);
   assert.equal(m.pollEveryMs, 0);
   const l = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
   const lm = progressModel(l, status({ steps: steps(['done']), failed }), T0 + MIN);
@@ -668,7 +668,7 @@ test('a deleted server offers to start again, and nothing spins any more', () =>
   const waiting = v.ids()['progress-step-waiting'];
   assert.notEqual(waiting.attrs['data-state'], 'running');
   assert.deepEqual(waiting.children.map((c) => c.textContent), ['Waiting for the server to answer', 'stopped']);
-  assert.ok(v.ids().texts.includes('Deleted. Nothing more is billed for it.'));
+  assert.ok(v.ids().texts.includes('Server deleted. Backup storage may still be billed separately.'));
   v.ids()['progress-start-again'].fn();
   assert.deepEqual(starts, [1]);
 });
@@ -812,6 +812,8 @@ test('Try again on a switched-off server asks the page to delete and recreate it
   assert.equal(ids['failure-retry'], undefined);
   assert.ok(!ids.texts.includes('Keep it'));
   ids['failure-again'].fn();
+  assert.deepEqual(tries, []);
+  v.ids()['confirm-replace'].fn();
   assert.deepEqual(tries, ['again']);
   assert.ok(v.ids().texts.includes(PROGRESS_TEXT.deleting));
   // nothing was posted to the server, which cannot answer
@@ -833,6 +835,7 @@ test('a Try again the page refuses (a delete already on its way) does not show a
   v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
   v.note({ kind: 'serverStopped' });
   v.ids()['failure-again'].fn();
+  v.ids()['confirm-replace'].fn();
   assert.ok(!v.ids().texts.includes(PROGRESS_TEXT.deleting));
 });
 
