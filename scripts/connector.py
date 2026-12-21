@@ -1192,7 +1192,7 @@ class Connector:
                 "on": on, "needs": [], "signin": {"ways": [], "login": None}, "accounts": [], "stores": [], "runs": [],
                 "memory": None, "backup": None, "settings": [], "actions": []}
 
-    def proton(self, kind, action="status", device=""):
+    def proton(self, kind, action="status", device="", redirect=""):
         """Both installed app protocols use the same private login worker."""
         settings = self.host.settings()
         if not settings.get("PROTON_PASS_ADDON_DIR"):
@@ -1209,16 +1209,29 @@ class Connector:
             raise Refused(409, "proton_login", result["error"])
         if not result and action != "status":
             raise Refused(503, "unavailable", "The Proton Pass worker is unavailable. Try again.")
+        if kind == "picker":
+            return result
+        choosing = bool(result.get("choose") or result.get("ticket"))
+        if result.get("ticket"):
+            suffix = "/api/v1/connect/oauth/callback"
+            if (not isinstance(redirect, str) or not redirect.endswith(suffix)
+                    or not CALLBACK_RE.fullmatch(redirect[:-len(suffix)] + "/api/v1/connect/google/callback")):
+                raise Refused(400, "bad_request", "Open the vault picker from your signed-in device.")
+            result = {"url": redirect[:-len(suffix)] + "/api/v1/connect/proton/vault#" + result["ticket"]}
         if kind == "oauth":
             return {"url": result["url"]}
         state = "connecting" if result.get("url") else result.get("state", "unavailable")
         connected = state == "connected"
         primary = settings.get("PROTON_PASS_PRIMARY") == "on"
-        vault = "primary" if primary else settings.get("LOGINS_VAULT") or "Bot"
+        vault = "selected" if primary else settings.get("LOGINS_VAULT") or "Bot"
         way = {"kind": "oauth2", "label": "Sign in with Proton",
                "steps": ["Use your main Proton account." if primary else
                          f"Use a separate Proton account with Viewer access to the shared {vault} vault.",
                          "Finish signing in at Proton, then return to Suslik. No code to copy."]}
+        if primary:
+            way["steps"] = ["Sign in at Proton, then return here and tap Choose a vault."]
+        if choosing:
+            way.update(label="Choose a vault", steps=["Select one vault and confirm read-only access."])
         row = {"id": PROTON_ID, "title": "Proton Pass", "state": state, "on": connected,
                "blurb": f"Use saved website logins from your {vault} vault.",
                "reads": f"The server uses a temporary session to create 3 months of Viewer access to your {vault} vault. "
@@ -1245,7 +1258,7 @@ class Connector:
 
     def proton_route(self, method, rest, body):
         if method == "POST" and rest == ["signin"] and body.get("way") == "oauth2":
-            return self.proton("ext", "start", body.get("device"))
+            return self.proton("ext", "start", body.get("device"), body.get("redirect"))
         if method == "DELETE" and rest == ["accounts", self.proton_account()]:
             return self.proton("ext", "disconnect")
         if (method == "GET" and rest in ([], ["signin"])) or (method == "DELETE" and rest == ["signin"]):
@@ -2813,7 +2826,11 @@ def make_handler(conn: Connector, token: callable):
             if method == "GET" and not rest:
                 return conn.with_drive(conn.more.state())
             if rest == [PROTON_ID, "oauth"] and method == "POST":
-                return conn.proton("oauth", "start", self._body().get("device"))
+                b = self._body()
+                return conn.proton("oauth", "start", b.get("device"), b.get("redirect"))
+            if rest == [PROTON_ID, "vault"] and method == "POST":
+                b = self._body()
+                return conn.proton("picker", "picker", {"ticket": b.get("ticket"), "choice": b.get("choice")})
             if rest[:1] == [DRIVE_ID] and rest[1:] == ["oauth"]:
                 return conn.drive_route(method, "oauth", [], self._body(), {})
             if rest[:1] == ["proposals"]:

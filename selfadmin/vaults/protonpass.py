@@ -79,12 +79,10 @@ class ProtonPass(Provider):
 
     def vault(self) -> str:
         # Keep the actual vault name and share ID out of the public app view.
-        return "primary" if self.primary_mode() else super().vault()
+        return "selected" if self.primary_mode() else super().vault()
 
-    def primary_share(self, env: dict | None, *, scoped: bool) -> str:
-        """Resolve the primary vault from metadata only, never by position.
-        A scoped token must see just one vault, even if it identifies a primary.
-        """
+    def vault_choices(self, env: dict | None, *, scoped: bool) -> list[tuple[str, str]]:
+        """Read only vault metadata. A saved token must see exactly one vault."""
         rc, raw = self.cli("vault", "list", "--output", "json", extra_env=env)
         if rc:
             raise ProviderError("Proton could not list vaults.")
@@ -97,20 +95,22 @@ class ProtonPass(Provider):
             raise ProviderError("Unexpected Proton vault list.") from None
         if not rows:
             raise VaultNotFound("Proton returned no vaults.")
-        if len(rows) > 1:
-            if scoped:
-                raise VaultNotFound("The token must be restricted to one vault.")
-            primary = [v for v in rows if any(v.get(k) is True for k in ("primary", "is_primary", "is_default"))]
-            rows = primary or [v for v in rows if str(v.get("name", "")).casefold() == "personal"]
-        if len(rows) != 1:
-            raise VaultNotFound("Proton did not identify one primary vault. Choose a vault by name.")
-        row = rows[0]
-        if not scoped and (row.get("is_owner") is False or row.get("owner") is False):
-            raise VaultNotFound("The selected vault belongs to another account.")
-        share = row.get("share_id")
-        if not isinstance(share, str) or not ID.fullmatch(share) or share.startswith("-"):
-            raise ProviderError("Proton returned an invalid vault ID.")
-        return share
+        if scoped and len(rows) != 1:
+            raise VaultNotFound("The token must be restricted to one vault.")
+        choices = []
+        for row in rows:
+            if not scoped and (row.get("is_owner") is False or row.get("owner") is False):
+                continue
+            share = row.get("share_id")
+            if not isinstance(share, str) or not ID.fullmatch(share) or share.startswith("-"):
+                raise ProviderError("Proton returned an invalid vault ID.")
+            label = row.get("name")
+            if not isinstance(label, str) or not label.strip():
+                raise ProviderError("Proton did not return vault names.")
+            choices.append((share, label.strip()))
+        if not choices:
+            raise VaultNotFound("No owned vaults are available for this account.")
+        return choices
 
     # -- the tool
     def binary(self) -> str:
@@ -224,7 +224,7 @@ class ProtonPass(Provider):
 
     # -- the vault
     def _list(self, vault: str, *, extra_env: dict | None = None) -> list:
-        target = ("--share-id", self.primary_share(extra_env, scoped=True)) if self.primary_mode() else (vault,)
+        target = ("--share-id", self.vault_choices(extra_env, scoped=True)[0][0]) if self.primary_mode() else (vault,)
         rc, out = self.cli("item", "list", *target, "--filter-type", "login", "--filter-state", "active",
                            "--output", "json", extra_env=extra_env)
         if rc != 0:

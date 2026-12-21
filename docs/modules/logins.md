@@ -269,15 +269,18 @@ In **Settings → Connections → Add a service → Proton Pass**, choose **Sign
 By default use a separate Proton account with Viewer access to the shared Bot vault.
 
 For a personal installation, set `PROTON_PASS_PRIMARY=on` and use your main account.
-The temporary session can access your account during setup. Suslik selects one vault from
-its metadata, using the primary flag, an unambiguous Personal vault or the only vault.
-It requests Viewer access by share ID and rejects tokens that can see multiple vaults.
-Sign out of the add-on before changing modes.
+Complete the [browser login](https://developer.proton.me/pass-cli/reference/login) on
+Proton's site, then return to the same device in Suslik. Tap **Choose a vault**,
+select one vault, and tap **Connect vault** within five minutes. To change vaults,
+disconnect and sign in again. Sign out of the add-on before changing modes.
 
-Complete the
-[browser login](https://developer.proton.me/pass-cli/reference/login) on Proton's site and return
-to Suslik. The page checks the result automatically. The link expires after five minutes at most.
-Opening it again on the same device while waiting reuses the active request.
+The temporary session has account access during setup. Suslik reads vault metadata
+and waits for the owner's choice before requesting Viewer access by share ID.
+The picker uses a short-lived link issued to the device that started sign-in.
+Keep that link private. The browser sends the ticket in a POST body and removes
+it from the address bar. Normal connection status never contains vault names or
+selection links. Cancelling or letting the selection expire ends the session.
+The worker rejects tokens that can see multiple vaults in this mode.
 
 The owner starts sign-in through the authenticated Connections API. Only that start response
 contains the Proton URL. The temporary account session runs inside selfadmin in memory-backed

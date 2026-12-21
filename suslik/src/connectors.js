@@ -18,6 +18,7 @@ import path from 'node:path';
 import { ConnectError, MORE_ID, PROPOSAL_ID, shapeAddonSheet, shapeConnector, shapeSummary, text } from './connect.js';
 import { ADDON_SAMPLE_RE, InvalidDefinition, loadDefinition } from './connector-def.js';
 import { messagePage } from './pair-page.js';
+import { registerProtonVault } from './proton-vault.js';
 import { Limiter } from './secrets.js';
 
 const DEFINITION_MAX = 64 * 1024;       // the connector service's own limits (connectors_registry.py)
@@ -331,6 +332,7 @@ export function registerConnectors (api, connectors) {
 
 /** A provider's answer to a connector's sign-in: public, a tiny page, never a stack trace. */
 export function registerConnectorCallback (app, connectors) {
+  registerProtonVault(app, connectors);
   app.get('/api/v1/connect/oauth/callback', async (req, reply) => {
     let outcome = 'error';
     if (connectors?.enabled) {

@@ -37,9 +37,9 @@ if args == ["login"]:
         time.sleep(0.01)
 elif args == ["vault", "list", "--output", "json"]:
     if (here / "granted").exists():
-        print('{"vaults":[{"name":"Personal","share_id":"mine"}]}')
+        print('{"vaults":[{"name":"Personal test vault","share_id":"mine"}]}')
     else:
-        print('{"vaults":[{"name":"Work","share_id":"work"},{"name":"Personal","share_id":"mine"}]}')
+        print('{"vaults":[{"name":"Work","share_id":"work"},{"name":"Personal test vault","share_id":"mine"}]}')
 elif args[:4] == ["item", "list", "--share-id", "mine"]:
     assert (here / "granted").exists()
     print('{"items": []}')
@@ -156,11 +156,57 @@ def test_main_account_scope(api, host, tmp_path, monkeypatch):
     (tmp_path / "authorized").touch()
     assert "Bot" not in str(api("GET", PATH)[1])
     assert api("POST", PATH + "/signin", START)[0] == 200
+    ticket = picker_ticket(api)
+    def pick(**data):
+        return api("POST", "connectors/proton-pass/vault", {"ticket": ticket, **data})[1]
+    assert pick(ticket="X"*43)["state"] == "expired"
+    choices = pick()["vaults"]
+    assert [v["name"] for v in choices] == ["Work", "Personal test vault"]
+    assert "mine" not in str(choices)
+    assert pick(choice="mine")["state"] == "invalid"
+    assert not (tmp_path / "granted").exists()
+    assert pick(choice=choices[1]["key"])["state"] == "checking"
+    assert "vaults" not in pick()
     wait_state("connected")
+    assert pick()["state"] == "connected"
     assert api("GET", PATH)[1]["accounts"][0]["label"] == "primary"
     assert (tmp_path / "granted").exists()
     assert api("DELETE", PATH + "/accounts/bot")[0] == 404
     assert api("DELETE", PATH + "/accounts/primary")[0] == 200
+    assert not logins.proton_field()["set"]
+
+
+def picker_ticket(api):
+    for _ in range(250):
+        if link.call().get("choose"):
+            break
+        time.sleep(0.02)
+    row = api("GET", PATH)[1]
+    assert row["signin"]["ways"][0]["label"] == "Choose a vault"
+    assert api("POST", PATH + "/signin", {**START, "device": "8"})[0] == 409
+    body = {**START, "redirect": "https://example.org/app/api/v1/connect/oauth/callback"}
+    url = api("POST", "connectors/proton-pass/oauth", body)[1]["url"]
+    assert url.startswith("https://example.org/app/api/v1/connect/proton/vault#")
+    assert api("POST", PATH + "/signin", body)[1]["signin"]["login"]["url"] == url
+    ticket = url.split("#")[1]
+    for route in [PATH, PATH + "/signin", "ext", "connectors", "state"]:
+        public = str(api("GET", route))
+        assert ticket not in public and "Personal test vault" not in public
+    return ticket
+
+
+def test_picker_cancel_and_expiry(api, host, tmp_path, monkeypatch):
+    monkeypatch.setenv("PROTON_PASS_PRIMARY", "on")
+    host._settings["PROTON_PASS_PRIMARY"] = "on"
+    (tmp_path / "authorized").touch()
+    assert api("POST", PATH + "/signin", START)[0] == 200
+    ticket = picker_ticket(api)
+    assert link.call("picker", {"ticket": ticket, "choice": "cancel"})["state"] == "cancelled"
+    assert link.call("picker", {"ticket": ticket})["state"] == "expired"
+    monkeypatch.setattr(link, "TIMEOUT", .4)
+    assert api("POST", PATH + "/signin", START)[0] == 200
+    wait_state("failed")
+    assert "selection expired" in link.call()["detail"]
     assert not logins.proton_field()["set"]
 
 
@@ -170,16 +216,10 @@ def test_primary_scope_is_unambiguous(monkeypatch):
     rows = []
     monkeypatch.setattr(provider, "cli", lambda *a, **kw: (0, json.dumps({"vaults": rows})))
     with pytest.raises(vaults.VaultNotFound):
-        provider.primary_share({}, scoped=False)
+        provider.vault_choices({}, scoped=False)
     rows.append({"name": "Custom", "share_id": "mine"})
-    assert provider.primary_share({}, scoped=False) == "mine"
-    rows.append({"name": "Other", "share_id": "other"})
+    assert provider.vault_choices({}, scoped=True) == [("mine", "Custom")]
+    rows.append({"name": "Other", "share_id": "other", "is_owner": False})
+    assert provider.vault_choices({}, scoped=False) == [("mine", "Custom")]
     with pytest.raises(vaults.VaultNotFound):
-        provider.primary_share({}, scoped=False)
-    rows[0]["is_primary"] = True
-    assert provider.primary_share({}, scoped=False) == "mine"
-    with pytest.raises(vaults.VaultNotFound):
-        provider.primary_share({}, scoped=True)
-    rows[0]["is_owner"] = False
-    with pytest.raises(vaults.VaultNotFound):
-        provider.primary_share({}, scoped=False)
+        provider.vault_choices({}, scoped=True)

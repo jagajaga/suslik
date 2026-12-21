@@ -38,7 +38,7 @@ def call(action="status", device=""):
             sock.connect(_address(fd))
             sock.sendall(json.dumps({"action": action, "device": device}).encode() + b"\n")
             with sock.makefile("rb") as f:
-                out = json.loads(f.readline(8192))
+                out = json.loads(f.readline(512 * 1024 if action == "picker" else 8192))
             if out.get("url") and (action != "start" or not LOGIN_URL.fullmatch(out["url"].encode())):
                 raise ValueError("Unexpected login address")
             return out
@@ -66,6 +66,7 @@ class Login:
     def __init__(self):
         self.lock = threading.RLock()
         self.current = None
+        self.picker = None
         self.error = ""
 
     def status(self):
@@ -76,7 +77,11 @@ class Login:
         primary = store.cfg("PROTON_PASS_PRIMARY") == "on"
         with self.lock:
             if field["set"]:
-                return {"state": "connected", "detail": "Connected to your primary vault." if primary else "Connected to the shared vault."}
+                return {"state": "connected", "detail": "Connected to your selected vault." if primary else "Connected to the shared vault."}
+            if self.current and self.picker:
+                if self.picker["selected"]:
+                    return {"state": "connecting", "detail": "Checking read-only access…"}
+                return {"state": "connecting", "choose": True, "detail": "Signed in. Choose a vault to connect."}
             if self.current:
                 return {"state": "connecting", "detail": "Finish signing in at Proton, then return to Suslik."}
             if self.error:
@@ -87,6 +92,9 @@ class Login:
     def cancel(self):
         with self.lock:
             job, self.current = self.current, None
+            if self.picker:
+                self.picker["event"].set()
+                self.picker = None
             self.error = ""
             if job and job[1].poll() is None:
                 job[1].kill()
@@ -103,9 +111,11 @@ class Login:
             if self.current:
                 if self.current[0] != device:
                     return {"error": "Finish or cancel the sign-in on your other device first."}
+                if self.picker and not self.picker["selected"]:
+                    return {"ticket": self.picker["ticket"]}
                 if self.current[1].poll() is None:
                     return {"url": self.current[2]}
-                return {"error": "Checking access to the shared vault. Please wait."}
+                return {"error": "Checking vault access. Please wait."}
             p = passvault.provider()
             tmp = tempfile.TemporaryDirectory(dir="/dev/shm")
             env = {"HOME": tmp.name, "PROTON_PASS_SESSION_DIR": tmp.name, "NO_COLOR": "1"}
@@ -121,10 +131,56 @@ class Login:
                 tmp.cleanup()
                 self.error = "Proton did not return a sign-in link. Try again."
                 return {"error": self.error}
+            self.picker = None
             self.current = (device, proc, url)
             self.error = ""
             threading.Thread(target=self.finish, args=(self.current, p, tmp, env), daemon=True).start()
             return {"url": url}
+
+    def pick(self, body):
+        """One short-lived capability issued only to the phone that started login."""
+        from . import execute
+        with self.lock:
+            p = self.picker
+            if (not p or not isinstance(body, dict) or not isinstance(body.get("ticket"), str)
+                    or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", body["ticket"])
+                    or not secrets.compare_digest(p["ticket"], body["ticket"])
+                    or time.monotonic() >= p["expires"] or execute.locked()):
+                return {"state": "expired"}
+            if not self.current:
+                return self.status()
+            if p["selected"]:
+                return {"state": "checking"}
+            choice = body.get("choice")
+            if choice == "cancel":
+                self.cancel()
+                return {"state": "cancelled"}
+            if choice is None:
+                return {"state": "choose", "vaults": [
+                    {"key": k, "name": label} for k, (_, label) in p["options"].items()]}
+            if not isinstance(choice, str) or choice not in p["options"]:
+                return {"state": "invalid"}
+            p["selected"] = p["options"][choice][0]
+            p["options"].clear()
+            p["event"].set()
+            return {"state": "checking"}
+
+    def choose(self, job, rows):
+        with self.lock:
+            if self.current is not job:
+                return None
+            p = self.picker = {
+                "ticket": secrets.token_urlsafe(32), "expires": time.monotonic() + TIMEOUT,
+                "event": threading.Event(), "selected": None,
+                "options": {secrets.token_urlsafe(12): row for row in rows},
+            }
+        if not p["event"].wait(TIMEOUT):
+            return None
+        with self.lock:
+            if self.current is not job or not p["selected"]:
+                return None
+            p["expires"] = time.monotonic() + TIMEOUT
+            return p["selected"]
 
     def finish(self, job, provider, tmp, env):
         from . import execute, logins, ops, vaults
@@ -138,9 +194,14 @@ class Login:
                 if self.current is not job:
                     return
             if provider.primary_mode():
-                error = "Proton could not identify your primary vault. No access was saved."
+                error = "Proton could not list your vaults. No access was saved."
                 try:
-                    target = ("--share-id", provider.primary_share(env, scoped=False))
+                    rows = provider.vault_choices(env, scoped=False)
+                    error = "Vault selection expired. Sign in again to choose a vault."
+                    share = self.choose(job, rows)
+                    if not share:
+                        return
+                    target = ("--share-id", share)
                 except vaults.VaultNotFound as exc:
                     error = str(exc)
                     return
@@ -148,6 +209,9 @@ class Login:
                 error = "Check that the vault is shared with this account. You can also use a token in Secrets."
                 provider._list(provider.vault(), extra_env=env)
                 target = ("--vault-name", provider.vault())
+            with self.lock:
+                if self.current is not job or execute.locked():
+                    return
             name = "suslik-" + secrets.token_hex(6)
             error = "Proton could not create the access token. Check your Pass subscription and token limit."
             rc, output = provider.cli("pat", "create", "--name", name, "--expiration", "3m", extra_env=env)
@@ -189,11 +253,16 @@ class Login:
                 with self.lock:
                     if self.current is job:
                         self.current, self.error = None, error
+                        if self.picker:
+                            self.picker["options"].clear()
+                            self.picker["selected"] = None
 
     def request(self, action, device):
         from . import logins, ops
         if not logins.proton_addon() or not ops.enabled():
             return {}
+        if action == "picker":
+            return self.pick(device)
         if action == "start":
             return self.start(device)
         if action == "cancel":
