@@ -22,21 +22,22 @@ struct Kit {
     s: Signer,
     peer_root: SigningKey,
     peer_fp: String,
+    draft_check: p256::ecdsa::SigningKey,
     /// when set, the signer reads the time from here (unix ms), also after `edit_ledger` restarts it
     clock: Option<Arc<AtomicI64>>,
 }
 
 fn kit() -> Kit {
     let dir = std::env::temp_dir().join(format!("fed-signer-{}", rand::random::<u64>()));
-    // the genesis still names a draft-check key (its format keeps it); nothing signs with it any more
-    let mut w = Writer::new_with_components(&dir.join("circles"), json!({"draft-check": b64(&testkeys::sec1(&testkeys::approver(50)))}));
+    let draft_check = testkeys::approver(50);
+    let mut w = Writer::new_with_components(&dir.join("circles"), json!({"draft-check": b64(&testkeys::sec1(&draft_check))}));
     let s = Signer::open(Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into(), sealed_dir: None }).unwrap();
     let peer_root = SigningKey::from_bytes(&[33; 32]);
     let peer_fp = root_fingerprint(&peer_root.verifying_key().to_bytes());
     w.append("askers", "root.pin", &s.fp(), json!({}));
     w.append("askers", "asker.peer", "as_dana", json!({"person": "pr_dana", "root": peer_fp}));
     first_run(&dir.join("circles"), &mut w, "fed-signer");
-    Kit { dir, w, s, peer_root, peer_fp, clock: None }
+    Kit { dir, w, s, peer_root, peer_fp, draft_check, clock: None }
 }
 
 /// A first start: the reader finds no marks, then the owner's app accepts the heads.
@@ -182,38 +183,54 @@ fn a_chain_rolled_back_behind_the_signers_mark_stops_it() {
     assert!(refused(k.s.handle(&leaf_req(&[2; 32], b))).contains("behind"));
 }
 
-/// The decision a phase-2 app makes for an owner-written answer to a peer's ask.
-fn answer_decision(k: &mut Kit, ask: &Frame, answer: &Frame) -> Value {
+/// The decision a phase-2 app makes for an owner-written answer to a peer's ask, and draft-check's verdict.
+fn answer_decision(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str) -> (Value, Value) {
     let to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": [k.peer_fp]});
-    answer_decision_to(k, ask, answer, to)
+    answer_decision_to(k, ask, answer, verdict_class, to)
 }
 
-fn answer_decision_to(k: &mut Kit, ask: &Frame, answer: &Frame, to: Value) -> Value {
-    let (sender, page) = answer_leaves(k, ask, answer, to, |_, _| ());
-    decide(k, sender, page)
+fn answer_decision_to(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: Value) -> (Value, Value) {
+    let (sender, page, verdict) = answer_leaves(k, ask, answer, verdict_class, to, |_, _, _| ());
+    (decide(k, sender, page), verdict)
 }
 
-/// The decision under `op`: page leaf 0 and sender leaf 1, or the other way round (`sender_first`).
-fn answer_decision_as(k: &mut Kit, ask: &Frame, answer: &Frame, to: Value, op: &str, sender_first: bool) -> Value {
-    let (sender, page) = answer_leaves(k, ask, answer, to, |_, _| ());
-    decide_as(k, op, sender, page, sender_first)
+/// The decision under `op`: page leaf 0 and sender leaf 1, or the other way round (`sender_first`); `second` is the
+/// owner's second step on a held verdict.
+#[allow(clippy::too_many_arguments)]
+fn answer_decision_as(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: Value, op: &str, sender_first: bool,
+                      second: bool) -> (Value, Value) {
+    let (sender, page, verdict) = answer_leaves(k, ask, answer, verdict_class, to, |_, s, _| {
+        if second {
+            s["second"] = json!(true);
+        }
+    });
+    (decide_as(k, op, sender, page, sender_first), verdict)
 }
 
-/// The sender and page leaves for an answer. `tweak` may change the page or the sender leaf first; the sender's
-/// `page_leaf` then names the page unless it set that itself.
-fn answer_leaves(k: &Kit, ask: &Frame, answer: &Frame, to: Value, tweak: impl FnOnce(&mut Value, &mut Value)) -> (Value, Value) {
+/// The sender and page leaves and draft-check's verdict for an answer. `tweak` may change the page, the sender leaf
+/// or the verdict object first; the sender's `page_leaf` and `check` then name them unless it set those itself.
+fn answer_leaves(k: &Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: Value,
+                 tweak: impl FnOnce(&mut Value, &mut Value, &mut Value)) -> (Value, Value, Value) {
     let body_sha = hex::encode(h(&[&dcbor::encode(&answer.body).unwrap()]));
     let ask_sha = hex::encode(h(&[&ask.encode()]));
+    let mut vobj = json!({"v": 1, "k": "verdict", "body_sha256": body_sha, "class": verdict_class, "detail": "", "at": 1});
     let mut page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask": ask.id, "ask_sha256": ask_sha, "body_sha256": body_sha,
                           "to": to, "heads_approvers": k.w.heads["approvers"]});
     let mut sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": ask.id, "ask_sha256": ask_sha, "do": "send",
                             "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
                             "preview_sha256": body_sha, "body": answer.body});
-    tweak(&mut page, &mut sender);
+    tweak(&mut page, &mut sender, &mut vobj);
+    let venc = dcbor::encode(&vobj).unwrap();
     if sender.get("page_leaf").is_none() {
         sender["page_leaf"] = json!(hex::encode(leaf_hash(&page).unwrap()));
     }
-    (sender, page)
+    if sender.get("check").is_none() {
+        sender["check"] = json!(hex::encode(h(&[&venc])));
+    }
+    let mut vmsg = b"suslik-draft-check-verdict-v1".to_vec();
+    vmsg.extend_from_slice(&h(&[&venc]));
+    let verdict = json!({"obj": vobj, "sig": b64(&testkeys::sign(&k.draft_check, &vmsg)), "by": "draft-check"});
+    (sender, page, verdict)
 }
 
 /// One card's decision (asks.decide1, page leaf 0, sender leaf 1), as desk-core's outbound item carries it.
@@ -226,9 +243,9 @@ fn decide_as(k: &mut Kit, op: &str, sender: Value, page: Value, sender_first: bo
     json!({"env": w["env"], "sender": w["leaves"][si], "page": w["leaves"][pi], "sig": w["sig"]})
 }
 
-fn answer_req(k: &Kit, group: &[u8], answer: &Frame, d: Value, ask: &Frame) -> Value {
-    json!({"op": "cosign", "group": b64(group), "frame": answer.to_value(), "recipients": [k.peer_fp], "approval": d,
-           "inbound": {"frame": ask.to_value(), "root": b64(&k.peer_root.verifying_key().to_bytes())}})
+fn answer_req(k: &Kit, group: &[u8], answer: &Frame, d: (Value, Value), ask: &Frame) -> Value {
+    json!({"op": "cosign", "group": b64(group), "frame": answer.to_value(), "recipients": [k.peer_fp], "approval": d.0,
+           "verdict": d.1, "inbound": {"frame": ask.to_value(), "root": b64(&k.peer_root.verifying_key().to_bytes())}})
 }
 
 #[test]
@@ -240,7 +257,7 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
     ask.cosig = Some(k.peer_root.sign(&ask.cosig_input(&group, std::slice::from_ref(&fp))).to_bytes().to_vec());
     let answer = Frame { kind: Kind::Answer, id: new_id(), re: Some(ask.id.clone()), to: None, at: 29_000_100,
                          body: json!({"text": "Skiing, mostly."}), cosig: None };
-    let d = answer_decision(&mut k, &ask, &answer);
+    let d = answer_decision(&mut k, &ask, &answer, "proceed");
     let r = k.s.handle(&answer_req(&k, &group, &answer, d, &ask)).unwrap();
     let sig = unb64(r["cosig"].as_str().unwrap()).unwrap();
     assert!(ed25519_verify(&k.s.root_pub(), &answer.cosig_input(&group, &[k.peer_fp.clone()]), &sig));
@@ -249,60 +266,66 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
     let mut other = ask_frame("Where do you live?");
     other.cosig = Some(k.peer_root.sign(&other.cosig_input(&group, std::slice::from_ref(&fp))).to_bytes().to_vec());
     let moved = Frame { re: Some(other.id.clone()), ..answer.clone() };
-    let d2 = answer_decision(&mut k, &ask, &moved);
+    let d2 = answer_decision(&mut k, &ask, &moved, "proceed");
     assert!(refused(k.s.handle(&answer_req(&k, &group, &moved, d2, &other))).starts_with("wrong_ask:"), "the leaves name the first ask");
     // its leaves renamed for the other ask, the first ask's hash still in them
     let oid = json!(other.id);
-    let (s, p) = answer_leaves(&k, &ask, &moved, members(&k), move |p: &mut Value, s: &mut Value| {
+    let (s, p, v) = answer_leaves(&k, &ask, &moved, "proceed", members(&k), move |p: &mut Value, s: &mut Value, _| {
         p["ask"] = oid.clone();
         s["ask"] = oid;
     });
     let d3 = decide(&mut k, s, p);
-    assert!(refused(k.s.handle(&answer_req(&k, &group, &moved, d3, &other))).contains("another ask"));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &moved, (d3, v), &other))).contains("another ask"));
 
     // a forged inbound ask (not co-signed by the peer's root)
     let mut forged = ask_frame("What are you up to in January?");
     forged.cosig = Some(vec![0; 64]);
     let ans = Frame { re: Some(forged.id.clone()), ..answer.clone() };
-    let d3 = answer_decision(&mut k, &forged, &ans);
+    let d3 = answer_decision(&mut k, &forged, &ans, "proceed");
     assert!(refused(k.s.handle(&answer_req(&k, &group, &ans, d3, &forged))).contains("co-signature"));
 
-    // no draft-check verdict: an owner-written answer goes on the owner's decision alone; an old app's `check` and
-    // `second` ride along unread
-    let (s0, p0) = answer_leaves(&k, &ask, &answer, members(&k), |_, s: &mut Value| {
-        s["check"] = json!("ab".repeat(32));
-        s["second"] = json!(true);
-    });
-    let d6 = decide(&mut k, s0, p0);
-    assert!(k.s.handle(&answer_req(&k, &group, &answer, d6, &ask)).is_ok());
+    // a held verdict
+    let d4 = answer_decision(&mut k, &ask, &answer, "held");
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d4, &ask))).contains("second confirmation"));
+    // a verdict other than the one the decision names
+    let (d6, _) = answer_decision(&mut k, &ask, &answer, "proceed");
+    let (_, other_verdict) = answer_decision(&mut k, &ask, &Frame { body: json!({"text": "x"}), ..answer.clone() }, "proceed");
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d6, other_verdict), &ask))).contains("another verdict"));
 
     // the recipient as desk-core's card names it, without members: the asker and person bound to that root
     let plain = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana"});
-    let d7 = answer_decision_to(&mut k, &ask, &answer, plain);
+    let d7 = answer_decision_to(&mut k, &ask, &answer, "proceed", plain);
     assert!(k.s.handle(&answer_req(&k, &group, &answer, d7, &ask)).is_ok());
     for to in [json!({"channel": "group", "asker": "as_other", "person": "pr_dana"}),
                json!({"channel": "group", "asker": "as_dana", "person": "pr_other"}),
                json!({"channel": "link", "asker": "as_dana", "person": "pr_dana"}),
                json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": ["ab".repeat(32)]}),
                json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": []})] {
-        let d8 = answer_decision_to(&mut k, &ask, &answer, to.clone());
+        let d8 = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
         assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d8, &ask))).contains("recipient"), "{to}");
     }
 
-    // asks.decide1 (frontdesk/sender.py, frontdesk/vectors/sender-checks.json): an owner-written body only on one card
-    // signed alone, page leaf 0 and sender leaf 1
+    // asks.decide1 (frontdesk/sender.py, frontdesk/vectors/sender-checks.json): an owner-written body, and a held
+    // verdict's second step, only on one card signed alone, page leaf 0 and sender leaf 1; `failed` never
     let to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana"});
-    for (op, sender_first) in [("asks.decide", false), ("asks.decide1", true)] {
-        let d9 = answer_decision_as(&mut k, &ask, &answer, to.clone(), op, sender_first);
+    let held2 = answer_decision_as(&mut k, &ask, &answer, "held", to.clone(), "asks.decide1", false, true);
+    assert!(k.s.handle(&answer_req(&k, &group, &answer, held2, &ask)).is_ok(), "a held body with the second step, alone");
+    for (class, op, sender_first, second, why) in [
+        ("proceed", "asks.decide", false, false, "not_alone"),
+        ("held", "asks.decide", false, true, "not_alone"),
+        ("proceed", "asks.decide1", true, false, "not_alone"),
+        ("failed", "asks.decide1", false, true, "held"),
+    ] {
+        let d9 = answer_decision_as(&mut k, &ask, &answer, class, to.clone(), op, sender_first, second);
         let r = refused(k.s.handle(&answer_req(&k, &group, &answer, d9, &ask)));
-        assert!(r.contains("not_alone"), "{op} {sender_first}: {r}");
+        assert!(r.contains(why) || (class == "failed" && r.contains("could not check")), "{class} {op} {sender_first}: {r}");
     }
     // the batch op's own refusal, whatever else is right
-    let batch = answer_decision_as(&mut k, &ask, &answer, to.clone(), "asks.decide", false);
+    let batch = answer_decision_as(&mut k, &ask, &answer, "proceed", to.clone(), "asks.decide", false, false);
     assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, batch, &ask))).contains("asks.decide1"));
 
     // a body desk-core changed after the owner signed
-    let d5 = answer_decision(&mut k, &ask, &answer);
+    let d5 = answer_decision(&mut k, &ask, &answer, "proceed");
     let changed = Frame { body: json!({"text": "Skiing in the mountains, 3-17 Jan."}), ..answer.clone() };
     assert!(refused(k.s.handle(&answer_req(&k, &group, &changed, d5, &ask))).contains("not the one the owner signed"));
 }
@@ -647,37 +670,37 @@ fn an_answer_needs_page_and_sender_leaves_that_agree() {
     let (ask, answer) = ask_and_answer(&k, &group);
     let to = members(&k);
     let other_to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana"});
-    type Tweak = Box<dyn FnOnce(&mut Value, &mut Value)>;
+    type Tweak = Box<dyn FnOnce(&mut Value, &mut Value, &mut Value)>;
     let later = new_id();
     let cases: Vec<(&str, &str, Tweak)> = vec![
-        ("page_leaf names another page", "page_leaf_mismatch", Box::new(|_, s: &mut Value| s["page_leaf"] = json!("00".repeat(32)))),
-        ("the page's body differs", "page_leaf_mismatch", Box::new(|p: &mut Value, _| p["body_sha256"] = json!("11".repeat(32)))),
-        ("the page's ask hash differs", "page_leaf_mismatch", Box::new(|p: &mut Value, _| p["ask_sha256"] = json!("22".repeat(32)))),
-        ("the page's recipient differs", "page_leaf_mismatch", Box::new(move |p: &mut Value, _| p["to"] = other_to)),
-        ("the page names another ask", "page_leaf_mismatch", Box::new(|p: &mut Value, _| p["ask"] = json!("ak_other"))),
-        ("the page's approvers head is another", "page_leaf_mismatch", Box::new(|p: &mut Value, _| p["heads_approvers"] = json!("33".repeat(32)))),
-        ("the page has no ask", "bad_leaf", Box::new(|p: &mut Value, _| { p.as_object_mut().unwrap().remove("ask"); })),
-        ("the page has a field more", "bad_leaf", Box::new(|p: &mut Value, _| p["parts"] = json!(1))),
+        ("page_leaf names another page", "page_leaf_mismatch", Box::new(|_, s: &mut Value, _| s["page_leaf"] = json!("00".repeat(32)))),
+        ("the page's body differs", "page_leaf_mismatch", Box::new(|p: &mut Value, _, _| p["body_sha256"] = json!("11".repeat(32)))),
+        ("the page's ask hash differs", "page_leaf_mismatch", Box::new(|p: &mut Value, _, _| p["ask_sha256"] = json!("22".repeat(32)))),
+        ("the page's recipient differs", "page_leaf_mismatch", Box::new(move |p: &mut Value, _, _| p["to"] = other_to)),
+        ("the page names another ask", "page_leaf_mismatch", Box::new(|p: &mut Value, _, _| p["ask"] = json!("ak_other"))),
+        ("the page's approvers head is another", "page_leaf_mismatch", Box::new(|p: &mut Value, _, _| p["heads_approvers"] = json!("33".repeat(32)))),
+        ("the page has no ask", "bad_leaf", Box::new(|p: &mut Value, _, _| { p.as_object_mut().unwrap().remove("ask"); })),
+        ("the page has a field more", "bad_leaf", Box::new(|p: &mut Value, _, _| p["parts"] = json!(1))),
         // both leaves agree, on a later ask: the owner's answer may not be moved to it, even with the same words
-        ("both leaves name a later ask", "wrong_ask", Box::new(move |p: &mut Value, s: &mut Value| {
+        ("both leaves name a later ask", "wrong_ask", Box::new(move |p: &mut Value, s: &mut Value, _| {
             p["ask"] = json!(later);
             s["ask"] = json!(later);
         })),
     ];
     for (why, code, tweak) in cases {
-        let (s, p) = answer_leaves(&k, &ask, &answer, to.clone(), tweak);
+        let (s, p, v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), tweak);
         let d = decide(&mut k, s, p);
-        let r = refused(k.s.handle(&answer_req(&k, &group, &answer, d, &ask)));
+        let r = refused(k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask)));
         assert!(r.starts_with(&format!("{code}:")), "{why}: {r}");
     }
     // exactly the two leaves: a third rides along in a plain approval
-    let (s, p) = answer_leaves(&k, &ask, &answer, to.clone(), |_, _| ());
+    let (s, p, v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), |_, _, _| ());
     let extra = json!({"t": "decision.sender", "salt": b64(&[3; 16])});
     let plain = k.w.sign_leaves("asks.decide1", &[p.clone(), s.clone(), extra]);
-    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, plain, &ask))).contains("exactly"));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (plain, v.clone()), &ask))).contains("exactly"));
     // the same two leaves as a plain approval are fine
     let plain = k.w.sign_leaves("asks.decide1", &[p, s]);
-    k.s.handle(&answer_req(&k, &group, &answer, plain, &ask)).unwrap();
+    k.s.handle(&answer_req(&k, &group, &answer, (plain, v), &ask)).unwrap();
 }
 
 #[test]
@@ -689,26 +712,47 @@ fn an_answer_replies_to_a_co_signed_ask_and_goes_only_to_its_asker() {
     // an answer whose `re` is not the inbound ask
     let stray = Frame { re: Some(new_id()), ..answer.clone() };
     let re = json!(stray.re);
-    let (s, p) = answer_leaves(&k, &ask, &stray, to.clone(), move |p: &mut Value, s: &mut Value| {
+    let (s, p, v) = answer_leaves(&k, &ask, &stray, "proceed", to.clone(), move |p: &mut Value, s: &mut Value, _| {
         p["ask"] = re.clone();
         s["ask"] = re;
     });
     let d = decide(&mut k, s, p);
-    assert!(refused(k.s.handle(&answer_req(&k, &group, &stray, d, &ask))).contains("not a reply"));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &stray, (d, v), &ask))).contains("not a reply"));
     // an "answer" to a proposal
     let mut prop = Frame { kind: Kind::Proposal, body: json!({"slots": [[29_000_100, 60]]}), ..ask_frame("x") };
     prop.cosig = Some(k.peer_root.sign(&prop.cosig_input(&group, &[k.s.fp()])).to_bytes().to_vec());
     let to_prop = Frame { re: Some(prop.id.clone()), ..answer.clone() };
-    let (s, p) = answer_leaves(&k, &prop, &to_prop, to.clone(), |_, _| ());
+    let (s, p, v) = answer_leaves(&k, &prop, &to_prop, "proceed", to.clone(), |_, _, _| ());
     let d = decide(&mut k, s, p);
-    assert!(refused(k.s.handle(&answer_req(&k, &group, &to_prop, d, &prop))).contains("not a reply"));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &to_prop, (d, v), &prop))).contains("not a reply"));
     // recipients and members agreeing on someone other than the asker
     let stranger = "ab".repeat(32);
     let to_stranger = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": [stranger]});
-    let d = answer_decision_to(&mut k, &ask, &answer, to_stranger);
+    let d = answer_decision_to(&mut k, &ask, &answer, "proceed", to_stranger);
     let mut req = answer_req(&k, &group, &answer, d, &ask);
     req["recipients"] = json!([stranger]);
     assert!(refused(k.s.handle(&req)).contains("recipient"));
+}
+
+#[test]
+fn draft_checks_verdict_is_its_own_and_a_held_one_needs_a_second_yes() {
+    let mut k = kit();
+    let group = [8u8; 32];
+    let (ask, answer) = ask_and_answer(&k, &group);
+    let to = members(&k);
+    // held, and the owner confirmed a second time
+    let (s, p, v) = answer_leaves(&k, &ask, &answer, "held", to.clone(), |_, s: &mut Value, _| s["second"] = json!(true));
+    let d = decide(&mut k, s, p);
+    k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask)).unwrap();
+    // a verdict not by draft-check
+    let (s, p, mut v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), |_, _, _| ());
+    v["by"] = json!("desk-core");
+    let d = decide(&mut k, s, p);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask))).contains("not a draft-check verdict"));
+    // a draft-check object that is not a verdict, signed and named
+    let (s, p, v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), |_, _, o: &mut Value| o["k"] = json!("note"));
+    let d = decide(&mut k, s, p);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask))).contains("not a draft-check verdict"));
 }
 
 #[test]
@@ -869,15 +913,17 @@ fn a_suspended_askers_answer_is_held_last_and_goes_once_lifted() {
     };
     suspend(&mut k, true);
     // held, with its code, and the decision is not used up
-    let d = answer_decision_to(&mut k, &ask, &answer, to.clone());
+    let d = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
     let r = refused(k.s.handle(&answer_req(&k, &group, &answer, d.clone(), &ask)));
     assert!(r.starts_with("asker_suspended:"), "{r}");
-    // every other reason still shows while suspended: another recipient
-    let d3 = answer_decision_to(&mut k, &ask, &answer, json!({"channel": "group", "asker": "as_other", "person": "pr_dana"}));
+    // every other reason still shows while suspended: a held verdict without the second step, another recipient
+    let d2 = answer_decision_to(&mut k, &ask, &answer, "held", to.clone());
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d2, &ask))).contains("second confirmation"));
+    let d3 = answer_decision_to(&mut k, &ask, &answer, "proceed", json!({"channel": "group", "asker": "as_other", "person": "pr_dana"}));
     assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d3, &ask))).contains("recipient"));
     // a repeated asker.peer keeps the suspension
     k.w.append("askers", "asker.peer", "as_dana", json!({"person": "pr_dana", "root": k.peer_fp}));
-    let d4 = answer_decision_to(&mut k, &ask, &answer, to.clone());
+    let d4 = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
     assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d4, &ask))).starts_with("asker_suspended:"));
     // lifted: the very decision that was held is co-signed now
     suspend(&mut k, false);
@@ -887,7 +933,7 @@ fn a_suspended_askers_answer_is_held_last_and_goes_once_lifted() {
     // suspended and revoked: the revoke is the reason
     suspend(&mut k, true);
     k.w.append("askers", "asker.revoke", "as_dana", json!({}));
-    let d5 = answer_decision_to(&mut k, &ask, &answer, to.clone());
+    let d5 = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
     let r5 = refused(k.s.handle(&answer_req(&k, &group, &answer, d5, &ask)));
     assert!(r5.contains("revoked") && !r5.contains("asker_suspended"), "{r5}");
 }
@@ -900,7 +946,7 @@ fn the_same_decision_for_the_very_same_frame_gets_the_same_co_signature_again() 
     let group = [8u8; 32];
     let (ask, answer) = ask_and_answer(&k, &group);
     let to = members(&k);
-    let d = answer_decision_to(&mut k, &ask, &answer, to);
+    let d = answer_decision_to(&mut k, &ask, &answer, "proceed", to);
     let req = answer_req(&k, &group, &answer, d.clone(), &ask);
     let first = k.s.handle(&req).unwrap();
     assert_eq!(k.s.handle(&req).unwrap(), first);
@@ -948,7 +994,7 @@ fn stop_all_holds_every_new_answer_until_each_stop_is_lifted() {
     let (ask, answer) = ask_and_answer(&k, &group);
     let to = members(&k);
     let (one, two) = (stop_all(&mut k), stop_all(&mut k));
-    let d = answer_decision_to(&mut k, &ask, &answer, to);
+    let d = answer_decision_to(&mut k, &ask, &answer, "proceed", to);
     let req = answer_req(&k, &group, &answer, d, &ask);
     assert!(refused(k.s.handle(&req)).starts_with("stopped:"));
     k.w.append("release", "lift.stop", "stop", json!({"stop": one}));

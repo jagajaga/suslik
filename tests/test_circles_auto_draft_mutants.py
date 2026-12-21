@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """"Send Suslik's answer if I don't" can fail: each mutant breaks one of its rules in a copy of the front desk
 (desk-core's auto_item, auto_release, auto_view and auto_checks, the senders' and the day signer's auto_draft,
-desk-core's reissue of a refused draft), and the test written for it must then fail
+draft-check's `drafted`, desk-core's reissue of a refused draft), and the test written for it must then fail
 (tests/frontdesk_mutants.py runs them)."""
 import shutil
 from concurrent.futures import ThreadPoolExecutor
@@ -20,12 +20,15 @@ KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "test_frontdesk_core.py", "
         "gate_kit.py")
 WHAT = "test_what_goes_by_itself_is_suslik_s_draft_and_every_checker_takes_it"
 HOLDING = "test_a_holding_reply_or_a_polite_no_never_goes_by_itself"
-OWN = "test_his_own_words_from_an_old_build_block_it"
+HELD = "test_a_draft_draft_check_held_or_could_not_check_waits_for_him"
+OWN = "test_a_held_check_of_his_own_words_blocks_it"
 HOLD = "test_a_hold_a_suspension_or_being_over_budget_blocks_it"
 FACT = "test_a_fact_that_changed_since_the_draft_keeps_it_waiting"
 LATER = "test_only_what_he_had_in_front_of_him_at_the_digest_goes"
 APP = "test_the_app_is_told_whether_and_when_it_goes"
 NOT_AUTO = "test_an_ask_of_a_circle_that_does_not_answer_by_itself_says_nothing"
+ASKS = "test_desk_core_asks_draft_check_about_the_draft_as_soon_as_it_is_ready"
+DRAFTED = "test_draft_check_takes_only_a_proxy_signed_answer_over_exactly_its_text"
 CHECKERS = "test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed"
 REISSUE = "test_a_refused_draft_goes_again_only_while_what_it_was_written_from_holds"
 REPLAY = "test_sender_check_vectors"
@@ -39,6 +42,7 @@ SAID = "test_nothing_goes_by_itself_unless_its_card_said_so_since_the_digest"
 BREAK = "test_a_break_in_the_cards_word_after_the_digest_holds_it_to_the_next_release"
 UNGRANTED = "test_what_the_circle_grants_nothing_of_is_refused_by_auto_draft_itself"
 UNGRANTED_APP = "test_the_app_is_told_the_circle_grants_nothing_of_it"
+UNCITED = "test_a_draft_that_cites_none_of_its_rows_waits_for_him_and_the_app_is_told"
 SWITCH = "test_a_switch_is_never_turned_on_for_what_the_circle_grants_nothing_of"
 MOVED = "test_his_digest_moved_to_a_moment_past_never_sends_it_before_the_time_he_was_shown"
 LATE = "test_a_digest_sent_late_after_a_restart_releases_nothing_and_the_card_says_the_next"
@@ -53,7 +57,10 @@ def checkers(case: str) -> str:
 # (what breaks, file, text, replacement, the test file, the test that must fail)
 MUTANTS = [
     # desk-core: what lets the ask go by itself
-    ("a text of his an old build posted to the check does not stop it", "core_sched.py",
+    ("auto_release ignores a held check of his own words", "core_sched.py",
+     '    if chk is not None and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held":',
+     "    if False:", TESTS, OWN),
+    ("a text of his at the draft check does not stop it", "core_sched.py",
      'if chk is not None and chk["body_sha256"] != D.body_sha256(d["text"]):', "if False:", TESTS, OWN),
     ("a holding reply goes by itself", "core_sched.py",
      'if d.get("kind") != "answer" or not isinstance(d.get("text"), str):',
@@ -82,6 +89,18 @@ MUTANTS = [
     ("the app is told it goes while it waits for him", "core_sched.py",
      '        return {"goes": False, "release_at": None, "why": why}',
      '        return {"goes": True, "release_at": None, "why": why}', TESTS, APP),
+    # draft-check
+    ("desk-core never asks draft-check about the draft", "core_sched.py",
+     "            auto_now(desk, r, lc[0], o, request=True)", "            pass", TESTS, ASKS),
+    ("a request of an ask no longer open stays", "core_sched.py",
+     "                _unlink(os.path.join(d, n))\n\n\nAUTO_COSIGN_WAIT_MS", "                pass\n\n\nAUTO_COSIGN_WAIT_MS",
+     TESTS, ASKS),
+    ("draft-check takes a holding reply", "draftcheck.py",
+     'o.get("k") == "draft" and o.get("kind") == "answer" and', 'o.get("k") == "draft" and', TESTS, DRAFTED),
+    ("draft-check takes a draft over another text", "draftcheck.py",
+     ' and o.get("text") == text\n', "\n", TESTS, DRAFTED),
+    ("draft-check takes a draft by any key", "draftcheck.py",
+     'compkey.verify_obj(draft, "desk-llm-proxy", "draft", pub):', 'False:', TESTS, DRAFTED),
     # the senders and the day signer (sender.auto_draft)
     ("the senders take a holding reply", "sender.py",
      '_need(d.get("kind") == "answer" and d.get("dropped") == 0, "auto_draft")',
@@ -95,6 +114,11 @@ MUTANTS = [
     ("the senders take a draft whose facts changed", "sender.py",
      '    _need(DS.context_sha256(objs, his, DS.not_ticked(pol)) == d.get("context_sha256"), "auto_context")\n', "",
      TESTS, FACT),
+    ("the senders take a verdict over another text", "sender.py",
+     '_need(v.get("k") == "verdict" and v.get("body_sha256") == CN.body_sha256(text), "verdict_mismatch")',
+     '_need(v.get("k") == "verdict", "verdict_mismatch")', TESTS, CHECKERS),
+    ("the senders take a held verdict", "sender.py", '    _need(v.get("class") == "proceed", "held")\n', "",
+     TESTS, HELD),
     ("the senders take a flag that does not let it go by itself", "sender.py",
      '    _need(fobj.get("flag") is False and fobj.get("auto") is True, "auto_blocked")\n', "", VECTORS, REPLAY),
     ("the senders take a day row of today", "sender.py",
@@ -155,6 +179,8 @@ MUTANTS = [
     ("the senders take a draft citing a row it was not given", "sender.py",
      "all(isinstance(u, str) for u in used) and set(used) <= ids,", "all(isinstance(u, str) for u in used),",
      TESTS, CHECKERS),
+    ("desk-core asks draft-check about a draft that cites nothing", "core_sched.py",
+     '    if not d.get("used"):\n        return "auto_uncited", None', "    if False:\n        pass", TESTS, UNCITED),
     ("a switch is turned on for what the circle grants nothing of", "core_routes.py",
      '            if body.get("on") and not RN.granted(_intents_after(checked, body["circle"], v), body["intent"]):',
      "            if False:", TESTS, SWITCH),
@@ -184,6 +210,9 @@ MUTANTS = [
      '_need(fobj.get("auto") is True, "auto_blocked")', VECTORS, REPLAY),
     ("auto_draft lets his own part rows go by themselves", "sender.py", 'in ("quote", "part")), "auto_quote")',
      'in ("quote",)), "auto_quote")', VECTORS, REPLAY),
+    ("auto_draft takes a verdict any component signed", "sender.py",
+     'v = _signed(item.get("verdict"), "verdict", rel, "draft-check")', 'v = _signed(item.get("verdict"), "verdict", rel)',
+     VECTORS, REPLAY),
     ("auto_draft takes a his-days statement past its time", "sender.py",
      "        _fresh(his, rel, head_days, now, chains)\n    _need(DS.context_sha256", "    _need(DS.context_sha256",
      TESTS, checkers("his_stale-stale")),

@@ -1233,6 +1233,7 @@ services:
       - ${DATA_DIR}/circles/devices:/circles/devices
       - ${DATA_DIR}/circles/desk-open:/circles/desk-open
       - ${DATA_DIR}/circles/check-in:/circles/check-in
+      - ${DATA_DIR}/circles/check-out:/circles/check-out:ro
       - ${DATA_DIR}/circles/release:/circles/release:ro
       - ${DATA_DIR}/circles/release-head:/circles/release-head:ro
       - ${DATA_DIR}/circles/days:/circles/days:ro
@@ -1248,9 +1249,6 @@ services:
       - ${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro
       - ${DATA_DIR}/circles/keys/desk-core-desk-llm:/circles/keys/desk-core-desk-llm:ro
       - ${DATA_DIR}/circles/keys/federation-local:/circles/keys/federation-local:ro
-      # the genesis-pinned draft-check key, read only: desk-core signs with it the `proceed` that app builds from
-      # before draft-check's removal still wait for (frontdesk/core_decide.py legacy_verdict); nothing else uses it
-      - ${DATA_DIR}/circles/keys/draft-check:/circles/keys/draft-check:ro
     networks:
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.227
@@ -1434,8 +1432,8 @@ services:
       retries: 3
       start_period: 15s
 
-  # The jobs (profile `jobs`: run on demand, never part of `up`, no healthcheck). desk-export holds the shared Bolt
-  # user (x-graph-env), as the feeders do.
+  # The jobs (profile `jobs`: run on demand, never part of `up`, no healthcheck). desk-export and draft-check hold the
+  # shared Bolt user (x-graph-env), as the feeders do.
   desk-export:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
@@ -1529,6 +1527,46 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+
+  draft-check:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    environment:
+      <<: *graph-env
+      CIRCLES_DIR: /circles
+    volumes:
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
+      - ${DATA_DIR}/circles/registry:/circles/registry:ro
+      - ${DATA_DIR}/circles/check-in:/circles/check-in:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/draft-check:/circles/pub/draft-check
+      - ${DATA_DIR}/circles/keys/draft-check:/circles/keys/draft-check
+      - ${DATA_DIR}/circles/marks/draft-check:/circles/marks/draft-check
+      - ${DATA_DIR}/circles/check-out:/circles/check-out
+      # code from the checkout the image does not carry: frontdesk/desk_people.py folds names with the first,
+      # frontdesk/draftcheck.py tells a common word from a rare one with the second
+      - ./openclaw/skills/people-registry/people_names.py:/people-registry/people_names.py:ro
+      - ./graph-tools/lexicon.py:/graph-tools/lexicon.py:ro
+    networks:
+      - graph
+    command: ["/app/draftcheck.py"]
 
   # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────
   ts-openclaw:

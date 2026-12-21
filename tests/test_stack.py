@@ -1874,7 +1874,7 @@ def test_circles_one_writer_per_directory_and_the_assistant_sees_none_of_it():
 # -- circles: the front desk (the circles design, jagajaga/suslik#94, §4, §13, §16.2) -----------------------------------
 
 DESK_SERVICES = ("desk-gate", "desk-core", "desk-llm", "desk-llm-proxy", "desk-egress", "day-signer")
-DESK_JOBS = ("desk-export",)
+DESK_JOBS = ("desk-export", "draft-check")
 
 
 def _desk_nets(name):
@@ -2140,11 +2140,12 @@ DESK_MOUNT_SOURCES = {
                   "C/keys/desk-gate-desk-core": RO, "C/keys/desk-gate-desk-egress": RO, "C/marks/desk-gate": RW,
                   "C/queue": RW},
     "desk-core": {"C/anchor": RO, "C/log": RW, "C/desk": RW, "C/devices": RW, "C/desk-open": RW, "C/check-in": RW,
+                  "C/check-out": RO,
                   "C/release": RO, "C/release-head": RO, "C/days": RO, "C/days-head": RO, "C/digest": RO,
                   "C/marks": RO, "C/pub": RO, "C/pub/desk-core": RW, "C/keys/desk-core": RW,
                   "C/keys/suslik-gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO,
                   "C/keys/desk-core-desk-llm": RO, "C/jobs": RO,
-                  "C/keys/federation-local": RO, "C/keys/draft-check": RO},
+                  "C/keys/federation-local": RO},
     "desk-llm": {"C/keys/desk-core-desk-llm/bearer": RO, "C/keys/desk-llm-desk-llm-proxy/bearer": RO},
     "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
                        "C/days-head": RO, "C/release-head": RO,       # the drafter's row freshness: heads only
@@ -2165,6 +2166,10 @@ DESK_MOUNT_SOURCES = {
                     "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
                     "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW,
                     "./openclaw/skills/people-registry/people_names.py": RO, "./graph-tools/contours.py": RO},
+    "draft-check": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO,
+                    "C/registry": RO, "C/check-in": RO, "C/pub": RO, "C/pub/draft-check": RW,
+                    "C/keys/draft-check": RW, "C/marks/draft-check": RW, "C/check-out": RW,
+                    "./openclaw/skills/people-registry/people_names.py": RO, "./graph-tools/lexicon.py": RO},
     "desk-edge": {"./stack/public/asker-edge.Caddyfile": RO, "./stack/public/asker": RO},
 }
 
@@ -2205,7 +2210,8 @@ FRONTDESK_SHIPS = ("vectors/digest_groups.json",     # core_decide, at import
                    "unicode/ucd-*.json", "unicode/uri-schemes.json")    # canonical
 # Code a module reaches outside frontdesk/ (two directories up from itself): how each service that runs it gets it.
 # None: no service of the image runs that module (genesis runs on the host, in suslik-connect's image).
-FRONTDESK_OUTSIDE = {"graph-tools/contours.py": ("graph-tools/contours.py", "/graph-tools/contours.py"),
+FRONTDESK_OUTSIDE = {"graph-tools": ("graph-tools/lexicon.py", "/graph-tools/lexicon.py"),
+                     "graph-tools/contours.py": ("graph-tools/contours.py", "/graph-tools/contours.py"),
                      "openclaw/skills/people-registry": ("openclaw/skills/people-registry/people_names.py",
                                                          "/people-registry/people_names.py"),
                      "scripts/qr_text.py": None,
@@ -2520,7 +2526,7 @@ def test_the_day_signer_s_command_and_healthcheck_parse_with_daysign_s_own_argum
 
 
 def test_the_day_signer_mounts_exactly_its_list_and_of_check_in_only_its_requests_read_only():
-    """The day signer's volumes, exactly: of desk-core's check-in/ only check-in/flags/,
+    """The day signer's volumes, exactly: of desk-core's check-in/ (the drafts draft-check reads) only check-in/flags/,
     check-in/hisdays/ and check-in/auto/, read-only; stack-init makes them (700) so Docker never makes a bind source
     as root. The experimental overlay leaves its volumes alone."""
     D = "${DATA_DIR}/circles"
@@ -2556,7 +2562,7 @@ def test_of_the_new_services_only_the_jobs_hold_the_graph_and_only_desk_egress_r
         env = SERVICES[name].get("environment") or {}
         assert "NEO4J_PASSWORD" not in env and "graph" not in _desk_nets(name), name
         assert ("egress" in _desk_nets(name)) == (name == "desk-egress"), name
-    for name in ("desk-export",):
+    for name in ("desk-export", "draft-check"):
         assert SERVICES[name]["environment"]["NEO4J_PASSWORD"].startswith("${NEO4J_PASSWORD")
         assert _desk_nets(name) == {"graph"}
     signer = SERVICES["day-signer"]
@@ -2574,7 +2580,7 @@ def test_no_new_service_writes_the_anchor_and_every_front_desk_directory_has_one
     assert all(len(w) == 1 for w in writers.values()), writers
     assert writers["log"] == writers["devices"] == {"desk-core"} and writers["queue"] == {"desk-gate"}
     assert writers["release"] == {"desk-export"} and writers["days"] == {"day-signer"}
-    assert writers["check-in"] == {"desk-core"}
+    assert writers["check-out"] == {"draft-check"} and writers["check-in"] == {"desk-core"}
 
 
 
@@ -3114,7 +3120,7 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     assert P.OPEN_DIR == init.OPEN_DIR == "desk-open" and P.OPEN_DIR in excludes
     # and that list is §4's "no" column, written out here rather than read back from the code it checks (plus phase 1's
     # bearer/, a token the gateway makes again): digest/ covers digest/export/ and digest/horizon/
-    assert set(excludes) == {"desk-open", "check-in", "release", "release-head", "days", "days-head",
+    assert set(excludes) == {"desk-open", "check-in", "check-out", "release", "release-head", "days", "days-head",
                              "llm-proxy", "calendar", "trips-found", "registry", "jobs", "queue", "digest", "log/names",
                              "keys", "marks",
                              "bearer", "enrol", "enrol-in", "enrol-app"}

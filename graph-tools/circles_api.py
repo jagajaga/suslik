@@ -77,7 +77,7 @@ class Texts:
 
 
 class People:
-    """The person check (§5.6): does a text name anyone in his people list other than him? Names are
+    """The person check (§5.6, draft-check's): does a text name anyone in his people list other than him? Names are
     the registry's own folded aliases, compared as the linker folds them; no word list of ours."""
 
     def __init__(self, link=None, ttl_s: int = 600):

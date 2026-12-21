@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """frontdesk/sender.py: what desk-gate (and later fed-signer) refuses before anything leaves (docs/CIRCLES.md §7.1
-step 9, §16.1 "Release", §16.3 "Approval"). Invented people, places and texts only."""
+step 9, §16.1 "Release", §16.3 "Approval" and "draft-check"). Invented people, places and texts only."""
 import copy
 import datetime as dt
 import json
@@ -121,7 +121,7 @@ class Scene:
         dec.pop("_extra")
         return {"type": "answer", "ask": "ak_1", "decision": dec, "rows": rows, "manifest": manifest,
                 "flag": self.w.flags(PERSON, TODAY, "2027-03-11") if flag is True else flag, "parse": parse,
-                "slot_at": NOW, "quotes": quotes or {},
+                "verdict": None, "slot_at": NOW, "quotes": quotes or {},
                 "hisdays": his}
 
     def his(self, parse, ask="ak_1", **kw):
@@ -379,18 +379,46 @@ def test_a_total_over_the_released_days_budget_is_refused(scene):
 DAY = 24 * HOUR
 
 
-def test_an_owner_body_needs_canonical_form_and_no_verdict(scene):
-    """His own words go on his signed decision alone: no draft check. An app build from before its removal still
-    names a verdict (`check`) and a second step: they mean nothing."""
+def test_an_owner_body_needs_canonical_form_and_a_verdict(scene):
     text = "Sorry, I'm away that week. Let's talk in February!"
-    item = scene.item(kind="owner", body=text, preview=text, decision_kw={"body": {"text": text}})
+    v = scene.w.verdict(CN.body_sha256(text))
+    item = scene.item(kind="owner", body=text, preview=text,
+                      decision_kw={"body": {"text": text}, "check": P.dhash(v["obj"])})
+    item["verdict"] = v
     assert check(scene, item).ok
-    old = scene.item(kind="owner", body=text, preview=text,
-                     decision_kw={"body": {"text": text}, "check": "ab" * 32, "second": True})
-    assert check(scene, old).ok
+    no = copy.deepcopy(item)
+    no["verdict"] = None
+    assert check(scene, no).code == "signed_shape"
+    forged = copy.deepcopy(item)
+    forged["verdict"] = {**v, "by": "desk-core"}
+    assert check(scene, forged).code == "wrong_signer"
     hidden = "Sorry​, I'm away."
-    item2 = scene.item(kind="owner", body=hidden, preview=hidden, decision_kw={"body": {"text": hidden}})
+    item2 = scene.item(kind="owner", body=hidden, preview=hidden, decision_kw={"body": {"text": hidden},
+                                                                                "check": P.dhash(v["obj"])})
+    item2["verdict"] = scene.w.verdict(CN.body_sha256(hidden))
     assert check(scene, item2).code.startswith("canonical_")
+
+
+def test_a_held_verdict_needs_the_owners_second_step(scene):
+    text = "My sister knows more about that."
+    v = scene.w.verdict(CN.body_sha256(text), cls="held")
+    item = scene.item(kind="owner", body=text, preview=text, decision_kw={"body": {"text": text},
+                                                                          "check": P.dhash(v["obj"])})
+    item["verdict"] = v
+    assert check(scene, item).code == "held"
+    item = scene.item(kind="owner", body=text, preview=text, decision_kw={"body": {"text": text}, "second": True,
+                                                                          "check": P.dhash(v["obj"])})
+    item["verdict"] = v
+    assert check(scene, item).ok
+
+
+def test_a_verdict_over_another_text_is_refused(scene):
+    text = "See you soon."
+    v = scene.w.verdict(CN.body_sha256("Something else."))
+    item = scene.item(kind="owner", body=text, preview=text, decision_kw={"body": {"text": text},
+                                                                          "check": P.dhash(v["obj"])})
+    item["verdict"] = v
+    assert check(scene, item).code == "verdict_mismatch"
 
 
 def test_the_polite_no_rerenders(scene):
@@ -766,8 +794,8 @@ DRAFT = "Alex is free on Wednesday and Thursday."
 
 def drafted(scene, item, text=DRAFT, **over) -> dict:
     """The item with Suslik's written answer (PROTOCOL.md §10, the only form an automatic answer takes): the draft
-    desk-llm-proxy signed, written from the item's rows and his-days statement and citing the first row.
-    `over` replaces fields of the draft."""
+    desk-llm-proxy signed, written from the item's rows and his-days statement and citing the first row, and
+    draft-check's `proceed` over its text. `over` replaces fields of the draft."""
     import draft_schema as DSC
     rel = S.release_state(scene.w.state())
     own = rel.policies[CIRCLE]
@@ -779,7 +807,8 @@ def drafted(scene, item, text=DRAFT, **over) -> dict:
            "context_sha256": DSC.context_sha256([r["obj"] for r in rows], his, DSC.not_ticked(pol)), "dropped": 0,
            "kind": "answer", "why": None, "text": text, "preview": None, "lang": "en",
            "used": [rows[0]["obj"]["id"]], "missing": [], "model": "stand-in", "at": NOW - HOUR, **over}
-    return {**item, "draft": scene.w.signed("desk-llm-proxy", "draft", obj)}
+    return {**item, "draft": scene.w.signed("desk-llm-proxy", "draft", obj),
+            "verdict": scene.w.verdict(CN.body_sha256(text))}
 
 
 def bound(scene, item, body=None, **over) -> dict:
@@ -987,7 +1016,8 @@ def test_an_owner_written_body_goes_only_alone(scene):
     """§8.2, §8.3: an owner body is valid only under one card's op `asks.decide1`, page 0 and sender 1, and nothing
     else goes under that envelope, in either order."""
     text = "See you soon."
-    owner = ("ak_1", scene.ask_sha, "owner", text, text, {"body": {"text": text}})
+    v = scene.w.verdict(CN.body_sha256(text))
+    owner = ("ak_1", scene.ask_sha, "owner", text, text, {"body": {"text": text}, "check": P.dhash(v["obj"])})
     sha2 = two_asks(scene)
     base = scene.item()
     body, prev_text = rendered(scene, base)
@@ -998,7 +1028,7 @@ def test_an_owner_written_body_goes_only_alone(scene):
     def items(order, op):
         _, decs = batch(scene, list(order), env=scene.w.envelope(op))
         i_owner = order.index(owner)
-        return ({"type": "answer", "ask": "ak_1", "decision": decs[i_owner], "slot_at": NOW},
+        return ({"type": "answer", "ask": "ak_1", "decision": decs[i_owner], "verdict": v, "slot_at": NOW},
                 scene.restated(dict(base, ask="ak_2", decision=decs[1 - i_owner], parse=scene.w.parse(sha2, asks)))
                 if len(decs) == 2 else None)
 
@@ -1041,7 +1071,10 @@ def s8_items(scene, ask="ak_1"):
     """One answer of each kind the owner can sign for this ask: a template, its parts (Adjust), his own words, the
     polite no, and a card in a batch."""
     text = "Sorry, I'm away that week. Let's talk in February!"
-    owner = scene.item(kind="owner", body=text, preview=text, decision_kw={"body": {"text": text}})
+    v = scene.w.verdict(CN.body_sha256(text))
+    owner = scene.item(kind="owner", body=text, preview=text,
+                       decision_kw={"body": {"text": text}, "check": P.dhash(v["obj"])})
+    owner["verdict"] = v
     base = scene.item()
     body, preview = rendered(scene, base)
     _, (in_batch,) = batch(scene, [(ask, scene.ask_sha, "template", body, preview, {})])
@@ -1230,13 +1263,21 @@ def forged(signed):
 
 def test_a_forged_component_signature_is_refused_on_every_signed_input(scene):
     """Rows, the manifest, the flag statement and the parse are each verified against the key the approver chain
-    enrolled for their signer."""
+    enrolled for their signer; so is draft-check's verdict."""
     item = scene.item()
     for key in ("manifest", "flag", "parse"):
         assert check(scene, {**item, key: forged(item[key])}).code == "bad_component_signature", key
     rows = list(item["rows"])
     rows[0] = forged(rows[0])
     assert check(scene, {**item, "rows": rows}).code == "bad_component_signature"
+    text = "Happy to, let's talk Friday!"
+    v = scene.w.verdict(CN.body_sha256(text))
+    dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "owner",
+                           text, text, body={"text": text}, check=P.dhash(v["obj"]))
+    owner = {"type": "answer", "ask": "ak_1", "decision": {k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+             "verdict": v, "slot_at": NOW}
+    assert check(scene, owner).ok
+    assert check(scene, {**owner, "verdict": forged(v)}).code == "bad_component_signature"
     as_other = scene.w.signed("desk-export", "row", rows[1]["obj"])          # a day row signed by the wrong signer
     assert check(scene, {**item, "rows": [as_other] + item["rows"][2:]}).code in ("wrong_row", "wrong_signer")
 
@@ -1367,22 +1408,36 @@ def test_the_flag_statement_covers_every_day_and_is_fresh(scene):
     assert check(scene, {**item, "flag": scene.w.signed("day-signer", "flags", o)}).code == "stale"
 
 
-def test_an_added_sentence_goes_in_canonical_form(scene):
-    """"Add a sentence": the owner's words beside a template body, in canonical form, with no draft check."""
+def test_an_added_sentence_needs_its_own_verdict(scene):
+    """"Add a sentence": the owner's words beside a template body go through draft-check like an owner body."""
     item = scene.item()
     body, preview = rendered(scene, item)
     extra = "Looking forward to it."
+    v = scene.w.verdict(CN.body_sha256(extra))
+    full, full_preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
+    dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "template",
+                           full, full_preview, body={"text": extra}, check=P.dhash(v["obj"]))
+    dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
+    out = check(scene, {**item, "decision": dec, "verdict": v})
+    assert out.ok and out.body.endswith(extra), out.code
+    assert not check(scene, {**item, "decision": dec, "verdict": None}).ok
+
+
+def test_a_held_verdict_goes_only_on_one_cards_decision(scene):
+    """A `held` verdict needs the owner's `second: true`, given on that card alone (`asks.decide1`); a batch that
+    carries `second: true` is refused. Shown with an added sentence, which a batch may otherwise hold."""
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    extra = "My sister knows more about that."
     full, full_preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
     to = {"channel": "link", "asker": ASKER, "person": PERSON}
-    dec = scene.w.decision("ak_1", scene.ask_sha, to, "template", full, full_preview, body={"text": extra})
-    dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
-    out = check(scene, {**item, "decision": dec})
-    assert out.ok and out.body.endswith(extra), out.code
-    hidden = "Looking​ forward to it."
-    full, full_preview = R.with_sentence(body, hidden), R.with_sentence(preview, hidden)
-    dec = scene.w.decision("ak_1", scene.ask_sha, to, "template", full, full_preview, body={"text": hidden})
-    dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
-    assert check(scene, {**item, "decision": dec}).code.startswith("canonical_")
+    for cls, op, want in (("proceed", P.DECIDE_BATCH, "ok"), ("held", P.DECIDE_BATCH, "held"),
+                          ("held", P.DECIDE_ONE, "ok"), ("failed", P.DECIDE_ONE, "held")):
+        v = scene.w.verdict(CN.body_sha256(extra), cls=cls)
+        dec = scene.w.decision("ak_1", scene.ask_sha, to, "template", full, full_preview, body={"text": extra},
+                               check=P.dhash(v["obj"]), second=True, op=op)
+        dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
+        assert check(scene, {**item, "decision": dec, "verdict": v}).code == want, (cls, op)
 
 
 def test_parts_never_go_at_none_never_answer_the_past_and_need_the_owners_name(scene):
@@ -1576,18 +1631,22 @@ def test_the_key_must_be_an_approver_at_the_head_the_owner_signed_against(scene)
         assert check(scene, {**item, "decision": dec}).code == want
 
 
-def test_an_owner_body_must_be_the_text_the_page_names(scene):
-    """The page leaf's body hash and the sender leaf's text are one text."""
+def test_an_owner_body_must_be_the_text_the_page_and_verdict_name(scene):
+    """The page leaf's body hash, the sender leaf's text and the verdict the owner saw are one text."""
     text, other = "See you soon.", "See you later."
+    v = scene.w.verdict(CN.body_sha256(text))
     to = {"channel": "link", "asker": ASKER, "person": PERSON}
 
-    def owner_item(body_text, sent_text):
-        dec = scene.w.decision("ak_1", scene.ask_sha, to, "owner", body_text, body_text, body={"text": sent_text})
+    def owner_item(body_text, sent_text, verdict, seen):
+        dec = scene.w.decision("ak_1", scene.ask_sha, to, "owner", body_text, body_text, body={"text": sent_text},
+                               check=P.dhash(seen["obj"]))
         return {"type": "answer", "ask": "ak_1", "decision": {k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
-                "slot_at": NOW}
+                "verdict": verdict, "slot_at": NOW}
 
-    assert check(scene, owner_item(text, text)).ok
-    assert check(scene, owner_item(other, text)).code == "body_hash_mismatch"   # the page shows another text
+    assert check(scene, owner_item(text, text, v, v)).ok
+    assert check(scene, owner_item(other, text, v, v)).code == "body_hash_mismatch"   # the page shows another text
+    later = scene.w.signed("draft-check", "verdict", dict(v["obj"], at=NOW + 1))      # same text, not the one seen
+    assert check(scene, owner_item(text, text, later, v)).code == "verdict_mismatch"
 
 
 # ------------------------------------------------------------------------------------------------ review #130, lows

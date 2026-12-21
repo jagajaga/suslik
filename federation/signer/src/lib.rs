@@ -379,12 +379,13 @@ impl Signer {
                 if leaf.get("body_sha256").and_then(Value::as_str) != Some(body_hash.as_str()) {
                     return no("body is not the one the owner signed");
                 }
-                // the owner's signed decision is the authority: no draft-check verdict (an old app's `check` and
-                // `second` on the sender leaf are not read)
+                self.check_verdict(&st, leaf, req.get("verdict"), &body_hash)?;
+                // the verdict's class is draft-check's, verified above
                 let sender_index = a.leaf_of_type("decision.sender").map(|l| l.index).unwrap_or(u32::MAX);
-                if let Err(code) = check_decision_shape(a.op(), page.index, sender_index, leaf) {
-                    return no(format!("the decision's envelope does not allow it ({code}): an owner-written body and a \
-                                       flagged card are signed on one card alone (asks.decide1)"));
+                let class = req.get("verdict").and_then(|v| v.get("obj")).and_then(|o| o.get("class")).and_then(Value::as_str);
+                if let Err(code) = check_decision_shape(a.op(), page.index, sender_index, leaf, class) {
+                    return no(format!("the decision's envelope does not allow it ({code}): an owner-written body, a held \
+                                       verdict's second step and a flagged card are signed on one card alone (asks.decide1)"));
                 }
                 // the inbound ask: its co-signature by the peer's root, bound to this answer by ask_sha256
                 let inbound = req.get("inbound").ok_or(Refusal("inbound ask".into()))?;
@@ -443,6 +444,38 @@ impl Signer {
         }
         let sig = self.root.sign(&frame.cosig_input(&group, &recipients));
         Ok(json!({"cosig": b64(&sig.to_bytes())}))
+    }
+
+    /// draft-check's verdict (frontdesk/PROTOCOL.md §9): `{obj: {v, k: "verdict", body_sha256, class, detail, at},
+    /// sig, by: "draft-check"}`, signed with the draft-check component key the chains enrol; the decision's sender leaf
+    /// names it by hash (`check`), and a held verdict needs the owner's second confirmation (`second: true`).
+    fn check_verdict(&self, st: &chains::State, leaf: &Value, verdict: Option<&Value>, body_hash: &str) -> Result<(), Refusal> {
+        let v = verdict.ok_or(Refusal("no draft-check verdict".into()))?;
+        let obj = v.get("obj").ok_or(Refusal("verdict".into()))?;
+        let sig = v.get("sig").and_then(Value::as_str).and_then(unb64).ok_or(Refusal("verdict sig".into()))?;
+        if v.get("by").and_then(Value::as_str) != Some("draft-check") || obj.get("k").and_then(Value::as_str) != Some("verdict") {
+            return no("not a draft-check verdict");
+        }
+        let Some(pk) = st.components.get("draft-check").and_then(|p| unb64(p)) else { return no("draft-check is not enrolled") };
+        let enc = dcbor::encode(obj).map_err(|e| Refusal(e.to_string()))?;
+        let mut msg = b"suslik-draft-check-verdict-v1".to_vec();
+        msg.extend_from_slice(&h(&[&enc]));
+        if !suslik_fedproto::crypto::p256_verify(&pk, &msg, &sig) {
+            return no("verdict signature");
+        }
+        if leaf.get("check").and_then(Value::as_str) != Some(hex::encode(h(&[&enc])).as_str()) {
+            return no("the decision names another verdict");
+        }
+        if obj.get("body_sha256").and_then(Value::as_str) != Some(body_hash) {
+            return no("verdict is for another body");
+        }
+        match obj.get("class").and_then(Value::as_str) {
+            Some("proceed") => Ok(()),
+            // and only on one card signed alone: check_decision_shape has held the op to asks.decide1 for it
+            Some("held") if leaf.get("second") == Some(&json!(true)) => Ok(()),
+            Some("held") => no("a held verdict needs the owner's second confirmation"),
+            _ => no("draft-check could not check this body"),
+        }
     }
 
     fn statement(&mut self, req: &Value) -> Result<Value, Refusal> {

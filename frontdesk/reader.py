@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""What every run-on-demand reader of the logs does first (the day signer, desk-export): replay the
+"""What every run-on-demand reader of the logs does first (the day signer, desk-export, draft-check): replay the
 chains from the genesis itself, refuse any chain behind its mark, and sign the heads it accepted (PROTOCOL.md §4, §9
 "reader mark"). A missing mark (after a restore) means the reader releases nothing until an approver signs the
 current heads (`heads.accept`)."""
@@ -24,7 +24,7 @@ class TooEarly(NotReady):
 
 
 def graph_driver():
-    """The graph's Bolt driver from NEO4J_URI and its user (the shared one desk-export holds), or None
+    """The graph's Bolt driver from NEO4J_URI and its user (the shared one desk-export and draft-check hold), or None
     when no graph is configured."""
     if not os.environ.get("NEO4J_URI"):
         return None

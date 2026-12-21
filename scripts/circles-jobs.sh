@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # The release path's scheduled jobs (docs/CIRCLES.md §7.4, §13 "Jobs"; config/jobs.toml).
 #   scripts/circles-jobs.sh dirty     every minute (`desk-dirty`): desk-export when desk-core's published heads moved
-#                                     past its mark or its last run is 15 minutes old. Reads no log itself.
+#                                     past its mark or its last run is 15 minutes old, and draft-check when a signed
+#                                     text waits in check-in/ with no verdict or an earlier request's, or its marks are
+#                                     missing. Reads no log itself.
 #   scripts/circles-jobs.sh horizon   hourly (`calendar-horizon`): the raw calendar fetch into calendar/ (it only
 #                                     fetches, never parses the logs).
 #   scripts/circles-jobs.sh names     only on an experimental instance: registry/names.json (a main one has it from
@@ -102,15 +104,26 @@ DOWN="desk-core is not running, so nothing is started"
 
 case "$mode" in
   dirty)
-    export_due=''
+    export_due='' look_due='' check_due=''
     python3 frontdesk/dirty.py "$C" desk-export "$C/desk/heads.json" 900 && export_due=1
+    # it runs only for a text: its first look at a new set-up (or after a restore) cannot wait for one
+    python3 frontdesk/dirty.py "$C" draft-check --look; look=$?
+    [ "$look" != 0 ] || look_due=1
+    for f in "$C"/check-in/*.json; do
+      [ "$look" != 5 ] || break                    # it waits for the owner's signature: no text can be checked
+      [ -e "$f" ] || break
+      out="$C/check-out/$(basename "$f")"          # draft-check gives a verdict its request's mtime
+      if [ "$f" -nt "$out" ] || [ "$f" -ot "$out" ]; then check_due=1; break; fi
+    done
     why="${CIRCLES_JOBS_SKIP:-}"
-    if [ -n "$export_due" ] && [ -z "$why" ]; then desk_runs || why="$DOWN"; fi
+    if [ -n "$export_due$look_due$check_due" ] && [ -z "$why" ]; then desk_runs || why="$DOWN"; fi
     if [ -n "$why" ]; then skip desk-dirty "$why"; exit 0; fi
     # the tick itself: it looked, whatever the jobs it starts come to (each has a file of its own)
     done_with desk-dirty 0 /dev/null || exit 1
     pids=()
     if [ -n "$export_due" ]; then job desk-export desk-export & pids+=($!); fi
+    if [ -n "$look_due" ]; then job draft-check draft-check /app/draftcheck.py --look & pids+=($!)
+    elif [ -n "$check_due" ]; then job draft-check draft-check & pids+=($!); fi
     failed=0
     for p in ${pids[@]+"${pids[@]}"}; do wait "$p" || failed=1; done
     exit "$failed" ;;

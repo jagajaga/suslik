@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The release path's mutants that tests/test_frontdesk_export.py must catch (tests/frontdesk_mutants.py): each breaks one
 rule in a copy of frontdesk/, and the named tests must then fail (docs/CIRCLES.md §16.1 "Release", "Calendar",
-"Trips"; §16.3 "Hidden data")."""
+"Trips"; §16.3 "Hidden data", "draft-check")."""
 from frontdesk_mutants import harness
 
 TESTS = "test_frontdesk_export.py"
@@ -40,7 +40,7 @@ MUTANTS = [
      '    DG.publish(circles_dir, NAME, "export", priv, st, [], state_dir, now)',
      '    DG.publish(circles_dir, NAME, "export", priv, st, [DG.question("lapsed", "x", "", [])], state_dir, now)',
      ["test_a_run_signs_rows_the_sender_accepts"]),
-    # ---- review of #130: desk-export
+    # ---- review of #130: desk-export and draft-check
     ("desk-export runs without the graph", "export.py", '        raise RD.NotReady("the graph is not configured")',
      "        pass", ["test_without_the_graph_nothing_is_exported_or_lapsed"]),
     ("desk-export lapses every fact when the graph is down", "export.py",

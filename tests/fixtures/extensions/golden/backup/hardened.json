@@ -37,6 +37,7 @@
   "/srv/bot/data/circles/marks/keyring",
   "/srv/bot/data/circles/desk-open",
   "/srv/bot/data/circles/check-in",
+  "/srv/bot/data/circles/check-out",
   "/srv/bot/data/circles/release",
   "/srv/bot/data/circles/release-head",
   "/srv/bot/data/circles/days",

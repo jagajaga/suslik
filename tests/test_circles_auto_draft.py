@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """An automatic circle sends Suslik's answer if the owner does not (frontdesk/core_sched.py `auto_release`,
-`auto_item`; frontdesk/sender.py `auto_draft`; PROTOCOL.md §10 "Suslik's written answer"): what goes at the
-release moment is the drafter's text, exactly, after the checks an answer the owner sends passes (the senders' row
-check of every fact it was given, the circle's policy then); with no ready
+`auto_item`; frontdesk/sender.py `auto_draft`; frontdesk/draftcheck.py `drafted`; PROTOCOL.md §10 "Suslik's written
+answer"): what goes at the release moment is the drafter's text, exactly, after the checks an answer the owner sends
+passes (the senders' row check of every fact it was given, the draft check, the circle's policy then); with no ready
 answer, or any check failing, nothing goes and the question waits for him, never a template in its place. Invented
 names, ids and keys only."""
 import datetime as dt
@@ -17,6 +17,7 @@ import compkey
 import core_decide as D
 import core_sched as S
 import daysign as DS
+import draftcheck as DC
 import proto as P
 import sender as SND
 from frontdesk_core_kit import NOW, Kit
@@ -76,7 +77,7 @@ def test_what_goes_by_itself_is_suslik_s_draft_and_every_checker_takes_it(kit):
     assert got["signed"] == 1, got
     S.collect_cosigns(kit.desk, kit.clock())
     (it,) = autos(kit)
-    assert set(it) <= D.OUTBOUND_KEYS and "draft" in it and "verdict" not in it
+    assert set(it) <= D.OUTBOUND_KEYS and {"draft", "verdict"} <= set(it)
     assert it["draft"]["obj"]["text"] == text and it["bind"]["obj"]["body_sha256"] == P.dhash({"text": text})
     res = SND.check_outbound(it, checker(kit, a), SND.Ledger(), kit.clock())
     assert res.ok and res.auto and res.body == text, res.code
@@ -165,20 +166,46 @@ def test_a_holding_reply_or_a_polite_no_never_goes_by_itself(kit, kind):
     assert is_open(kit, a) and fell(kit) == ["not_an_answer"]
 
 
-def test_his_own_words_from_an_old_build_block_it(kit):
-    """An app build from before draft-check's removal posts his own words to the check before it signs: he is
-    answering, and nothing goes by itself. The check says `proceed` at once (core_decide.legacy_verdict)."""
+def test_the_draft_goes_only_once_draft_check_passed_its_very_text(kit):
+    first, a = first_then_another(kit)
+    auto_on(kit, ready=False)
+    text = kit.auto_ready(a, verdict=None)
+    assert S.auto_release(kit.desk, RELEASE) == []                 # asked, not yet answered
+    assert fell(kit) == ["checking"]
+    kit.auto_verdict(a, text + " ")                                # a verdict over another text is not this one's
+    assert S.auto_release(kit.desk, RELEASE + 86400_000) == [] and is_open(kit, a)
+
+
+@pytest.mark.parametrize("cls", ["held", "failed"])
+def test_a_draft_draft_check_held_or_could_not_check_waits_for_him(kit, cls):
+    first, a = first_then_another(kit)
+    auto_on(kit, ready=False)
+    kit.auto_ready(a, verdict=cls)
+    assert S.auto_release(kit.desk, RELEASE) == []
+    assert is_open(kit, a) and fell(kit) == ["held"]
+
+
+def test_a_held_check_of_his_own_words_blocks_it(kit):
+    """The Android review: auto_release ignored check_held. His own text held by the draft check (he has to confirm
+    it again), or any text of his sent to the check: he is answering, and nothing goes by itself."""
     first, a = first_then_another(kit)
     auto_on(kit)
     mine = "Sorry, I am away then."
     kit.ask_check(a, mine)
-    assert kit.check_state(a) == ("done", "proceed")
     assert S.auto_release(kit.desk, RELEASE) == []
-    assert fell(kit) == ["writing"] and is_open(kit, a)
+    assert fell(kit) == ["writing"]
+    obj = {"v": 1, "k": "verdict", "body_sha256": P.dhash({"text": mine}), "class": "held", "detail": "",
+           "at": kit.clock()}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", obj)).encode())
+    assert kit.check_state(a) == ("done", "held")
+    assert kit.card(a)[0]["ready_reason"] == "check_held"
+    assert S.auto_release(kit.desk, RELEASE + 86400_000) == [] and is_open(kit, a)
+    assert fell(kit)[-1] == "check_held"
 
 
 def test_his_check_of_the_draft_itself_does_not_stop_it(kit):
-    """An old build's Send on the draft posts the very same text to the check: it is still Suslik's answer that goes."""
+    """Tapping Send on the draft checks the very same text: it is still Suslik's answer that goes, once."""
     first, a = first_then_another(kit)
     auto_on(kit)
     text = kit.desk.read_open(a)["suggestion"]["signed"]["obj"]["text"]
@@ -293,7 +320,11 @@ def test_the_app_is_told_whether_and_when_it_goes(kit):
     auto_on(kit, ready=False)
     it, words = card_item(kit, a)
     assert it["auto"] == {"goes": False, "release_at": None, "why": "no_draft"}
-    kit.auto_ready(a)
+    kit.auto_ready(a, verdict=None)
+    it, words = card_item(kit, a)
+    assert it["auto"] == {"goes": False, "release_at": None, "why": "checking"}
+    text = kit.desk.read_open(a)["suggestion"]["signed"]["obj"]["text"]
+    kit.auto_verdict(a, text)
     it, words = card_item(kit, a)
     digest = kit.desk.today(kit.desk.home_tz())
     moments = [m for m in D.digest_moments(kit.desk, digest, kit.desk.view()) if m >= kit.clock()]
@@ -306,18 +337,17 @@ def test_the_app_is_told_whether_and_when_it_goes(kit):
 
 def test_nothing_goes_by_itself_unless_its_card_said_so_since_the_digest(kit):
     """The review of #270: the card said it waits for him ("Nothing goes out until you tap Send": no draft yet, then
-    a suspension), and the draft then went at the release. A draft goes at a release only when its card has said
-    "Goes automatically at {time}" since that digest's moment, without a break; then {time} is that release."""
+    draft-check not done), and the draft then went at the release. A draft goes at a release only when its card has
+    said "Goes automatically at {time}" since that digest's moment, without a break; then {time} is that release."""
     first, a = first_then_another(kit)
     auto_on(kit, ready=False)
     assert card_item(kit, a)[0]["auto"]["why"] == "no_draft"
-    kit.auto_ready(a)                                              # ready long before the digest's moment
-    _suspend(kit, True)
-    assert card_item(kit, a)[0]["auto"]["why"] == "suspended"
+    text = kit.auto_ready(a, verdict=None)                         # ready long before the digest's moment
+    assert card_item(kit, a)[0]["auto"]["why"] == "checking"
     m = min(m for m in D.digest_moments(kit.desk, kit.desk.today(kit.desk.home_tz()), kit.desk.view())
             if m >= kit.clock())
-    kit.clock.t = m + 60_000                                       # lifted a minute after it
-    _suspend(kit, False)
+    kit.clock.t = m + 60_000                                       # draft-check passes it a minute after it
+    kit.auto_verdict(a, text)
     it, _ = card_item(kit, a)
     assert it["auto"]["goes"] and it["auto"]["release_at"] > m + S.RELEASE_DELAY_MS     # the next digest's
     assert S.auto_release(kit.desk, m + S.RELEASE_DELAY_MS) == [] and is_open(kit, a)
@@ -463,6 +493,61 @@ def test_an_ask_of_a_circle_that_does_not_answer_by_itself_says_nothing(kit):
     assert it["auto"] is None
 
 
+def test_desk_core_asks_draft_check_about_the_draft_as_soon_as_it_is_ready(kit):
+    first, a = first_then_another(kit)
+    auto_on(kit, ready=False)
+    kit.drafting()
+    kit.desk.suggest(a)
+    S.tick(kit.desk)
+    with open(os.path.join(kit.dir, "check-in", f"{a}.auto.json"), encoding="utf-8") as f:
+        req = json.load(f)
+    text = kit.desk.read_open(a)["suggestion"]["signed"]["obj"]["text"]
+    assert req["text"] == text and req["draft"] == kit.desk.read_open(a)["suggestion"]["signed"]
+    assert kit.desk.db.one("SELECT 1 FROM checks WHERE ask=?", a) is None       # never his own check: no "writing"
+    kit.auto_verdict(a, text)
+    kit.desk.db.x("UPDATE asks SET state='closed' WHERE id=?", a)
+    S.tick(kit.desk)
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", f"{a}.auto.json"))
+    assert not os.path.exists(os.path.join(kit.dir, "check-out", f"{a}.auto.json"))
+
+
+# ------------------------------------------------------------------------------------------------ draft-check
+
+def test_draft_check_takes_only_a_proxy_signed_answer_over_exactly_its_text(kit):
+    kit.setup_person()
+    st = kit.owner.state()
+    key = kit.owner.comp_keys["desk-llm-proxy"]
+    obj = {"v": 1, "k": "draft", "ask_sha256": "ab" * 32, "asker": kit.asker, "context_sha256": "cd" * 32,
+           "dropped": 0, "kind": "answer", "why": None, "text": "Free then.", "preview": None, "lang": "en",
+           "used": [], "missing": [], "model": "m", "at": NOW}
+    good = compkey.sign_obj(key, "desk-llm-proxy", "draft", obj)
+    assert DC.drafted(good, "Free then.", st)
+    assert not DC.drafted(good, "Free then!", st)
+    assert not DC.drafted(compkey.sign_obj(key, "desk-llm-proxy", "draft", {**obj, "kind": "holding"}), "Free then.", st)
+    assert not DC.drafted(compkey.sign_obj(P.new_key(), "desk-llm-proxy", "draft", obj), "Free then.", st)
+    assert not DC.drafted(compkey.sign_obj(kit.owner.comp_keys["desk-core"], "desk-core", "draft", obj),
+                          "Free then.", st)
+    assert not DC.drafted({**good, "obj": {**obj, "text": "Busy."}}, "Busy.", st)
+    assert not DC.drafted(None, "Free then.", st)
+
+
+def test_the_real_draft_check_answers_desk_cores_request_and_a_failed_check_sends_nothing(kit):
+    first, a = first_then_another(kit)
+    auto_on(kit, ready=False)
+    kit.auto_ready(a, verdict=None)
+    kit.draft_check_ready()
+    out = kit.draft_check()
+    assert out["checked"] == 1, out
+    text = kit.desk.read_open(a)["suggestion"]["signed"]["obj"]["text"]
+    v = S.auto_verdict(kit.desk, a, text)
+    assert v is not None and v["obj"]["body_sha256"] == P.dhash({"text": text})
+    S.auto_checks(kit.desk)                                        # desk-core's next tick reads the verdict
+    if v["obj"]["class"] == "proceed":
+        assert [x["ask"] for x in S.auto_release(kit.desk, RELEASE)] == [a]
+    else:                                                          # no registry snapshot here: it cannot say clean
+        assert S.auto_release(kit.desk, RELEASE) == [] and fell(kit) == ["held"]
+
+
 # ------------------------------------------------------------------------------------------------ the checkers
 
 def _cosign_entry(kit):
@@ -475,9 +560,10 @@ def _cosign_entry(kit):
 
 @pytest.mark.parametrize("what, code", [
     ("holding", "auto_draft"), ("other_ask", "auto_draft"), ("dropped", "auto_draft"), ("row_gone", "auto_context"),
+    ("verdict_held", "held"), ("verdict_other", "verdict_mismatch"), ("no_verdict", "signed_shape"),
     ("his_other", "wrong_statement"), ("uncited", "auto_uncited"), ("cites_another", "auto_uncited"),
     # the review of #270 (round 3): each rule of auto_draft on its own, so a slip in the one shared function fails here
-    ("flag_blocking", "auto_blocked"), ("part_row", "auto_quote"),
+    ("flag_blocking", "auto_blocked"), ("part_row", "auto_quote"), ("verdict_signer", "wrong_signer"),
     ("his_stale", "stale"), ("template", "auto_template")])
 def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(kit, what, code):
     a, entry = _cosign_entry(kit)
@@ -512,8 +598,16 @@ def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(ki
         obj = {"v": 1, "k": "part", "id": f"p:{kit.person}:edge:likes", "person": kit.person, "key": "edge:likes",
                "text": SWIM, "sha256": P.hx(SWIM.encode("utf-8")), "never": [], "tier": 1, "contours": ["ct_open"]}
         item["rows"].append(compkey.sign_obj(kit.owner.comp_keys["desk-export"], "desk-export", "row", obj))
-    elif what == "template":                                       # never the template: no draft
-        del item["draft"]
+    elif what == "verdict_signer":                                 # a verdict any component signed but draft-check
+        item["verdict"] = compkey.sign_obj(kit.owner.comp_keys["desk-core"], "desk-core", "verdict",
+                                           item["verdict"]["obj"])
+    elif what == "template":                                       # never the template: no draft, no verdict
+        del item["draft"], item["verdict"]
+    else:
+        v = {"v": 1, "k": "verdict", "body_sha256": P.dhash({"text": d["text"] if what == "verdict_held" else "x"}),
+             "class": "held" if what == "verdict_held" else "proceed", "detail": "", "at": kit.clock()}
+        item["verdict"] = None if what == "no_verdict" else \
+            compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", v)
     st = SND.release_state(kit.owner.state())
     with open(os.path.join(kit.dir, "days", "head.json"), encoding="utf-8") as f:
         head = SND._signed(json.load(f), "head", st, "day-signer")
@@ -567,8 +661,8 @@ def test_the_app_is_told_the_circle_grants_nothing_of_it(kit):
 
 
 def test_a_draft_that_cites_none_of_its_rows_waits_for_him_and_the_app_is_told(kit):
-    """A proxy-signed answer that names no row it was given: desk-core says so at once (`auto_uncited`), and nothing
-    goes."""
+    """A proxy-signed answer that names no row it was given: desk-core says so at once (`auto_uncited`), before it
+    asks draft-check, and nothing goes."""
     first, a = first_then_another(kit)
     auto_on(kit, ready=False)
     kit.drafting()
@@ -580,6 +674,7 @@ def test_a_draft_that_cites_none_of_its_rows_waits_for_him_and_the_app_is_told(k
     kit.desk._write_open(a, o)
     assert card_item(kit, a)[0]["auto"] == {"goes": False, "release_at": None, "why": "auto_uncited"}
     S.auto_checks(kit.desk)
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", f"{a}.auto.json"))
     assert S.auto_release(kit.desk, RELEASE) == [] and fell(kit) == ["auto_uncited"]
 
 

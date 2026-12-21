@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Every kind of question a question can be read as (render.INTENTS), through the real desk-core, day signer,
-desk-export, desk-gate with the senders' check, and the asker page's own check, up to an answer on the
+desk-export, draft-check, desk-gate with the senders' check, and the asker page's own check, up to an answer on the
 page: the drafted answer where desk-core drafts one, the owner's own words, and the polite no. A kind it cannot draft
 says why on its card. On the desks of tests/test_circles_e2e.py; invented names, places and days only."""
 from __future__ import annotations
@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core_decide as D  # noqa: E402
+import draftcheck as DC  # noqa: E402
 import proto as P  # noqa: E402
 import render as R  # noqa: E402
 from frontdesk_core_kit import _write_key  # noqa: E402
@@ -40,11 +41,13 @@ def desks(tmp_path):
     f = Front(tmp_path)
     _registered(f)
     k = f.kit
+    DC.look(k.dir, now=f.now_ms)                           # as the minute job does while draft-check has no marks
     k.owner.commit("release", "policy.set", f"policy:{CIRCLE}", {
         "circle": CIRCLE, "contours": [], "intents": MAY, "trip_lead_days": 3, "quotes_auto": False})
     k.circle = CIRCLE
     for text in (STATEMENT, *OTHERS):
         k.quote(text)
+    _write_key(k.dir, "draft-check", k.owner.comp_keys["draft-check"])
     f.vault = str(tmp_path / "vault")
     os.makedirs(f.vault)
     f.desk.llm = k.llm                                     # the parse as each test sets it
@@ -92,9 +95,15 @@ def queued(f: Front, leaves: list) -> None:
 
 
 def own_words(f: Front, ask_id: str, text: str) -> list:
-    """His own text, as the leaves he signs alone: no draft check before them."""
+    """His own text, through the real draft-check, as the leaves he signs alone."""
+    sha = P.dhash({"text": text})
+    s, out = f.kit.call("POST", f"/v1/asks/{ask_id}/check", {**f.kit.text_signed("draft.check", sha), "text": text})
+    assert s == 200, out
+    DC.run(f.kit.dir, NoGraph(), f.vault, now=f.now_ms)
+    s, out = f.kit.call("GET", f"/v1/asks/{ask_id}/check")
+    assert out["state"] == "done" and out["verdict"]["obj"]["class"] == "proceed", out
     return f.kit.decision_leaves(ask_id, kind="owner", body_text=text, preview_text=text, extra={
-        "body": {"text": text}})
+        "body": {"text": text}, "check": P.dhash(out["verdict"]["obj"])})
 
 
 @pytest.mark.parametrize("intent", R.INTENTS)

@@ -293,7 +293,7 @@ def sender_vectors() -> dict:
         def item(dec, **kw):
             dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
             base = {"type": "answer", "ask": "ak_1", "decision": dec, "rows": rows, "manifest": manifest,
-                    "flag": flag, "parse": parse, "slot_at": NOW, "quotes": {}}
+                    "flag": flag, "parse": parse, "verdict": None, "slot_at": NOW, "quotes": {}}
             base.update(kw)
             if "hisdays" not in kw:
                 base["hisdays"] = his(base["ask"], base["parse"])
@@ -332,23 +332,30 @@ def sender_vectors() -> dict:
         cases.append(("the reading of the same words asked another day",
                       {**good, "parse": w.parse(ask_sha, asks, asked_at=NOW - 26 * HOUR)}, {}, NOW))
         text = "Happy to, let's talk Friday!"
-        cases.append(("asks.decide1: an owner body",
-                      item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text})), {}, NOW))
-        # an app build from before draft-check's removal still names a verdict and a second step: they mean nothing
-        cases.append(("asks.decide1: an owner body an old build signed with its check and second step",
+        v = w.verdict(CN.body_sha256(text))
+        cases.append(("asks.decide1: an owner body with its verdict",
                       item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
-                                      check="ab" * 32, second=True)), {}, NOW))
+                                      check=P.dhash(v["obj"])), verdict=v), {}, NOW))
         cases.append(("asks.decide: an owner body in a batch's envelope",
                       item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
-                                      op=P.DECIDE_BATCH)), {}, NOW))
+                                      check=P.dhash(v["obj"]), op=P.DECIDE_BATCH), verdict=v), {}, NOW))
+        held = w.verdict(CN.body_sha256(text), cls="held")
+        cases.append(("an owner body held, without the second step",
+                      item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
+                                      check=P.dhash(held["obj"])), verdict=held), {}, NOW))
         hidden = "Happy to​, Friday!"
+        hv = w.verdict(CN.body_sha256(hidden))
         cases.append(("an owner body not in canonical form",
-                      item(w.decision("ak_1", ask_sha, to, "owner", hidden, hidden, body={"text": hidden})), {}, NOW))
+                      item(w.decision("ak_1", ask_sha, to, "owner", hidden, hidden, body={"text": hidden},
+                                      check=P.dhash(hv["obj"])), verdict=hv), {}, NOW))
         extra = "My sister knows more."
+        hv2 = w.verdict(CN.body_sha256(extra), cls="held")
         full, full_preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
-        cases.append(("asks.decide1: an added sentence",
-                      item(w.decision("ak_1", ask_sha, to, "template", full, full_preview, body={"text": extra})),
-                      {}, NOW))
+        for op, name in ((P.DECIDE_ONE, "asks.decide1: a held added sentence with the second step"),
+                         (P.DECIDE_BATCH, "asks.decide: a held added sentence, second step and all, in a batch")):
+            cases.append((name, item(w.decision("ak_1", ask_sha, to, "template", full, full_preview,
+                                                body={"text": extra}, check=P.dhash(hv2["obj"]), second=True, op=op),
+                                     verdict=hv2), {}, NOW))
         # one batch (asks.decide) of two cards: both go, each once; the second is checked after the first went
         env = w.envelope(P.DECIDE_BATCH)
         leaves = []
@@ -489,8 +496,8 @@ def sender_vectors() -> dict:
             cases.append((f"{phone}: the polite no",
                           item(w.decision(ask, ask_sha, to, "refusal", no[0], no[1]), ask=ask), {}, NOW))
             cases.append((f"{phone}: the owner's own words",
-                          item(w.decision(ask, ask_sha, to, "owner", text, text, body={"text": text}), ask=ask),
-                          {}, NOW))
+                          item(w.decision(ask, ask_sha, to, "owner", text, text, body={"text": text},
+                                          check=P.dhash(v["obj"])), ask=ask, verdict=v), {}, NOW))
             cases.append((f"{phone}: a card in a batch",
                           item(w.decision(ask, ask_sha, to, "template", body, preview, op=P.DECIDE_BATCH), ask=ask),
                           {}, NOW))
@@ -609,7 +616,7 @@ DRAFT_TEXT = "I'm free on Tuesday and Wednesday, my time."
 
 def draft_cases(w, state, auto, rows, ask_sha, to, found, quote) -> tuple[dict, list]:
     """Suslik's written answer going by itself (PROTOCOL.md §10, sender.auto_draft): the draft desk-llm-proxy signed,
-    the rows it was written from (none of today), and the bind over that text.
+    the rows it was written from (none of today), draft-check's verdict over its text, and the bind over that text.
     `found`: a found trip's row after the lead time; `quote`: a quote row this circle may hear. Returns (the item that
     goes, the cases)."""
     import draft_schema as DS
@@ -630,7 +637,8 @@ def draft_cases(w, state, auto, rows, ask_sha, to, found, quote) -> tuple[dict, 
     def bound(body=text, written=text, lang="en", **item):
         b, c = w.bind({"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": ask_sha, "to": to,
                        "body_sha256": CN.body_sha256(body), "at": NOW - HOUR})
-        return {**auto, "rows": given, "draft": draft(text=written, lang=lang), "bind": b, "cosig": c, **item}
+        return {**auto, "rows": given, "draft": draft(text=written, lang=lang),
+                "verdict": w.verdict(CN.body_sha256(written)), "bind": b, "cosig": c, **item}
 
     good = bound()
     with_found = given + [found]
@@ -673,6 +681,11 @@ def draft_cases(w, state, auto, rows, ask_sha, to, found, quote) -> tuple[dict, 
         ("phase 3: a draft written from a row that is no longer given", {**good, "rows": given[:-1]}, {}, NOW),
         ("phase 3: a draft written from a row of today", {**good, "rows": rows, "draft": draft(rows)}, {}, NOW),
         ("phase 3: a draft written before a day changed", {**good, "draft": draft(given[:-1])}, {}, NOW),
+        ("phase 3: a draft draft-check held", {**good, "verdict": w.verdict(CN.body_sha256(text), "held")}, {}, NOW),
+        ("phase 3: a draft draft-check could not check",
+         {**good, "verdict": w.verdict(CN.body_sha256(text), "failed")}, {}, NOW),
+        ("phase 3: a verdict over another text", {**good, "verdict": w.verdict(CN.body_sha256("Other."))}, {}, NOW),
+        ("phase 3: a draft with no verdict", {**good, "verdict": None}, {}, NOW),
         ("phase 3: a draft over a range not cleared for automatic answers",
          {**good, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {}, NOW),
         # the review of #270 (round 3): each rule of the one shared check on its own
@@ -680,6 +693,8 @@ def draft_cases(w, state, auto, rows, ask_sha, to, found, quote) -> tuple[dict, 
          {**good, "flag": w.flags(PERSON, TODAY, "2027-03-11", flag=True, auto=True)}, {}, NOW),
         ("phase 3: a draft with a part row of his, where his parts never go by themselves",
          {**good, "rows": given + [part], "draft": draft(given + [part])}, {}, NOW),
+        ("phase 3: a draft whose verdict another component signed",
+         {**good, "verdict": w.signed("desk-core", "verdict", good["verdict"]["obj"])}, {}, NOW),
         ("phase 3: a draft in its own language, neither his nor the asker's", bound(ru, ru, lang="ru"), {}, NOW),
     ]
 

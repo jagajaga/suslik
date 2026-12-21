@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The release path's mutants that tests/test_frontdesk_sender.py must catch (tests/frontdesk_mutants.py): each breaks one
 rule in a copy of frontdesk/, and the named tests must then fail (docs/CIRCLES.md §16.1 "Release", "Calendar",
-"Trips"; §16.3 "Hidden data")."""
+"Trips"; §16.3 "Hidden data", "draft-check")."""
 from frontdesk_mutants import harness
 
 TESTS = "test_frontdesk_sender.py"
@@ -191,9 +191,21 @@ MUTANTS = [
      "pass", ["test_a_slice_past_not_after_or_older_than_the_head_is_refused"]),
     ("heads.min is ignored", "sender.py", '_need(p >= rel.heads_min.get(c, 0), "below_heads_min")', "pass",
      ["test_slices_below_the_signed_minimum_heads_are_refused"]),
+    ("a held verdict sends without the second step", "sender.py",
+     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")',
+     '_need(cls == "proceed" or (cls == "held" and single), "held")',
+     ["test_a_held_verdict_needs_the_owners_second_step"]),
+    ("a held verdict goes in a batch", "sender.py",
+     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")',
+     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True), "held")',
+     ["test_a_held_verdict_goes_only_on_one_cards_decision"]),
+    ("a failed verdict is sent", "sender.py",
+     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")',
+     '_need(cls != "held" or (snd.get("second") is True and single), "held")',
+     ["test_a_held_verdict_goes_only_on_one_cards_decision"]),
     ("an owner body outside canonical form passes", "sender.py",
      '_need(CN.canonical(text, (owner["lang"], asked["ask"]["lang"])) == text, "not_canonical")', "pass",
-     ["test_an_owner_body_needs_canonical_form_and_no_verdict"]),
+     ["test_an_owner_body_needs_canonical_form_and_a_verdict"]),
     ("the per-ask budget is ignored", "sender.py", '_need(days <= int(b["days_ask"]), "over_budget")', "pass",
      ["test_phase3_every_guard_of_an_automatic_answer"]),
     ("the month's budget is ignored", "sender.py",
@@ -270,7 +282,7 @@ MUTANTS = [
      ["test_a_decision_for_another_ask_or_a_change_leaf_of_another_ask_is_refused"]),
     ("a batch's decision counts as one card's", "sender.py",
      '    single = env["op"] == P.DECIDE_ONE', '    single = env["op"] in P.DECIDE_OPS',
-     ["test_an_owner_written_body_goes_only_alone"]),
+     ["test_a_held_verdict_goes_only_on_one_cards_decision"]),
     ("a revoked device gets the answer", "sender.py",
      '    _need(a["creds"].get(asked.get("cred")) != "revoked", "device_revoked")', "    pass",
      ["test_a_revoked_device_gets_no_answer"]),
@@ -319,7 +331,7 @@ MUTANTS = [
      '    _need(P.component_verify(pub, by, kind, o["obj"], o["sig"]), "bad_component_signature")', "    pass",
      ["test_a_forged_component_signature_is_refused_on_every_signed_input"]),
     ("a row by another signer passes", "sender.py", '    _need(signer is None or by == signer, "wrong_signer")',
-     "    pass", ["test_a_day_bound_answer_takes_only_the_day_signers_statement_for_this_very_question"]),
+     "    pass", ["test_an_owner_body_needs_canonical_form_and_a_verdict"]),
     ("another op decides", "sender.py", '    _need(env["op"] in P.DECIDE_OPS, "wrong_op")', "    pass",
      ["test_the_decision_envelope_and_its_two_leaves_are_checked"]),
     ("an unknown head decides", "sender.py", '        _need(env["heads"][c] in st.positions[c], "unknown_head")',
@@ -361,6 +373,12 @@ MUTANTS = [
      ["test_the_flag_statement_covers_every_day_and_is_fresh"]),
     ("a stale flag statement passes", "sender.py", "    _fresh(obj, rel, head_days, now, chains)\n    return obj\n\n\ndef in_manifest",
      "    return obj\n\n\ndef in_manifest", ["test_the_flag_statement_covers_every_day_and_is_fresh"]),
+    ("an owner sentence needs no verdict", "sender.py",
+     '        _check_verdict(item.get("verdict"), snd, extra, rel, single)\n', "",
+     ["test_an_added_sentence_needs_its_own_verdict"]),
+    ("an owner body needs no verdict", "sender.py",
+     '        _check_verdict(item.get("verdict"), snd, text, rel, single)\n        return _ok(base, text, 0, now)',
+     "        return _ok(base, text, 0, now)", ["test_an_owner_body_must_be_the_text_the_page_and_verdict_name"]),
     ("a part at precision none is sent", "sender.py", '        _need(R.rank(intent, precision) > 0, "policy_intent")',
      "        pass", ["test_parts_never_go_at_none_never_answer_the_past_and_need_the_owners_name"]),
     ("a past range is answered", "sender.py", '            _need(rng is not None, "past")', "            pass",
@@ -454,7 +472,10 @@ MUTANTS = [
      ["test_the_key_must_be_an_approver_at_the_head_the_owner_signed_against"]),
     ("an owner text the page does not name passes", "sender.py",
      '        _need(CN.body_sha256(text) == snd["body_sha256"] == snd.get("preview_sha256"), "body_hash_mismatch")',
-     "        pass", ["test_an_owner_body_must_be_the_text_the_page_names"]),
+     "        pass", ["test_an_owner_body_must_be_the_text_the_page_and_verdict_name"]),
+    ("a verdict the owner did not see passes", "sender.py",
+     '    _need(snd.get("check") == P.dhash(obj), "verdict_mismatch")', "    pass",
+     ["test_an_owner_body_must_be_the_text_the_page_and_verdict_name"]),
     # review #130, lows
     ("a Remember for another person or ask passes", "sender.py",
      '        _need(single and len(widens) == 1 and snd.get("widen") == widens[0]["leaf"]       # person and its ask\n'

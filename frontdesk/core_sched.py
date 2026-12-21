@@ -37,7 +37,9 @@ def tick(desk: Desk) -> None:
     drop_sent(desk, now)
     D.send_peer_answers(desk)                         # a peer answer a crash or a failed hand-off left queued
     collect_cosigns(desk, now)
-    auto_checks(desk)                                 # each card's word on its automatic answer, kept every tick
+    for c in desk.db.q("SELECT * FROM checks WHERE state='checking'"):    # the owner body leaves check-in/ at once
+        D._collect_verdict(desk, c["ask"], c)
+    auto_checks(desk)                                 # the drafts an automatic circle would send, to draft-check
     v = desk.view()
     today = desk.today(desk.home_tz())
     for m in D.digest_moments(desk, today, v):
@@ -190,7 +192,8 @@ def auto_release(desk: Desk, release_at: int) -> list:
     return sent                                         # handed to the day signer; each goes once co-signed
 
 
-def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None) -> tuple[str | None, dict | None]:
+def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
+              request: bool = False) -> tuple[str | None, dict | None]:
     """(None, the item) when this open ask would go by itself now, else (why not, None). "off": the person's circle
     does not answer this question by itself, so nothing is said. Every other reason leaves the ask waiting for the
     owner, and nothing goes in its place:
@@ -200,9 +203,10 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None) -> 
       log as it is now), not a first ask and an answer he approved to this
       person before (`first_ask`, `no_approval`), template intents the circle grants above `none` (`auto_ungranted`)
       at its own level, a flag statement that lets its days go automatically, his days the asker's (_auto_blocker); a reading he picked (`substitute`);
-    - his own words: he is writing another (`writing`: an old build posted a text of his for it, core_decide.check_post);
+    - his own words: the draft check held a text of his for it (`check_held`), or he is writing another (`writing`);
     - Suslik's draft: ready (`no_draft`), a real answer, never a holding reply or a polite no (`not_an_answer`),
       citing something it was given (`auto_uncited`), and at `moment` there by then, as was the ask (`later`);
+    - draft-check's `proceed` over its text (`checking` until there; `request` asks for it, auto_checks);
     - every check the senders make of it (sender.auto_draft, run here on the very item: its code), which covers every
       row it was given still passing with the same content, and the circle's policy as it is now."""
     if not desk.auto_answers:
@@ -228,7 +232,9 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None) -> 
         return "no_approval", None
     sug = o.get("suggestion") or {}
     d = ((sug.get("signed") or {}).get("obj") or {}) if sug.get("state") == "ready" else {}
-    chk = desk.db.one("SELECT body_sha256 FROM checks WHERE ask=?", r["id"])
+    chk = desk.db.one("SELECT body_sha256, verdict FROM checks WHERE ask=?", r["id"])
+    if chk is not None and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held":
+        return "check_held", None
     if not d:
         return "no_draft", None
     if d.get("kind") != "answer" or not isinstance(d.get("text"), str):
@@ -236,17 +242,24 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None) -> 
     if not d.get("used"):
         return "auto_uncited", None                   # sender.auto_draft's rule: it tells nothing of his data
     if chk is not None and chk["body_sha256"] != D.body_sha256(d["text"]):
-        return "writing", None                        # an old build posted a text of his own: his answer comes
+        return "writing", None                        # he sent the draft check a text of his own: his answer comes
     if moment is not None and (r["received_at"] > moment or not isinstance(sug.get("ready_at"), int)
                                or sug["ready_at"] > moment):
         return "later", None
     switches = sorted({(rel.auto_on(circle, i) or {}).get("hash") for i in intents} - {None})
     if len(switches) != len(set(intents)):
         return "auto_off", None
+    verdict = auto_verdict(desk, r["id"], d["text"])
+    if verdict is None:
+        if request:
+            _request_auto_check(desk, r, sug["signed"], v.owner_lang)
+        return "checking", None
+    if request:
+        return "checked", None                        # asked and answered: the rest is for the release moment
     ctx = desk.context_rows(r, o, desk._parse_of_open(r, o))
     if not ctx["current"]:
         return "changed", None
-    item = {"type": "auto", "ask": r["id"], "switches": switches, "draft": sug["signed"],
+    item = {"type": "auto", "ask": r["id"], "switches": switches, "draft": sug["signed"], "verdict": verdict,
             "rows": ctx["rows"], "manifest": ctx["manifest"], "flag": desk.fresh_flag(card), "hisdays": ctx["hisdays"],
             "parse": card["parse"], "approved": approved}
     from core_release import ReleaseStore
@@ -297,10 +310,13 @@ def auto_view(desk: Desk, r, card: dict) -> dict | None:
     return {"goes": False, "release_at": None, "why": "later"}
 
 
-def auto_now(desk: Desk, r, card: dict, o: dict) -> tuple[str | None, int | None]:
+def auto_now(desk: Desk, r, card: dict, o: dict, request: bool = False) -> tuple[str | None, int | None]:
     """auto_item now, and what the card says of it, kept (auto_shown): (None, since when it has said, without a
-    break, that this very draft goes by itself), or (why not, None)."""
-    why, item = auto_item(desk, r, card, o)
+    break, that this very draft goes by itself), or (why not, None). `request`: draft-check is asked for its verdict
+    first (auto_checks)."""
+    why, item = auto_item(desk, r, card, o, request=request)
+    if why == "checked":
+        why, item = auto_item(desk, r, card, o)
     return why, _shown(desk, r["id"], None if why is not None else item["draft"]["obj"]["text"])
 
 
@@ -348,18 +364,68 @@ def auto_off(desk: Desk) -> None:
             _shown(desk, x["ask"], None)
 
 
+def _auto_check_path(desk: Desk, side: str, ask_id: str) -> str:
+    return os.path.join(desk.dir, side, f"{ask_id}{AUTO_CHECK}.json")
+
+
+AUTO_CHECK = ".auto"     # check-in/<ask>.auto.json: the draft an automatic circle would send, to draft-check
+
+
+def auto_verdict(desk: Desk, ask_id: str, text: str) -> dict | None:
+    """draft-check's signed verdict on this very draft text, asked for since the request now there
+    (check-out/<ask>.auto.json), or None. The same check, by the same code, as a text the owner would send."""
+    try:
+        with open(_auto_check_path(desk, "check-in", ask_id), encoding="utf-8") as f:
+            req = json.load(f)
+        with open(_auto_check_path(desk, "check-out", ask_id), encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return None
+    pub = desk.state().components.get("draft-check")
+    obj = v.get("obj") if isinstance(v, dict) else None
+    if not isinstance(req, dict) or req.get("text") != text or not isinstance(obj, dict) or not pub \
+            or obj.get("body_sha256") != D.body_sha256(text) or not isinstance(obj.get("at"), int) \
+            or not isinstance(req.get("at"), int) or obj["at"] < req["at"] \
+            or not compkey.verify_obj(v, "draft-check", "verdict", pub):
+        return None
+    return v
+
+
+def _request_auto_check(desk: Desk, r, signed: dict, owner_lang: str) -> None:
+    """Ask draft-check about the draft (draftcheck.drafted): once per text; another draft asks again."""
+    p = _auto_check_path(desk, "check-in", r["id"])
+    d = signed["obj"]
+    try:
+        with open(p, encoding="utf-8") as f:
+            if json.load(f).get("text") == d["text"]:
+                return
+    except (OSError, ValueError, AttributeError):
+        pass
+    rec = {"draft": signed, "text": d["text"], "lang": d["lang"], "owner_lang": owner_lang, "asker_lang": r["lang"],
+           "ask": r["id"] + AUTO_CHECK, "at": desk.clock()}
+    CH.write_atomic(p, json.dumps(rec, ensure_ascii=False).encode(), mode=0o600)
+
+
 def auto_checks(desk: Desk) -> None:
-    """Each open ask an automatic circle would answer has its card's word on going by itself (auto_now) kept every
-    tick; that word of an ask no longer open goes."""
+    """Each open ask an automatic circle would answer gets its draft to draft-check as soon as it is ready, so the
+    verdict is there by the release moment, and its card's word on going by itself (auto_now) kept every tick; a
+    request, verdict or that word of an ask no longer open goes."""
     if not desk.auto_answers:
         desk.db.x("DELETE FROM auto_shown")
         return
+    open_ids = set()
     for x in desk.db.q("SELECT id, person FROM asks WHERE state='open' AND channel='link'"):
+        open_ids.add(x["id"])
         r, lc = desk.db.one("SELECT * FROM asks WHERE id=?", x["id"]), desk.load_card(x["id"])
         o = desk.read_open(x["id"]) if lc is not None else None
         if r is not None and o is not None:
-            auto_now(desk, r, lc[0], o)
+            auto_now(desk, r, lc[0], o, request=True)
     desk.db.x("DELETE FROM auto_shown WHERE ask NOT IN (SELECT id FROM asks WHERE state='open' AND channel='link')")
+    for side in ("check-in", "check-out"):
+        d = os.path.join(desk.dir, side)
+        for n in os.listdir(d) if os.path.isdir(d) else []:
+            if n.endswith(AUTO_CHECK + ".json") and n[:-len(AUTO_CHECK + ".json")] not in open_ids:
+                _unlink(os.path.join(d, n))
 
 
 AUTO_COSIGN_WAIT_MS = 30 * 60_000      # an automatic answer the day signer has not co-signed by then falls back

@@ -190,7 +190,7 @@ class World:
                 "decision": {"C": P.commitment(env).hex(), "env": env, "page": signed["leaves"][0],
                              "sender": signed["leaves"][1], "sig": signed["sig"]},
                 "rows": rows, "manifest": {"obj": {"k": "manifest", "heads": heads}, "sig": "", "by": "desk-export"},
-                "flag": None, "parse": None, "body": {"text": body_text or text}}
+                "flag": None, "parse": None, "verdict": None, "body": {"text": body_text or text}}
 
     def switch(self, circle="ci_friends", intent="availability", on=True) -> str:
         """The owner's `auto_switch.set` for a circle and an intent, in the release chain; returns its record hash."""

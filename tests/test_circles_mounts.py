@@ -7,7 +7,7 @@ runs, no list of paths kept by hand (tests/circles_mounts.py sees each file call
      only what its container could. First with nothing set up, then with the owner's genesis (the keys the services
      just published), then after his first set-up: every one must finish a real round and leave its signed files;
   2. the whole life of an ask in one process (tests/test_circles_e2e.py's front desk, and an answer in the owner's
-     own words), each file call held to the mounts of the service whose code made it.
+     own words through draft-check), each file call held to the mounts of the service whose code made it.
 
 Stand-ins: the graph's driver (one person, one fact), the clock in run 2, and the machine itself: no Docker, so users,
 networks and limits are the live isolation job's (tests/test_circles_isolation_live.py). Invented data only."""
@@ -33,7 +33,6 @@ if not sys.platform.startswith("linux"):
     pytest.skip("the services' own addresses need Linux's 127.0.0.0/8", allow_module_level=True)
 
 import chains as CH  # noqa: E402
-import compkey  # noqa: E402
 import daysign as DS  # noqa: E402
 import proto as P  # noqa: E402
 import reader as RD  # noqa: E402
@@ -41,7 +40,7 @@ from frontdesk_kit import Owner  # noqa: E402
 
 ROOT = M.ROOT
 SERVERS = ("desk-egress", "desk-llm-proxy", "desk-llm", "day-signer", "desk-core", "desk-gate")       # up before the jobs
-JOBS = ("desk-export",)
+JOBS = ("desk-export", "draft-check")
 MARKED = ("desk-gate", "day-signer", *JOBS)                        # they keep marks of the chains, from the genesis on
 SIGNERS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
 # what each leaves behind once the owner is set up: its round ran to the end
@@ -49,7 +48,7 @@ LEAVES = {
     "desk-gate": ("queue/heartbeat", "marks/desk-gate/mark.cbor"), "desk-core": ("desk/heads.json",),
     "desk-llm-proxy": ("llm-proxy/since.json",), "day-signer": ("days-head/head.json", "marks/day-signer/mark.cbor"),
     "desk-export": ("release-head/head.json", "marks/desk-export/mark.cbor"),
-    "desk-llm": (), "desk-egress": (),
+    "draft-check": ("marks/draft-check/mark.cbor",), "desk-llm": (), "desk-egress": (),
 }
 CALENDAR = "cal-mine@example.test"
 # the two jobs' graph: one invented person and one invented fact, so both fold names and read texts
@@ -215,9 +214,6 @@ class World:
     # -- the owner, whose app signs; desk-core appends (run 1 appends for it: the routes are run 2's)
     def genesis(self) -> Owner:
         pubs = {}
-        # draft-check is gone and publishes nothing: its key, which the genesis still pins, is the set-up's own
-        # (genesis.published), only ever loaded by desk-core (core_decide.legacy_verdict)
-        compkey.load_or_make(self.circles, "draft-check")
         for c in SIGNERS:
             with open(os.path.join(self.circles, "pub", c, "key.pub"), encoding="ascii") as f:
                 pubs[c] = f.read().strip()
@@ -279,7 +275,7 @@ def test_every_circles_service_is_started(started):
 
 def test_every_way_the_jobs_script_starts_a_job_is_run():
     runs = job_runs()
-    assert {n for n, _ in runs} == set(JOBS) and len(runs) == 1, runs
+    assert {n for n, _ in runs} == set(JOBS) and len(runs) == 3, runs
 
 
 def test_every_job_ends_well_at_every_stage(started):
@@ -311,18 +307,18 @@ def _volume(services, name, has, new=None):
 
 
 def _logs_but_one(s):
-    _volume(s, "desk-export", ":/circles/log:ro", "${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro")
+    _volume(s, "draft-check", ":/circles/log:ro", "${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro")
 
 
 FAULTS = [
     # (what is wrong, the service, the change to compose, what the run says)
     ("a command without its word", "desk-export",
      lambda s: s["desk-export"].update(command=["/app/export.py"]), "exit 2"),
-    ("no marks folder", "desk-export",
-     lambda s: _volume(s, "desk-export", "/circles/marks/desk-export"),
-     "desk-export writes /circles/marks: not mounted: the container's own root is read-only"),
-    ("three logs missing", "desk-export", _logs_but_one,
-     "desk-export reads /circles/log/askers: not mounted: it finds nothing"),
+    ("no marks folder", "draft-check",
+     lambda s: _volume(s, "draft-check", "/circles/marks/draft-check"),
+     "draft-check writes /circles/marks: not mounted: the container's own root is read-only"),
+    ("three logs missing", "draft-check", _logs_but_one,
+     "draft-check reads /circles/log/askers: not mounted: it finds nothing"),
     ("the definitions missing", "desk-export", lambda s: _volume(s, "desk-export", "/circles/defs"),
      "desk-export reads /circles/defs/defs.json: not mounted: it finds nothing"),
     ("a folder mounted read-only", "desk-export",

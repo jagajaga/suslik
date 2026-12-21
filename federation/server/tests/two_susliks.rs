@@ -55,8 +55,8 @@ async fn pair_ask_hold_answer() {
 
     // Alex's owner writes an answer; fed-signer co-signs it only for that ask
     let ans = json!({"text": "Yes, from the 10th."});
-    let d = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
-    a.fed.send(&json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": d})).unwrap();
+    let (d, verdict) = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
+    a.fed.send(&json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": d, "verdict": verdict})).unwrap();
     a.fed.flush().await;
     let back = inbox(&b);
     assert_eq!(kinds(&back), vec!["ask.held", "answer"]);
@@ -80,9 +80,9 @@ async fn a_repeated_answer_gets_the_first_reply_and_goes_once() {
     let sent = ask(&mut b, &a, "Are you around in March?").await;
     let got = inbox(&a);
     let ans = json!({"text": "Yes, from the 10th."});
-    let d = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
+    let (d, verdict) = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
     let frame_id = "5c".repeat(16);
-    let req = json!({"peer": b.side.fp, "frame": {"type": "answer", "id": frame_id, "re": sent["id"], "body": ans}, "decision": d});
+    let req = json!({"peer": b.side.fp, "frame": {"type": "answer", "id": frame_id, "re": sent["id"], "body": ans}, "decision": d, "verdict": verdict});
     let first = a.fed.send(&req).unwrap();
     assert_eq!(first["id"], json!(frame_id));
     // a time of its own, so that a reply made up afresh would differ
@@ -183,8 +183,8 @@ async fn an_answer_co_signed_but_never_queued_goes_with_its_repeat() {
     let sent = ask(&mut b, &a, "Are you around in March?").await;
     let got = inbox(&a);
     let ans = json!({"text": "Yes, from the 10th."});
-    let d = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
-    let req = json!({"peer": b.side.fp, "frame": {"type": "answer", "id": "5c".repeat(16), "re": sent["id"], "body": ans}, "decision": d});
+    let (d, verdict) = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
+    let req = json!({"peer": b.side.fp, "frame": {"type": "answer", "id": "5c".repeat(16), "re": sent["id"], "body": ans}, "decision": d, "verdict": verdict});
     let cut = Arc::new(std::sync::Mutex::new(None));
     let key = fed_signer::Config { key_dir: a.side.dir.join("signer"), circles_dir: a.side.dir.join("circles"), endpoint: a.side.endpoint.clone(), sealed_dir: None };
     let flaky = Flaky { inner: LocalSigner(std::sync::Mutex::new(fed_signer::Signer::open(key).unwrap())), cut: cut.clone() };

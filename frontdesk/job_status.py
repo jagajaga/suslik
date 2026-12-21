@@ -27,7 +27,7 @@ import time
 SKIPPED, WAITING = 2, 4   # not started (too little memory, desk-core is down); ran, but an input or a signature is missing
 # job -> after how many seconds without a success it is late (None: it runs only when there is something to do, and
 # desk-dirty, which starts it, is what shows that it would run). The calendar's is the day signer's own limit.
-JOBS = {"desk-dirty": 300, "desk-export": 1800, "calendar-horizon": 3 * 3600,
+JOBS = {"desk-dirty": 300, "desk-export": 1800, "draft-check": None, "calendar-horizon": 3 * 3600,
         "registry-names": 3 * 3600}
 OK, FAILED, WAITS, LATE, NEVER, IDLE = "ok", "failed", "waiting", "late", "never", "idle"
 

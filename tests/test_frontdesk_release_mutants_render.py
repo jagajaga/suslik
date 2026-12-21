@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The release path's mutants that tests/test_frontdesk_render.py must catch (tests/frontdesk_mutants.py): each breaks one
 rule in a copy of frontdesk/, and the named tests must then fail (docs/CIRCLES.md §16.1 "Release", "Calendar",
-"Trips"; §16.3 "Hidden data")."""
+"Trips"; §16.3 "Hidden data", "draft-check")."""
 from frontdesk_mutants import harness
 
 TESTS = "test_frontdesk_render.py"

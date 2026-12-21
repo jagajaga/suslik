@@ -157,10 +157,11 @@ pub fn check_page_and_sender(env: &Map<String, Value>, page: &Value, sender: &Va
     Ok(())
 }
 
-/// What a decision may carry under its op, as frontdesk/sender.py `_check` holds it; the error is sender.py's refusal
-/// code. An owner-written body, and a flagged card, are valid only on one card signed alone (`asks.decide1`, page leaf
-/// 0, sender leaf 1). No draft-check verdict is asked for: an old app's `check` and `second` are not read.
-pub fn check_decision_shape(op: &str, page_index: u32, sender_index: u32, sender: &Value) -> Result<(), &'static str> {
+/// What a decision may carry under its op, as frontdesk/sender.py `_check` and `_check_verdict` hold it; the error is
+/// sender.py's refusal code. An owner-written body, and a held verdict's second step, are valid only on one card
+/// signed alone (`asks.decide1`, page leaf 0, sender leaf 1); a `failed` verdict is never sent.
+pub fn check_decision_shape(op: &str, page_index: u32, sender_index: u32, sender: &Value, verdict_class: Option<&str>)
+    -> Result<(), &'static str> {
     if !DECIDE_OPS.contains(&op) {
         return Err("wrong_op");
     }
@@ -174,7 +175,12 @@ pub fn check_decision_shape(op: &str, page_index: u32, sender_index: u32, sender
     if sender.get("flagged") == Some(&Value::Bool(true)) && !single {
         return Err("flagged");
     }
-    Ok(())
+    match verdict_class {
+        // no verdict to judge (a template answer without an added sentence); fed-signer always has one
+        None | Some("proceed") => Ok(()),
+        Some("held") if sender.get("second") == Some(&Value::Bool(true)) && single => Ok(()),
+        _ => Err("held"),
+    }
 }
 
 pub fn signed_message(env: &Map<String, Value>, root: &[u8; 32]) -> Result<Vec<u8>, ApprovalError> {
@@ -391,8 +397,8 @@ mod tests {
     }
 
     /// frontdesk/vectors/sender-checks.json, read as it is: every decision there, as check_decision_shape sees it
-    /// (op, page and sender index, sender leaf). A case sender.py accepts passes; a case it refuses with a shape code
-    /// (not_alone) is refused with that code; and check_decision_shape never refuses
+    /// (op, page and sender index, sender leaf, draft-check's class). A case sender.py accepts passes; a case it
+    /// refuses with a shape code (not_alone, held) is refused with that code; and check_decision_shape never refuses
     /// a case with any code other than sender.py's.
     #[test]
     fn decisions_are_held_to_sender_py_on_its_own_vectors() {
@@ -401,18 +407,19 @@ mod tests {
         for c in v["cases"].as_array().unwrap() {
             let Some(d) = c["item"].get("decision") else { continue };
             decisions += 1;
+            let class = c["item"].get("verdict").and_then(|v| v["obj"]["class"].as_str());
             let got = check_decision_shape(d["env"]["op"].as_str().unwrap(), d["page"]["index"].as_u64().unwrap() as u32,
-                                           d["sender"]["index"].as_u64().unwrap() as u32, &d["sender"]["leaf"]);
+                                           d["sender"]["index"].as_u64().unwrap() as u32, &d["sender"]["leaf"], class);
             let (name, code) = (c["name"].as_str().unwrap(), c["code"].as_str().unwrap());
             match got {
-                Ok(()) => assert!(code != "not_alone", "{name}: sender.py refuses it with {code}"),
+                Ok(()) => assert!(!["not_alone", "held"].contains(&code), "{name}: sender.py refuses it with {code}"),
                 Err(e) => {
                     assert_eq!(e, code, "{name}");
                     refused += 1;
                 }
             }
         }
-        assert!(decisions >= 20 && refused >= 2, "{decisions} decisions, {refused} refused: the vectors lost their op cases");
+        assert!(decisions >= 20 && refused >= 3, "{decisions} decisions, {refused} refused: the vectors lost their op cases");
     }
 
     /// The page and sender leaves against sender.py's own cases: every case it refuses as bad_leaf,
@@ -471,25 +478,25 @@ mod tests {
         assert_eq!(check_page_and_sender(&env, &page, &sender_of(&page), "ak_2"), Err("wrong_ask"), "the item is another ask");
     }
 
-    /// What the vectors do not show: a single card's leaves out of place, another leaf beside them, an old app's
-    /// `check` and `second` (not read), a flagged card in a batch, and an op that is no decision.
+    /// What the vectors do not show: a single card's leaves out of place, another leaf beside them, `failed`,
+    /// a flagged card in a batch, and an op that is no decision.
     #[test]
     fn one_card_alone_and_a_batch_at_their_edges() {
         let owner = json!({"kind": "owner"});
         let tpl = json!({"kind": "template"});
-        type Case<'a> = (&'a str, u32, u32, Value, Result<(), &'a str>);
+        type Case<'a> = (&'a str, u32, u32, Value, Option<&'a str>, Result<(), &'a str>);
         let cases: [Case; 8] = [
-            ("asks.decide1", 1, 0, owner.clone(), Err("not_alone")), // one card, leaves swapped
-            ("asks.decide1", 0, 2, tpl.clone(), Err("not_alone")),   // one card, another leaf beside it
-            ("asks.decide1", 0, 1, json!({"kind": "owner", "check": "ab", "second": true}), Ok(())), // an old app's
-            ("asks.decide1", 0, 1, owner.clone(), Ok(())),
-            ("asks.decide", 2, 3, tpl.clone(), Ok(())),          // a batch's second card
-            ("asks.decide", 0, 1, json!({"kind": "template", "flagged": true}), Err("flagged")),
-            ("asks.decide1", 0, 1, json!({"kind": "template", "flagged": true}), Ok(())),
-            ("peer.ask", 0, 1, owner.clone(), Err("wrong_op")),
+            ("asks.decide1", 1, 0, owner.clone(), Some("proceed"), Err("not_alone")), // one card, leaves swapped
+            ("asks.decide1", 0, 2, tpl.clone(), Some("proceed"), Err("not_alone")),   // one card, another leaf beside it
+            ("asks.decide1", 0, 1, json!({"kind": "owner", "second": true}), Some("failed"), Err("held")), // never sent
+            ("asks.decide1", 0, 1, owner.clone(), None, Ok(())),
+            ("asks.decide", 2, 3, tpl.clone(), Some("proceed"), Ok(())),          // a batch's second card
+            ("asks.decide", 0, 1, json!({"kind": "template", "flagged": true}), Some("proceed"), Err("flagged")),
+            ("asks.decide1", 0, 1, json!({"kind": "template", "flagged": true}), Some("proceed"), Ok(())),
+            ("peer.ask", 0, 1, owner.clone(), Some("proceed"), Err("wrong_op")),
         ];
-        for (op, pi, si, snd, want) in cases {
-            assert_eq!(check_decision_shape(op, pi, si, &snd), want, "{op} {pi} {si} {snd}");
+        for (op, pi, si, snd, class, want) in cases {
+            assert_eq!(check_decision_shape(op, pi, si, &snd, class), want, "{op} {pi} {si} {snd} {class:?}");
         }
         assert_eq!(label_for(DECIDE_ONE), b"suslik-decide-v1");
         assert_eq!(label_for(DECIDE_BATCH), b"suslik-decide-v1");

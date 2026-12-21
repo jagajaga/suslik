@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The people registry's snapshot for the front desk (docs/CIRCLES.md §6.1, §7.6): the folded names of every active
 person, split into the owner's and everyone else's, and the merges, written to <circles>/registry/names.json for
-desk-export's person check. Run as the last step of link-people.sh where circles is on. Stdlib only;
+desk-export's and draft-check's person check. Run as the last step of link-people.sh where circles is on. Stdlib only;
 opens the registry read-only and never writes it.
 
     {v: 1, at, owner: [folded keys], others: [folded keys], merged: {person id: into}}

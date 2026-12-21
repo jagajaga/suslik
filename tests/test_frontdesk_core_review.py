@@ -23,8 +23,8 @@ def kit(tmp_path):
 
 
 def auto_on(kit, intent="availability", ready=True):
-    """The circle answers `intent` by itself; with `ready`, Suslik's draft of every open ask is written now
-    (kit.auto_ready): what goes at the release moment is that draft."""
+    """The circle answers `intent` by itself; with `ready`, Suslik's draft of every open ask is written now and
+    draft-check has passed it (kit.auto_ready): what goes at the release moment is that draft."""
     s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", kit.signed([
         ("release", "auto_switch.set", f"auto:{kit.circle}:{intent}",
          {"circle": kit.circle, "intent": intent, "on": True})]))
@@ -196,8 +196,14 @@ def test_answer_items_and_the_daily_summary_never_sit_in_circles_db(kit):
     a = another_day(kit)
     canon = "Sorry, I am away with Jordan Placeholder then."
     sha = P.dhash({"text": canon})
+    kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": kit.clock()}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     S.tick(kit.desk)
-    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon, extra={"body": {"text": canon}}))
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", f"{a}.json"))     # collected without the app
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon,
+                                                 extra={"body": {"text": canon}, "check": P.dhash(verdict)}))
     assert out["results"][0]["state"] == "queued", out
     (it,) = answers(kit, a)
     assert it["decision"]["sender"]["leaf"]["kind"] == "owner"
@@ -232,8 +238,13 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     a = another_day(kit, text=q1)
     canon = "Sorry, I am away with Jordan Placeholder then."
     sha = P.dhash({"text": canon})
+    kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": kit.clock()}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     S.tick(kit.desk)
-    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon, extra={"body": {"text": canon}}))
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon,
+                                                 extra={"body": {"text": canon}, "check": P.dhash(verdict)}))
     assert out["results"][0]["state"] == "queued", out
     kit.days(kit.person, "2027-01-20", 5)
     second = another_day(kit, day="2027-01-23", text=q2)
@@ -503,7 +514,7 @@ def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
     signed_card = kit.desk.load_card(a)
     assert not P.component_verify(pub, "desk-core", "bind", signed_card[0], signed_card[1])
     assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "slot_at",
-                                "approved", "draft"}
+                                "approved", "draft", "verdict"}
 
 
 def test_the_bind_hashes_the_body_the_asker_reads_not_the_owners_preview(kit):
@@ -1825,7 +1836,7 @@ def test_after_a_restore_a_late_change_is_signed_again_and_every_reader_resumes(
     new heads.accept."""
     import shutil
     import reader as RD
-    readers = ("day-signer", "desk-export")
+    readers = ("day-signer", "desk-export", "draft-check")
 
     def ready():
         out = {}
@@ -1979,14 +1990,40 @@ def test_a_calendar_that_goes_missing_takes_every_card_out_of_a_batch(kit):
     assert _result(kit, _leaves(kit, after, extra={"flagged": True}))["state"] == "queued"
 
 
+def _checked(kit, a, text, cls):
+    """An owner body checked by draft-check with verdict `cls`; the verdict's hash for the leaf."""
+    import os
+
+    import chains as CH
+    import compkey
+    import proto as P
+    sha = P.dhash({"text": text})
+    s, out = kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": text})
+    assert s == 200, out
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": cls, "detail": "", "at": kit.clock()}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
+    kit.call("GET", f"/v1/asks/{a}/check")
+    return P.dhash(verdict)
+
+
 def test_an_owner_body_is_the_one_the_leaves_hash(kit):
-    """His text rides in the sender leaf; its hash must be the one the page and sender leaves bind."""
+    """The checked text rides in the sender leaf; its hash must be the one the page and sender leaves bind."""
     a = ready_ask(kit)
     text = "Sorry, I'm away then."
-    other = {"body": {"text": text}}
+    check = _checked(kit, a, text, "proceed")
+    other = {"body": {"text": text}, "check": check}
     assert _result(kit, _leaves(kit, a, kind="owner", body_text="Yes, I'm free then.", extra=other))["code"] == \
         "bad_leaf"
     assert _result(kit, _leaves(kit, a, kind="owner", body_text=text, extra=other))["state"] == "queued"
+
+
+def test_a_failed_check_never_sends_even_confirmed(kit):
+    a = ready_ask(kit)
+    text = "Sorry, I'm away then."
+    check = _checked(kit, a, text, "failed")
+    extra = {"body": {"text": text}, "check": check, "second": True}
+    assert _result(kit, _leaves(kit, a, kind="owner", body_text=text, extra=extra))["state"] == "refused"
 
 
 def test_a_template_decision_binds_the_owners_preview_too(kit):
@@ -2844,13 +2881,23 @@ def test_an_automatic_answer_carries_the_newest_send_the_owner_signed_to_that_pe
     (it,) = [i["item"] for i in ob["items"] if i["item"].get("ask") == b]
     assert it["approved"] == got["item"]["approved"]
     assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "slot_at", "approved",
-                       "bind", "cosig", "draft"}
+                       "bind", "cosig", "draft", "verdict"}
 
 
 def _send_owner_words(kit, a, canon):
-    """The owner answers ask `a` in his own words."""
+    """The owner answers ask `a` in his own words, checked by draft-check first."""
+    import os
+    import compkey
+    import chains as CH
+    import proto as P
+    sha = P.dhash({"text": canon})
+    kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": kit.clock()}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     S.tick(kit.desk)
-    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon, extra={"body": {"text": canon}}))
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon,
+                                                 extra={"body": {"text": canon}, "check": P.dhash(verdict)}))
     assert out["results"][0]["state"] == "queued", out
 
 
@@ -2942,28 +2989,41 @@ def test_no_proof_for_this_person_means_no_automatic_answer(kit):
 
 # -- the words commit: an own text the draft check held, a passkey that may have been copied, words without names
 
-def test_an_old_build_gets_a_proceed_at_once_and_its_check_means_nothing(kit):
-    """An app build from before draft-check's removal posts his text to /check and waits for a verdict: the canonical
-    form at once, then a `proceed` under the draft-check key the genesis pins, and the card stays as it was. Its
-    decision names that verdict (`check`, and `second` for a held one): taken, and it goes like any other."""
+def _own_text_checked(kit, a, cls, text="Sorry, I'm away then."):
+    import os
+
+    import chains as CH
+    import compkey
     import proto as P
+    sha = P.dhash({"text": text})
+    s, out = kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": text})
+    assert s == 200 and out["state"] == "checking", out
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": cls, "detail": "", "at": kit.clock()}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
+    s, out = kit.call("GET", f"/v1/asks/{a}/check")
+    assert out["state"] == "done" and out["verdict"]["obj"]["class"] == cls, out
+
+
+def test_an_own_text_the_draft_check_held_holds_its_card(kit):
+    """A card whose own text the draft check held reads check_held (counted as held, not ready) until the owner
+    confirms it again or writes another text; a text the check let through leaves the card as it was."""
     a = ready_ask(kit)
     (s, r), _ = kit.decide(kit.decision_leaves(a))                          # the first answer: a template proof
     assert r["results"][0]["state"] == "queued", r
     b = another_day(kit)
-    text = "Sorry, I'm away then."
-    sha = P.dhash({"text": text})
-    s, out = kit.call("POST", f"/v1/asks/{b}/check", {**kit.text_signed("draft.check", sha), "text": text})
-    assert s == 200 and (out["state"], out["body"], out["body_sha256"]) == ("done", text, sha), out
-    s, out = kit.call("GET", f"/v1/asks/{b}/check")
-    v = out["verdict"]
-    assert s == 200 and out["state"] == "done" and v["by"] == "draft-check", out
-    assert v["obj"]["class"] == "proceed" and v["obj"]["body_sha256"] == sha
-    pub = kit.owner.state().components["draft-check"]
-    assert P.component_verify(pub, "draft-check", "verdict", v["obj"], v["sig"])
     assert kit.card(b)[0]["ready_reason"] == "ready"
-    extra = {"body": {"text": text}, "check": P.dhash(v["obj"]), "second": True}
-    assert _result(kit, _leaves(kit, b, kind="owner", body_text=text, extra=extra))["state"] == "queued"
+    _own_text_checked(kit, b, "proceed")
+    assert kit.card(b)[0]["ready_reason"] == "ready"
+    _own_text_checked(kit, b, "held", "Not that week, sorry.")
+    card = kit.card(b)[0]
+    assert (card["ready_reason"], card["ready"]) == ("check_held", False)
+    s, out = kit.call("GET", "/v1/asks/digest")
+    assert out["ready"] == [] and out["counts"]["held"] == 1 and out["counts"]["ready"] == 0, out
+    import proto as P
+    s, out = kit.call("POST", f"/v1/asks/{b}/check", {**kit.text_signed("draft.check", P.dhash({"text": "Yes."})),
+                                                      "text": "Yes."})
+    assert s == 200 and kit.card(b)[0]["ready_reason"] == "ready"           # another text: checking, not held
 
 
 def _copied(kit, body):
@@ -3504,6 +3564,106 @@ def test_a_circles_save_takes_its_name_policy_and_members_and_no_other_circles(k
     assert s == 200 and len(out["applied"]["records"]) == 3, out
     c = kit.desk.view().circles[WIDE]
     assert (c["members"], c["urgent"], c["policy"]["trip_lead_days"]) == (["pe_CCCCCCCC"], True, 5)
+
+
+# ------------------------------------------------------------------------------- one verdict file, many requests (§7.6)
+
+def _own_text_kit(kit):
+    a = ready_ask(kit)
+    kit.draft_check_ready()
+    return a
+
+
+def _send_own(kit, a, text):
+    import proto as P
+    s, out = kit.call("GET", f"/v1/asks/{a}/check")
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=text, extra={
+        "body": {"text": text}, "check": P.dhash(out["verdict"]["obj"])}))
+    return out["results"][0]
+
+
+def test_an_edited_own_text_is_checked_by_the_real_draft_check_and_goes_out(kit):
+    """The owner writes his own answer, has it checked, edits it and has that checked: the real draft-check checks the
+    second text too, and desk-core sends it. One verdict file per ask, so the first text's verdict is never taken as
+    the second's, whichever of the two runs first."""
+    a = _own_text_kit(kit)
+    first, edited = "Sorry, I am busy that day.", "Sorry, that day does not work."
+    kit.ask_check(a, first)
+    assert kit.draft_check()["checked"] == 1
+    f_in, f_out = (os.stat(os.path.join(kit.dir, d, f"{a}.json")).st_mtime_ns for d in ("check-in", "check-out"))
+    assert f_in == f_out                                                # a verdict has its request's file time
+    assert kit.check_state(a) == ("done", "proceed")
+    kit.clock.t += 60_000
+    kit.ask_check(a, edited)
+    assert kit.check_state(a) == ("checking", None)                     # the first text's verdict is still there
+    S.tick(kit.desk)                                                    # the scheduler's look takes it no more than his
+    assert kit.check_state(a) == ("checking", None)
+    assert os.path.exists(os.path.join(kit.dir, "check-in", f"{a}.json"))          # still asked for
+    assert kit.draft_check()["checked"] == 1
+    assert kit.draft_check()["checked"] == 0                            # answered, not yet collected: not again
+    assert kit.check_state(a) == ("done", "proceed")
+    r = _send_own(kit, a, edited)
+    assert r["state"] == "queued", r
+    (it,) = answers(kit, a)
+    assert it["decision"]["sender"]["leaf"]["body"] == {"text": edited}
+
+
+def test_the_same_own_text_can_be_checked_again_after_a_failed_check(kit):
+    """A check that could not run (the graph was down) says `failed`; asked for again with the same words, it is
+    checked again, and the old `failed` is not taken as the new answer. Each finished check is an event of its own."""
+    a = _own_text_kit(kit)
+    text = "Sorry, I am busy that day."
+    kit.ask_check(a, text)
+    assert kit.draft_check(driver=None)["checked"] == 1 and kit.check_state(a) == ("failed", "failed")
+    kit.clock.t += 60_000
+    kit.ask_check(a, text)
+    assert kit.check_state(a) == ("checking", None)
+    assert kit.draft_check()["checked"] == 1 and kit.check_state(a) == ("done", "proceed")
+    done = [e for e in kit.desk.db.q("SELECT kind, dedupe FROM events WHERE kind='check'")]
+    assert len(done) == 2, [dict(e) for e in done]
+
+
+def test_a_verdict_for_this_request_with_a_bad_signature_fails_the_check(kit):
+    """A file that claims to answer this very request but that draft-check did not sign fails the check; one asked for
+    again is checked afresh over it."""
+    a = _own_text_kit(kit)
+    text = "Sorry, I am busy that day."
+    kit.ask_check(a, text)
+    kit.draft_check()
+    path = os.path.join(kit.dir, "check-out", f"{a}.json")
+    with open(path, encoding="utf-8") as f:
+        v = json.load(f)
+    v["obj"]["class"] = "held"                                                  # the signature no longer covers it
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(v, f)
+    assert kit.check_state(a) == ("failed", None)
+    kit.ask_check(a, text)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(v, f)
+    assert kit.draft_check()["checked"] == 1                                     # a forged verdict answers nothing
+    assert kit.check_state(a) == ("done", "proceed")
+
+
+def test_a_run_that_read_the_earlier_text_does_not_answer_the_edited_one(kit, monkeypatch):
+    """draft-check read the first text, then the owner sent the second, then the run wrote its verdict: desk-core waits
+    for the second text's own."""
+    import draftcheck as DC
+    a = _own_text_kit(kit)
+    kit.ask_check(a, "Sorry, I am busy that day.")
+    real = DC.verdict
+
+    def slow(*args, **kw):                                  # in the same ms, so only the text tells the two apart
+        kit.ask_check(a, "Sorry, that day does not work.")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(DC, "verdict", slow)
+    assert kit.draft_check()["checked"] == 1
+    monkeypatch.undo()
+    assert kit.check_state(a) == ("checking", None)
+    f_in, f_out = (os.stat(os.path.join(kit.dir, d, f"{a}.json")).st_mtime_ns for d in ("check-in", "check-out"))
+    assert f_in != f_out                                    # so scripts/circles-jobs.sh starts a run for the second
+    kit.clock.t += 1
+    assert kit.draft_check()["checked"] == 1 and kit.check_state(a) == ("done", "proceed")
 
 
 @pytest.mark.parametrize("what", ["an automatic switch", "Stop all", "a suspension"])

@@ -475,6 +475,7 @@ def send_answer(ctx, item: dict) -> dict:
         if not done:
             s.x("INSERT INTO answers (c, frame, taken, send_at, at) VALUES (?, ?, 0, NULL, ?)", c, frame_id, _now_ms())
         out = _call("POST", "/v1/send", {"peer": row[0]["peer"], "decision": item["decision"],
+                                         "verdict": item.get("verdict"),
                                          "frame": {"type": "answer", "id": frame_id, "re": ask_id, "body": {"text": text}}})
         send_at = _ms(out.get("send_at"))
         # before it counts as taken: an audit that fails is tried again with the repeat

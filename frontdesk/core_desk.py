@@ -50,7 +50,7 @@ CONTEXT_DAYS, CONTEXT_FIRST_DAYS, CONTEXT_QUOTES = 14, 7, 20
 SUGGEST_LOOK_MS = 60_000
 DRAFTS_PER_ASK = 3
 FACTS_WAIT_MS = 5 * 60_000          # a person's rows not there now (his midnight, a signer down): look again after this
-WRITING_MS = 30 * 60_000            # his own words posted this recently (POST /check, old builds): he is writing on it
+WRITING_MS = 30 * 60_000            # a card whose text went to the draft check this recently is one he is writing on
 RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES, PROBE_OTHER = 5, 3, 4, 5
@@ -1162,8 +1162,10 @@ class Desk:
         if parts and all(p["status"] == "draft" for p in parts):
             body = self.render_body(parse, None, policy, quotes_by_n, first_day, rows_used, rel, r,
                                     his if isinstance(his, dict) else None)
+        chk = None if preview else self.db.one("SELECT verdict FROM checks WHERE ask=?", r["id"])
+        check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
         reason = self._ready_reason(parts, body, flag, first, dev, v, circles, stale, rng is not None, held, proof,
-                                    self._unread(r, o), his == "stale", blocked)
+                                    check_held, self._unread(r, o), his == "stale", blocked)
         # someone on a list that blocks gets nothing, widenings included (sender.blocked_by): none to offer
         widen = None if policy.get("blocked") else self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
@@ -1223,7 +1225,7 @@ class Desk:
         something of his was not there yet (no rows, no sorted calendar, no home zone, no name), and those whose flag
         statement ends within RENEW_MS or has ended, once a later one is there. And those whose question has been read
         since, or is tried no more. In the order they came, each once per signer's run or name, at most `at_most` a pass. A waiting card that comes out the same keeps its id. One he
-        is writing on (an old build posted his own words within WRITING_MS) is left alone, and nothing is pushed: the ask
+        is writing on (a text went to the draft check within WRITING_MS) is left alone, and nothing is pushed: the ask
         was. A decision signed over the card before is answered `changed`, and the ask stays open (core_decide)."""
         store, n = None, 0
         named = bool((SND.release_state(self.state()).owner or {}).get("name"))
@@ -1786,12 +1788,14 @@ class Desk:
 
     @staticmethod
     def _ready_reason(parts, body, flag, first, dev, v, circles, stale, told=False, held=None, proof=True,
-                      unread=None, his_waits=False, blocked=False) -> str:
+                      check_held=False, unread=None, his_waits=False, blocked=False) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
         if blocked:
             return "blocked"                     # on a list that blocks: only the polite no goes
+        if check_held:
+            return "check_held"                  # the draft check held the owner's own text: he confirms it again
         if not parts:
             if unread == "unread":
                 return "unread"

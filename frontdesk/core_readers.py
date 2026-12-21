@@ -20,9 +20,9 @@ import proto as P
 
 # (reader, the chains it keeps marks for, after how many seconds a signed mark behind the chains is late: None where
 # an old mark is normal). desk-gate looks every 10 s; the day signer every 5 s, then computes; desk-export is started
-# every minute, one job at a time.
+# every minute, one job at a time; draft-check signs only when a text of the owner's waits.
 READERS = (("desk-gate", ("approvers", "askers", "release"), 60), ("day-signer", P.CHAINS, 300),
-           ("desk-export", P.CHAINS, 1200))
+           ("desk-export", P.CHAINS, 1200), ("draft-check", P.CHAINS, None))
 KEYRING = ("keyring", P.CHAINS, None)          # signs no mark; only where it runs (its published key)
 FEDERATION = ("federation", "fed-signer")      # with the peers module, which says where they stand
 OK, WAITING, REFUSED, NOT_STARTED, UNREACHABLE = "ok", "waiting", "refused", "not_started", "unreachable"

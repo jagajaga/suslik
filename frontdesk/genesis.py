@@ -38,9 +38,7 @@ import compkey  # noqa: E402
 import devices as DV  # noqa: E402
 import proto as P  # noqa: E402
 
-# the phase-2 components the genesis names (desk-core .. draft-check: draft-check is gone, and its pinned key signs only
-# the `proceed` old app builds wait for, core_decide.legacy_verdict)
-PHASE2 = P.COMPONENTS[:6]
+PHASE2 = P.COMPONENTS[:6]                     # the phase-2 components the genesis names (desk-core .. draft-check)
 BLOB_KEYS = {"v", "salt", "nonce", "ct"}       # PROTOCOL.md §6: the recovery blob
 SESSION_TTL_S = 15 * 60
 # The readers take a genesis without a heads.accept only within an hour of its signed time, by the server's clock

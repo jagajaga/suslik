@@ -813,6 +813,7 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
         _need(isinstance(text, str), "no_body")
         _need(CN.canonical(text, (owner["lang"], asked["ask"]["lang"])) == text, "not_canonical")
         _need(CN.body_sha256(text) == snd["body_sha256"] == snd.get("preview_sha256"), "body_hash_mismatch")
+        _check_verdict(item.get("verdict"), snd, text, rel, single)
         return _ok(base, text, 0, now)
     # template
     parse = _parse_of(item, dec, env, rel, ask_hash, asked)
@@ -840,9 +841,10 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
     body, preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
                              person)
     extra = (snd.get("body") or {}).get("text") if snd.get("body") else None
-    if extra is not None:                                   # "Add a sentence": its own canonical form
+    if extra is not None:                                   # "Add a sentence": its own canonical form and verdict
         _need(isinstance(extra, str) and CN.canonical(extra, (owner["lang"], asked["ask"]["lang"])) == extra,
               "not_canonical")
+        _check_verdict(item.get("verdict"), snd, extra, rel, single)
         body, preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
     _need(CN.body_sha256(body) == snd["body_sha256"], "rerender_mismatch")
     _need(CN.body_sha256(preview) == snd.get("preview_sha256"), "preview_mismatch")
@@ -885,6 +887,16 @@ def _recipient(to, asked: dict, state: SenderState) -> tuple[str, str]:
     _need(a["person"] == to.get("person") and a["channel"] == state.channel, "wrong_recipient")
     _need(a["creds"].get(asked.get("cred")) == "confirmed", "unconfirmed")      # S8: never to a phone he has not confirmed
     return a["person"], asked["asker"]
+
+
+def _check_verdict(v, snd: dict, text: str, rel: ReleaseState, single: bool) -> None:
+    """draft-check's signed verdict over exactly this text: proceed, or held with the owner's second step
+    (`second: true`), which he gives on one card alone (`asks.decide1`). `failed` is never sent."""
+    obj = _signed(v, "verdict", rel, "draft-check")
+    _need(obj.get("k") == "verdict" and obj.get("body_sha256") == CN.body_sha256(text), "verdict_mismatch")
+    _need(snd.get("check") == P.dhash(obj), "verdict_mismatch")
+    cls = obj.get("class")
+    _need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")
 
 
 READ_SKEW_MS = 5 * 60 * 1000          # the gate's clock, which times an ask, and the proxy's may differ this much
@@ -1241,7 +1253,7 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
     - desk-core's bind and the day signer's co-signature over this ask, recipient and body (check_bind).
 
     The item: {type: "auto", ask, switches: [record hash], rows, manifest, flag, parse, slot_at, approved, bind,
-    cosig, draft}: Suslik's written answer (auto_draft), its body the draft's text. One with no `draft` is
+    cosig, draft, verdict}: Suslik's written answer (auto_draft), its body the draft's text. One with no `draft` is
     refused (`auto_template`): an automatic answer is never a template. The Outcome carries the verified bind obj
     (`bind`).
 
@@ -1315,6 +1327,7 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
       and never a found one, a quote or part row only where the circle lets quotes go by themselves (`quotes_auto`,
       which policy.set2 never sets: `auto_quote`); and together with `hisdays` and the parts not shared they say exactly what the draft
       was written from (its `context_sha256`), so not one fact changed, left or came since;
+    - `verdict`: draft-check's verdict over exactly this text, `proceed` (held is never sent without the owner);
     - the day signer's flag statement, `flag: false` and `auto: true`, over every day it may tell (the parts' and
       the rows'), and the budgets.
 
@@ -1365,6 +1378,9 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
     used = d.get("used")                             # it tells something of what it was given, and nothing else
     _need(isinstance(used, list) and used and all(isinstance(u, str) for u in used) and set(used) <= ids,
           "auto_uncited")
+    v = _signed(item.get("verdict"), "verdict", rel, "draft-check")
+    _need(v.get("k") == "verdict" and v.get("body_sha256") == CN.body_sha256(text), "verdict_mismatch")
+    _need(v.get("class") == "proceed", "held")
     told = sorted(set(R.told_days(parts)) | {o["date"] for o in objs if o["k"] == "day"})
     fobj = _flag_over(item.get("flag"), told, person, rel, head_days, now, chains)
     _need(fobj.get("flag") is False and fobj.get("auto") is True, "auto_blocked")
