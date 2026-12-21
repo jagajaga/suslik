@@ -786,10 +786,10 @@ MODULES: dict[str, dict] = {
                 "the rules you signed",
         "secrets": [], "requires": ["suslik"],
         "next": "Set ASKER_PUBLIC_NAME to the asker page's own host name and point it at this machine. Questions are "
-                "read on your Claude subscription when Suslik runs on it; otherwise ./install secret DESK_LLM_API_KEY. "
-                "Turn circles on in the app (Settings ▸ Circles) when CIRCLES_ENROL is app; ./install module status "
-                "circles then shows the set-up number the app shows. Read docs/modules/circles.md before inviting "
-                "anyone",
+                "read on your Claude subscription when Suslik runs on it; ./install secret DESK_LLM_API_KEY sets a key "
+                "that answers whenever the subscription refuses (its limit), or alone otherwise. Turn circles on in "
+                "the app (Settings ▸ Circles) when CIRCLES_ENROL is app; ./install module status circles then shows "
+                "the set-up number the app shows. Read docs/modules/circles.md before inviting anyone",
     },
     "federation": {
         "what": "Suslik to Suslik: connected Susliks ask yours and get the answers you approve, end to end "
