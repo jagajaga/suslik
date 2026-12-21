@@ -34,7 +34,6 @@ inductive KeyService
   | anthropic
   | openai
   | elevenlabs
-  | deepseek
   | fireflies
   deriving DecidableEq
 
@@ -42,7 +41,6 @@ def keyServiceHost : KeyService → Bytes
   | .anthropic => b!"api.anthropic.com"
   | .openai => b!"api.openai.com"
   | .elevenlabs => b!"api.elevenlabs.io"
-  | .deepseek => b!"api.deepseek.com"
   | .fireflies => b!"api.fireflies.ai"
 
 /-- The relay a Linux server reports its address to (`pollRelay`): ntfy.sh's public topics. -/
@@ -66,7 +64,6 @@ def allowlist : List HostRule :=
   , ⟨keyServiceHost .anthropic, false⟩
   , ⟨keyServiceHost .openai, false⟩
   , ⟨keyServiceHost .elevenlabs, false⟩
-  , ⟨keyServiceHost .deepseek, false⟩
   , ⟨keyServiceHost .fireflies, false⟩
   , ⟨relayHost, false⟩
   , ⟨serverSuffix .sslip, true⟩

@@ -32,7 +32,7 @@ def everyInput : List Input :=
   , .event .sendKeys, .setSecret .boxPassword b!"Box-pw.1234567", .event (.setBoxSshKey sshKey)
   , .event (.createStorageBox b!"suslik-ab12-backups" b!"fsn1"), .event (.getStorageBox b!"4242")
   , .event (.deleteStorageBox b!"4242"), .event (.createSpacesKey b!"suslik-ab12-backups")
-  , .event .deleteSpacesKey, .event (.checkKey .anthropicKey), .event (.checkKey (.feature .deepseek))
+  , .event .deleteSpacesKey, .event (.checkKey .anthropicKey), .event (.checkKey (.feature .fireflies))
   , .event (.pollRelay b!"0123456789abcdef0123456789abcdef"), .event .sendKeysLate
   , .setSecret (.feature .connectInApp) b!"telegram.whatsapp.google"
   , .event (.response 0xfedcba98 404 hetznerCreated), .event (.response 1 0 [])
@@ -63,7 +63,8 @@ def everyInput : List Input :=
 #guard decodeInput [23] matches some (.event .deleteSpacesKey)
 -- key checks name the secret by its setSecret code; the relay topic is bytes; the late keys round
 #guard encodeInput (.event (.checkKey .openaiKey)) = [24, 3]
-#guard decodeInput [24, 17] matches some (.event (.checkKey (.feature .deepseek)))
+#guard decodeInput [24, 17] = none
+#guard decodeInput [3, 17, 1, 0, 0, 0, 120] = none
 #guard decodeInput [24, 99] |>.isNone
 #guard decodeInput [24, 2, 0] |>.isNone
 #guard encodeInput (.event (.pollRelay b!"ab")) = [25, 2, 0, 0, 0, 97, 98]

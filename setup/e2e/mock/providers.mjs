@@ -17,7 +17,7 @@ const fixture = (name) => readFileSync(join(fixtures, name), 'utf8');
 export const PROVIDER_HOSTS = ['api.hetzner.cloud', 'api.hetzner.com', 'api.digitalocean.com'];
 // Where the page checks a key before it is used (each key to its own service only), and the relay the
 // Linux command reports its address through.
-export const KEY_CHECK_HOSTS = ['api.anthropic.com', 'api.openai.com', 'api.elevenlabs.io', 'api.deepseek.com', 'api.fireflies.ai'];
+export const KEY_CHECK_HOSTS = ['api.anthropic.com', 'api.openai.com', 'api.elevenlabs.io', 'api.fireflies.ai'];
 export const RELAY_HOST = 'ntfy.sh';
 // A key that contains this is refused by its service's check (401; Fireflies: 500, as it answers).
 export const BAD_KEY_MARK = 'Refused';

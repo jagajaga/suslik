@@ -727,7 +727,6 @@ theorem gate_dest_in_csp (d : Dest) : cspAllows connectSrc b!"https" d.host = tr
     · exact ⟨⟨keyServiceHost .anthropic, false⟩, by simp [allowlist], by rfl⟩
     · exact ⟨⟨keyServiceHost .openai, false⟩, by simp [allowlist], by rfl⟩
     · exact ⟨⟨keyServiceHost .elevenlabs, false⟩, by simp [allowlist], by rfl⟩
-    · exact ⟨⟨keyServiceHost .deepseek, false⟩, by simp [allowlist], by rfl⟩
     · exact ⟨⟨keyServiceHost .fireflies, false⟩, by simp [allowlist], by rfl⟩
   | relay => exact ⟨⟨relayHost, false⟩, by simp [allowlist], by rfl⟩
   | server pre ip dom =>

@@ -29,7 +29,7 @@ ANSWER_KEYS = ("OWNER_NAME", "OWNER_TZ", "AI_PROVIDER", "ANTHROPIC_API_KEY", "OP
                "SETUP_KEYS", "MEMORY_IMPORT_CAP")
 # The page's optional "More features" keys (setup/src/keys.js, the gate's FeatureKey.envName; a test keeps
 # them equal). They come in their own POST /setup/keys, only while the action is `keys`.
-FEATURE_KEYS = ("ELEVENLABS_API_KEY", "DEEPSEEK_API_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
+FEATURE_KEYS = ("ELEVENLABS_API_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
                 "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH", "FIREFLIES_API_KEY", "SERPAPI_KEY",
                 "TRAVELPAYOUTS_TOKEN",
                 "BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",

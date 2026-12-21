@@ -940,11 +940,11 @@ test('a reload keeps the step, the answers and the key, in this tab only', async
 // Connect your services, under the install: every service has its own Connect and Skip, and there is no way to skip
 // them all at once. The server's late keys round waits until every row is decided; then the keys go, with the
 // services to finish in the app (CONNECT_IN_APP), and setup completes.
-const SERVICE_IDS = ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin', 'elevenlabs', 'flights', 'deepseek', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet'];
+const SERVICE_IDS = ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin', 'elevenlabs', 'flights', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet'];
 const EL_KEY = 'sk_' + 'e1e7'.repeat(10);
 
 test('connect your services: one by one, Connect or Skip each; the server gets them once all are decided', async ({ page, mocks }) => {
-  test.slow(); // a click on each of the 19 rows: WebKit on the shared box took over 2 minutes
+  test.slow(); // a click on each of the 18 rows: WebKit on the shared box took over 2 minutes
   const keyPosts = (log) => log.filter((r) => r.method === 'POST' && r.url.endsWith('/setup/keys')).length;
   const m = await hetznerCreated(page, mocks, {
     statuses: (log) => (keyPosts(log) === 0 ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys' } })
@@ -985,7 +985,7 @@ test('connect your services: one by one, Connect or Skip each; the server gets t
 // The server waits 20 minutes for the services step, then finishes without it (result.late_keys "missed"): the done
 // screen says what did not reach it, each with its way to finish after setup; a skipped service is not on that list.
 test('connect your services: when the server stops waiting, the done screen lists what did not reach it and how to finish', async ({ page, mocks }) => {
-  test.slow(); // a click on each of the 19 rows: WebKit on the shared box took over 2 minutes
+  test.slow(); // a click on each of the 18 rows: WebKit on the shared box took over 2 minutes
   let gaveUp = false;
   const m = await hetznerCreated(page, mocks, {
     statuses: () => (gaveUp ? doneStatus('https://203-0-113-7.sslip.io', {}, { late_keys: 'missed' })

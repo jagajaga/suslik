@@ -5,7 +5,7 @@
 // How each one connects, the most a setup page can do for it:
 // - `key`: a key (or two) typed here, checked live where the gate can (checkKey) and by its shape otherwise; it goes
 //   to the new server with the other keys (keys.js names them), and the server's Settings ▸ Secrets shows it set, so
-//   the feature is on from the start. ElevenLabs, DeepSeek, flight search.
+//   the feature is on from the start. ElevenLabs, flight search.
 // - `app`: a sign-in only the app can do (a phone login, a QR code, a token pasted where its account is chosen). Its
 //   keys, if it needs some first (Telegram's api_id, WhatsApp's backup key), are typed here; Connect then records it
 //   in CONNECT_IN_APP, and the server leaves one Inbox item "Finish connecting X" that opens its page in the app
@@ -31,7 +31,7 @@ import { menu } from './paths.js';
 export const CONNECT_IN_APP_KEY = 'CONNECT_IN_APP';
 export const SERVICE_STATES = ['todo', 'connected', 'skipped', 'in-app'];
 // The keys the gate can check live with the provider (api.checkKey); the rest are checked by their shape only.
-export const CHECKED_KEYS = ['ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'FIREFLIES_API_KEY'];
+export const CHECKED_KEYS = ['ELEVENLABS_API_KEY', 'FIREFLIES_API_KEY'];
 export const GOOGLE_CLIENT_KEYS = ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'];
 const SERVICES_APP_CONNECTIONS = menu('Settings', 'Connections');
 // Where each `guide` service's guide is (setup-notices.js says the same; a test keeps them equal).
@@ -103,15 +103,6 @@ export const SERVICE_GROUPS = [
     services: [
       { id: 'flights', title: 'Flight search', blurb: 'Live Google Flights prices (SerpApi) and cheapest-day calendars (Travelpayouts): one or both.',
         how: 'key', keys: ['SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN'], anyKey: true },
-    ],
-  },
-  {
-    id: 'ai',
-    title: 'AI extras',
-    blurb: 'A second AI for the bulk work.',
-    shared: [],
-    services: [
-      { id: 'deepseek', title: 'DeepSeek', blurb: 'Reads facts out of imported chats and mail for less than your main AI.', how: 'key', keys: ['DEEPSEEK_API_KEY'] },
     ],
   },
   {

@@ -193,7 +193,7 @@ def test_module_requirements():
     assert ins.dependents("media", ["auth", "media", "telegram"]) == ["telegram"]
     assert ins.dependents("auth", ["auth", "media", "sync"]) == ["media", "sync"]
     assert ins.missing_secrets(["auth", "gmail"], {"OPENAI_API_KEY"}) == {
-        "gmail": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "DEEPSEEK_API_KEY"]}
+        "gmail": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"]}
 
 
 def test_every_manifest_module_is_known_to_the_installer_and_documented():

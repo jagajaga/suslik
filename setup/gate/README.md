@@ -10,14 +10,14 @@ the gate is built.
 backticks, a colon, what it means) and fails if this list and its own differ, or if any of
 them rests on an axiom other than `propext`, `Classical.choice` and `Quot.sound`.
 
-- `step_dest_allowed`: every request `step` emits goes to the chosen provider's API (for Hetzner, either of its two: `api.hetzner.cloud`, and `api.hetzner.com` for a Storage Box), to the new server's known address, to a key service's API for a key check (`api.anthropic.com`, `api.openai.com`, `api.elevenlabs.io`, `api.deepseek.com`, `api.fireflies.ai`), or, in Linux mode while no server is set, to the relay (`ntfy.sh`).
+- `step_dest_allowed`: every request `step` emits goes to the chosen provider's API (for Hetzner, either of its two: `api.hetzner.cloud`, and `api.hetzner.com` for a Storage Box), to the new server's known address, to a key service's API for a key check (`api.anthropic.com`, `api.openai.com`, `api.elevenlabs.io`, `api.fireflies.ai`), or, in Linux mode while no server is set, to the relay (`ntfy.sh`).
 - `step_paths_ok`: every request path `step` writes starts with `/` and uses only `[A-Za-z0-9/._?=&-]`.
 - `gate_dest_in_csp`: every destination's host is allowed by the page's `connect-src`.
 - `parse_render`: the `connect-src` text the build writes parses back to the gate's source list.
 - `csp_iff_allowlist`: `connect-src` allows an `https` host exactly when the gate's allowlist does.
 - `csp_https_only`: `connect-src` allows no scheme but `https`.
 - `url_host`: a request's URL has its destination's host, as the browser's URL parser reads it.
-- `step_secrets_placed`: each secret goes only in requests to where it belongs (the cloud token to the provider's API, Hetzner's Storage Box API included, the fetch token to the provider, the setup code to the provider or the server, the sign-in code to the server, the AI keys to the provider or to the server (a Linux server's answers, or a cloud server's asked for again after it refused a key) and each to its own service's check (the Anthropic key to `api.anthropic.com`, the OpenAI key to `api.openai.com`), each "More features" key (`FeatureKey`) only to the server, never to a provider, the ElevenLabs, DeepSeek and Fireflies keys besides to their own service's check (`FeatureKey.checkedAt`), and the Storage Box password (`boxPassword`) only to Hetzner's Storage Box API, never to the server). No secret may go to the relay.
+- `step_secrets_placed`: each secret goes only in requests to where it belongs (the cloud token to the provider's API, Hetzner's Storage Box API included, the fetch token to the provider, the setup code to the provider or the server, the sign-in code to the server, the AI keys to the provider or to the server (a Linux server's answers, or a cloud server's asked for again after it refused a key) and each to its own service's check (the Anthropic key to `api.anthropic.com`, the OpenAI key to `api.openai.com`), each "More features" key (`FeatureKey`) only to the server, never to a provider, the ElevenLabs and Fireflies keys besides to their own service's check (`FeatureKey.checkedAt`), and the Storage Box password (`boxPassword`) only to Hetzner's Storage Box API, never to the server). No secret may go to the relay.
 - `render_noninterference`: a secret a request does not list cannot change a single byte of it.
 - `relay_no_secret`: a request to the relay lists no secret, so (`render_noninterference`) no secret can change a byte of it.
 - `answers_roundtrip`: the answers file's text reads back, through the model of the installer's reader, as exactly the keys and values written (keys `[A-Z][A-Z0-9_]*`, values `valueOk` accepts).
@@ -99,7 +99,7 @@ from the state and the answers to requests alone.
   the create (a Storage Box's host and user) is in it; with none given it is empty.
 - **In a key check** (`checkKey`, `Gate.Check`): before a create, in any mode, the page may check a
   key the user typed at its own service: the Anthropic and OpenAI keys, and the ElevenLabs,
-  DeepSeek and Fireflies "More features" keys, each in a request to that service's API alone
+  Fireflies "More features" keys, each in a request to that service's API alone
   (`step_secrets_placed`), one pending per service. Only the HTTP status comes back to the page
   (`keyChecked`), never the body.
 - **Never to the relay.** In Linux mode, while no server is set, the page may poll the ntfy.sh topic
@@ -144,7 +144,7 @@ The theorems hold of the Lean model and of the bytes `stepBytes` returns. They d
 
 - the browser: its CSP (`connect-src`) and its WebAssembly enforcement. `connect-src` limits the
   page to the provider APIs (Hetzner's two and DigitalOcean's), the key services' APIs (Anthropic,
-  OpenAI, ElevenLabs, DeepSeek, Fireflies), the relay (`ntfy.sh`) and any name under `*.sslip.io`
+  OpenAI, ElevenLabs and Fireflies), the relay (`ntfy.sh`) and any name under `*.sslip.io`
   and `*.nip.io`; which key goes to which of those is the gate's decision, not the browser's;
 - Lean's compiler, which turns the proved functions into C;
 - wasi-sdk's clang and wasm-ld (pinned by sha256 in `wasm/TOOLCHAIN`), which turn that C into

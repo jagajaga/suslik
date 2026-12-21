@@ -27,7 +27,10 @@ test('the page, the wire, the gate and the server list the same keys, in the sam
   // where backups go (backups.js) travels as four more keys of the same kind
   // and the services to finish in the app (services.js), which the page fills in itself
   const taken = [...KEY_NAMES, ...KEYS_NOT_ASKED, ...BACKUP_KEY_NAMES, ...KEYS_MADE].sort();
-  assert.equal(KEY_NAMES.length, 10);
+  assert.equal(KEY_NAMES.length, 9);
+  assert.equal(FEATURE_KEY_CODES.DEEPSEEK_API_KEY, undefined);
+  assert.equal(safeLink('https://platform.deepseek.com/api_keys'), null);
+  assert.deepEqual(keyEvents({ DEEPSEEK_API_KEY: 'retired' }), []);
   assert.ok(!KEYS_NOT_ASKED.some((k) => KEY_NAMES.includes(k)), 'a key is asked or not asked, never both');
   assert.deepEqual(KEYS_MADE, ['CONNECT_IN_APP']);
   assert.deepEqual(taken, [...envNames].sort(), 'keys.js and Gate/Encode.lean FeatureKey.envName');

@@ -283,7 +283,7 @@ test('a key the server could not check is said to be unchecked, with what to do'
 });
 
 test('chat imports are never listed as off: their keys only add to the imports', () => {
-  const off = featuresOff(['ELEVENLABS_API_KEY', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'DEEPSEEK_API_KEY']);
+  const off = featuresOff(['ELEVENLABS_API_KEY', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH']);
   assert.deepEqual(off.map((g) => g.title), ['Voice']);
 });
 

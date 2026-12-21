@@ -169,7 +169,7 @@ on the same done screen:
 - **CSP.** The page carries a hash-pinned Content-Security-Policy whose `connect-src` is generated
   from the gate's allowlist: the Hetzner and DigitalOcean APIs, the new server's `<ip>.sslip.io` or
   `<ip>.nip.io` address, the services whose keys the page checks before use (Anthropic, OpenAI,
-  ElevenLabs, DeepSeek, Fireflies: each key only to its own) and ntfy.sh, through which the Linux
+  ElevenLabs, Fireflies: each key only to its own) and ntfy.sh, through which the Linux
   command reports the machine's address, signed with the setup code. The page says: "Your keys can go
   only to your cloud provider, your new server and, to be checked, the service each key is for: the one
   part of this page that sends anything is a gate whose rules are proven in Lean."

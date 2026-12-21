@@ -16,7 +16,6 @@ export const FEATURE_NAMES = {
   WHATSAPP_DECRYPTION_KEY: 'WhatsApp import',
   TG_API_ID: 'Telegram contacts and media in the backup',
   TG_API_HASH: 'Telegram contacts and media in the backup',
-  DEEPSEEK_API_KEY: 'cheaper fact reading for imports',
 };
 
 // The services the owner chose to finish in the app on the setup page's "Connect your services" step (its ids:

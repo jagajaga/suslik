@@ -138,14 +138,6 @@ export const KEY_GROUPS = [
         skip: null,
         pair: 'TG_API_ID',
       },
-      {
-        name: 'DEEPSEEK_API_KEY',
-        label: 'DeepSeek API key',
-        unlocks: 'Reads facts out of imported chats and mail for less.',
-        link: 'https://platform.deepseek.com/api_keys',
-        linkText: 'Get one at DeepSeek',
-        skip: 'Skip it and imports use your main AI key.',
-      },
     ],
     later: [
       `Both imports are optional; nothing is imported until you turn one on in the Suslik app (${APP_CONNECTIONS}).`,
