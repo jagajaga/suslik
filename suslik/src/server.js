@@ -404,7 +404,10 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   });
 
   // A Suslik-to-Suslik invite's landing page (docs/CIRCLES.md §10.4): the code is in the fragment, never sent here.
+  // Only while the front desk is on (SUSLIK_DESK_URL: module circles, or an experimental instance's trial); off, it
+  // answers like an unknown path.
   app.get('/peer', async (req, reply) => {
+    if (!config.desk.url) return reply.callNotFound();
     const { html, styleHash, scriptHash } = peerPage({ userAgent: req.headers['user-agent'],
       experimental: config.appReleases.channel === 'experimental' });
     return reply

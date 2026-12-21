@@ -248,7 +248,7 @@ test('the peer page on an iPhone and on an experimental instance', () => {
 });
 
 test('GET /peer allows only its own script and style, and keeps no referrer', async () => {
-  const { app } = setup();
+  const { app } = setup({ SUSLIK_DESK_URL: 'http://127.0.0.1:9' });
   const r = await app.inject({ url: '/peer' });
   assert.equal(r.statusCode, 200);
   const { scriptHash, styleHash } = peerPage({});
@@ -257,4 +257,13 @@ test('GET /peer allows only its own script and style, and keeps no referrer', as
   assert.ok(csp.startsWith("default-src 'none'"));
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
   assert.equal(r.headers['cache-control'], 'no-store');
+});
+
+test('GET /peer is not there while the front desk is off: the same answer as an unknown path', async () => {
+  const { app } = setup();
+  const r = await app.inject({ url: '/peer' });
+  const unknown = await app.inject({ url: '/no-such-page' });
+  assert.equal(r.statusCode, 404);
+  assert.equal(r.body, unknown.body.replace('/no-such-page', '/peer'));
+  assert.ok(!r.body.includes('suslik://peer'));
 });
