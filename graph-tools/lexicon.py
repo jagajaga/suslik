@@ -98,7 +98,7 @@ class CorpusStats:
 
     def __init__(self, vault: Path, sample: int | None = None, reader=None):
         """`reader`: graph-tools passes vault_search, whose `head` and `epoch` keep a read-only copy's withheld text out
-        of the counts. Without one the notes are read as they are: this file is also used by itself (draft-check)."""
+        of the counts. Without one the notes are read as they are: this file is also used by itself."""
         self.vault = Path(vault)
         self.reader = reader
         self.sample = sample or self.SAMPLE

@@ -256,8 +256,8 @@ def test_a_change_he_has_not_looked_at_holds_nothing_and_a_calendar_of_no_known_
 
 
 def test_a_card_he_is_writing_on_is_renewed_only_after_he_stopped(kit):
-    """His text went to the draft check near the statement's end: the card stays for half an hour, then it takes the
-    newest statement, and his text and its check are as he left them."""
+    """An old build posted his text to /check near the statement's end: the card stays for half an hour, then it takes
+    the newest statement, and his text and its check are as he left them."""
     late_digest(kit)
     ask_id, start = ready_card(kit), kit.clock.t
     was = kit.card(ask_id)[1]

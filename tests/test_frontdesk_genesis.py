@@ -265,7 +265,7 @@ def test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_runnin
         if not reset:
             os.unlink(os.path.join(d, "log", "approvers", "old.cbor"))       # stands for records the first genesis had
             anchor = anchor or os.open(os.path.join(d, "anchor"), os.O_RDONLY)
-            for r in ("desk-export", "draft-check", "day-signer"):
+            for r in ("desk-export", "day-signer"):
                 RD.open_logs(d, r, now + 1)
             with open(os.path.join(d, "log", "approvers", "old.cbor"), "wb") as f:
                 f.write(b"an old record")
@@ -275,7 +275,7 @@ def test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_runnin
     assert os.listdir(os.path.join(d, kept, "approvers")) == ["old.cbor"]
     new = CH.verify(d)
     assert new.genesis == g
-    for r in ("desk-gate", "desk-export", "draft-check", "day-signer"):
+    for r in ("desk-gate", "desk-export", "day-signer"):
         assert set(CH.check_marks(d, r, new, now_ms=now + 1).values()) == {"ok"}, r
     os.close(anchor)
     os.close(log)

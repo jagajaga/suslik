@@ -146,7 +146,7 @@ class Front:
         self.release_store()
         assert not [r for r in k.owner.state().records["release"] if r.op == "heads.accept"]
         assert {x["reader"]: x["state"] for x in self.readers()} == {
-            "desk-gate": "ok", "day-signer": "ok", "desk-export": "ok", "draft-check": "not_started"}
+            "desk-gate": "ok", "day-signer": "ok", "desk-export": "ok"}
 
     def readers(self) -> list:
         s, out = self.kit.call("GET", "/v1/circles/state")
@@ -378,7 +378,7 @@ def test_after_a_restore_an_answer_waits_for_the_owner_s_signature_and_says_so(f
     assert row["decided"]["line"] == "Waiting for the answer page"
     front.accept_heads()
     front.release_store()
-    assert {x["state"] for x in front.readers() if x["reader"] != "draft-check"} == {"ok"}
+    assert {x["state"] for x in front.readers()} == {"ok"}
     front.gate_round()                                     # the rows are newer than the approval: refused once
     front.gate_round()                                     # and the same approval sent again with them
     delivered, deliver_at = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
@@ -521,7 +521,7 @@ def test_an_automatic_answer_leaves_at_the_release_moment_and_the_page_labels_it
     front.release_store()
     ask_id, ask = front.ask("Is Alex free on the 22nd?")
     front.gate_round()
-    assert front.kit.auto_ready(ask_id)                    # Suslik's draft, passed by draft-check: what goes
+    assert front.kit.auto_ready(ask_id)                    # Suslik's draft: what goes
     moment = _next_release_moment(front)
     front.digest_tick(moment)
     front.at(moment + 30_000)                              # desk-core's clock passes the release moment

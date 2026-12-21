@@ -4,7 +4,7 @@ owner's own data, never a word list: the people registry's folded names (the `re
 scripts/registry-snapshot.py writes after link-people) and the names of the graph's person nodes, folded the way the
 registry folds them (openclaw/skills/people-registry/people_names.py, as graph-tools/identity.py does).
 
-desk-export runs it on every quote before signing a row; draft-check runs it on owner-written bodies."""
+desk-export runs it on every quote before signing a row."""
 from __future__ import annotations
 
 import json
@@ -84,14 +84,3 @@ class PersonCheck:
                 if k and k in self.names:
                     return True
         return False
-
-    def which(self, text: str) -> list[str]:
-        """The folded names found (for draft-check's sealed detail only; never returned in clear)."""
-        out = []
-        words = _WORD.findall(text or "")
-        for n in (1, 2, 3):
-            for i in range(len(words) - n + 1):
-                k = fold_key(" ".join(words[i:i + n]))
-                if k and k in self.names and k not in out:
-                    out.append(k)
-        return out

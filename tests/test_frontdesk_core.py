@@ -362,32 +362,18 @@ def test_a_change_leaf_in_a_batch_is_refused(kit):
     assert s == 422 and out["code"] == "batch_change"
 
 
-def test_an_owner_body_needs_a_signed_check_and_its_verdict(kit):
+def test_an_owner_body_goes_with_no_check(kit):
+    """His own words need nothing but his signed decision. An old build still posts them to /check first: it gets the
+    canonical form to sign, or 422 with it when it signed another."""
     ask_id = ready_ask(kit)
     text = "Sorry,   I'm away then."
     canon = "Sorry, I'm away then."
-    sha = P.dhash({"text": canon})
     s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", P.dhash({"text": text})),
                                                            "text": text, "lang": "en"})
     assert s == 422 and out["code"] == "not_canonical" and out["body"] == canon
-    s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", sha), "text": text})
-    assert s == 200 and out["state"] == "checking"
-    rec = json.load(open(os.path.join(kit.dir, "check-in", f"{ask_id}.json")))
-    assert rec["text"] == canon and rec["signed"]["env"]["op"] == "draft.check"
-    # without a verdict the owner body is refused
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="owner", body_text=canon, extra={"body": {"text": canon}}))
-    assert out["results"][0]["code"] == "no_check"
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "held", "detail": "", "at": kit.clock()}
-    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{ask_id}.json"), json.dumps(
-        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
-    s, out = kit.call("GET", f"/v1/asks/{ask_id}/check")
-    assert out["state"] == "done" and out["verdict"]["obj"]["class"] == "held"
-    assert not os.path.exists(os.path.join(kit.dir, "check-in", f"{ask_id}.json"))
-    extra = {"body": {"text": canon}, "check": P.dhash(verdict)}
-    (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="owner", body_text=canon, extra=extra))
-    assert out["results"][0]["code"] == "held_needs_second"
-    (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="owner", body_text=canon, extra={**extra, "second": True}))
-    assert out["results"][0]["state"] == "queued"
+    assert out["results"][0]["state"] == "queued", out
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", f"{ask_id}.json"))      # nothing asked of anyone
 
 
 def _outbound(kit):
@@ -630,15 +616,14 @@ def test_bits_out_of_desk_core(kit):
         assert set(it) <= D.OUTBOUND_KEYS
         if it["type"] == "answer":
             assert set(it) == ANSWER_UNSIGNED | ANSWER_BOUND | {"decision", "rows", "manifest", "flag", "hisdays",
-                                                                "parse", "verdict"}
+                                                                "parse"}
             assert set(it["decision"]) == {"C", "env", "page", "sender", "sig"}
             for r in it["rows"]:
                 assert set(r) == {"obj", "sig", "by"} and r["by"] in ("day-signer", "desk-export")
-            for k in ("manifest", "flag", "hisdays", "parse", "verdict"):
+            for k in ("manifest", "flag", "hisdays", "parse"):
                 assert it[k] is None or set(it[k]) == {"obj", "sig", "by"}
             assert it["hisdays"]["by"] == "day-signer"
-    assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "verdict",
-                               "quotes",
+    assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "quotes",
                                "slot_at", "switches", "signed", "asker", "nonce", "bind", "cosig",
                                "approved", "draft"}
 
@@ -992,7 +977,7 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "auto"]
     assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "bind", "cosig",
-                       "slot_at", "approved", "draft", "verdict"} \
+                       "slot_at", "approved", "draft"} \
         and set(it) <= D.OUTBOUND_KEYS
     assert it["bind"]["obj"]["body_sha256"] == P.dhash({"text": text}) and it["draft"]["obj"]["text"] == text
     ledger = SND.Ledger()

@@ -8,19 +8,19 @@ their own; one Caddy terminates TLS for both names; federation goes out only thr
 chains and signing approvals exactly as his app and desk-core would. The driver then checks, through the local
 interfaces only:
 
-  1. genesis (with draft-check enrolled), root.pin of the root fed-signer made, and heads.accept once both readers
+  1. genesis (with draft-check's key, unused), root.pin of the root fed-signer made, and heads.accept once both readers
      have looked (before that, nothing is released). An invite that leads dana's federation to her own server, by the
      name her desk-egress refuses or by another name of the same address, goes nowhere;
   2. pairing: alex invites, dana accepts, each owner binds the other Suslik to a person (asker.peer), and alex puts
      dana in a circle (circle.members: someone in no circle waits until he places them, and is never a card);
   3. the same safety number on both sides, then each owner verifies;
   4. dana asks, alex receives it, dana receives federation's holding reply (ask.held);
-  5. alex's owner answers (an owner decision plus draft-check's verdict) and dana receives the answer;
+  5. alex's owner answers (an owner decision, no verdict) and dana receives the answer;
   6. dana's federation restarts: it commits an Update before it sends again, and a second ask still arrives;
   7. every answer Caddy gave on the public side is a multiple of 8192 bytes, and each federation's way out
      went through the proxy;
   8. alex's real desk-core (frontdesk/Dockerfile's image), with module federation on, as his app uses it: GET /v1/peers
-     from his real federation; an invite; dana's second ask as a card, his own words checked and decided, and dana
+     from his real federation; an invite; dana's second ask as a card, his own words decided, and dana
      gets them; his ask to dana, and her answer readable under "asked by me". Each time is one he sees in ms, and each
      step is in the sealed audit;
   9. with the module off, and the bearer still there, 404, while the front desk itself answers.
@@ -303,31 +303,21 @@ class Side:
         return max(ats)
 
 
-def checked(side: Side, body_sha: str) -> dict:
-    """draft-check's verdict on an owner-written body, made now: desk-core takes none from before its own request."""
-    vobj = {"v": 1, "k": "verdict", "body_sha256": body_sha, "class": "proceed", "detail": "",
-            "at": now_ms()}
-    return {"obj": vobj, "sig": P.component_sign(side.owner.comp_keys["draft-check"], "draft-check", "verdict", vobj),
-            "by": "draft-check"}
-
-
 def answer_decision(side: Side, ask_frame: dict, answer_body: dict, person: str, asker: str, card_sha: str = "00" * 32):
-    """The owner's decision for an owner-written answer and draft-check's verdict, as server/tests/common/mod.rs
+    """The owner's decision for an owner-written answer, as server/tests/common/mod.rs
     answer_decision builds them. The recipient is named as desk-core's card names it: the asker and person the askers
     chain binds to the peer's root, with no members (fed-signer checks members only when a decision carries them)."""
     o = side.owner
     body_sha = P.dhash(answer_body)
     ask_sha = P.dhash(ask_frame)
-    verdict = checked(side, body_sha)
-    vobj = verdict["obj"]
     to = {"channel": "group", "asker": asker, "person": person}
     page = {"t": "decision.page", "salt": P.salt(), "ask": ask_frame["id"], "ask_sha256": ask_sha, "body_sha256": body_sha, "to": to,
             "heads_approvers": o.state().heads["approvers"]}
     sender = {"t": "decision.sender", "salt": P.salt(), "ask": ask_frame["id"], "ask_sha256": ask_sha, "do": "send",
               "kind": "owner", "card_sha256": card_sha, "to": to, "body_sha256": body_sha, "preview_sha256": body_sha,
-              "page_leaf": P.leaf_hash(page).hex(), "body": answer_body, "check": P.dhash(vobj)}
+              "page_leaf": P.leaf_hash(page).hex(), "body": answer_body}
     w = o.sign("asks.decide1", [page, sender], ts=now_ms())      # one card's decision: page leaf 0, sender leaf 1
-    return {"env": w["env"], "sender": w["leaves"][1], "page": w["leaves"][0], "sig": w["sig"]}, verdict
+    return {"env": w["env"], "sender": w["leaves"][1], "page": w["leaves"][0], "sig": w["sig"]}
 
 
 def access_log(stack: Stack) -> list[dict]:
@@ -438,11 +428,11 @@ def scenario(stack: Stack) -> None:
     held, d_cur = dana.local.wait_for("ask.held", 0, 60)
     check(held["frame"].get("re") == sent["id"] and held["peer"] == alex.fp, "dana: ask.held for her ask")
 
-    say("alex's owner answers (a decision and draft-check's verdict); dana receives it")
+    say("alex's owner answers (his signed decision alone); dana receives it")
     answer = {"text": "Yes, from the 10th."}
-    decision, verdict = answer_decision(alex, got["frame"], answer, "pr_dana", "as_dana")
+    decision = answer_decision(alex, got["frame"], answer, "pr_dana", "as_dana")
     alex.local.call("POST", "/v1/send", {"peer": dana.fp, "frame": {"type": "answer", "re": sent["id"], "body": answer},
-                                         "decision": decision, "verdict": verdict})
+                                         "decision": decision})
     ans, d_cur = dana.local.wait_for("answer", d_cur, 60)
     check(ans["frame"]["body"] == answer and ans["frame"].get("re") == sent["id"], "dana: alex's answer to her ask")
     alex.local.call("POST", "/v1/ack", {"upto": a_cur})
@@ -545,13 +535,8 @@ def through_desk_core(stack: Stack, alex: Side, dana: Side, ask_frame: dict, d_c
     obj = card["card"]["obj"]
     check((obj["channel"], obj["asker"], obj["person"]) == ("group", "as_dana", "pr_dana"), "the card names dana")
     words = {"text": "That week I am away."}
-    sha, ask_id = P.dhash(words), ask_frame["id"]
-    leaf = {"t": "text", "salt": P.salt(), "sha256": sha}
-    out = post(f"/v1/asks/{ask_id}/check", {**alex.owner.sign("draft.check", [leaf], ts=now_ms()), "text": words["text"]})
-    check(out["state"] == "checking" and out["body_sha256"] == sha, "his words go to draft-check")
-    decision, verdict = answer_decision(alex, ask_frame, words, "pr_dana", "as_dana", card["card_sha256"])
-    CH.write_atomic(os.path.join(alex.dir, "circles", "check-out", f"{ask_id}.json"), json.dumps(verdict).encode())
-    until("draft-check's verdict", lambda: stack.owner_route(f"/v1/asks/{ask_id}/check")[1]["state"] == "done")
+    ask_id = ask_frame["id"]
+    decision = answer_decision(alex, ask_frame, words, "pr_dana", "as_dana", card["card_sha256"])
     t0 = now_ms()
     out = post("/v1/asks/decisions", {"env": decision["env"], "leaves": [decision["page"], decision["sender"]],
                                       "sig": decision["sig"]})
@@ -576,9 +561,9 @@ def through_desk_core(stack: Stack, alex: Side, dana: Side, ask_frame: dict, d_c
     asked, d_cur = dana.local.wait_for("ask", d_cur, 60)
     check(asked["frame"]["id"] == mine["id"] and asked["frame"]["body"] == q, "dana: his ask")
     reply = {"text": "Yes, the early one."}
-    decision, verdict = answer_decision(dana, asked["frame"], reply, "pr_alex", "as_alex")
+    decision = answer_decision(dana, asked["frame"], reply, "pr_alex", "as_alex")
     dana.local.call("POST", "/v1/send", {"peer": alex.fp, "frame": {"type": "answer", "re": mine["id"], "body": reply},
-                                         "decision": decision, "verdict": verdict})
+                                         "decision": decision})
     row = until("her answer", lambda: next((a for a in stack.owner_route("/v1/asks/outgoing")[1]["asks"]
                                             if a["id"] == mine["id"] and a["state"] == "answered"), None))
     check(row["answer"] == reply["text"] and row["text"] == q["text"], "he reads her words beside his own")

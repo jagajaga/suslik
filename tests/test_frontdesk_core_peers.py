@@ -131,12 +131,6 @@ def test_a_peer_ask_becomes_a_group_card_with_no_draft_until_verified(kit):
 
 def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then.", members=None):
     bsha = P.dhash({"text": text})
-    verdict = {"v": 1, "k": "verdict", "body_sha256": bsha, "class": "proceed", "detail": "", "at": kit.clock()}
-    s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", bsha), "text": text})
-    assert s == 200, out
-    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{ask_id}.json"), json.dumps(
-        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
-    assert kit.call("GET", f"/v1/asks/{ask_id}/check")[1]["state"] == "done"
     to = {"channel": "group", "asker": card["asker"], "person": card["person"],
           **({"members": members} if members is not None else {})}
     ah = P.dhash(card["question"]["frame"])
@@ -144,7 +138,7 @@ def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then.", member
             "heads_approvers": kit.owner.state().heads["approvers"]}
     sender = {"t": "decision.sender", "salt": P.salt(), "ask": ask_id, "ask_sha256": ah, "do": "send", "kind": "owner",
               "card_sha256": sha, "to": to, "body_sha256": bsha, "preview_sha256": bsha,
-              "page_leaf": P.leaf_hash(page).hex(), "body": {"text": text}, "check": P.dhash(verdict)}
+              "page_leaf": P.leaf_hash(page).hex(), "body": {"text": text}}
     return [page, sender]
 
 
@@ -755,7 +749,7 @@ def test_a_group_card_takes_the_owners_words_only(kit):
     tpl = P.dhash({"text": card["body"]["text"]})
     leaves[0]["body_sha256"] = tpl
     leaves[1].update(kind="template", body_sha256=tpl, preview_sha256=P.dhash({"text": card["body"]["preview"]}))
-    del leaves[1]["body"], leaves[1]["check"]
+    del leaves[1]["body"]
     leaves[1]["page_leaf"] = P.leaf_hash(leaves[0]).hex()
     (s, out), _ = kit.decide(leaves)
     assert out["results"][0]["code"] == "owner_only"

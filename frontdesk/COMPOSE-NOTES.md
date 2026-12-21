@@ -9,9 +9,8 @@ healthcheck, `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `
 
 - `frontdesk/` (all of it, including `unicode/`, `lang/` and `vectors/`), Python 3.11 or newer.
 - Python packages: `cryptography` (pinned as in `requirements-dev.txt`), `anyascii` (the registry's name folding),
-  `neo4j` (desk-export and draft-check only use it; the day signer never imports it).
+  `neo4j` (desk-export alone uses it; the day signer never imports it).
 - `openclaw/skills/people-registry/people_names.py` copied in, with `PEOPLE_REGISTRY_CODE` pointing at it.
-- `graph-tools/lexicon.py` copied in beside `frontdesk/` (draft-check's `CorpusStats`).
 
 ## desk-gate (`python gate.py`)
 
@@ -78,18 +77,6 @@ circles design §7.4 "Two signers". Nothing starts it through `docker-proxy`.
 | when | every 15 minutes, and within a minute of a signed change (`desk-dirty`) |
 | cost | seconds per run (one Bolt query for the marked facts, one for person nodes); no money |
 
-## draft-check (`python draftcheck.py`)
-
-| | |
-|---|---|
-| networks | `graph` (Bolt); no egress, no model |
-| env | `<<: *graph-env`, `CIRCLES_DIR=/circles`, `VAULT_DIR=/vault` |
-| read-only | `C/anchor`, `C/log`, `C/labels`, `C/registry`, `C/calendar`, `C/check-in`, the vault at `/vault`; code the image does not carry: `openclaw/skills/people-registry/people_names.py` at `/people-registry/`, `graph-tools/lexicon.py` at `/graph-tools/` (its CorpusStats tells a common word from a rare one) |
-| read-write | `C/check-out`, `C/keys/draft-check`, `C/pub/draft-check`, `C/marks/draft-check` |
-| limits | 512 MB (the vault's corpus statistics and notes), 1 CPU |
-| when | `desk-dirty`, whenever `check-in/` holds a text with no verdict yet |
-| cost | 10-30 s per run on a large vault (it reads every note once); no money |
-
 ## Scheduler jobs (`config/jobs.toml`)
 
 - `desk-dirty`: every minute, `scripts/circles-jobs.sh dirty` (stdlib `frontdesk/dirty.py` on the host; it reads
@@ -100,8 +87,8 @@ circles design §7.4 "Two signers". Nothing starts it through `docker-proxy`.
   C/calendar`; the day signer, a service, sees the new fetch itself). The fetch writes only `C/calendar/`.
 - The registry snapshot runs as the last step of `link-people.sh` (`scripts/registry-snapshot.py`, writing
   `C/registry/names.json`).
-- Each run ends in `C/jobs/<job>.json` (`frontdesk/job_status.py`), which desk-core mounts read-only. desk-export and
-  draft-check exit 4 when they sign nothing because something is missing: that is no success.
+- Each run ends in `C/jobs/<job>.json` (`frontdesk/job_status.py`), which desk-core mounts read-only. desk-export
+  exits 4 when it signs nothing because something is missing: that is no success.
 - Each container carries the label `me.jagajaga.suslik.circles-job=<job>` beside compose's own project label. By the two,
   and under the job's lock, the script finds and removes what a timed-out or killed run left: before the next start and
   after each run. Nothing else is ever removed.
@@ -111,11 +98,12 @@ circles design §7.4 "Two signers". Nothing starts it through `docker-proxy`.
 
 ## Directories to create (`scripts/stack-init.py`)
 
-`days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`,
+`days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`,
 `check-in/auto/` and `check-in/flags/` (700: the day signer's two binds, made before Docker would make them as root),
 `registry/`, `calendar/`, `jobs/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`,
-`desk-export`, `draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`,
-`check-out/`, `calendar/`, `registry/`, `jobs/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up,
+`desk-export`, and `keys/draft-check/` (its key stays pinned in the genesis; only desk-core reads it, to sign the
+old apps' `proceed`, PROTOCOL.md §13). Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`,
+`calendar/`, `registry/`, `jobs/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up,
 both 700: `day-signer/`, whose auto ledger must survive a restore, and `desk-export/`, whose `export_seq.json` and
 `digest_seq.json` must never go back (a reset export sequence would have the senders refuse every new row as
 `older_than_head` until it climbed back).
@@ -161,7 +149,7 @@ required or default, and the key files it reads); the env rows below are that ta
 |---|---|
 | networks | `desk` (the gateway calls it), `desk-core` (desk-gate calls it), `desk-llm` (it calls desk-llm); phase 4: `federation` |
 | env | `CIRCLES_DIR=/circles`, `DESK_LISTEN=<its address on desk>:8791`, `DESK_GATE_LISTEN=<its address on desk-core>:8792` (each its own interface address: unset or a wildcard address stops it), `DESK_LLM_URL=http://<desk-llm's address>:8793`, `ASKER_HOST` (the asker site's name, the passkeys' RP ID), `ASK_TTL_DAYS=7`, `AUDIT_DAYS=365`; `FRONTDESK_PEERS` (`peers` while module `federation` is on, set by scripts/stack; empty: no peers routes) and `FEDERATION_URL` (`http://<STACK_NET>.228:8461`) |
-| read-only | `C/anchor`, `C/pub`, `C/marks`, `C/days`, `C/release`, `C/release-head`, `C/digest`, `C/check-out`, `C/enrol` (the pending component, `enrol/component.json`) |
+| read-only | `C/anchor`, `C/pub`, `C/marks`, `C/days`, `C/release`, `C/release-head`, `C/digest`, `C/keys/draft-check` (only to sign the old apps' `proceed`, PROTOCOL.md §13), `C/enrol` (the pending component, `enrol/component.json`) |
 | read-write | `C/log` (it is the logs' only writer), `C/desk` (circles.db, the sealed audit and its signed head, `heads.json`, `recovery/`; phase 4 `peers.db`), `C/devices` (the devices' key-agreement keys and the wrapped audit keys, PROTOCOL.md §14; no other service mounts it; backed up), `C/desk-open` (open asks' clear text and cards: tmpfs-like, never backed up), `C/check-in`, `C/keys/desk-core`, `C/pub/desk-core` |
 | bearers | `C/keys/suslik-gateway-desk-core/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/desk-core.token`), `C/keys/desk-gate-desk-core/bearer`, `C/keys/desk-core-desk-llm/bearer`, `C/keys/federation-local/bearer` (to federation; missing or empty: the peers routes answer 503 and the rest goes on) |
 | healthcheck | `python core.py --check`: exit 0 when every listener it has answers HTTP (401 without the bearer is enough), 1 when one does not; it starts nothing |

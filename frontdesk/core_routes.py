@@ -343,19 +343,16 @@ def owner_router(desk: Desk) -> Router:
                 c["asks"].append(x["id"])
                 if c["count"] > 1:
                     continue
-            chk = D.check_get(desk, x["id"])
             d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", x["id"])
             prev = desk.db.one("SELECT id FROM asks WHERE person=? AND received_at < ? AND state='decided' "
                                "ORDER BY received_at DESC LIMIT 1", x["person"], x["received_at"])
             items.append({"card": {"obj": card, "sig": sig, "by": "desk-core"}, "card_sha256": sha,
                           "refusal": desk.refusal_body(x), "partial": _partial(desk, x, card),
-                          "check": None if chk["state"] == "none" else {"state": chk["state"],
-                                                                         "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
                           "learned": S.learned(desk, card),
                           # whether Suslik's draft goes by itself, and when, unless he answers first
                           "auto": S.auto_view(desk, x, card) if x["state"] == "open" else None,
-                          **(_waits(w, card, chk, held_by, unset, desk.clock()) if x["state"] == "open" else NO_WAIT),
+                          **(_waits(w, card, held_by, unset, desk.clock()) if x["state"] == "open" else NO_WAIT),
                           # an ask that came back is as open as any other: what became of the answer before says nothing
                           "decided": None if x["state"] in ("open", "declined") else _decided(w, d, held_by),
                           "declined": _declined(w, x)})
@@ -400,6 +397,7 @@ def owner_router(desk: Desk) -> Router:
     add("POST", "/v1/asks/:id/release-hold",
         lambda q: (200, {**D.release_hold(desk, q["params"]["id"], _body(q)), "words": words(_lang(desk))}))
 
+    # deprecated: builds from before draft-check's removal ask before they sign, and get a `proceed` at once
     def check_post(req):
         b = _body(req)
         text, lang = b.pop("text", None), b.pop("lang", None)
@@ -998,7 +996,7 @@ def _declined(w: dict, r) -> dict | None:
             "line": w["declined.line"], "tell_no": w["tellNo"]}         # the app fills {person} with their name
 
 
-def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list, now: int) -> dict:
+def _waits(w: dict, card: dict, held_by: list, unset: list, now: int) -> dict:
     """What a card waits for, and the line that says so: `unset`, what the owner has not set and its draft needs;
     `waits_for`, the readers it needs that hold it back now (core_readers), and the day signer while the card has no
     fresh rows or its flag statement has ended, whatever its marks say: it may have stopped."""
@@ -1009,8 +1007,6 @@ def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list, now: int)
         needs.add("day-signer")
     if any(p["intent"] in F.QUOTE_INTENTS for p in card["parts"]):
         needs.add("desk-export")
-    if chk["state"] == "checking":
-        needs.add("draft-check")
     old = card["ready_reason"] == "stale" or any(p["reason"] == "stale" for p in card["parts"]) or \
         (card["flag"] is not None and card["flag"]["obj"]["not_after"] <= now)
     first = ["day-signer"] if old else []

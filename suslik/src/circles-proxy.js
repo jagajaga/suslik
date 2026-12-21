@@ -13,8 +13,8 @@
 // runs only while a set-up is open in the terminal, and circles-enrol at the same address for the app path
 // (frontdesk/circles_setup.py).
 //
-// The gateway also long-polls desk-core's /v1/events: a new digest, an urgent ask, a device to confirm, a draft-check
-// result or a security item becomes an inbox item of kind `asks` (no question text; its own limit; target
+// The gateway also long-polls desk-core's /v1/events: a new digest, an urgent ask, a device to confirm or a
+// security item becomes an inbox item of kind `asks` (no question text; its own limit; target
 // suslik://asks), pushed as `asks`.
 
 import fs from 'node:fs';

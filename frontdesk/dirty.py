@@ -4,8 +4,6 @@ host. It never parses the logs: it compares the heads file desk-core publishes (
 reader's marks, and the reader's last run with its period.
 
     python3 frontdesk/dirty.py CIRCLES_DIR READER HEADS_FILE PERIOD_S     exit 0: a run is due; 3: not yet
-    python3 frontdesk/dirty.py CIRCLES_DIR READER --look                  exit 0: its marks are missing; 3: they are
-                                                                          there; 5: it waits for the owner's signature
 """
 from __future__ import annotations
 
@@ -48,12 +46,6 @@ def due(circles_dir: str, reader: str, heads_file: str, head_file: str, period_m
 CHAINS = ("approvers", "askers", "release", "changes")      # proto.CHAINS; this file imports nothing of the desk
 
 
-def never_looked(circles_dir: str, reader: str) -> bool:
-    """There is a genesis and a mark of this reader is missing: it has not taken the logs yet."""
-    return set_up(circles_dir) and not all(
-        os.path.exists(os.path.join(circles_dir, "marks", reader, f"{c}.json")) for c in CHAINS)
-
-
 WAIT_S = 600
 
 
@@ -91,11 +83,6 @@ HEAD_OF = {"desk-export": os.path.join("release-head", "head.json"), "day-signer
 
 def main(argv: list[str]) -> int:
     now = int(time.time() * 1000)
-    if argv[2:] == ["--look"]:
-        heads = os.path.join(argv[0], "desk", "heads.json")
-        if not never_looked(argv[0], argv[1]):
-            return 3
-        return 5 if held_after_restore(argv[0], argv[1], heads, now) else 0
     circles, reader, heads, period = argv[0], argv[1], argv[2], int(argv[3])
     if reader not in HEAD_OF:
         return 2

@@ -16,7 +16,6 @@ import chains as CH
 import compkey
 import core_routes as R
 import daysign as DS
-import draftcheck as DC
 import export as EX
 import proto as P
 import reader as RD
@@ -126,7 +125,8 @@ class Kit:
         self.state = str(tmp / "state")
         self.ds_state = os.path.join(self.state, "ds")     # the day signer's own state: a harness with its own sets it
         self.accepted = {}
-        for c in ("day-signer", "desk-export"):
+        # draft-check's key, pinned in the genesis: desk-core signs old builds' `proceed` with it (legacy_verdict)
+        for c in ("day-signer", "desk-export", "draft-check"):
             _write_key(self.dir, c, self.owner.comp_keys[c])
         RD.write_json(os.path.join(self.dir, "registry", "names.json"),
                       {"v": 1, "at": NOW, "owner": ["alex"], "others": [], "merged": {}})
@@ -200,29 +200,11 @@ class Kit:
         assert s == 200 and out["state"] == "queued", out
         return at
 
-    # -- an owner-written body, through the real draft-check
-    def draft_check_ready(self):
-        """draft-check's first start (its marks are missing, so it refuses), then the owner's heads.accept after it."""
-        _write_key(self.dir, "draft-check", self.owner.comp_keys["draft-check"])
-        with contextlib.suppress(RD.NotReady):
-            self.draft_check()
-        self.clock.t += 1
-        st = self.owner.state()
-        s, out = self.call("POST", "/v1/circles/changes", self.signed([
-            ("release", "heads.accept", "heads.accept",
-             {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}})], ts=self.clock()))
-        assert s == 200, out
-
-    def draft_check(self, driver=_NoGraph):
-        """One run of the real draft-check job over an empty graph and vault; `driver=None`: the graph is down."""
-        vault = os.path.join(os.path.dirname(self.dir), "vault")
-        os.makedirs(vault, exist_ok=True)
-        return DC.run(self.dir, driver() if driver else None, vault, self.clock())
-
+    # -- an old build's draft check (POST /v1/asks/:id/check, deprecated): answered `proceed` at once
     def ask_check(self, ask, text):
         s, out = self.call("POST", f"/v1/asks/{ask}/check",
                            {**self.text_signed("draft.check", P.dhash({"text": text})), "text": text})
-        assert s == 200 and out["state"] == "checking", out
+        assert s == 200 and out["state"] == "done", out
 
     def check_state(self, ask):
         s, out = self.call("GET", f"/v1/asks/{ask}/check")
@@ -466,9 +448,9 @@ class Kit:
         self.desk.drafter = drafter
         return proxy
 
-    def auto_ready(self, ask_id, verdict="proceed"):
-        """Suslik's draft for the ask written now, and draft-check's verdict over its text as desk-core asks for it
-        for an automatic circle (check-in/<ask>.auto.json, core_sched.auto_checks). Returns the draft's text."""
+    def auto_ready(self, ask_id):
+        """Suslik's draft for the ask written now, and desk-core's next look at the ask (core_sched.auto_now, as its
+        tick takes): from now its card says whether it goes. Returns the draft's text."""
         import core_sched as S
         if self.desk.drafter is None:
             self.drafting()
@@ -476,26 +458,13 @@ class Kit:
         o = self.desk.read_open(ask_id)
         sug = o.get("suggestion") or {}
         if sug.get("state") != "ready":
-            return None                       # held, over budget, or the model wrote no answer: nothing to check
-        r = self.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id)
-        S._request_auto_check(self.desk, r, sug["signed"], "en")
+            return None                       # held, over budget, or the model wrote no answer
         text = sug["signed"]["obj"]["text"]
-        if verdict is not None:
-            self.auto_verdict(ask_id, text, verdict)
-        return text
-
-    def auto_verdict(self, ask_id, text, cls="proceed"):
-        """draft-check's verdict over a draft desk-core asked about (its own key, as the job writes it), and desk-core's
-        next look at the ask (core_sched.auto_now, as its tick takes): from now its card says whether it goes."""
-        import core_sched as S
-        obj = {"v": 1, "k": "verdict", "body_sha256": P.dhash({"text": text}), "class": cls, "detail": "",
-               "at": self.clock()}
-        CH.write_atomic(os.path.join(self.dir, "check-out", f"{ask_id}.auto.json"), json.dumps(
-            compkey.sign_obj(self.owner.comp_keys["draft-check"], "draft-check", "verdict", obj)).encode())
         r, lc = self.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id), self.desk.load_card(ask_id)
         o = self.desk.read_open(ask_id) if lc is not None else None
         if r is not None and o is not None and r["state"] == "open":
             S.auto_now(self.desk, r, lc[0], o)
+        return text
 
     def flag(self, person, rng, at=None):
         """desk-core's flag request for a range, and the day signer's next run answering it (`flag`, `auto`)."""

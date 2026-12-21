@@ -54,14 +54,8 @@ def withheld(front) -> tuple:
 
 
 def own_text(front, ask_id) -> None:
-    """The owner's own words, through the real draft-check."""
-    front.kit.ask_check(ask_id, OWN)
-    front.kit.draft_check()
-    state, _ = front.kit.check_state(ask_id)
-    assert state == "done", state
-    verdict = json.loads(front.desk.db.one("SELECT verdict FROM checks WHERE ask=?", ask_id)["verdict"])
-    _decided(front, ask_id, kind="owner", body_text=OWN, preview_text=OWN,
-             extra={"body": {"text": OWN}, "check": P.dhash(verdict["obj"])})
+    """The owner's own words, his signed decision alone."""
+    _decided(front, ask_id, kind="owner", body_text=OWN, preview_text=OWN, extra={"body": {"text": OWN}})
 
 
 def refusal(front, ask_id) -> None:
@@ -96,8 +90,6 @@ KINDS = pytest.mark.parametrize("sends", [template, own_text, refusal], ids=["te
 
 @KINDS
 def test_after_a_change_of_his_every_kind_of_answer_still_leaves(front, sends):
-    if sends is own_text:
-        front.kit.draft_check_ready()
     ask_id = asked(front)
     saves(front)
     front.gate_round()                                     # the signers run, and the card is drafted on the new rows
@@ -112,8 +104,6 @@ def test_after_a_change_of_his_every_kind_of_answer_still_leaves(front, sends):
 
 @KINDS
 def test_a_record_desk_core_leaves_out_stops_every_kind_of_answer_until_it_is_back(front, sends):
-    if sends is own_text:
-        front.kit.draft_check_ready()
     ask_id = asked(front)
     path, raw = withheld(front)
     sends(front, ask_id)

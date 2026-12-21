@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """An invented owner's circles directory for the release path's tests and vectors: the genesis, his phone, the
-components' keys, signed release and askers records, signed rows, heads, flag statements, verdicts and decisions.
+components' keys, signed release and askers records, signed rows, heads, flag statements and decisions.
 
 Deterministic: every key, salt, nonce and signature (RFC 6979) comes from a label, so the vectors it makes are byte for
 byte the same on every run. Only for tests and vectors; nothing in a running component imports it.
@@ -236,10 +236,6 @@ class World:
         """The owner's proof that he approved an answer to `to.person`: one decision's sender leaf (§10)."""
         d = self.decision("ak_0", "ab" * 32, to, kind, "Yes, Tuesday works.", "Yes, Tuesday works.", **kw)
         return {"C": d["C"], "env": d["env"], "sender": d["sender"], "sig": d["sig"]}
-
-    def verdict(self, body_sha256, cls="proceed"):
-        return self.signed("draft-check", "verdict", {"v": 1, "k": "verdict", "body_sha256": body_sha256,
-                                                      "class": cls, "detail": "c2VhbGVk", "at": self.now})
 
     # ------------------------------------------------------------------------------------------------ decisions
 

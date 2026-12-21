@@ -19,7 +19,6 @@ import core_desk
 import core_readers as RDS
 import daysign as DS
 import desk_digest as DG
-import draftcheck as DC
 import export as EX
 import gate as G
 import genesis
@@ -59,9 +58,18 @@ def start_job(module):
     return start
 
 
+def legacy_key(d):
+    """draft-check is gone; desk-core signs old builds' `proceed` with its pinned key, made by the set-up alone and
+    only loaded (core_decide.legacy_verdict): before the set-up there is none."""
+    try:
+        return compkey.load(d, "draft-check")
+    except OSError:
+        return None
+
+
 STARTS = {"desk-core": lambda d: core_desk.Desk(d, host=HOST).priv, "desk-gate": lambda d: gate(d).key,
           "desk-export": start_job(EX), "day-signer": start_job(DS), "desk-llm-proxy": start_proxy,
-          "draft-check": start_job(DC)}
+          "draft-check": legacy_key}
 
 
 def set_up(d):

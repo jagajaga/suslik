@@ -395,7 +395,7 @@ C1, C2 = "c" * 64, "d" * 64     # two decisions' commitments (item.decision.C)
 def _answer_item(kind="owner", ask=ASK_ID, do="send", c=C1):
     sender = {"t": "decision.sender", "kind": kind, "do": do, "body": {"text": "Thursday after five"}}
     return {"type": "answer", "ask": ask, "decision": {"C": c, "env": {}, "page": {}, "sender": {"leaf": sender},
-                                                       "sig": ""}, "verdict": {"obj": {}}}
+                                                       "sig": ""}}
 
 
 def test_send_answer_refuses_templates_and_unknown_asks(fed, ctx):
@@ -415,7 +415,7 @@ def test_send_answer_goes_to_the_peer_that_asked(fed, ctx):
     assert path == "/v1/send" and sent["peer"] == A and out["send_at"] == (SEND_AT + 1) * 1000
     assert sent["frame"] == {"type": "answer", "id": out["id"], "re": ASK_ID, "body": {"text": "Thursday after five"}}
     assert peers.ID_RE.fullmatch(out["id"])
-    assert sent["decision"]["sender"]["leaf"]["kind"] == "owner" and sent["verdict"] == {"obj": {}}
+    assert sent["decision"]["sender"]["leaf"]["kind"] == "owner" and "verdict" not in sent
 
 
 def test_a_suspended_askers_answer_is_a_retryable_409_and_nothing_is_recorded(fed, ctx, monkeypatch):

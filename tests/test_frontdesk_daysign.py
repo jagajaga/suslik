@@ -1145,8 +1145,7 @@ DRAFT = "Alex is free on Tuesday, Wednesday and Thursday."
 
 
 def _drafted(w, rel, item, text=DRAFT) -> dict:
-    """{draft, verdict}: desk-llm-proxy's draft written from the item's rows and his-days statement, citing its first
-    row, and draft-check's `proceed` over its text."""
+    """{draft}: desk-llm-proxy's draft written from the item's rows and his-days statement, citing its first row."""
     import draft_schema as DSC
     own = rel.policies[CIRCLE]
     pol = {"intents": own["intents"], "where": own["intents"].get("whereabouts", "none"),
@@ -1156,7 +1155,7 @@ def _drafted(w, rel, item, text=DRAFT) -> dict:
            "context_sha256": DSC.context_sha256([r["obj"] for r in item["rows"]], his, DSC.not_ticked(pol)),
            "dropped": 0, "kind": "answer", "why": None, "text": text, "preview": None, "lang": "en",
            "used": [item["rows"][0]["obj"]["id"]], "missing": [], "model": "stand-in", "at": NOW - HOUR}
-    return {"draft": w.signed("desk-llm-proxy", "draft", obj), "verdict": w.verdict(CN.body_sha256(text))}
+    return {"draft": w.signed("desk-llm-proxy", "draft", obj)}
 
 
 def _entry(cal, item_over=None, obj_over=None, parse_kw=None, body=None):

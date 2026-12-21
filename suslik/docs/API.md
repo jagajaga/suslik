@@ -1107,7 +1107,8 @@ reads come from the cache).
   `Idempotency-Key`, and are refused when stale and shown again (§15.4). Approver changes are the exception: they
   are signed at send time and never queued. Refused offline, with `words.needsServer`:
   `POST /api/v1/circles/people/:id/preview`, `POST /api/v1/askers/invites`, "Send at this precision once",
-  `POST /api/v1/asks/:id/check` (it waits: "checking when online"), and every approvers-chain route:
+  `POST /api/v1/asks/:id/check` (deprecated, old builds only: it waits, "checking when online"), and every
+  approvers-chain route:
   `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:key`, `POST /api/v1/approvers/recovery/rotate` and
   `POST /api/v1/approvers/recovery/cancel`. A revocation still goes to the direct path at once ("The direct path",
   below).
@@ -1177,7 +1178,8 @@ only a hint.
    - the short fingerprint of each component key, for a person to compare if he wants.
 
    The genesis names every phase-2 component: `desk-core`, `desk-gate`, `desk-export`, `day-signer`,
-   `desk-llm-proxy` and `draft-check`, so the apps pin them all from the QR. It writes `circles/enrol/session.json`
+   `desk-llm-proxy` and `draft-check`, so the apps pin them all from the QR. (draft-check itself is gone; its key
+   stays in the genesis and signs only the compatibility `proceed` of `GET /api/v1/asks/:id/check`, below.) It writes `circles/enrol/session.json`
    (no secret in it): `{v: 1, id, components: {name: pub}, mac, expires_at}`,
    with `mac` = base64url(HMAC-SHA256(secret, `"suslik-components-v1"` ‖ dCBOR(components))). It waits 15 minutes.
 2. The app scans the QR (phones) or takes the typed code (the Mac), then reads the session:
@@ -1384,7 +1386,6 @@ FirstAsk = {"person": "pe_…", "registry_id": null | "<id>", "circle": null,
 CardItem = {
   "card": {"obj": Card, "sig": "<base64url>", "by": "desk-core"},
   "card_sha256": "<hex>",
-  "check": null | {"state": "checking" | "done" | "failed", "verdict": {"obj", "sig", "by": "draft-check"} | null},
   "previous": null | {"ask": "ak_…", "question": "<text>", "body": "<text>" | null, "at": 1795620000000},
   "receipt": null | {"obj", "sig", "by": "desk-gate"},
   "refusal": null | {"text", "preview"},
@@ -1483,7 +1484,7 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   automatically at {time} unless you answer first"), filling `{time}` from `release_at` in its own zone. `release_at`
   is the release moment (the digest's time plus 45 minutes) of the first digest at or after the question, its ready
   draft and this `goes: true` itself were all there. `goes: false`: nothing goes by itself, and the question waits
-  for him. That stays true when the reason clears without him (a draft or draft-check's verdict arriving): an answer
+  for him. That stays true when the reason clears without him (a draft arriving): an answer
   goes only at the release of a digest since whose time the card has said `goes: true` of that very text, without a
   break, so he always has "Goes automatically at {time}" in front of him for the whole 45 minutes before anything
   goes, and the app may say "Nothing goes out until you tap Send" whenever `goes` is false. Only a digest that went
@@ -1491,13 +1492,13 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   already past, `release_at` is the next digest's release. A change of his digest times or home zone starts the
   card's word again, so `release_at` may move later, never earlier than 45 minutes from the change. `why` says why (app words
   are not needed; the card's own lines say what he must do): `unavailable`, `hold`, `suspended`, `over_budget`,
-  `check_held` (the draft check held a text of his), `writing` (he sent the draft check another text), `undone` (he
+  `writing` (an old build posted a text of his own to `…/check` in the last 30 minutes), `undone` (he
   took its answer back), `first_ask` and `no_approval` (a first answer to a person always waits for him),
   `no_draft`, `not_an_answer` (a holding reply or a polite no), `auto_uncited` (the draft tells nothing of what it
-  was given), `checking` (draft-check has not looked at the draft yet), `later`, `substitute`, `auto_ungranted` (the
+  was given), `later`, `substitute`, `auto_ungranted` (the
   circle shares nothing of this kind of question), any `ready_reason` of an automatic answer (`unconfirmed`,
   `quote`, `today`, `blocking`, `auto_blocked`, `policy_precision`), or a code of the senders' check of the draft
-  (`auto_context`: what it was written from changed; `held`, `policy_contour`, `row_precision`, …; PROTOCOL.md §10).
+  (`auto_context`: what it was written from changed; `policy_contour`, `row_precision`, …; PROTOCOL.md §10).
 
 ```json
 GET /api/v1/asks/digest → {
@@ -1524,7 +1525,7 @@ biometric. `questions` are questions signed by the component that made them and 
 shows the words inside it. None is asked today (the calendar, "Seen all" and lapsed-mark questions are gone: the
 server decides those itself, PROTOCOL.md §9). An open card with no draft because his rows or his name were
 missing is redrafted within half a minute of their coming, and one whose flag statement is about to end is redrafted over
-the newest rows; neither is pushed again, and a card whose text went to the draft check in the last 30 minutes stays.
+the newest rows; neither is pushed again, and a card whose text an old build posted to `…/check` in the last 30 minutes stays.
 A decision signed over the card before answers `changed`, and the ask stays open.
 `marks`: every reader's signed mark, for the head-behind alarm.
 `release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers
@@ -1543,11 +1544,11 @@ One envelope holds one or more decisions, two leaves each (`decision.page`, `dec
 "link", asker, person}`. Both leaves name the card's ask id as `ask` (PROTOCOL.md §3); a page leaf naming another ask,
 or none, is refused as `bad_leaf`. Only a single card's decision may carry change leaves: "add …?" for this answer
 (`policy.widen` with `once: true` and `from_ask` this ask, whose leaf hash is the sender leaf's `widen`; one without
-`once: true` is refused as `not_once`), an accepted slot (`slot.accept`), or "No AI reads this" (`parse.substitute`). `kind: "owner"` bodies are signed one at a time, after their check (below).
+`once: true` is refused as `not_once`), an accepted slot (`slot.accept`), or "No AI reads this" (`parse.substitute`). `kind: "owner"` bodies are signed one at a time (below).
 `kind: "refusal"` is the polite no (the card item's `refusal`, re-rendered by the sender). `parts` on the sender leaf
 is "Send the parts I can answer" and Adjust (`[{n, precision?, range?, meeting?: "accept" | "suggest"}]`, narrowing
-only). "Add a sentence" is a template decision with `body: {text}` (the owner's sentence alone, checked first like an
-owner body, its verdict in `check`); the signed body is the template body, a blank line, then the sentence. A card
+only). "Add a sentence" is a template decision with `body: {text}` (the owner's sentence alone, in canonical form like an
+owner body); the signed body is the template body, a blank line, then the sentence. A card
 with a blocking flag is signed alone, its sender leaf carrying `flagged: true`. A single card's decision puts the page
 leaf at index 0 and the sender leaf at 1, its change leaves after them. A decision
 stays valid for 24 hours; desk-core accepts a queued offline one if the card's body and the rows behind it are
@@ -1562,8 +1563,7 @@ and the asker's suspension, the card's freshness (`changed`) and the peer approv
 already), `declined` (he declined the card: only "Tell {person} no" is taken, until `declined.until`), `expired`,
 `stale_card` (the card was redrafted: `card_sha256` differs), `not_once` (a widening not for this answer alone),
 `batch_change` (a change leaf in a
-batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_batch`, `no_check` (an owner body
-without a finished check), `held_needs_second` (a held verdict without `second: true`), `unconfirmed` (the phone
+batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_batch`, `unconfirmed` (the phone
 that asked is one he has not confirmed by its number).
 
 **Nothing goes to an unconfirmed phone.** A phone the askers chain names but has not confirmed, or never named, gets
@@ -1579,10 +1579,10 @@ POST /api/v1/asks/dismiss {"asks": ["ak_…"]}                → {"dismissed": 
 POST /api/v1/asks/:id/undo       signed: asks.undo (release) → {"applied": {"records", "heads", "marks"}, "ask": "ak_…",
                                      "decided": {"state", "slot_at", "line"}}
 POST /api/v1/asks/:id/release-hold   signed: hold.lift (changes) → {"person", "released": ["ak_…"], "applied", "words"}
-POST /api/v1/asks/:id/check      signed: op "draft.check", one text leaf; + {"text": "<body>", "lang": "<tag>"}
-     → {"state": "checking", "body": "<the canonical form>", "body_sha256", "words"}
+POST /api/v1/asks/:id/check      (deprecated) signed: op "draft.check", one text leaf; + {"text": "<body>", "lang": "<tag>"}
+     → {"state": "done", "body": "<the canonical form>", "body_sha256", "words"}
      | 422 {error, code: "not_canonical", "char": "U+202E", "at": 12}
-GET  /api/v1/asks/:id/check      → {"state": "none" | "checking" | "done" | "failed", "body_sha256",
+GET  /api/v1/asks/:id/check      (deprecated) → {"state": "none" | "done" | "failed", "body_sha256",
                                      "verdict": null | {"obj", "sig", "by": "draft-check"}, "words"}
 ```
 
@@ -1599,14 +1599,17 @@ GET  /api/v1/asks/:id/check      → {"state": "none" | "checking" | "done" | "f
   direct path stops a new decision until it is posted here too.
 - **Release hold** lifts the probe hold of the ask's person (`obj: "hold:<person>"`, body `{person}`); the held asks
   are redrafted.
-- **Owner-written bodies** (Edit, "Add a sentence"): the server puts the text in the canonical form
-  (PROTOCOL.md §11) and answers it; the app re-hashes and shows exactly that text. The app signs a **text
-  leaf** over the canonical body (op `draft.check`, `sha256` = the body's `body_sha256`, `dhash({"text": body})`, PROTOCOL.md §10 and §13)
-  and posts it with the text; draft-check accepts only such signed texts. The verdict's class is in clear and signed;
-  its detail is sealed to the audit key (the app opens it: contours touched, "names someone else"). Every finished
-  check is pushed (`asks`, "a draft-check result", §8.1) whether held or not. Then the decision: `kind: "owner"`,
-  `body: {text}`, `check`: hex(sha256(dCBOR(verdict obj))), and `second: true` when the owner confirmed a `held`
-  verdict in a second step.
+- **Owner-written bodies** (Send of Suslik's draft, Edit, "Add a sentence") go with no check: the decision the
+  owner signs is the authority. The body is in the canonical form (PROTOCOL.md §11), which desk-core and the
+  senders check again (`not_canonical`). The decision is `kind: "owner"`, `body: {text}`, posted directly.
+- **The check routes are deprecated**, kept only for app builds from before draft-check was removed: they still sign
+  a text leaf (op `draft.check`, `sha256` = the body's `body_sha256`, `dhash({"text": body})`, PROTOCOL.md §13),
+  post it here with the text, poll `GET`, and verify the verdict against the pinned `draft-check` key before they
+  sign the decision. The server puts the text in the canonical form and answers it, and at once signs a `proceed`
+  verdict `{v, k: "verdict", body_sha256, class: "proceed", at}` with the draft-check component key, so `state` is
+  `done` from the first poll (`failed` only on a server without that key). Such a build's decision still carries
+  `check` (the verdict's hash) and perhaps `second`; desk-core and the senders ignore both. New builds skip these
+  routes.
 
 ### "What would Dana get for…?" (previews)
 

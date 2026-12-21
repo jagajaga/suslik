@@ -98,7 +98,6 @@ for containers the scheduler starts).
 | `desk-egress` | `circles` | desk-public, desk-llm, egress |
 | `desk-export` | `jobs` | graph |
 | `day-signer` | `circles` | — |
-| `draft-check` | `jobs` | graph |
 | `ts-openclaw` | `tailnet` | browser |
 | `google-actions` | `google` | mcp, egress, contacts, addonmail |
 | `selfadmin` | `selfadmin` | egress, control |

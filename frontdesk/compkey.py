@@ -37,6 +37,11 @@ def _make(path: str) -> None:
         os.unlink(tmp)
 
 
+def load(circles_dir: str, component: str) -> ec.EllipticCurvePrivateKey:
+    """The key that is there, never a new one (OSError when there is none)."""
+    return _load(key_paths(circles_dir, component)[0])
+
+
 def load_or_make(circles_dir: str, component: str) -> ec.EllipticCurvePrivateKey:
     if component not in P.COMPONENTS:
         raise ValueError(f"unknown component {component}")
