@@ -5,7 +5,6 @@ answer"): what goes at the release moment is the drafter's text, exactly, after 
 passes (the senders' row check of every fact it was given, the draft check, the circle's policy then); with no ready
 answer, or any check failing, nothing goes and the question waits for him, never a template in its place. Invented
 names, ids and keys only."""
-import datetime as dt
 import json
 import os
 
@@ -318,119 +317,6 @@ def test_a_break_in_the_cards_word_after_the_digest_holds_it_to_the_next_release
     assert [x["ask"] for x in S.auto_release(kit.desk, kit.clock() + S.RELEASE_DELAY_MS)] == [a]
 
 
-def _hhmm(ms: int) -> str:
-    return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).strftime("%H:%M")       # the kit's home zone: UTC
-
-
-def _decided(kit, a) -> bool:
-    return kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "decided"
-
-
-def _goes_only_at_the_time_shown(kit, a, said_at: int, release: int) -> None:
-    """From `said_at` the card says it goes at `release`, at least the whole delay later; a tick every five minutes up
-    to a minute before it sends nothing, and the tick at that very time sends it. The day signer and desk-export run
-    first, as their timers do, so the rows hold to the end."""
-    assert S.RELEASE_DELAY_MS <= release - said_at < 2 * 3600_000, (said_at, release)
-    kit.release_run()
-    t = kit.clock()
-    while t < release - 60_000:
-        t = min(t + 5 * 60_000, release - 60_000)
-        kit.clock.t = t
-        S.tick(kit.desk)
-        assert is_open(kit, a), f"it went at {_hhmm(t)}, the card said {_hhmm(release)}"
-        assert card_item(kit, a)[0]["auto"] == {"goes": True, "release_at": release, "why": None}
-    kit.clock.t = release
-    S.tick(kit.desk)
-    assert _decided(kit, a)
-
-
-@pytest.mark.parametrize("before, past", [(10, "08:01"), (55, "08:01"), (55, "08:47")])
-def test_his_digest_moved_to_a_moment_past_never_sends_it_before_the_time_he_was_shown(kit, before, past):
-    """The review of #270 (round 3): the card says "Goes automatically at 09:45" (the 09:00 digest). `before` minutes
-    before that he moves his digest times to `past` (a moment already gone) and 10:00. That digest goes late, and
-    nothing goes at its release (10 or 55 minutes before the time he was shown, or at once); from the change the card
-    says 10:45, the time it goes. At 08:50 the 08:47 digest is only 3 minutes late, so it counts as on time: the
-    card's word starting again over the new times is what holds it then."""
-    first, a = first_then_another(kit)
-    auto_on(kit)
-    it, _ = card_item(kit, a)
-    old = it["auto"]["release_at"]
-    assert it["auto"]["goes"] and _hhmm(old) == "09:45" and _hhmm(NOW) == "08:00"
-    S.tick(kit.desk)
-    kit.clock.t = old - before * 60_000
-    kit.owner.commit("changes", "settings.set", "settings:digest",
-                     {"key": "digest", "value": {"times": [past, "10:00"]}})
-    it, _ = card_item(kit, a)
-    assert it["auto"]["goes"] and _hhmm(it["auto"]["release_at"]) == "10:45", it["auto"]
-    S.tick(kit.desk)                                               # the moved digest, late
-    assert is_open(kit, a) and not _decided(kit, a)
-    _goes_only_at_the_time_shown(kit, a, kit.clock(), it["auto"]["release_at"])
-
-
-def test_his_home_zone_moved_east_never_sends_it_before_the_time_he_was_shown(kit):
-    """The review of #270 (round 3), by reading: at 08:03 (UTC) his home zone moves to Berlin, where it is 09:03, so
-    the 09:00 digest's moment is 08:00 UTC, three minutes past, and that digest goes on time. Nothing goes at its
-    release, 08:45, though the card said 09:45 (UTC) until 08:03; from then the card says a time at least the whole
-    delay away. Two things hold it: the card's word starts again over the new zone (_same_times), and his days move
-    with his zone, so Suslik's draft is written again (a new ready_at)."""
-    first, a = first_then_another(kit)
-    auto_on(kit)
-    it, _ = card_item(kit, a)
-    assert _hhmm(it["auto"]["release_at"]) == "09:45"
-    S.tick(kit.desk)
-    kit.clock.t = NOW + 3 * 60_000
-    kit.owner.commit("changes", "home.set", "home", {"sha": kit._content(json.dumps({"tz": "Europe/Berlin",
-                                                                                    "days": {}}))})
-    said = kit.clock()
-    it, _ = card_item(kit, a)
-    assert it["auto"]["goes"] is False or it["auto"]["release_at"] >= said + S.RELEASE_DELAY_MS, it["auto"]
-    for t in range(said, NOW + 60 * 60_000, 5 * 60_000):          # through the 09:00 Berlin digest's release
-        kit.clock.t = t
-        S.tick(kit.desk)
-        assert is_open(kit, a), f"it went at {_hhmm(t)} UTC"
-
-
-def test_a_digest_sent_late_after_a_restart_releases_nothing_and_the_card_says_the_next(kit):
-    """The review of #270 (round 3, LOW): desk-core down over the 09:00 digest and its 09:45 release. Back at 09:50,
-    the app reads the card first: it says 11:45 (his next digest's), not "now". The late digest goes, and no release
-    runs with it; the draft goes at 11:45, which he has had in front of him since 09:50."""
-    first, a = first_then_another(kit)
-    kit.owner.commit("changes", "settings.set", "settings:digest",
-                     {"key": "digest", "value": {"times": ["09:00", "11:00"]}})
-    auto_on(kit)
-    it, _ = card_item(kit, a)
-    assert _hhmm(it["auto"]["release_at"]) == "09:45"
-    S.tick(kit.desk)
-    kit.clock.t = it["auto"]["release_at"] + 5 * 60_000            # 09:50, no tick since 08:00
-    it, _ = card_item(kit, a)
-    assert it["auto"]["goes"] and _hhmm(it["auto"]["release_at"]) == "11:45", it["auto"]
-    S.tick(kit.desk)                                               # the 09:00 digest, 50 minutes late
-    assert is_open(kit, a) and not _decided(kit, a)
-    assert card_item(kit, a)[0]["auto"] == it["auto"]
-    _goes_only_at_the_time_shown(kit, a, kit.clock(), it["auto"]["release_at"])
-
-
-def test_taken_out_of_the_circle_and_back_before_a_tick_starts_the_cards_word_again(kit):
-    """The review of #270 (round 3, LOW): after the digest's moment he takes the person out of the circle (the card
-    is gone: they wait to be placed), then puts them back a minute later, with no tick in between. The card's word
-    was broken: nothing goes at that digest's release."""
-    first, a = first_then_another(kit)
-    auto_on(kit)
-    assert card_item(kit, a)[0]["auto"]["goes"]
-    kit.clock.t = MOMENT + 5 * 60_000
-
-    def members(people):
-        s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/members", kit.signed([
-            ("release", "circle.members", f"members:{kit.circle}", {"circle": kit.circle, "people": people})]))
-        assert s == 200, out
-    members([])
-    kit.clock.t += 60_000
-    members([kit.person])
-    assert S.auto_release(kit.desk, RELEASE) == [] and is_open(kit, a) and fell(kit) == []
-    it, _ = card_item(kit, a)
-    assert it["auto"]["goes"] and it["auto"]["release_at"] > RELEASE
-
-
 def test_an_ask_of_a_circle_that_does_not_answer_by_itself_says_nothing(kit):
     first, a = first_then_another(kit)
     it, _ = card_item(kit, a)
@@ -505,10 +391,7 @@ def _cosign_entry(kit):
 @pytest.mark.parametrize("what, code", [
     ("holding", "auto_draft"), ("other_ask", "auto_draft"), ("dropped", "auto_draft"), ("row_gone", "auto_context"),
     ("verdict_held", "held"), ("verdict_other", "verdict_mismatch"), ("no_verdict", "signed_shape"),
-    ("his_other", "wrong_statement"), ("uncited", "auto_uncited"), ("cites_another", "auto_uncited"),
-    # the review of #270 (round 3): each rule of auto_draft on its own, so a slip in the one shared function fails here
-    ("flag_blocking", "auto_blocked"), ("part_row", "auto_quote"), ("verdict_signer", "wrong_signer"),
-    ("his_stale", "stale"), ("template", "auto_template")])
+    ("his_other", "wrong_statement"), ("uncited", "auto_uncited"), ("cites_another", "auto_uncited")])
 def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(kit, what, code):
     a, entry = _cosign_entry(kit)
     item = json.loads(json.dumps(entry["item"]))
@@ -526,27 +409,14 @@ def test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed(ki
         assert d["used"] and set(d["used"]) <= {r["obj"]["id"] for r in item["rows"]}     # it was not given
         used = [] if what == "uncited" else [*d["used"], "dy_not_given"]
         item["draft"] = compkey.sign_obj(key, "desk-llm-proxy", "draft", {**d, "used": used})
-    elif what in ("his_other", "his_stale"):                       # a his-days statement for another question, or
-        import draft_schema as DSC                                 # one past its not_after: the draft written from it
-        his = {**item["hisdays"]["obj"], **({"ask_sha256": "ab" * 32} if what == "his_other" else
-                                            {"not_after": kit.clock() - 1})}
+    elif what == "his_other":                                      # a his-days statement for another question,
+        import draft_schema as DSC                                 # the draft written from it
+        his = {**item["hisdays"]["obj"], "ask_sha256": "ab" * 32}
         item["hisdays"] = compkey.sign_obj(kit.owner.comp_keys["day-signer"], "day-signer", "hisdays", his)
         rel = SND.release_state(kit.owner.state())
         pol = SND._auto_policy(item, rel, kit.person, item["parse"]["obj"])[2]
         item["draft"] = compkey.sign_obj(key, "desk-llm-proxy", "draft", {
             **d, "context_sha256": DSC.context_sha256([r["obj"] for r in item["rows"]], his, DSC.not_ticked(pol))})
-    elif what == "flag_blocking":                                  # the day signer's "flag", though it says auto
-        item["flag"] = compkey.sign_obj(kit.owner.comp_keys["day-signer"], "day-signer", "flags",
-                                        {**item["flag"]["obj"], "flag": True, "auto": True})
-    elif what == "part_row":                                       # one of his own parts' facts, desk-export's
-        obj = {"v": 1, "k": "part", "id": f"p:{kit.person}:edge:likes", "person": kit.person, "key": "edge:likes",
-               "text": SWIM, "sha256": P.hx(SWIM.encode("utf-8")), "never": [], "tier": 1, "contours": ["ct_open"]}
-        item["rows"].append(compkey.sign_obj(kit.owner.comp_keys["desk-export"], "desk-export", "row", obj))
-    elif what == "verdict_signer":                                 # a verdict any component signed but draft-check
-        item["verdict"] = compkey.sign_obj(kit.owner.comp_keys["desk-core"], "desk-core", "verdict",
-                                           item["verdict"]["obj"])
-    elif what == "template":                                       # never the template: no draft, no verdict
-        del item["draft"], item["verdict"]
     else:
         v = {"v": 1, "k": "verdict", "body_sha256": P.dhash({"text": d["text"] if what == "verdict_held" else "x"}),
              "class": "held" if what == "verdict_held" else "proceed", "detail": "", "at": kit.clock()}

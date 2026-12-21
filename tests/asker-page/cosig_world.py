@@ -16,7 +16,6 @@ import time
 import chains as CH
 import compkey
 import daysign as DS
-import draft_schema as DSC
 import proto as P
 import reader as RD
 import sender as S
@@ -75,11 +74,10 @@ class RealDay:
         with open(os.path.join(self.dir, "days", *parts), encoding="utf-8") as f:
             return json.load(f)
 
-    def answer(self, ask_id: str, slot_at: int, text: str | None = None) -> tuple[dict, str]:
-        """The automatic answer to the gate's stored ask `ask_id` as desk-core hands it over: Suslik's written answer
-        (never a template), desk-llm-proxy's draft written from the day signer's own rows and draft-check's verdict
-        over its text, desk-core's bind, and the cosig `cosign` wrote. Each ask asks about its own day, and its text
-        says so, unless `text` is given. Returns (item, body)."""
+    def answer(self, ask_id: str, slot_at: int) -> tuple[dict, str]:
+        """The automatic answer to the gate's stored ask `ask_id` as desk-core hands it over: its parts from the day
+        signer's own run, desk-core's bind, and the cosig `cosign` wrote. Each ask asks about its own day, so no two
+        answers read the same. Returns (item, body)."""
         w = self.w
         now = int(w.clock.t * 1000)
         asker, cred, h, ask, received = w.gate.store.one(
@@ -104,23 +102,14 @@ class RealDay:
                  "ask_lang": ask["lang"], "ask_tz": ask["tz"], "translations": [], "model": "stand-in", "at": now,
                  "parse": {"asks": [{"intent": "availability", "range": {"from": day, "to": day}, "slot": None,
                                      "topic": None}], "about": "owner", "lang": "en"}}
-        row = self._days(PERSON, f"{day}.json")
         item = {"type": "auto", "ask": ask_id, "switches": [self.switch],
-                "rows": [row], "manifest": self._days(PERSON, "manifest.json"),
+                "rows": [self._days(PERSON, f"{day}.json")], "manifest": self._days(PERSON, "manifest.json"),
                 "flag": self._days("flags", f"{PERSON}_{day}_{day}.json"),
                 "parse": compkey.sign_obj(dp, "desk-llm-proxy", "parse", parse), "slot_at": slot_at,
                 "approved": self.approved}
         rel = S.release_state(w.owner.state())
-        pol = S._auto_policy(item, rel, PERSON, parse)[2]
-        body = text or f"I'm {row['obj']['state']} on {day}."
-        item["draft"] = compkey.sign_obj(dp, "desk-llm-proxy", "draft", {
-            "v": 1, "k": "draft", "ask_sha256": h, "asker": asker,
-            "context_sha256": DSC.context_sha256([row["obj"]], None, DSC.not_ticked(pol)), "dropped": 0,
-            "kind": "answer", "why": None, "text": body, "preview": None, "lang": "en", "used": [row["obj"]["id"]],
-            "missing": [], "model": "stand-in", "at": now})
-        item["verdict"] = compkey.sign_obj(w.owner.comp_keys["draft-check"], "draft-check", "verdict", {
-            "v": 1, "k": "verdict", "body_sha256": P.dhash({"text": body}), "class": "proceed", "detail": "",
-            "at": now})
+        head = S._signed(self._days("head.json"), "head", rel, "day-signer")
+        body = S.auto_body(item, rel, PERSON, parse, ask["lang"], ask["tz"], head, None, S.Ledger(), now)[0]
         obj = {"v": 1, "k": "auto", "ask": ask_id, "ask_sha256": h,
                "to": {"channel": "link", "asker": asker, "person": PERSON}, "body_sha256": P.dhash({"text": body}),
                "at": int(received * 1000) + 1}                        # desk-core binds as the ask comes in

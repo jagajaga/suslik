@@ -1468,10 +1468,7 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   for him. That stays true when the reason clears without him (a draft or draft-check's verdict arriving): an answer
   goes only at the release of a digest since whose time the card has said `goes: true` of that very text, without a
   break, so he always has "Goes automatically at {time}" in front of him for the whole 45 minutes before anything
-  goes, and the app may say "Nothing goes out until you tap Send" whenever `goes` is false. Only a digest that went
-  out on time releases anything: after desk-core was down over a digest, or once he moves his digest times to a time
-  already past, `release_at` is the next digest's release. A change of his digest times or home zone starts the
-  card's word again, so `release_at` may move later, never earlier than 45 minutes from the change. `why` says why (app words
+  goes, and the app may say "Nothing goes out until you tap Send" whenever `goes` is false. `why` says why (app words
   are not needed; the card's own lines say what he must do): `unavailable`, `hold`, `suspended`, `over_budget`,
   `check_held` (the draft check held a text of his), `writing` (he sent the draft check another text), `undone` (he
   took its answer back), `first_ask` and `no_approval` (a first answer to a person always waits for him),

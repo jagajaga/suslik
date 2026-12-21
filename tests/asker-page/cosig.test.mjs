@@ -2,8 +2,8 @@
 // A compromised desk-gate against the asker page, on the real day signer's co-signature (tests/asker-page/stand.py,
 // control cosig; cosig_world.py): the automatic answer carries the cosig frontdesk/daysign.py `cosign` wrote after the
 // senders' `cosign_check`, not one a test signed. A genuine one shows, labelled automatic. A gate that forges the cosig
-// with a key of its own, drops it, swaps it with desk-core's signature, or serves another ask's bind and cosig (over
-// the same words) in its place gets the answer shown as one the page could not check, never its text. At two widths, with a
+// with a key of its own, drops it, swaps it with desk-core's signature, or serves another ask's bind and cosig (and
+// its text) in its place gets the answer shown as one the page could not check, never its text. At two widths, with a
 // screenshot of each.
 //
 // Then mutants of lib.js's verifyAuto, each re-pinned in its own copy of the page: each must show the text of the case

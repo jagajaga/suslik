@@ -44,14 +44,6 @@ UNGRANTED = "test_what_the_circle_grants_nothing_of_is_refused_by_auto_draft_its
 UNGRANTED_APP = "test_the_app_is_told_the_circle_grants_nothing_of_it"
 UNCITED = "test_a_draft_that_cites_none_of_its_rows_waits_for_him_and_the_app_is_told"
 SWITCH = "test_a_switch_is_never_turned_on_for_what_the_circle_grants_nothing_of"
-MOVED = "test_his_digest_moved_to_a_moment_past_never_sends_it_before_the_time_he_was_shown"
-LATE = "test_a_digest_sent_late_after_a_restart_releases_nothing_and_the_card_says_the_next"
-BACK = "test_taken_out_of_the_circle_and_back_before_a_tick_starts_the_cards_word_again"
-
-
-def checkers(case: str) -> str:
-    """One case of CHECKERS, by its `what`."""
-    return f"{CHECKERS}[{case}]"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
 MUTANTS = [
@@ -184,37 +176,6 @@ MUTANTS = [
      '            if False:\n                pass', TESTS, SWITCH),
     ("the switch screen offers what the circle grants nothing of", "core_sched.py",
      "intent in F.TEMPLATE_INTENTS and R.granted(grants, intent),", "intent in F.TEMPLATE_INTENTS,", TESTS, SWITCH),
-    # the review of #270 (round 3): a digest moved, or sent late, never releases before the time the card said
-    ("a late digest's release sends", "core_sched.py",
-     "            if on_time(desk, m, now):\n                auto_release(desk, rel)",
-     "            if True:\n                auto_release(desk, rel)", TESTS, LATE),
-    ("a digest is kept as sent on time however late", "core_sched.py", "desk.db.set_meta(key, now)",
-     "desk.db.set_meta(key, True)", TESTS, LATE),
-    ("the card names the release of a digest that will go late", "core_sched.py", " and on_time(desk, m, now):", ":",
-     TESTS, LATE),
-    ("a change of his digest times keeps the card's word", "core_sched.py",
-     '    if desk.db.meta("auto_times") != basis:', "    if False:", TESTS, f"{MOVED}[55-08:47]"),
-    ("taken out of the circle and back before a tick keeps the card's word", "core_desk.py",
-     "        core_sched.auto_off(self)", "        pass", TESTS, BACK),
-    # ... never the template, in the one shared check (the asker page's own mutants: tests/asker-page/auto.test.mjs)
-    ("the shared check lets an automatic answer with no draft past its first rule", "sender.py",
-     '    _need(item.get("draft") is not None, "auto_template")', "    pass", VECTORS, REPLAY),
-    # ... and every rule of auto_draft has a vector or a case of its own
-    ("auto_draft takes a flag statement that flags the days, saying auto", "sender.py",
-     '_need(fobj.get("flag") is False and fobj.get("auto") is True, "auto_blocked")',
-     '_need(fobj.get("auto") is True, "auto_blocked")', VECTORS, REPLAY),
-    ("auto_draft lets his own part rows go by themselves", "sender.py", 'in ("quote", "part")), "auto_quote")',
-     'in ("quote",)), "auto_quote")', VECTORS, REPLAY),
-    ("auto_draft takes a verdict any component signed", "sender.py",
-     'v = _signed(item.get("verdict"), "verdict", rel, "draft-check")', 'v = _signed(item.get("verdict"), "verdict", rel)',
-     VECTORS, REPLAY),
-    ("auto_draft takes a his-days statement past its time", "sender.py",
-     "        _fresh(his, rel, head_days, now, chains)\n    _need(DS.context_sha256", "    _need(DS.context_sha256",
-     TESTS, checkers("his_stale-stale")),
-    ("auto_draft reads the draft as written in his language", "sender.py",
-     '    _canonical(text, lang, owner, {"ask": {"lang": ask_lang}})\n    rows = item.get("rows")',
-     '    _canonical(text, owner["lang"], owner, {"ask": {"lang": ask_lang}})\n    rows = item.get("rows")',
-     VECTORS, REPLAY),
     # desk-core's reissue of a refused draft
     ("a refused draft is reissued though a fact changed", "core_decide.py",
      "        SND.auto_draft(new, SND.release_state(st),", "        0 and SND.auto_draft(new, SND.release_state(st),",

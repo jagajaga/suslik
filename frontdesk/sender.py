@@ -1005,7 +1005,7 @@ def _check_found_trip(obj: dict, policy: dict, manifest: dict, rel: ReleaseState
     id or those days (a `trip.confirm` naming it, edited or deleted, or one whose body names days it meets: "Not
     right?" signs its dates, as the id changes with the evidence; `trip_overridden`), at his whereabouts
     precision, within the policy's contours, and never inside the circle's lead time (`trip_lead`): during a trip
-    "where are you?" stays "busy". Never in an automatic answer: auto_draft refuses one among its rows."""
+    "where are you?" stays "busy". Never in an automatic answer: auto_body refuses one in a part's dates."""
     tid, a, b = obj.get("trip"), obj.get("from"), obj.get("to")
     _need(isinstance(tid, str) and FOUND_TRIP.match(tid) is not None and obj["detected"] == tid
           and obj.get("record") is None and _iso(a) and _iso(b) and a <= b, "wrong_row")
@@ -1145,9 +1145,8 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
     - desk-core's bind and the day signer's co-signature over this ask, recipient and body (check_bind).
 
     The item: {type: "auto", ask, switches: [record hash], rows, manifest, flag, parse, slot_at, approved, bind,
-    cosig, draft, verdict}: Suslik's written answer (auto_draft), its body the draft's text. One with no `draft` is
-    refused (`auto_template`): an automatic answer is never a template. The Outcome carries the verified bind obj
-    (`bind`).
+    cosig}, and for Suslik's written answer also `draft` and `verdict` (auto_draft): its body is then the draft's
+    text, never a template. The Outcome carries the verified bind obj (`bind`).
 
     Only through _check: Stop all (first) and the suspension (last) are checked there, not here."""
     rel = state.rel
@@ -1170,9 +1169,14 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
         _need(entry["reason"] is None and not entry["name_place"] and not entry["cut"] and not entry["dropped"]
               and asker_range(asks[n]) is not None
               and entry["dates"] == [d.isoformat() for d in R.dates_of(asker_range(asks[n]))], "auto_blocked")
-    # Suslik's own written answer, the owner's choice for automatic circles, and nothing else: never a template
-    body, days, parts = auto_draft(item, rel, person, parse, asked["ask"]["lang"], ask_hash, asked["asker"],
-                                   _head(state, "day-signer"), _head(state, "desk-export"), ledger, now, state.chains)
+    if item.get("draft") is not None:      # Suslik's own written answer, the owner's choice for automatic circles
+        body, days, parts = auto_draft(item, rel, person, parse, asked["ask"]["lang"], ask_hash, asked["asker"],
+                                       _head(state, "day-signer"), _head(state, "desk-export"), ledger, now,
+                                       state.chains)
+    else:
+        body, days, parts = auto_body(item, rel, person, parse, asked["ask"]["lang"], asked["ask"]["tz"],
+                                      _head(state, "day-signer"), _head(state, "desk-export"), ledger, now,
+                                      state.chains)
     to = {"channel": state.channel, "asker": asked["asker"], "person": person}
     obj = check_bind(item, rel, ask_hash, to, body, asked["received_at"])
     out = _ok({"ask": item["ask"], "person": person, "asker": asked["asker"], "nonce": "", "ctr_key": "",
@@ -1180,6 +1184,32 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
     out.intents = sorted({part["intent"] for part in parts})
     out.bind = obj
     return out
+
+
+def auto_body(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang: str, ask_tz: str, head_days,
+              head_rel, ledger: Ledger, now: int, chains=P.CHAINS) -> tuple[str, int, list]:
+    """The automatic answer's body as every checker renders it for itself, with its released days and parts: the
+    senders from what the gate received, the day signer from the parse alone (it never holds the ask)."""
+    owner, p, pol = _auto_policy(item, rel, person, parse)
+    manifest = _day_manifest(item, rel, person, head_days, now, chains)
+    rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, head_rel, now, chains)
+    parts = resolve_parts(p, None, pol, {}, manifest["from"])
+    for part in parts:
+        _need(part["range"] is not None, "no_range")
+        for d in R.dates_of(part["range"]):
+            _need(manifest["from"] < d.isoformat() <= manifest["to"], "today")
+        for t in R.trips_in(rows, person, part["range"]):      # a found trip goes only in a draft he approves
+            _need(t.get("detected") is None, "auto_found_trip")
+    flag = item.get("flag")
+    _need(flag is not None, "flagged")
+    fobj = _check_flag(flag, parts, {}, False, person, rel, head_days,
+                       now, chains)
+    _need(fobj is not None and fobj.get("auto") is True, "auto_blocked")     # unsorted or model-labelled patterns
+    lang = R.body_lang(p["lang"], owner["lang"])
+    body, _preview = R.render(parts, rows, lang, rel.wording, owner["name"], ask_tz, owner["lang"], person)
+    _canonical(body, lang, owner, {"ask": {"lang": ask_lang}})
+    days = _within_budget(released_days(parts, rows, person), person, rel, ledger, now)
+    return body, days, parts
 
 
 def _auto_policy(item: dict, rel: ReleaseState, person: str, parse: dict) -> tuple[dict, dict, list]:
@@ -1230,7 +1260,6 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
 
     Returns (body, released days, parts)."""
     import draft_schema as DS
-    _need(item.get("draft") is not None, "auto_template")      # never the template: a checked draft or nothing
     owner, p, pol = _auto_policy(item, rel, person, parse)
     for a in p["asks"]:                              # nothing granted, nothing goes: before the parts are made
         _need(R.granted(pol["intents"], a["intent"]), "auto_ungranted")
@@ -1367,12 +1396,17 @@ def cosign_check(entry, rel: ReleaseState, head_days: dict, ledger: Ledger, name
     person = a["person"]
     check_approved(item.get("approved"), rel, person)
     _need((resign or name not in ledger.asks) and name not in rel.undone, "replay")
-    # Suslik's written answer and nothing else (auto_draft refuses a template, `auto_template`); also desk-export's
-    # rows it was written from, whose freshness it checks by their own not_after and heads (it reads no export head)
-    _need(isinstance(item.get("rows"), list) and all(
-        isinstance(r, dict) and r.get("by") in ("day-signer", "desk-export") for r in item["rows"]), "wrong_signer")
-    body, days, parts = auto_draft(item, rel, person, parse, parse["ask_lang"], obj["ask_sha256"],
-                                   parse["asker"], head_days, None, ledger, now)
+    if item.get("draft") is not None:     # Suslik's written answer: also desk-export's rows it was written from,
+        # whose freshness it checks by their own not_after and heads (it reads no export head)
+        _need(isinstance(item.get("rows"), list) and all(
+            isinstance(r, dict) and r.get("by") in ("day-signer", "desk-export") for r in item["rows"]), "wrong_signer")
+        body, days, parts = auto_draft(item, rel, person, parse, parse["ask_lang"], obj["ask_sha256"],
+                                       parse["asker"], head_days, None, ledger, now)
+    else:
+        _need(isinstance(item.get("rows"), list) and all(isinstance(r, dict) and r.get("by") == "day-signer"
+                                                        for r in item["rows"]), "wrong_signer")     # its own rows
+        body, days, parts = auto_body(item, rel, person, parse, parse["ask_lang"], parse["ask_tz"], head_days, None,
+                                      ledger, now)
     _need(obj["body_sha256"] == CN.body_sha256(body), "auto_bind")
     slot_at = item.get("slot_at")
     _need(isinstance(slot_at, int) and obj["at"] <= slot_at and obj["at"] <= now + AUTO_SKEW_MS

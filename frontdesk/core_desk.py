@@ -470,8 +470,6 @@ class Desk:
                 if r.body.get("on") is False:
                     import core_decide as D
                     D.resume_suspended(self, r.body["asker"])
-        import core_sched
-        core_sched.auto_off(self)            # a card that stopped going by itself says so now, not at the next tick
 
     def marks(self) -> list:
         """Every reader's signed mark (marks/<reader>/mark.cbor, PROTOCOL.md §9), passed on unread."""

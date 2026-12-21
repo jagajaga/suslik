@@ -18,7 +18,6 @@ import sender as SND
 from core_desk import DAY_MS, Desk, channel_of
 
 RELEASE_DELAY_MS = D.RELEASE_DELAY_MS
-DIGEST_ON_TIME_MS = 5 * 60_000     # a digest sent this long after its moment, or sooner, went out on time
 RECOMMENDED_UNEDITED = 20
 LEARN_MIN = 3
 
@@ -45,7 +44,7 @@ def tick(desk: Desk) -> None:
     for m in D.digest_moments(desk, today, v):
         key = f"digest:{m}"
         if m <= now and not desk.db.meta(key):
-            desk.db.set_meta(key, now)                        # when it went: a late digest's release sends nothing
+            desk.db.set_meta(key, True)
             desk.redraft()                                    # ready cards are re-drafted at digest time (§8.4)
             if desk.db.one("SELECT 1 FROM asks WHERE state='open'"):
                 desk.event("digest", key, through_quiet=False)
@@ -53,25 +52,12 @@ def tick(desk: Desk) -> None:
         rkey = f"release:{m}"
         if rel <= now and not desk.db.meta(rkey) and desk.db.meta(key):
             desk.db.set_meta(rkey, True)
-            if on_time(desk, m, now):
-                auto_release(desk, rel)
+            auto_release(desk, rel)
     day_key = f"audit_head:{today.isoformat()}"
     if not desk.db.meta(day_key):
         desk.audit.sign_head(now)
         desk.db.set_meta(day_key, True)
         _prune(desk, now)
-
-
-def on_time(desk: Desk, m: int, now: int) -> bool:
-    """Whether the digest of moment `m` went out on time (within DIGEST_ON_TIME_MS of it), or, not sent yet, can still
-    go on time. Only such a digest's release sends anything by itself: one sent late (desk-core down over its moment,
-    or his digest times moved to a moment already past) would release less than the whole delay after he got it, or
-    at once. Its asks wait for the next digest, whose time the card says (auto_view). A digest recorded before its
-    sending time was kept (`True`) counts as on time."""
-    sent = desk.db.meta(f"digest:{m}")
-    if sent is None or sent is False:
-        return now <= m + DIGEST_ON_TIME_MS
-    return sent is True or (isinstance(sent, int) and sent <= m + DIGEST_ON_TIME_MS)
 
 
 def drop_sent(desk: Desk, now: int) -> None:
@@ -211,10 +197,10 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
     if not desk.auto_answers:
         return "unavailable", None
     v = desk.view()
-    if _off(v, r, card):
-        return "off", None
     circle = v.circle_of(r["person"])
     intents = [p["intent"] for p in card["parts"]]
+    if channel_of(r) != "link" or not circle or not intents or not all(v.auto.get((circle, i)) for i in intents):
+        return "off", None
     st = desk.state()
     rel = SND.release_state(st)
     if r["id"] in rel.undone:
@@ -272,18 +258,11 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
     return None, item
 
 
-def _off(v: F.View, r, card: dict) -> bool:
-    """auto_item's "off": the person's circle does not answer this question by itself (no circle, or a switch off)."""
-    circle = v.circle_of(r["person"])
-    intents = [p["intent"] for p in card["parts"]]
-    return channel_of(r) != "link" or not circle or not intents or not all(v.auto.get((circle, i)) for i in intents)
-
-
 def auto_view(desk: Desk, r, card: dict) -> dict | None:
     """What the apps show of an open ask an automatic circle would answer (suslik/docs/API.md `auto`): `goes`, and
     `release_at` (ms), the moment Suslik's draft leaves unless the owner answers first: the release moment of the
     first digest, from the one where the ask, its ready draft and this very `goes` (auto_shown) were all there, whose
-    release has not run yet and that goes out on time (on_time: never one already late). Not going: `why` (auto_item's reason), `release_at` null, and then nothing goes by
+    release has not run yet. Not going: `why` (auto_item's reason), `release_at` null, and then nothing goes by
     itself: auto_release sends only a draft whose card has said it goes since its digest's moment. None where the
     circle does not answer it by itself."""
     o = desk.read_open(r["id"])
@@ -298,10 +277,10 @@ def auto_view(desk: Desk, r, card: dict) -> dict | None:
     if not isinstance(ready_at, int):              # a draft from before ready_at was kept: it waits for the next one
         return {"goes": False, "release_at": None, "why": "later"}
     after = max(r["received_at"], ready_at, since)
-    v, today, now = desk.view(), desk.today(desk.home_tz()), desk.clock()
+    v, today = desk.view(), desk.today(desk.home_tz())
     for day in (today, today + dt.timedelta(days=1), today + dt.timedelta(days=2)):
         for m in D.digest_moments(desk, day, v):
-            if m >= after and not desk.db.meta(f"release:{m}") and on_time(desk, m, now):
+            if m >= after and not desk.db.meta(f"release:{m}"):
                 at = max(m + RELEASE_DELAY_MS, desk.clock())
                 return {"goes": True, "release_at": at + -at % 60_000, "why": None}
     return {"goes": False, "release_at": None, "why": "later"}
@@ -323,7 +302,6 @@ def _shown(desk: Desk, ask_id: str, text: str | None) -> int | None:
     if text is None:
         desk.db.x("DELETE FROM auto_shown WHERE ask=?", ask_id)
         return None
-    _same_times(desk)
     sha = D.body_sha256(text)
     desk.db.x("INSERT INTO auto_shown(ask, body_sha256, since) VALUES(?,?,?) ON CONFLICT(ask) DO UPDATE SET "
               "body_sha256=excluded.body_sha256, since=excluded.since WHERE body_sha256 != excluded.body_sha256",
@@ -333,32 +311,8 @@ def _shown(desk: Desk, ask_id: str, text: str | None) -> int | None:
 
 def _shown_by(desk: Desk, ask_id: str, text: str, moment: int) -> bool:
     """The card has said this very text goes by itself since `moment` or before (_shown), without a break."""
-    _same_times(desk)
     x = desk.db.one("SELECT body_sha256, since FROM auto_shown WHERE ask=?", ask_id)
     return x is not None and x["body_sha256"] == D.body_sha256(text) and x["since"] <= moment
-
-
-def _same_times(desk: Desk) -> None:
-    """The times the cards say come from his digest times and home zone. When either changes, every card's word starts
-    again (auto_shown emptied): a draft goes only once he has had the new time in front of him for the whole delay,
-    never at a release the old word earned, which could come sooner than the time he was shown, or at once."""
-    basis = json.dumps([D.digest_times(desk.view()), desk.home_tz()])
-    if desk.db.meta("auto_times") != basis:
-        with desk.db.tx() as db:
-            db.x("DELETE FROM auto_shown")
-            db.set_meta("auto_times", basis)
-
-
-def auto_off(desk: Desk) -> None:
-    """After a change he signed (Desk.on_applied): an ask whose circle no longer answers it by itself (the person out
-    of every circle, a switch off), or no longer open, loses its card's word at once, not at the next tick. Taken out
-    and placed back, or switched off and on, before that tick: the word starts again, never kept across the break."""
-    v = desk.view()
-    for x in desk.db.q("SELECT ask FROM auto_shown"):
-        r = desk.db.one("SELECT * FROM asks WHERE id=?", x["ask"])
-        lc = desk.load_card(x["ask"]) if r is not None and r["state"] == "open" else None
-        if lc is None or _off(v, r, lc[0]):
-            _shown(desk, x["ask"], None)
 
 
 def _auto_check_path(desk: Desk, side: str, ask_id: str) -> str:
