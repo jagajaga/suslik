@@ -627,9 +627,10 @@ MUTANTS = [
      'for c in rel.circles_of(r["person"]))', REVIEW, "blocked_and_in_another_circle"),
     ("the owner's list does not say who is blocked", "core_routes.py",
      '"blocked": rel.blocked_by(p)}', '"blocked": []}', REVIEW, "blocked_and_in_another_circle"),
+    # since #292 a blocked card has no part, so it has none to widen: what keeps the widening off is the part-less card
     ("a blocked person's card offers a widening", "core_desk.py",
-     '        widen = None if policy.get("blocked") else self._widen(parts, v, person)',
-     "        widen = self._widen(parts, v, person)", REVIEW, "blocked_and_in_another_circle"),
+     "            parse = None             # on a list that blocks: no part to answer, only the polite no",
+     "            pass", REVIEW, "blocked_and_in_another_circle"),
     ("a widening on a decision counts for someone blocked", "core_desk.py",
      '            if policy.get("blocked") and leaf.get("op") == "policy.widen":', "            if False:", REVIEW,
      "blocked_and_in_another_circle"),
