@@ -6,16 +6,14 @@
   python3 tests/asker-page/stand.py --port 0      prints one JSON line {port, fragment}, then serves until killed
 
 Control (POST /__stand/<what>, JSON): pending (the owner records the device, and sends a nonce unless {nonce: false};
-the asks desk-gate held for it go), nonce, confirm, fail (desk-core refused the newest ask), answer {text, forge?},
-auto {text} (phase 3: the owner's switch on, and an automatic answer at a release moment), auto_vector {variant} (an
-automatic answer the gate passed, for an invented ask, for the page's own checks), approvers (the doc GET
-/v1/approvers gives a signed-in page), advance {seconds}, words, evil_v1 {on}, repeat {on} (a gate listing every ask
-twice), down {on} (desk-gate gone: every /v1/ answer is the edge's 503), edge_rate {paths} (the edge's rate limit on
-those /v1/ paths: its 429, read from stack/public/asker-edge.Caddyfile), gate_rate {max} (desk-gate's own per-session
-limit, RATE_MAX, set to max; null restores it), and gate_forge {case} (a compromised desk-gate holding its own keys,
-serving a changed answer for the newest ask; see `_forge`; case "off" stops it), and cosig {case} (the real day
-signer's co-signed automatic answer for the newest ask, served as it is or tampered with; see `_cosig`; 501 on a
-branch without the co-signing service).
+the asks desk-gate held for it go), nonce, confirm, fail (desk-core refused the newest ask), answer {text, forge?}, auto {text} (phase 3: the owner's switch on, and an automatic answer at a
+release moment), auto_vector {variant} (an automatic answer the gate passed, for an invented ask, for the page's own
+checks), approvers (the doc GET /v1/approvers gives a signed-in page), advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/ answer is the edge's 503),
+edge_rate {paths} (the edge's rate limit on those /v1/ paths: its 429, read from stack/public/asker-edge.Caddyfile),
+gate_rate {max} (desk-gate's own per-session limit, RATE_MAX, set to max; null restores it), and
+gate_forge {case} (a compromised desk-gate holding its own keys, serving a changed answer for the newest ask; see
+`_forge`; case "off" stops it), and cosig {case} (the real day signer's co-signed automatic answer for the newest
+ask, served as it is or tampered with; see `_cosig`; 501 on a branch without the co-signing service).
 
 ASKER_PAGE_DIR serves the page from another directory (the browser tests' mutants of app.js and lib.js)."""
 import argparse
@@ -74,7 +72,6 @@ class Stand(G.Handler):
     world: World = None
     serve_html_under_v1 = False
     gate_down = False
-    repeat_asks = False
     edge_rate: tuple = ()
     # what a compromised gate serves instead: {"session_asker": str, "asks": {id: changes, or None to leave it out},
     # "extra": [asks]}
@@ -137,9 +134,6 @@ class Stand(G.Handler):
             if path == "/v1/approvers" and self.approvers_served and self.gate.session(self._cookie()):
                 return self._send(200, {**self.gate.approvers_doc(),
                                         **{k: v for k, v in self.approvers_served.items() if k != "head"}})
-            if self.repeat_asks and path == "/v1/asks" and (rsess := self.gate.session(self._cookie())):
-                asks = self.gate.asks(rsess)
-                return self._send(200, {"asks": asks + asks})
             sess = self.gate.session(self._cookie()) if self.forged else None
             if sess and path == "/v1/session" and "session_asker" in self.forged:
                 return self._send(200, {"asker": self.forged["session_asker"], "cred": sess["cred"],
@@ -276,8 +270,6 @@ class Stand(G.Handler):
                            {"lang": "en", "templates": {"holding": "Thanks, {owner} will see this soon."}})
         elif what == "evil_v1":
             type(self).serve_html_under_v1 = bool(body.get("on"))
-        elif what == "repeat":                            # a gate listing every ask twice
-            type(self).repeat_asks = bool(body.get("on"))
         elif what == "down":
             type(self).gate_down = bool(body.get("on"))
         elif what == "edge_rate":
@@ -319,20 +311,6 @@ class Stand(G.Handler):
         if case == "off":
             return {}
         w = self.world
-        if case == "owner_asker_extra":
-            # the owner's genuine answer to another asker (Bob), listed as one more ask of hers under its own id and
-            # hash: what another device of hers, holding no ask of its own to match, must still refuse. On its own:
-            # her asks' texts may be gone (desk-gate drops a text once it is passed on)
-            o = {"text": "Are you around on Sunday?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
-            oid, oh, now = "ak_" + os.urandom(6).hex(), P.ask_sha256(o), int(w.clock.t * 1000)
-            text = "Sunday works, Bob."
-            item = w.answer(oid, o, text=text, to={"channel": "link", "asker": "as_bob", "person": "pe_bob"})
-            d = item["decision"]
-            pf = G.page_form(d["env"], d["page"]["leaf"], d["page"]["index"], d["page"]["path"], d["sig"])
-            return {"text": text, "extra": [{"id": oid, "ask_sha256": oh, "received_at": now,
-                                             "no_answer_after": now + 86400000, "state": "answered", "answered_at": now,
-                                             "visible_until": now + 86400000,
-                                             "answer": {**pf, "body": {"text": text}}}]}
         ask_id, ask, cred, received = w.gate.store.one(
             "SELECT id, ask, cred, received FROM asks WHERE asker='as_dana' ORDER BY received DESC, rowid DESC")
         ask = json.loads(ask)

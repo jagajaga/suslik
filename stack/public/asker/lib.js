@@ -465,28 +465,6 @@ export async function verifyAnswer(ans, { chain, askId, askSha256, asker, seenHe
   return verifyOwnerSigned(ans, chain, revoked);
 }
 
-/** An owner's answer to an ask this browser did not send: one GET /v1/asks lists for a confirmed device because another
- *  device of the same asker sent it (the ux-asker-page plan's S4). `item` is the gate's list item as served, {id,
- *  ask_sha256, answer}; `ownIds` the Set of every ask id this browser kept when it asked. This browser never saw that
- *  question, and desk-gate drops its text on delivery, so the id and hash can only be the gate's: the answer passes
- *  every check verifyAnswer makes, against those, and so verifies only when the owner signed exactly that id and hash,
- *  for this pinned asker, with a key valid on a chain that holds `seenHead`, revoked nowhere, over this very text.
- *  An ask of this browser's own is refused here ("own ask"): it is checked only against the hash this browser kept
- *  (verifyAnswer), never against the gate's. An automatic answer is refused too ("auto"): its parse check needs the
- *  question's lang and tz and this browser's own key, which another device's ask does not have; it stays unchecked.
- *  What a lying gate can still do: list only some of this asker's asks, in any order, with any times (none of
- *  received_at, answered_at, visible_until is signed, and the page leaf names no time: its `t` is the leaf's type), so
- *  it can show an old answer of this asker's as if it were the newest. It cannot change a word of an answer, show one
- *  the owner signed for another asker or for another ask id, nor one signed by a key revoked on the chain or the
- *  direct path. Returns "" when it verifies, or a short reason. */
-export async function verifyOtherDevice(item, { chain, asker, ownIds, seenHead = null, revoked = new Set() }) {
-  if (!(ownIds instanceof Set)) return "own asks";
-  if (!item || typeof item !== "object") return "shape";
-  if (ownIds.has(item.id)) return "own ask";
-  if (item.answer?.auto === true) return "auto";
-  return verifyAnswer(item.answer, { chain, askId: item.id, askSha256: item.ask_sha256, asker, seenHead, revoked });
-}
-
 // ── phase 3: an automatic answer, verified by its envelope (the circles design §7.2, §19 phase 3) ──
 /** A component-signed object {obj, sig, by} (PROTOCOL.md §5), by `by` = the expected signer, with the key the
  *  approver chain enrolled for it. Returns the object, or null. */

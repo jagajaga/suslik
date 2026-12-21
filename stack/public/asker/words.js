@@ -7,8 +7,6 @@
 export const WORDS = {
   "en": {
     "ai_note": "Otherwise an AI may read it first, to draft an answer.",
-    "asked_elsewhere": "Asked on another device · {date}",
-    "auto_elsewhere": "An automatic answer may have come. Check the device you asked from.",
     "busy": "{owner} can't take new questions right now. Try again later. Your text is still here.",
     "cancelled": "Not sent: the passkey check was cancelled. Your text is still here.",
     "check_code_next": "Send the code to {owner}",
@@ -116,8 +114,6 @@ export const WORDS = {
   },
   "ru": {
     "ai_note": "Иначе вопрос сначала может прочитать ИИ, чтобы подготовить ответ.",
-    "asked_elsewhere": "Спрошено на другом устройстве · {date}",
-    "auto_elsewhere": "Возможно, пришёл автоматический ответ. Посмотрите на устройстве, с которого вы спрашивали.",
     "busy": "Сейчас {owner} не принимает новые вопросы. Попробуйте позже. Ваш текст на месте.",
     "cancelled": "Не отправлено: проверка ключа отменена. Ваш текст на месте.",
     "check_code_next": "Отправьте код",

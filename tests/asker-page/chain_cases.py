@@ -48,17 +48,14 @@ def form(o: Owner, key, name: str, chain="release", op="owner.name", body=None, 
 
 ASK = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
 ASK_ID = "ak_friday_2"           # the page's own ask; ak_friday_1 is an earlier one in the same words
-# asked on another device of the same asker: this browser never kept its text, only the gate lists its id and hash
-ELSEWHERE = {"text": "Can I borrow the ladder on Sunday?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
 
 
-def answer(o: Owner, key, text="Yes, come by at nine.", asker="as_dana", heads=None, ask_id=ASK_ID, extra=None,
-           ask=ASK) -> dict:
-    """An owner's answer to `ask` as GET /v1/asks serves it: the decision.page page form and the text, signed by `key`
+def answer(o: Owner, key, text="Yes, come by at nine.", asker="as_dana", heads=None, ask_id=ASK_ID, extra=None) -> dict:
+    """An owner's answer to ASK as GET /v1/asks serves it: the decision.page page form and the text, signed by `key`
     at the heads as they are now (or `heads`). `ask_id` None leaves the leaf's `ask` out; `extra` adds fields."""
     env = o.envelope("asks.decide", key=key, heads=heads)
     page = {"t": "decision.page", "salt": P.salt(), **({"ask": ask_id} if ask_id else {}),
-            "ask_sha256": P.ask_sha256(ask),
+            "ask_sha256": P.ask_sha256(ASK),
             "body_sha256": P.dhash({"text": text}), "to": {"channel": "link", "asker": asker, "person": "pe_dana"},
             "heads_approvers": env["heads"]["approvers"], **(extra or {})}
     s = P.sign_envelope(key, env, [page])
@@ -265,29 +262,6 @@ def main() -> None:
         assert thief["fingerprint"] == real["fingerprint"] and len(thief["records"]) == len(real["records"])
         out["fork"] = {**real, "ask_sha256": P.ask_sha256(ASK), "ask_id": ASK_ID,
                        "fork": {**thief, "answers": {"stolen": answer(o, stolen, "Free all week.")}}}
-
-        # answers to asks sent from another device of the same asker, as a confirmed device's GET /v1/asks lists them
-        # (the ux-asker-page plan's S4): the owner's to one such ask, to a second one, to another asker's in the same
-        # words, and to this page's own ask; a laptop's, whose key the chain revokes after it signed, and a tablet's,
-        # revoked on the direct path only
-        o = Owner(os.path.join(tmp, "other"))
-        laptop, tablet = P.new_key(), P.new_key()
-        add_approver(o, laptop)
-        add_approver(o, tablet)
-        lid, tid = P.key_id(P.pub_of(laptop)), P.key_id(P.pub_of(tablet))
-        ladder = {"text": "Yes, it is in the shed.", "ask_id": "ak_elsewhere_1", "ask": ELSEWHERE}
-        answers = {"elsewhere": answer(o, o.phone, **ladder),
-                   "elsewhere_to_bob": answer(o, o.phone, **ladder, asker="as_bob"),
-                   "second": answer(o, o.phone, "No, not this week.", ask_id="ak_elsewhere_2", ask=ELSEWHERE),
-                   "own": answer(o, o.phone),
-                   "laptop": answer(o, laptop, **ladder), "tablet": answer(o, tablet, **ladder)}
-        revoke = o.change("approvers", "approver.revoke", f"approver:{tid}", {"key": tid})
-        signed = o.sign("approver.revoke", [revoke], key=o.phone)
-        it = signed["leaves"][0]
-        narrowed = G.page_form(signed["env"], it["leaf"], it["index"], it["path"], signed["sig"])
-        o.commit("approvers", "approver.revoke", f"approver:{lid}", {"key": lid})
-        out["other"] = {**served(o), "answers": answers, "narrowed": [narrowed], "own_id": ASK_ID,
-                        "own_sha256": P.ask_sha256(ASK), "elsewhere_sha256": P.ask_sha256(ELSEWHERE)}
     out["fold"] = fold()
     print(json.dumps(out))
 
