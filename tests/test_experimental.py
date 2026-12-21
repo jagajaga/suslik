@@ -314,25 +314,18 @@ def test_a_failed_parts_run_is_a_failure(parting):
     assert exp.parts(False, runner=ran) == 1 and len(ran.calls) == 1
 
 
-def test_the_parts_run_in_contour_label_and_reach_the_subscription_read_only():
-    """The automatic parts are a command of contour-label (the one writer of labels/): it mounts his definitions
-    read-only and writes labels/, its own state and the subscription's cap only, with the memory the parts need; on an
-    experimental instance its model is the main instance's assistant's subscription, read-only, never made by Docker,
-    with no swap, and the first the kernel picks."""
+def test_the_parts_reach_the_main_instances_subscription_read_only():
+    """On an experimental instance, contour-label (and its automatic parts) has the main instance's assistant's
+    subscription as its model, read-only, never made by Docker, with no swap, and the first the kernel picks
+    (its main service: tests/test_stack.py)."""
     import yaml
-    loader = type("L", (yaml.SafeLoader,), {"yaml_constructors": {**yaml.SafeLoader.yaml_constructors,
-                  "!override": lambda ld, n: ld.construct_sequence(n), "!reset": lambda ld, n: None}})
-    main = yaml.load(open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8").read(), loader)
-    svc = main["services"]["contour-label"]
-    rw = [v for v in svc["volumes"] if isinstance(v, str) and not v.endswith(":ro")]
-    assert sorted(v.split(":")[-1] for v in rw) == ["/circles/labels", "/contour-state", "/subcap"], rw
-    assert svc["mem_limit"] == exp.PARTS_MEMORY == exp.LABEL_MEMORY and svc["read_only"] is True
-    assert "contour-parts" not in main["services"]
     over = yaml.load(open(os.path.join(ROOT, "stack", "optional", "suslik", "EXPERIMENTAL_OF_DATA_DIR.yml"),
-                          encoding="utf-8").read(), loader)["services"]["contour-label"]
+                          encoding="utf-8").read(),
+                     type("L", (yaml.SafeLoader,), {"yaml_constructors": {**yaml.SafeLoader.yaml_constructors,
+                          "!override": lambda ld, n: ld.construct_sequence(n)}}))["services"]["contour-label"]
     assert over["volumes"] == [{"type": "bind", "source": "${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/state",
                                 "target": "/oc-state", "read_only": True, "bind": {"create_host_path": False}}]
-    assert over["memswap_limit"] == svc["mem_limit"] and over["oom_score_adj"] == 1000
+    assert over["memswap_limit"] == exp.PARTS_MEMORY == exp.LABEL_MEMORY and over["oom_score_adj"] == 1000
 
 
 UPCOMING = [
