@@ -2,7 +2,7 @@
 // The Cloud card: pick Hetzner, DigitalOcean or another provider, check a token, pick a region and
 // a size, create the server. Everything that touches the network goes through the injected gate api.
 import { newNamePrefix, newSetupCode } from './base32.js';
-import { defaultSize, doCatalog, hetznerCatalog, parseBody, regionForTimeZone, sizesIn } from './catalog.js';
+import { RECOMMENDED_GB, defaultSize, doCatalog, hetznerCatalog, parseBody, regionForTimeZone, sizesIn } from './catalog.js';
 import { clearResume, loadResume, saveResume } from './resume.js';
 import { anchor } from './links.js';
 import { menu } from './paths.js';
@@ -165,6 +165,7 @@ export function renderCloud(deps) {
   let parts = [null, null];
   let region = '';
   let size = '';
+  let chosenSize = '';
   let cloudInit = '';
   let server = known;
   let wantDelete = false;
@@ -409,9 +410,10 @@ export function renderCloud(deps) {
       onChange: (v) => {
         region = v;
         if (deps.onRegion) deps.onRegion(region);
-        size = defaultSize(catalog.sizes, region) ?? '';
+        const options = sizesIn(catalog.sizes, region);
+        size = options.some((s) => s.id === chosenSize) ? chosenSize : defaultSize(catalog.sizes, region) ?? '';
         const select = body.querySelector('select[data-testid="cloud-size"]');
-        setOptions(select, sizesIn(catalog.sizes, region), size);
+        setOptions(select, options, size);
       },
     });
     const sizeSelect = selectField({
@@ -419,13 +421,13 @@ export function renderCloud(deps) {
       testid: 'cloud-size',
       options: here,
       value: size,
-      onChange: (v) => { size = v; },
+      onChange: (v) => { chosenSize = v; size = v; },
     });
     return [
-      message('Token accepted. Last choice: where the server stands and how big it is. The suggested ones are fine.', 'ok'),
+      message('Token accepted. Check the region, size and monthly price.', 'ok'),
       regionSelect,
       sizeSelect,
-      para('4 GB recommended: the memory graph runs a local model that needs about 2 GB. 2 GB is the minimum.', 'note'),
+      para('We recommend ' + RECOMMENDED_GB + ' GB for the assistant, memory and backups. The minimum is 2 GB, or 4 GB with the memory graph.', 'note'),
       deps.backupStep ? deps.backupStep(provider, region) : null,
       para('Create makes the server and installs Suslik on it. It is billed by ' + providerName(provider) + ' from now until you delete it.', 'note'),
       deps.aiStep ? deps.aiStep() : null,
@@ -469,7 +471,7 @@ export function renderCloud(deps) {
 
   function otherStep() {
     const parts2 = [
-      para('Create an Ubuntu 24.04 server with at least 2 GB of memory (4 GB recommended: the memory graph runs a local model that needs about 2 GB) at any provider. In its create-server form, paste this as cloud-init (also called user data):'),
+      para('Create an Ubuntu 24.04 server at any provider. We recommend ' + RECOMMENDED_GB + ' GB of memory. The minimum is 2 GB, or 4 GB with the memory graph. In its create-server form, paste this as cloud-init (also called user data):'),
     ];
     if (cloudInit === '') {
       if (deps.backupStep) parts2.push(deps.backupStep(null, ''));
@@ -557,6 +559,7 @@ export function renderCloud(deps) {
     }
     region = regionForTimeZone(catalog.regions, deps.timeZone ? deps.timeZone() : '');
     if (deps.onRegion) deps.onRegion(region);
+    chosenSize = '';
     size = defaultSize(catalog.sizes, region) ?? '';
     parts = [null, null];
     go('catalogReady');

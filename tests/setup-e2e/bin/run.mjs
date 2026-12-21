@@ -127,7 +127,7 @@ async function preflight({client, location, timeoutMin, capEur, linuxMinGb = 4, 
   // say where it can (an entry with a deprecation is going away). Run 45526495556 picked a type nbg1
   // priced but refused ("unsupported location for server type").
   const orderable = (t) => !Array.isArray(t.locations) || t.locations.some((l) => l.name === location && !l.deprecation && l.available !== false);
-  // 4 GB, the page's recommended (and preselected) size: two 2 GB VMs (cpx12) stopped answering
+  // The test VM keeps its 4 GB minimum. Two 2 GB VMs (cpx12) stopped answering
   // during the assistant step, ssh included (runs 45533359144 and 45540036931).
   const usable = types.filter((t) => current(t) && orderable(t) && t.architecture === 'x86' && t.memory >= linuxMinGb && Number.isFinite(gross(t))).sort((a, b) => gross(a) - gross(b));
   if (!usable.length) throw new Error(`no current x86 server type with ${linuxMinGb} GB or more is offered at ${location}`);
