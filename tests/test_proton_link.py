@@ -168,7 +168,14 @@ def test_main_account_scope(api, host, tmp_path, monkeypatch):
     assert pick(choice=choices[1]["key"])["state"] == "checking"
     assert "vaults" not in pick()
     wait_state("connected")
-    assert pick()["state"] == "connected"
+    # Status sees the saved token while the temporary account may still be
+    # logging out. Poll the picker through that cleanup just as the browser does.
+    for _ in range(250):
+        state = pick()["state"]
+        if state != "checking":
+            break
+        time.sleep(0.02)
+    assert state == "connected"
     assert api("GET", PATH)[1]["accounts"][0]["label"] == "primary"
     assert (tmp_path / "granted").exists()
     assert api("DELETE", PATH + "/accounts/bot")[0] == 404
