@@ -588,6 +588,7 @@ function runPage(gate) {
             : backups !== null && !backups.model().ready ? 'Choose where backups go above, or No backups, and fill in its fields; then this unlocks.'
             : ai.form().choice === 'claude-subscription' && !(signin && signin.ready()) ? 'Sign in with Claude above; then this unlocks.' : null),
           onAnswersChange: (cb) => onAnswers.push(cb),
+          backupChoice: () => backups?.state().choice,
           backupStep,
           aiStep: signinSlot,
           onRegion: (region) => { if (backups !== null) backups.setServerRegion(region); },
