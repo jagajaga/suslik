@@ -296,8 +296,9 @@ def opened_summary(kit, day=None):
 def sender_state(kit, ask_id):
     import sender as SND
     st = CH.verify(kit.dir)
+    row = kit.desk.db.one("SELECT received_at, cred_sha FROM asks WHERE id=?", ask_id)
     o = {"asker": kit.asker, "ask": kit.desk.read_open(ask_id)["ask"] if kit.desk.read_open(ask_id) else None,
-         "received_at": kit.desk.db.one("SELECT received_at FROM asks WHERE id=?", ask_id)["received_at"]}
+         "received_at": row["received_at"], "cred": row["cred_sha"]}        # the phone that asked, as desk-gate keeps it
     heads = {"day-signer": json.load(open(os.path.join(kit.dir, "days", "head.json"))),
              "desk-export": json.load(open(os.path.join(kit.dir, "release-head", "head.json")))}
     return SND.SenderState(rel=SND.release_state(st), heads=heads, channel="link", asks={ask_id: o},

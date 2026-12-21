@@ -52,7 +52,7 @@ class Scene:
             "sha": P.hx(self.st_content), "contours": ["ct_open"], "receivers": {"circles": [], "people": [PERSON]}})
         self.st_mark = mark.hash
         self.asks = {"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR + 900,
-                              "asked_at": NOW - 2 * HOUR}}
+                              "asked_at": NOW - 2 * HOUR, "cred": "cd" * 32}}     # her phone, confirmed above
         self.ask_sha = P.ask_sha256(ASK)
 
     def state(self, heads=None) -> S.SenderState:
@@ -687,6 +687,7 @@ def test_a_change_leaf_rides_only_with_one_card(scene):
 def test_an_unknown_ask_or_auto_item_is_refused(scene):
     item = scene.item()
     assert check(scene, {**item, "ask": "ak_unknown"}).code == "unknown_ask"
+    scene.asks["ak_1"]["cred"] = None
     out = check(scene, {**item, "type": "auto"})     # phase 3 is off here: no confirmed device, no switch
     assert not out.ok and out.code in ("unconfirmed", "auto_off", "bad_item")
 
@@ -849,6 +850,7 @@ def test_phase3_an_automatic_answer_passes_only_with_every_condition(scene):
     """§19 phase 3: a verified switch for that circle and template intent, the circle's own precision, a confirmed
     device, not a first ask, nothing about today, a verified no-flag, fresh slices."""
     item = auto_item(scene)
+    scene.asks["ak_1"]["cred"] = None                       # the gate's record names no phone the owner confirmed
     assert check(scene, item).code == "unconfirmed"
     ledger = auto_scene(scene)
     item = auto_item(scene)
@@ -971,7 +973,8 @@ def rendered(scene, item):
 
 def two_asks(scene):
     ask2 = dict(ASK, text="Free on Thursday?")
-    scene.asks["ak_2"] = {"asker": ASKER, "ask": ask2, "received_at": NOW - HOUR, "asked_at": NOW - 2 * HOUR}
+    scene.asks["ak_2"] = {"asker": ASKER, "ask": ask2, "received_at": NOW - HOUR, "asked_at": NOW - 2 * HOUR,
+                          "cred": "cd" * 32}
     return P.ask_sha256(ask2)
 
 
@@ -1056,8 +1059,75 @@ def test_a_revoked_device_gets_no_answer(scene):
     old = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
     scene.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
     assert check(scene, item, state=scene.state(old)).code == "device_revoked"
-    scene.asks["ak_1"]["cred"] = "ef" * 32                         # another device of the same asker still gets it
+    scene.w.confirm_device(ASKER, "ef" * 32)
+    scene.asks["ak_1"]["cred"] = "ef" * 32                         # another confirmed phone of hers still gets it
     assert check(scene, item, state=scene.state(old)).ok
+
+
+PHONE = "9a" * 32                       # a phone of Dana's the owner has not confirmed by its number (S8)
+
+
+def s8_items(scene, ask="ak_1"):
+    """One answer of each kind the owner can sign for this ask: a template, its parts (Adjust), his own words, the
+    polite no, and a card in a batch."""
+    text = "Sorry, I'm away that week. Let's talk in February!"
+    v = scene.w.verdict(CN.body_sha256(text))
+    owner = scene.item(kind="owner", body=text, preview=text,
+                       decision_kw={"body": {"text": text}, "check": P.dhash(v["obj"])})
+    owner["verdict"] = v
+    base = scene.item()
+    body, preview = rendered(scene, base)
+    _, (in_batch,) = batch(scene, [(ask, scene.ask_sha, "template", body, preview, {})])
+    no = "Alex can't answer this one."
+    return {"template": base, "parts": scene.item(adjust=[{"n": 0, "precision": "free_busy_day"}]), "owner": owner,
+            "polite no": scene.item(kind="refusal", body=no, preview=no),
+            "batch": dict(base, decision=in_batch)}
+
+
+def test_no_answer_of_any_kind_goes_to_a_phone_he_has_not_confirmed(scene):
+    """CIRCLES-RULES S8: whatever the owner signed (a template, part of it, his own words, the polite no, a card in a
+    batch), nothing goes to a phone he has not confirmed by its number: one the log never named, one named and
+    pending, one sent its code. Each goes once he confirms it (signed again at the heads of then)."""
+    w = scene.w
+    scene.asks["ak_1"]["cred"] = PHONE
+    items = s8_items(scene)
+
+    def codes():
+        nonlocal items
+        items, st = s8_items(scene), scene.state()
+        return {k: S.check_outbound(it, st, S.Ledger(), NOW).code for k, it in items.items()}
+    assert set(codes().values()) == {"unconfirmed"}                               # never named
+    w.commit("askers", "asker.pending", ASKER, {"asker": ASKER, "cred_sha256": PHONE})
+    assert set(codes().values()) == {"unconfirmed"}                               # named, pending
+    w.commit("askers", "asker.nonce", ASKER, {"asker": ASKER, "cred_sha256": PHONE, "nonce": w.b64("n9a"),
+                                              "ts": NOW - HOUR})
+    assert set(codes().values()) == {"unconfirmed"}                               # its code sent
+    w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": PHONE})
+    assert codes() == dict.fromkeys(items, "ok")                                  # confirmed: every kind goes
+
+
+def test_a_confirm_for_another_askers_phone_confirms_nothing_here(scene):
+    """S8: a confirm counts only under the asker whose log names that phone. Another asker's records for the same key
+    cut it off under both, so it never reads as Dana's confirmed phone."""
+    w = scene.w
+    scene.asks["ak_1"]["cred"] = PHONE
+    w.commit("askers", "asker.invite", "as_eve", {"asker": "as_eve", "person": "pe_eve", "token_sha256": "a2" * 32,
+                                                  "expires_at": NOW + DAY, "fingerprint": "bb" * 32})
+    w.confirm_device("as_eve", PHONE)
+    assert check(scene, scene.item()).code == "unconfirmed"          # never named under Dana: not hers
+    w.confirm_device(ASKER, PHONE)
+    assert check(scene, scene.item()).code == "device_revoked"       # named under two askers: cut off under both
+
+
+def test_a_revoked_phone_keeps_its_own_code_whatever_the_answer(scene):
+    """S8 adds `unconfirmed` and changes nothing for a revoked phone: `device_revoked`, before it, for every kind."""
+    scene.asks["ak_1"]["cred"] = PHONE
+    scene.w.confirm_device(ASKER, PHONE)
+    items = s8_items(scene)
+    scene.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": PHONE})
+    st = scene.state()
+    assert {k: S.check_outbound(it, st, S.Ledger(), NOW).code for k, it in items.items()} == \
+        dict.fromkeys(items, "device_revoked")
 
 
 def test_a_change_leaf_from_a_batch_never_takes_effect(scene):
