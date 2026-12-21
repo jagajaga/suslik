@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { CLAUDE_SIGNIN, cleanSignin, newSignin, signinPayload, signinProblem } from '../src/signin.js';
+import { CLAUDE_SIGNIN, resumeSignin, cleanSignin, newSignin, signinPayload, signinProblem } from '../src/signin.js';
 import { safeLink } from '../src/links.js';
 
 const fill = (a) => { for (let i = 0; i < a.length; i++) a[i] = i * 7 % 256; return a; };
@@ -51,4 +51,17 @@ test('a kept sign-in is read back only when it is ours', async () => {
   assert.equal(cleanSignin({ ...s, verifier: 'short' }), null);
   assert.equal(cleanSignin(null), null);
   assert.equal(cleanSignin({ ...s, code: 'wrong#code' }).code, '');
+});
+
+test('only the same resumed server gets an unused legacy code, once and while fresh', async () => {
+  const s = await newSignin(fill, sha256);
+  const old = { ...s, code: 'Example1#' + s.state, pastedAt: 1000 };
+  let saved = old;
+  const vault = { signin: () => saved, setSignin: (value) => { saved = value; } };
+  assert.equal(resumeSignin(vault, false, 1100), null);
+  saved = old;
+  assert.equal(resumeSignin(vault, true, 600000), null);
+  saved = old;
+  assert.equal(resumeSignin(vault, true, 1100), signinPayload(old.code, s));
+  assert.equal(resumeSignin(vault, true, 1101), null);
 });

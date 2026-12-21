@@ -28,8 +28,7 @@ import { stepCard, stepper, wizardMemory } from './steps.js';
 import { block, button, card, codeBlock, disclosure, field, line, message, para } from './ui.js';
 import { watchPaths } from './paths.js';
 import { VAULT_NOTE, tabVault } from './vault.js';
-import { renderSigninStep } from './signin-step.js';
-import { askToNotify, notify, signinPayload } from './signin.js';
+import { askToNotify, notify, resumeSignin } from './signin.js';
 import { RELAY_NOTE, relayAddress, relayTopic } from './relay.js';
 import { copyText } from './copy.js';
 
@@ -109,6 +108,7 @@ async function start() {
 function runPage(gate) {
   const api = createApi(gate);
   const vault = tabVault();
+  const resumedLinuxAddress = vault.get('linuxAddress');
   let failed = false;
   let current = null; // the path on screen: { dispose }
   let progress = null; // { dispose, mode }
@@ -183,10 +183,9 @@ function runPage(gate) {
     if (input && input.body) automation.onStatus(input.body);
   });
 
-  function answersReady(ai, cloud, backups, signin) {
+  function answersReady(ai, cloud, backups) {
     return ai.model().ready && backups !== null && backups.model().ready
-      && (!(info.prerelease && cloud) || downloadToken !== '')
-      && (ai.form().choice !== 'claude-subscription' || (signin !== null && signin.ready()));
+      && (!(info.prerelease && cloud) || downloadToken !== '');
   }
 
   // `onChange` runs on every keystroke: the token is one of the answers Create waits for, so
@@ -230,25 +229,6 @@ function runPage(gate) {
         onChange(m);
       } });
     return ai;
-  }
-
-  // The Claude sign-in box, when the AI is a Claude subscription (shown last before Create or the command).
-  // Its changes are passed on only once it is made: a kept sign-in draws at once, before the caller holds the box.
-  function signinBox(onChange) {
-    let made = false;
-    const box = renderSigninStep({ store: { signin: () => vault.signin(), setSignin: (v) => vault.setSignin(v) }, onChange: () => { if (made) onChange(); } });
-    made = true;
-    return box;
-  }
-
-  // What the server gets at its first answer: the pasted code and this page's verifier (signin.js), or nothing.
-  function earlySignin(ai, signin) {
-    return () => {
-      if (ai.form().choice !== 'claude-subscription' || signin === null) return;
-      const ready = signin.payloadSignin();
-      if (ready === null) return;
-      api.sendSigninCode(signinPayload(ready.code, ready));
-    };
   }
 
   function choose(path, remembered) {
@@ -390,9 +370,13 @@ function runPage(gate) {
       },
       sendKeysLate: () => { keySecrets(); gate.send({ kind: 'sendKeysLate' }); },
       servicesReady: () => (services ? services.ready() : true),
-      earlySignin: hooks.earlySignin,
+      // An older page could have collected a code just before this same server started.
+      // Never forward it to a new server, or replay a code that was already exchanged.
+      resumeSignin: () => resumeSignin(vault, mode === 'cloud'
+        ? saved?.provider === provider && saved?.serverId === server?.id && saved?.serverName === server?.name
+        : resumedLinuxAddress && resumedLinuxAddress === vault.get('linuxAddress') && wizardPath === 'linux'),
       onAction: (action) => {
-        // The server asks for a sign-in after all (the early code could not be used): say it where the person may be.
+        // Only notify when the server is ready to receive the code.
         if (action && action.kind === 'sign-in' && !signinNotified) {
           signinNotified = true;
           notify('Suslik needs you for a minute', 'Sign in with Claude to let setup finish.');
@@ -518,26 +502,13 @@ function runPage(gate) {
       }
       return backups.element;
     };
-    let signin = null;
     let ai = null;
-    // Claude's sign-in, last before Create: one holder the server card keeps, filled only for a subscription, so a
-    // choice changed after the card was drawn shows (or hides) it there.
-    const signinHolder = block('signin-slot', []);
-    const fillSignin = () => {
-      if (ai.form().choice !== 'claude-subscription') { signinHolder.replaceChildren(); return; }
-      if (signin === null) signin = signinBox(recheck);
-      if (signinHolder.firstChild !== signin.element) signinHolder.replaceChildren(signin.element);
-    };
     const recheck = () => {
       if (steps) steps.refresh();
       if (ai === null) return;
-      fillSignin();
-      // A retry can replace the controls after a code expires. Recheck the
-      // current buttons even when the previous form was also ready.
       for (const cb of onAnswers) cb();
     };
     ai = aiStep({ cloud: true }, remembered, () => { recheck(); resend.disabled = !ai.model().ready; });
-    const signinSlot = () => { fillSignin(); return signinHolder; };
     const token = tokenField(recheck);
     // The server refused a key (or other answers): the AI step comes back above the progress, and the
     // new answers go to the same server, through the same gate (no new server, nothing deleted).
@@ -566,7 +537,6 @@ function runPage(gate) {
     let serverMaybe = false;
     let cloudControl = null;
     const services = servicesStep();
-    const progressHooks = () => ({ services, earlySignin: earlySignin(ai, signin) });
     // Step 3, made once: it holds the server (and its listeners) from the first look on.
     function serverStep() {
       if (cardEl === null) {
@@ -583,18 +553,17 @@ function runPage(gate) {
           onServerMaybe: (maybe) => { serverMaybe = maybe; back.hidden = maybe; },
           onDispose: s.own,
           buildInfo: info,
-          answersReady: () => answersReady(ai, true, backups, signin),
+          answersReady: () => answersReady(ai, true, backups),
           answersWhy: () => (!ai.model().ready ? 'Go back to About you and check your name, time zone and AI settings.'
             : backups !== null && !backups.model().ready ? 'Choose where backups go above, or No backups, and fill in its fields; then this unlocks.'
-            : ai.form().choice === 'claude-subscription' && !(signin && signin.ready()) ? 'Sign in with Claude above; then this unlocks.' : null),
+            : null),
           onAnswersChange: (cb) => onAnswers.push(cb),
           backupStep,
-          aiStep: signinSlot,
           onRegion: (region) => { if (backups !== null) backups.setServerRegion(region); },
           linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
           onLinux: () => choose('linux'),
           onCreated: (srv) => startProgress('cloud', srv.provider, srv, [], changeAnswers,
-            () => (cloudControl ? cloudControl.again() : false), progressHooks()),
+            () => (cloudControl ? cloudControl.again() : false), { services }),
           onControl: (c) => { cloudControl = c; },
           // Try again: the old server is deleted; the card creates the new one, whose progress starts afresh
           onRecreate: () => {
@@ -616,7 +585,7 @@ function runPage(gate) {
     steps = answerSteps('cloud', ai, { element: token, ready: () => !(info.prerelease) || downloadToken !== '', hint: info.prerelease ? prereleaseHooks()?.tokenHint : undefined }, serverStep, 'step-next');
     // Another provider: the server the user made shows its address here, then the progress.
     s.api.on('serverKnown', (note) => {
-      if (note.id === '' && !progress) startProgress('linux', null, note, [cardEl], undefined, undefined, progressHooks());
+      if (note.id === '' && !progress) startProgress('linux', null, note, [cardEl], undefined, undefined, { services });
     });
     // A billed server from before a reload: straight to step 3, which resumes it (with the token this tab kept).
     const saved = loadResume();
@@ -629,12 +598,10 @@ function runPage(gate) {
     const s = scope();
     s.api.chooseLinux();
     const resend = button('Send the answers', sendAgain, { testid: 'answers-resend' });
-    let signin = null;
-    let signinNext = null;
     let backups = null;
-    const ready = () => answersReady(ai, false, backups, signin);
+    const ready = () => answersReady(ai, false, backups);
     let steps = null;
-    const recheck = () => { if (steps) steps.refresh(); resend.disabled = !ready(); if (signinNext) signinNext.disabled = !ready(); };
+    const recheck = () => { if (steps) steps.refresh(); resend.disabled = !ready(); };
     const ai = aiStep({ heading: false }, remembered, recheck);
     backups = renderBackupsStep({ provider: null, heading: false, initial: vault.backups(), onChange: () => { if (backups) vault.setBackups(backups.state()); recheck(); } });
     const services = servicesStep();
@@ -659,30 +626,9 @@ function runPage(gate) {
       showStep(v.element);
     }
 
-    // Step 4: the Claude sign-in first, for a subscription; then the command.
+    let polling = null;
     function commandStep() {
       steps.remember(4);
-      if (ai.form().choice === 'claude-subscription' && !(signin && signin.ready())) {
-        if (signin === null) signin = signinBox(recheck);
-        const v = stepCard({
-          path: 'linux', at: 4,
-          title: 'Sign in with Claude',
-          lede: 'Before the command: so setup on your machine runs to the end without you.',
-          time: 'about 1 minute',
-          body: signin.element,
-          next: { label: 'Show the command', onClick: () => { if (signin.ready()) reveal(); }, testid: 'linux-signin-next' },
-          back: { label: 'Back', onClick: backupsStep },
-        });
-        signinNext = v.next;
-        signinNext.disabled = !ready();
-        showStep(v.element);
-        return;
-      }
-      reveal();
-    }
-
-    let polling = null;
-    function reveal() {
       if (!ready()) return;
       askToNotify();
       sendAnswers(ai, false, backups);
@@ -709,7 +655,7 @@ function runPage(gate) {
       s.api.on('serverKnown', (note) => {
         if (polling) polling();
         polling = null;
-        if (!progress) startProgress('linux', null, note, [linuxCard], changeAnswers, undefined, { services, earlySignin: earlySignin(ai, signin) });
+        if (!progress) startProgress('linux', null, note, [linuxCard], changeAnswers, undefined, { services });
       });
       if (relay) polling = listenForMachine(s, code);
       showStep(linuxCard, back);

@@ -46,7 +46,7 @@ export const AI_CHOICES = [
   { id: 'chatgpt-subscription', label: 'Sign in with ChatGPT (Plus/Pro)', subscription: true, offered: false },
 ];
 // The setup page asks one question first, "How will Suslik think?", with Claude's subscription
-// preselected and marked as the one to take if you have Pro or Max (the owner's call).
+// preselected for existing Pro or Max users.
 export const AI_DEFAULT_CHOICE = 'claude-subscription';
 // The order the choices are offered in, and the line under each.
 export const AI_CHOICE_ORDER = ['claude-subscription', 'anthropic-key', 'openai-key'];
@@ -56,7 +56,7 @@ export const AI_CHOICE_TITLES = {
   'openai-key': 'An OpenAI API key',
 };
 export const AI_CHOICE_HINTS = {
-  'claude-subscription': 'Best if you already pay for Claude. Nothing to paste now: you sign in with Claude just before your server is made.',
+  'claude-subscription': 'Sign in during installation when your server is ready.',
   'anthropic-key': 'Pay Anthropic for what you use. You paste a key that starts with sk-ant-.',
   'openai-key': 'Pay OpenAI for what you use. You paste a key that starts with sk-.',
 };
