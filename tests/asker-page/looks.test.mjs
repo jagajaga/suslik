@@ -81,7 +81,7 @@ test("every screen of the asker page looks right at four widths, light and dark"
   const { code } = await control("pending");
   await page.locator("#code-row").waitFor({ timeout: 30000 });
   assert.equal((await page.locator("#code").textContent()).replace(/\s/g, ""), code);
-  await stateOf(page, q1).getByText("With Alex. No answer can reach you until the number is checked.").waitFor();
+  await stateOf(page, q1).getByText("With Alex. No answer can reach you until the code is checked.").waitFor();
   assert.equal(await page.locator("#device.now").count(), 1, "the steps card has the ring while the code waits");
   await screen(page, "s04-code", bad);
 

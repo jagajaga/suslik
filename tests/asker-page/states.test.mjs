@@ -48,7 +48,7 @@ test("every state of the asker page, at a phone's and a desktop's width", { skip
   await shots(page, "states-03-awaiting-confirmation");
   const { code } = await control("nonce");
   await page.reload();
-  await page.getByText("Alex will call or meet you and ask for this number", { exact: true }).waitFor();
+  await page.getByText("Send this code to Alex", { exact: true }).waitFor();
   assert.equal((await page.locator("#code").textContent()).replace(/\s/g, ""), code);
   await shots(page, "states-04-code");
 

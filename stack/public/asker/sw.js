@@ -6,11 +6,11 @@
 const TEXT = {
   "en": [
     "{host}",
-    "An answer came, or your number is ready."
+    "An answer came, or your code is ready."
   ],
   "ru": [
     "{host}",
-    "Пришёл ответ, или готово ваше число."
+    "Пришёл ответ, или готов ваш код."
   ]
 };
 

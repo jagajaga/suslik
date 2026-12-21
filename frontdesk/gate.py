@@ -230,14 +230,6 @@ def load_or_make_vapid(key_dir: str):
 
 # ---------------------------------------------------------------------------------------------------- what it reads
 
-def nonce_id(pf: dict | None) -> str | None:
-    """Which owner-signed nonce a page form of `asker.nonce` carries, as GET /v1/session names it: the first 16 hex of
-    its sha-256, never the nonce (the code is made from it), and null for none. A new nonce has a new id."""
-    if not pf:
-        return None
-    return hashlib.sha256(pf["leaf"]["body"]["nonce"].encode()).hexdigest()[:16]
-
-
 def page_form(env: dict, leaf: dict, index: int, path: list, sig: str) -> dict:
     """What a party that must not see the envelope gets (PROTOCOL.md §3): C instead of the envelope."""
     return {"C": P.commitment(env).hex(), "key": env["key"], "op": env["op"],
@@ -2300,12 +2292,10 @@ class Handler(BaseHTTPRequestHandler):
         v = self.gate.view()
         device = "confirmed" if (sess["asker"], sess["cred"]) in v.confirmed else \
             "pending" if v.known_creds.get(sess["cred"]) == sess["asker"] else "registered"
-        # whether GET /v1/nonce has this device's code now, and which nonce it is: with `device`, every step of the
-        # check in one cheap read the page repeats while it waits, so it learns of the code, of a new one in its place
-        # (the owner's "Send a new number"), and of the confirmation without a reload
-        pf = self.gate.nonce_for(sess)
+        # whether GET /v1/nonce has this device's code now: with `device`, every step of the check in one cheap read
+        # the page repeats while it waits, so it learns of the code and of the confirmation without a reload
         self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device,
-                         "nonce": pf is not None, "nonce_id": nonce_id(pf)})
+                         "nonce": self.gate.nonce_for(sess) is not None})
         return 200
 
     def _r_sign_out(self, sess, body, t0) -> int:

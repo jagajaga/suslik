@@ -83,8 +83,8 @@
         <button id="notify-code" class="quiet" type="button" data-w="notify_code" hidden></button>
         <p id="notify-code-state" class="state" hidden></p></li>
       <li id="step-code"><b></b><span></span>
-        <!-- no Copy: the owner asks for the number by call or in person, never by message -->
-        <div id="code-row" class="code-row" hidden><span id="code" class="code"></span></div></li>
+        <div id="code-row" class="code-row" hidden><span id="code" class="code"></span>
+          <button id="copy-code" type="button" data-w="copy"></button></div></li>
     </ol>
   </section>
   <section id="confirmed" class="card" hidden><p class="state ok" data-w="confirmed"></p></section>

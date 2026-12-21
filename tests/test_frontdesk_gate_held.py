@@ -6,7 +6,6 @@ the device. A held ask that waits too long, and any ask desk-core refuses, has f
 as sent or waiting. The page learns each step of the device check from one read it repeats. Invented names only."""
 import json
 import os
-import re
 import sqlite3
 
 import pytest
@@ -262,28 +261,15 @@ def test_the_session_tells_each_step_of_the_device_check_without_a_new_sign_in(w
             st, _, doc = srv.call("GET", "/v1/session", cookie=cookie)
             assert st == 200, doc
             assert doc["asker"] == "as_dana" and doc["cred"] == sess["cred"], doc
-            docs.append(doc)
-            return doc["device"], doc["nonce"], doc["nonce_id"]
-        docs = []
-        assert session() == ("registered", False, None)
+            return doc["device"], doc["nonce"]
+        assert session() == ("registered", False)
         body = {"asker": "as_dana", "cred_sha256": sess["cred"]}
         w.owner.commit("askers", "asker.pending", "as_dana", body)
-        assert session() == ("pending", False, None)
-        nonces = [P.b64u(os.urandom(8)) for _ in range(2)]
-        w.owner.commit("askers", "asker.nonce", "as_dana", {**body, "nonce": nonces[0], "ts": 1})
-        device, there, first = session()
-        assert (device, there) == ("pending", True) and re.fullmatch(r"[0-9a-f]{16}", first), first
-        assert session()[2] == first                         # the same nonce read again: the same id
-        # "Send a new number": a new nonce for the same device has a new id, so an open page shows the new code
-        w.owner.commit("askers", "asker.nonce", "as_dana", {**body, "nonce": nonces[1], "ts": 2})
-        device, there, second = session()
-        assert (device, there) == ("pending", True) and re.fullmatch(r"[0-9a-f]{16}", second) and second != first
+        assert session() == ("pending", False)
+        w.owner.commit("askers", "asker.nonce", "as_dana", {**body, "nonce": P.b64u(os.urandom(8)), "ts": 1})
+        assert session() == ("pending", True)
         w.owner.commit("askers", "asker.confirm", "as_dana", body)
-        assert session() == ("confirmed", False, None)       # GET /v1/nonce is null once confirmed
-        # the session names the nonce, and never carries it or the code made from it
-        pub = w.gate.store.one("SELECT pub FROM creds WHERE cred=?", (sess["cred"],))[0]
-        secret = [*nonces, *(P.confirmation_code(pub, "as_dana", n) for n in nonces)]
-        assert not [x for x in secret for d in docs if x in json.dumps(d)], docs
+        assert session() == ("confirmed", False)             # GET /v1/nonce is null once confirmed
     finally:
         srv.close()
 
@@ -295,7 +281,7 @@ def test_a_relayed_code_shows_on_the_session_before_the_chain_has_it(w):
         w.gate.relay_nonce(w.narrow("asker.nonce", {"asker": "as_dana", "cred_sha256": sess["cred"],
                                                     "nonce": P.b64u(os.urandom(8)), "ts": 1}, chain="askers"))
         st, _, doc = srv.call("GET", "/v1/session", cookie=cookie)
-        assert st == 200 and doc["nonce"] is True and re.fullmatch(r"[0-9a-f]{16}", doc["nonce_id"]), doc
+        assert st == 200 and doc["nonce"] is True, doc
     finally:
         srv.close()
 

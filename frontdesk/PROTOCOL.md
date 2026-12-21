@@ -1160,12 +1160,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     A reset also voids the nonces relayed under the old genesis. A suspended asker's devices stay confirmed.
   - Both rate limits answer `429 {"error":"rate"}`: the edge's per client address, and desk-gate's per session on
     `POST /v1/asks/options` and `POST /v1/push/options`. The page shows one line for either.
-  - `GET /v1/session` returns `{asker, cred, device, nonce, nonce_id}`, where `cred` is the credential's key hash,
-    `device` is `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`, `nonce`
-    says whether `GET /v1/nonce` has this device's code now, and `nonce_id` which nonce that is: the first 16 hex of
-    the sha-256 of its `nonce`, never the nonce or the code, and null for none. The page reads it again while the
-    device is unconfirmed, so it shows the code, a new code when the owner sends a new nonce, and the confirmation
-    without a reload.
+  - `GET /v1/session` returns `{asker, cred, device, nonce}`, where `cred` is the credential's key hash, `device` is
+    `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`, and `nonce` says
+    whether `GET /v1/nonce` has this device's code now. The page reads it again while the device is unconfirmed, so it
+    shows the code and the confirmation without a reload.
   - `DELETE /v1/session`, with no body (one is a bare 400), ends this session and nothing else: the device stays
     registered, confirmed and subscribed, and its other sessions stay live. It returns `200 {"ok": true}` with the
     cookie expired (`Max-Age=0`, the attributes it was set with); the ended cookie then gets the 404 of any other.
