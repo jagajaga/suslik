@@ -22,10 +22,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "frontdesk"))
-import draftcheck as DC  # noqa: E402
 import job_status as JS  # noqa: E402
-from frontdesk_core_kit import Kit  # noqa: E402
-from test_frontdesk_core import ready_ask  # noqa: E402
 
 
 def load(name, path):
@@ -144,7 +141,7 @@ class Box:
 
     def marks(self) -> None:
         import dirty
-        for reader in ("desk-export", "draft-check"):
+        for reader in ("desk-export",):
             for c in dirty.CHAINS:
                 p = self.circles / "marks" / reader / f"{c}.json"
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -231,15 +228,13 @@ def test_every_mode_has_a_timer_on_both_kinds_of_instance():
 def test_the_crontab_lines_start_only_circles_own_three_jobs(box):
     """Never contour-label (it costs money and the owner has not approved its schedule) nor anything that runs it."""
     box.set_up()
-    (box.circles / "check-in" / "a.json").write_text("{}")
     seen = set()
     for cmd in box.lines():
         assert box.cron(cmd) == 0
         seen |= set(box.runs)
-    assert seen == {RUN + "desk-export", RUN + "draft-check /app/draftcheck.py --look", RUN + "desk-inputs names",
-                    RUN + "desk-inputs calendar"}
+    assert seen == {RUN + "desk-export", RUN + "desk-inputs names", RUN + "desk-inputs calendar"}
     box.marks()
-    assert box.cron("desk-dirty") == 0 and box.runs == [RUN + "draft-check"]
+    assert box.cron("desk-dirty") == 0 and box.runs == []
     code = "\n".join(x for x in (ROOT / "scripts" / "circles-jobs.sh").read_text().splitlines()
                      if not x.lstrip().startswith("#"))
     assert "contour" not in code and "seal" not in code
@@ -282,7 +277,7 @@ def test_the_block_is_marked_and_each_line_stands_alone(box):
 # ── the minute job ─────────────────────────────────────────────────────────────────────────────────────────────────
 def test_before_the_set_up_and_with_nothing_due_the_minute_job_looks_and_starts_nothing(box):
     assert box.cron("desk-dirty") == 0
-    assert box.calls == [] and box.state("desk-dirty") == "ok" and box.state("draft-check") == "idle"
+    assert box.calls == [] and box.state("desk-dirty") == "ok"
     box.set_up()
     box.marks()
     logged = box.log()
@@ -291,16 +286,16 @@ def test_before_the_set_up_and_with_nothing_due_the_minute_job_looks_and_starts_
 
 
 def test_names_and_the_calendar_come_before_the_set_up_and_the_readers_within_a_minute_of_it(box):
-    """Both are there when the owner sets circles up; only desk-export and draft-check need his genesis."""
+    """Both are there when the owner sets circles up; only desk-export needs his genesis."""
     for cmd, what in (("names", "names"), ("horizon", "calendar")):
         assert box.cron(cmd) == 0 and box.runs == [RUN + f"desk-inputs {what}"]
     assert box.state("registry-names") == box.state("calendar-horizon") == "ok"
     assert box.cron("desk-dirty") == 0 and box.runs == []
-    assert box.state("desk-export") == box.state("draft-check") == "idle" and JS.main(["show", str(box.circles)]) == 0
+    assert box.state("desk-export") == "idle" and JS.main(["show", str(box.circles)]) == 0
     box.set_up()
     assert box.state("desk-export") == "never" and JS.main(["show", str(box.circles)]) == 1
     assert box.cron("desk-dirty") == 0
-    assert set(box.runs) == {RUN + "desk-export", RUN + "draft-check /app/draftcheck.py --look"}
+    assert set(box.runs) == {RUN + "desk-export"}
 
 
 def test_a_run_that_fails_or_only_waits_is_no_success(box):
@@ -334,17 +329,14 @@ def test_after_a_restore_the_readers_look_every_ten_minutes_or_when_something_wa
     box.set_up()
     box.marks()
     heads = box.circles / "desk" / "heads.json"
-    for reader in ("desk-export", "draft-check"):
+    for reader in ("desk-export",):
         (box.circles / "marks" / reader / "askers.json").unlink()
         (box.circles / "marks" / reader / "restored.json").write_text("{}")
     box.cron("desk-dirty")
-    both = {RUN + "desk-export", RUN + "draft-check /app/draftcheck.py --look"}
+    both = {RUN + "desk-export"}
     assert set(box.runs) == both
     box.cron("desk-dirty")
     assert box.runs == [] and box.state("desk-dirty") == "ok"
-    (box.circles / "check-in" / "a.json").write_text("{}")                  # nor for a text: it could not be checked
-    box.cron("desk-dirty")
-    assert box.runs == []
     heads.write_text(json.dumps({"heads": {**json.loads(heads.read_text())["heads"], "release": "h2"}}))   # he signed
     box.cron("desk-dirty")
     assert set(box.runs) == both
@@ -426,21 +418,21 @@ def test_a_run_during_a_deploy_fails_alone_and_the_next_one_works(box):
 
 def test_a_job_that_runs_is_not_started_twice_and_holds_up_no_other(box):
     box.set_up()
-    (box.circles / "check-in" / "a.json").write_text("{}")
     box.act("desk-export", f"""[ ! -e {box.root}/started ] || exit 0           # a second one, which must not be
 touch {box.root}/started; while [ ! -e {box.root}/go ]; do sleep 0.05; done\n""")
     first = subprocess.Popen(["/bin/sh", "-c", box.lines()["desk-dirty"]], cwd="/", env={"PATH": "/usr/bin:/bin"})
     try:
         end = time.time() + 30
-        while not ((box.root / "started").exists() and box.status("draft-check")):      # beside the long export
+        while not (box.root / "started").exists():                                     # the long export
             assert time.time() < end and first.poll() is None
             time.sleep(0.05)
         for cmd in ("desk-dirty", "horizon", "names"):
             assert box.cron(cmd) == 0
             if cmd == "desk-dirty":
-                assert RUN + "desk-export" not in box.runs and any("draft-check" in r for r in box.runs)
-        assert box.status("calendar-horizon")["rc"] == 0 and box.status("registry-names")["rc"] == 0
-        assert box.status("desk-dirty")["rc"] == 0 and box.status("desk-export") is None
+                assert RUN + "desk-export" not in box.runs
+        ran = {j: (box.status(j) or {}).get("rc") for j in ("calendar-horizon", "registry-names", "desk-dirty")}
+        assert ran == {"calendar-horizon": 0, "registry-names": 0, "desk-dirty": 0}, ran    # held up by no other job
+        assert box.status("desk-export") is None
     finally:
         (box.root / "go").touch()
         assert first.wait(30) == 0
@@ -460,76 +452,6 @@ def test_a_job_past_its_time_limit_is_ended_and_counts_as_failed(box):
     box.act("desk-export", "exit 0\n")
     box.cron("desk-dirty")
     assert box.state("desk-export") == "ok"
-
-
-# ── an owner's own text: desk-core and draft-check are the real ones ───────────────────────────────────────────────
-NEWER = 'if [ "$f" -nt "$out" ] || [ "$f" -ot "$out" ]; then'
-
-
-def checks_it(box) -> bool:
-    """One turn of the minute job: whether it started draft-check for a text."""
-    assert box.cron("desk-dirty") == 0
-    assert box.runs.count(RUN + "draft-check") == sum("draft-check" in r for r in box.runs) <= 1, box.runs
-    return RUN + "draft-check" in box.runs
-
-
-def own_texts(box) -> dict:
-    """What the script did at each step: an own text waits, is checked, is edited and is checked again."""
-    kit = Kit(box.data)
-    a = ready_ask(kit)
-    kit.draft_check_ready()
-    kit.draft_check()                                                  # its first look, which needs no text
-    seen = {"no text": checks_it(box)}
-    kit.ask_check(a, "Sorry, I am busy that day.")
-    seen["a text"] = checks_it(box)
-    kit.draft_check()
-    seen["its verdict, not collected yet"] = checks_it(box)
-    assert kit.check_state(a) == ("done", "proceed")
-    seen["collected"] = checks_it(box)
-    kit.clock.t += 60_000
-    kit.ask_check(a, "Sorry, that day does not work.")
-    seen["an edited text"] = checks_it(box)
-    kit.draft_check()
-    seen["the edited text's verdict"] = checks_it(box)
-    assert kit.check_state(a) == ("done", "proceed")
-    return seen
-
-
-WANT = {"no text": False, "a text": True, "its verdict, not collected yet": False, "collected": False,
-        "an edited text": True, "the edited text's verdict": False}
-
-
-def test_a_run_starts_for_each_own_text_and_only_while_it_has_no_verdict(box):
-    assert own_texts(box) == WANT
-
-
-@pytest.mark.parametrize("broken", [
-    'if [ ! -e "$out" ]; then',                      # an ask's second text starts nothing (the fault this replaced)
-    "if true; then",                                 # a run every minute until desk-core has collected the verdict
-], ids=["one verdict per ask", "a run every minute"])
-def test_the_rule_for_own_texts_can_fail(box, broken):
-    box.script(NEWER, broken)
-    assert own_texts(box) != WANT
-
-
-def test_a_run_starts_for_a_text_sent_while_the_last_run_was_writing(box, monkeypatch):
-    """The verdict's file is written after the second text's, yet answers the first: the script goes by the request a
-    verdict answers, not by which file was written last."""
-    kit, real = Kit(box.data), DC.verdict
-    a = ready_ask(kit)
-    kit.draft_check_ready()
-    kit.draft_check()
-    kit.ask_check(a, "Sorry, I am busy that day.")
-
-    def meanwhile(*args, **kw):
-        kit.ask_check(a, "Sorry, that day does not work.")
-        return real(*args, **kw)
-
-    monkeypatch.setattr(DC, "verdict", meanwhile)
-    assert kit.draft_check()["checked"] == 1
-    monkeypatch.undo()
-    assert checks_it(box)
-    assert kit.draft_check()["checked"] == 1 and kit.check_state(a) == ("done", "proceed")
 
 
 # ── what a run leaves behind ───────────────────────────────────────────────────────────────────────────────────────

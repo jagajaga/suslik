@@ -22,7 +22,7 @@ import sender as SND
 from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk, channel_of, unconfirmed
 from fdhttp import HttpError
 
-OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "verdict", "quotes", "slot_at",
+OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "quotes", "slot_at",
                  "switches", "signed", "asker", "nonce", "bind", "cosig", "approved", "draft"}
 
 
@@ -209,14 +209,8 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             return res("refused", "bad_leaf")
         if kind == "owner" and body_sha256(body["text"]) != sl["body_sha256"]:
             return res("refused", "bad_leaf")
-        chk = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
-        verdict = json.loads(chk["verdict"]) if chk and chk["verdict"] else None
-        if verdict is None or chk["body_sha256"] != body_sha256(body["text"]) \
-                or sl.get("check") != P.dhash(verdict["obj"]):
-            return res("refused", "no_check")
-        cls = verdict["obj"].get("class")
-        if cls == "failed" or (cls == "held" and sl.get("second") is not True):
-            return res("refused", "held_needs_second")
+        # no draft check: his signed decision is the authority. `check` and `second`, which builds from before its
+        # removal still sign, are taken and mean nothing
     o = desk.read_open(ask_id)
     sent_text = sl["body"]["text"] if kind == "owner" else None      # what the asker reads, for the sealed audit
     if kind == "refusal":
@@ -764,18 +758,15 @@ def load_approval(desk: Desk, person: str) -> dict | None:
 def _answer_item(desk, env, s, page, signed, card, o, checked, pending=None) -> dict:
     """PROTOCOL.md §10's outbound item: only the signed rows the body renders from, never a whole slice."""
     mat = material(desk, None, o, card, pending) if s["leaf"]["kind"] == "template" else None
-    chk = desk.db.one("SELECT verdict FROM checks WHERE ask=?", card["ask"])
     dec = {"C": P.commitment(env).hex(), "env": env, "page": {k: page[k] for k in ("leaf", "index", "path")},
            "sender": {k: s[k] for k in ("leaf", "index", "path")}, "sig": signed["sig"]}
     sub = next((i for i in checked["changes"] if i["leaf"]["op"] == "parse.substitute"), None)
     if sub is not None:
         dec["substitute"] = {k: sub[k] for k in ("leaf", "index", "path")}
-    with_verdict = s["leaf"]["kind"] == "owner" or s["leaf"].get("body") is not None
     return {"type": "answer", "ask": card["ask"], "decision": dec,
             "rows": list(mat["rows"].values()) if mat else [], "manifest": mat["manifest"] if mat else None,
             "flag": mat["flag"] if mat else desk.fresh_flag(card), "parse": card.get("parse"),
             "hisdays": mat["hisdays"] if mat else None,
-            "verdict": json.loads(chk["verdict"]) if chk and chk["verdict"] and with_verdict else None,
             "quotes": mat["quotes"] if mat else {},
             "_rows_obj": {k: x["obj"] for k, x in (mat["rows"] if mat else {}).items()}}
 
@@ -880,8 +871,10 @@ def release_hold(desk: Desk, ask_id: str, signed: dict) -> dict:
 
 
 def check_post(desk: Desk, ask_id: str, signed: dict, text, lang) -> dict:
-    """An owner-written body to draft-check (§7.6): the server's canonical form, signed by the owner over its hash,
-    written to check-in/; draft-check accepts nothing else."""
+    """Builds from before draft-check's removal ask it about his own words before they sign the decision (POST
+    /v1/asks/:id/check, deprecated): the server's canonical form, signed by the owner over its hash, answered at once
+    with a `proceed` (legacy_verdict). Nothing waits for it and no send needs it. The text is kept as the card's
+    newest own words (`_writing`), never read again."""
     if not isinstance(text, str) or not 1 <= len(text) <= 4000:
         raise HttpError(400, "bad_text")
     r = desk.db.one("SELECT * FROM asks WHERE id=?", ask_id)
@@ -896,59 +889,35 @@ def check_post(desk: Desk, ask_id: str, signed: dict, text, lang) -> dict:
         raise HttpError(422, "not_canonical", "sign the canonical form the server answered",
                         body=body, body_sha256=sha)
     desk._replay_check(signed["env"], desk.clock() + NONCE_KEEP_MS)
-    was = desk.db.one("SELECT verdict FROM checks WHERE ask=?", ask_id)
     now = desk.clock()
-    rec = {"signed": _strip(signed), "text": body, "lang": lang if isinstance(lang, str) else r["lang"],
-           "owner_lang": v.owner_lang, "asker_lang": r["lang"], "ask": ask_id, "at": now}
-    CH.write_atomic(os.path.join(desk.dir, "check-in", f"{ask_id}.json"), json.dumps(rec, ensure_ascii=False).encode(),
-                    mode=0o600)
+    verdict = legacy_verdict(desk, sha, now)
     desk.db.x("INSERT OR REPLACE INTO checks(ask, body_sha256, signed, verdict, state, at) VALUES(?,?,?,?,?,?)",
-              ask_id, sha, json.dumps(_strip(signed)), None, "checking", now)
-    if was and was["verdict"] and json.loads(was["verdict"])["obj"].get("class") == "held":
-        desk.redraft(person=r["person"])                  # a new text replaces the held one: no longer check_held
-    return {"state": "checking", "body": body, "body_sha256": sha}
+              ask_id, sha, json.dumps(_strip(signed)), json.dumps(verdict) if verdict else None,
+              "done" if verdict else "failed", now)
+    return {"state": "done" if verdict else "failed", "body": body, "body_sha256": sha}
+
+
+def legacy_verdict(desk: Desk, sha: str, now: int) -> dict | None:
+    """The `proceed` an old build waits for before it signs (PROTOCOL.md §13), signed with the draft-check key the
+    genesis pins, which only this signs now; None where that key is not here or not the pinned one."""
+    import compkey
+    try:
+        priv = compkey.load(desk.dir, "draft-check")
+    except (OSError, ValueError):
+        return None
+    if desk.state().components.get("draft-check") != P.pub_of(priv):
+        return None
+    return compkey.sign_obj(priv, "draft-check", "verdict",
+                            {"v": P.VERSION, "k": "verdict", "body_sha256": sha, "class": "proceed", "at": now})
 
 
 def check_get(desk: Desk, ask_id: str) -> dict:
+    """GET /v1/asks/:id/check (deprecated, check_post): the last answer given for this ask."""
     c = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
     if c is None:
         return {"state": "none", "body_sha256": None, "verdict": None}
-    if c["state"] == "checking":
-        _collect_verdict(desk, ask_id, c)
-        c = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
     return {"state": c["state"], "body_sha256": c["body_sha256"],
             "verdict": json.loads(c["verdict"]) if c["verdict"] else None}
-
-
-def _collect_verdict(desk: Desk, ask_id: str, c) -> None:
-    """draft-check's verdict on this request, once it is there. An ask has one verdict file, so one that answers an
-    earlier request (another text, or a time before this one) is not this one's: the check goes on waiting."""
-    p = os.path.join(desk.dir, "check-out", f"{ask_id}.json")
-    try:
-        with open(p, encoding="utf-8") as f:
-            v = json.load(f)
-    except (OSError, ValueError):
-        return
-    obj = v.get("obj") if isinstance(v, dict) else None
-    if not isinstance(obj, dict) or obj.get("body_sha256") != c["body_sha256"] \
-            or not isinstance(obj.get("at"), int) or obj["at"] < c["at"]:
-        return
-    pub = desk.state().components.get("draft-check")
-    ok = pub and v.get("by") == "draft-check" and \
-        P.component_verify(pub, "draft-check", "verdict", obj, v.get("sig", ""))
-    state = ("done" if v["obj"].get("class") in ("proceed", "held") else "failed") if ok else "failed"
-    desk.db.x("UPDATE checks SET verdict=?, state=? WHERE ask=?", json.dumps(v) if ok else None, state, ask_id)
-    if ok and v["obj"].get("class") == "held":            # the card reads check_held until he confirms it again
-        desk.redraft(person=desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)["person"])
-    try:
-        os.unlink(os.path.join(desk.dir, "check-in", f"{ask_id}.json"))
-    except FileNotFoundError:
-        pass
-    r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)
-    # every finished check is pushed, held or not, so the push itself says nothing (§8.1)
-    desk.event("check", f"check:{ask_id}:{c['body_sha256'][:16]}:{c['at']}", through_quiet=False)
-    if r:
-        desk.audit.append("draft.made", r["person"], ask_id, None, now_ms=desk.clock())
 
 
 def preview(desk: Desk, person: str, signed: dict, ask) -> dict:

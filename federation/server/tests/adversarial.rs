@@ -529,8 +529,8 @@ async fn a_suspended_askers_answer_is_held_and_goes_once_lifted() {
     let got = inbox(&a);
     a.side.chains.append("askers", "asker.suspend", "as_pr_b", json!({"on": true}));
     let ans = json!({"text": "Friday works."});
-    let (d, verdict) = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
-    let req = json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": d, "verdict": verdict});
+    let d = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
+    let req = json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": d});
     match a.fed.send(&req) {
         Err(federation::Error::Held(m)) => assert!(m.starts_with("asker_suspended:"), "{m}"),
         other => panic!("expected a hold, got {other:?}"),
@@ -539,8 +539,8 @@ async fn a_suspended_askers_answer_is_held_and_goes_once_lifted() {
     let queued: i64 = a.side.db().conn.query_row("SELECT COUNT(*) FROM pending_frames", [], |r| r.get(0)).unwrap();
     assert_eq!((open, queued), (1, 0), "the ask stays open and nothing is queued");
     // only the suspension is a hold: any other refusal while suspended stays a refusal, never a retryable 409
-    let (wrong, wv) = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_someone_else");
-    let other = json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": wrong, "verdict": wv});
+    let wrong = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_someone_else");
+    let other = json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": wrong});
     match a.fed.send(&other) {
         Err(federation::Error::Signer(m)) => assert!(!m.starts_with("asker_suspended"), "{m}"),
         other => panic!("expected fed-signer's refusal, got {other:?}"),

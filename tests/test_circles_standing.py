@@ -13,11 +13,10 @@ import pytest
 import core_readers as RDS
 import daysign as DS
 import dirty
-import draftcheck as DC
 import export as EX
 import job_status as JS
 import reader as RD
-from frontdesk_core_kit import NOW, _write_key
+from frontdesk_core_kit import NOW
 from test_circles_e2e import Front, NoGraph
 
 ONCE_A_MINUTE = 60_000
@@ -25,17 +24,17 @@ ONCE_A_MINUTE = 60_000
 
 class Started(Front):
     """Every reader as it runs: desk-gate's clock every 10 s and the day signer's loop every 5 s, each the one service
-    from the start; desk-export and draft-check once a minute while desk-dirty says that they are due."""
+    from the start; desk-export once a minute while its marks are missing."""
 
     def __init__(self, tmp, fast_ms: int):
         super().__init__(tmp)
         self.kit.clock.t = NOW - fast_ms                    # the set-up is dated NOW, by the device that signed it
-        _write_key(self.kit.dir, "draft-check", self.kit.owner.comp_keys["draft-check"])
-        self.looks = {"desk-gate": 0, "day-signer": 0, "desk-export": 0, "draft-check": 0}
+        self.looks = {"desk-gate": 0, "day-signer": 0, "desk-export": 0}
 
     def _due(self, reader: str) -> bool:
         d, heads = self.kit.dir, os.path.join(self.kit.dir, "desk", "heads.json")
-        return dirty.never_looked(d, reader) and not dirty.held_after_restore(d, reader, heads, self.now_ms)
+        missing = not all(os.path.exists(os.path.join(d, "marks", reader, f"{c}.json")) for c in dirty.CHAINS)
+        return missing and not dirty.held_after_restore(d, reader, heads, self.now_ms)
 
     def pass_time(self, ms: int, monkeypatch) -> None:
         """One thread, as if each ran by itself: the day signer's own loop, whose sleep is the rest of the desk."""
@@ -50,8 +49,7 @@ class Started(Front):
                 self.gate.tick()
             if last["minute"] is None or self.now_ms - last["minute"] >= ONCE_A_MINUTE:
                 last["minute"] = self.now_ms
-                for reader, run in (("desk-export", lambda: EX.run(self.kit.dir, NoGraph(), self.now_ms)),
-                                    ("draft-check", lambda: DC.look(self.kit.dir, now=self.now_ms))):
+                for reader, run in (("desk-export", lambda: EX.run(self.kit.dir, NoGraph(), self.now_ms)),):
                     if self._due(reader):
                         self.looks[reader] += 1
                         with contextlib.suppress(RD.NotReady):
@@ -79,12 +77,12 @@ def test_a_set_up_from_a_device_with_a_fast_clock_is_taken_once_its_time_has_com
         f.pass_time(NOW + 65_000 - f.now_ms, monkeypatch)
         rows = f.standing()
         assert {r: (x["state"], x["again_at"]) for r, x in rows.items()} == {r: ("ok", None) for r in rows}
-        assert sorted(rows) == ["day-signer", "desk-export", "desk-gate", "draft-check"]
+        assert sorted(rows) == ["day-signer", "desk-export", "desk-gate"]
         assert {x["why"] for x in rows.values()} == {None}
         assert not [r for r in f.kit.owner.state().records["release"]], "nothing was signed after the genesis"
         looks = dict(f.looks)
         f.pass_time(10 * 60_000, monkeypatch)
-        assert (f.looks["desk-export"], f.looks["draft-check"]) == (looks["desk-export"], looks["draft-check"])
+        assert f.looks["desk-export"] == looks["desk-export"]
     finally:
         f.close()
 
@@ -126,7 +124,7 @@ def test_the_doctor_takes_a_reader_that_looks_again_by_itself_for_no_fault(tmp_p
     try:
         monkeypatch.setenv("CIRCLES_DIR", f.kit.dir)
         monkeypatch.setattr(RDS.time, "time", lambda: (NOW - 1000) / 1000)
-        assert RDS.main() == 0 and capsys.readouterr().out.count("goes on by itself") == 4
+        assert RDS.main() == 0 and capsys.readouterr().out.count("goes on by itself") == 3
         monkeypatch.setattr(RDS.time, "time", lambda: NOW / 1000)
         assert RDS.main() == 1, "its time has come and none has looked"
     finally:
@@ -142,17 +140,15 @@ def test_the_state_shows_each_job_with_its_last_success_and_one_sentence(tmp_pat
             return {x["job"]: x for x in out["jobs"]}
         rows = jobs()
         assert {j: x["state"] for j, x in rows.items()} == {
-            "desk-dirty": "never", "desk-export": "never", "draft-check": "idle", "calendar-horizon": "never"}
-        assert rows["draft-check"]["line"] == "Nothing to do yet."        # nothing to check is not a job that stopped
+            "desk-dirty": "never", "desk-export": "never", "calendar-horizon": "never"}
         JS.write(f.kit.dir, "desk-dirty", 0, now_ms=f.now_ms)
         JS.write(f.kit.dir, "desk-export", 1, "desk-export: a line for the log", now_ms=f.now_ms)
-        JS.write(f.kit.dir, "draft-check", 4, "draft-check: waits", now_ms=f.now_ms)
         JS.write(f.kit.dir, "calendar-horizon", 0, now_ms=f.now_ms - 4 * 3_600_000)
         rows = jobs()
         assert rows["desk-dirty"] == {"job": "desk-dirty", "name": "Check for new work", "state": "ok", "at": f.now_ms,
                                       "ok_at": f.now_ms, "late_after_s": 300, "failed_at": None, "line": None}
         assert {j: x["state"] for j, x in rows.items()} == {
-            "desk-dirty": "ok", "desk-export": "failed", "draft-check": "waiting", "calendar-horizon": "late"}
+            "desk-dirty": "ok", "desk-export": "failed", "calendar-horizon": "late"}
         assert all(x["line"] for j, x in rows.items() if j != "desk-dirty")
         assert "for the log" not in json.dumps(rows), "the log's words are not for the app"
     finally:

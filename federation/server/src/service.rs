@@ -454,7 +454,6 @@ impl Fed {
         let now = req.get("now").and_then(Value::as_bool).unwrap_or(false);
         // an ask carries the owner's peer.ask approval; an answer the decision desk-core's outbound item carries
         let approval = req.get("approval").or_else(|| req.get("decision")).cloned().ok_or_else(|| Error::Bad("approval".into()))?;
-        let verdict = req.get("verdict").cloned().unwrap_or(Value::Null);
         if f.kind == Kind::Answer {
             // its own transaction: kept when fed-signer's answer is lost, or this dies before the frame is queued
             f.at = self.with_db(|db| Self::handed_over(db, &peer, &f))?;
@@ -494,7 +493,7 @@ impl Fed {
                 inbound = json!({"frame": dcbor::decode(&ask).map_err(|e| Error::Store(e.to_string()))?, "root": b64(&root)});
             }
             let cosig = self.signer.cosign(json!({"group": b64(&gid), "frame": f.to_value(), "recipients": [peer],
-                                                  "approval": approval, "verdict": verdict, "inbound": inbound}))?;
+                                                  "approval": approval, "inbound": inbound}))?;
             f.cosig = Some(cosig);
             let send_at = if now { now_s() } else { self.next_slot(now_s()) };
             self.queue_frame(db, &gid, &f, send_at)?;

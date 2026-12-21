@@ -34,7 +34,7 @@
     experimental.py desk-dirty | names | horizon [--dry-run]
         on the machine (cron: the lines `cron-block` prints), where the front desk is on
         (COMPOSE_PROFILES=experimental-circles): one scheduled job of circles, through scripts/circles-jobs.sh. There is
-        no scheduler and no Google token here. desk-dirty, every minute: desk-export and draft-check when they are due.
+        no scheduler and no Google token here. desk-dirty, every minute: desk-export when it is due.
         names and horizon, twice an hour: the front desk's copy of the main instance's people registry (the folded names)
         and calendar export, made by the container desk-inputs from read-only mounts (scripts/desk-inputs.py).
         Conservatively: fields that calendar export lacks read as "not organised by the owner", "made by the assistant"

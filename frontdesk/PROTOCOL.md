@@ -232,7 +232,7 @@ taken effect: the genesis; an `approver.revoke` from its record on, also one tha
 later; a rotation's `recovery.cancel` from its record on; a `recovery.rotate` once its day has passed. So when a
 device is revoked while a rotation is pending, the revocation's key stays in force after the rotation takes effect:
 the revoked device was given the rotation's. Everything sealed to the owner's devices is sealed to this key: the audit
-log, digest questions, draft-check's verdicts and the daily summaries.
+log, digest questions and the daily summaries.
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.
@@ -410,7 +410,7 @@ msg = "suslik-<component>-<kind>-v1" ‖ H(dCBOR(obj))        sig = raw r‖s
 ```
 
 Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `slice`, `manifest`, `flags` and `head` (desk-export and the day signer), `verdict`
-(draft-check), `parse` (desk-llm-proxy), `mark` (every reader), and `digest`. Vectors: `vectors/component.json`.
+(by `draft-check`'s key, now only desk-core's compatibility `proceed`, §13), `parse` (desk-llm-proxy), `mark` (every reader), and `digest`. Vectors: `vectors/component.json`.
 
 ## 6. Sealing
 
@@ -492,7 +492,7 @@ release objects:
 | quote row, part row, manifest, release head | `row`, `manifest`, `head` | `desk-export` | `release/`, `release-head/` |
 | parse | `parse` | `desk-llm-proxy` | (returned to desk-core) |
 | draft | `draft` | `desk-llm-proxy` | (returned to desk-core; kept in `desk-open/<ask>.json`) |
-| verdict | `verdict` | `draft-check` | `check-out/` |
+| verdict (old apps only, §13) | `verdict` | `draft-check`'s key, held by `desk-core` | (returned by `GET /v1/asks/:id/check`) |
 | card, audit head | `card`, `audit` | `desk-core` | `core/` |
 | bind (phase 3) | `bind` | `desk-core` | `check-in/auto/<ask>.json` |
 | bind co-signature (phase 3) | `bind` | `day-signer` | `days/auto/<ask>.json` |
@@ -674,15 +674,10 @@ release objects:
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
   - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with
     the same shape.
-- **Verdict**: `{v, k: "verdict", body_sha256, class: "proceed" | "held" | "failed", detail, at}`. draft-check
-  writes one for a text the owner signed (`check-in/<ask>.json`), or for the text of a written answer desk-llm-proxy
-  signed with `kind: "answer"` (`check-in/<ask>.auto.json` = `{draft, text, lang, owner_lang, asker_lang, ask, at}`,
-  whose `text` is the draft's, byte for byte; `draftcheck.drafted`), to `check-out/` under the same name. desk-core asks
-  for the second as soon as a draft of an automatic circle's ask is ready, and removes both files once the ask is no
-  longer open. The check is the same code over the same text either way.
-  - `detail` is sealed (§6, purpose `verdict`) to the approver devices' audit key.
-  - Without the data it compares against, the class is `failed` with `detail.reason` `no_graph` (no driver, or the
-    graph refused) or `no_vault`: nothing is called clean unchecked.
+- **Verdict** (deprecated): `{v, k: "verdict", body_sha256, class: "proceed", at}`. draft-check, which read the
+  owner's texts and Suslik's drafts before they left, is gone: nothing waits for a verdict, and no sender asks for
+  one. desk-core signs this object at once, `proceed` always, with the draft-check component key, only for old app
+  builds that still ask for it (§13).
 - **Receipt**: `{v, k: "receipt", ask, person, asker, released_days, at}`. This is the sender's own ledger entry.
   "Not the person's first answer" is never read from receipts: it is the owner's own approval, `approved` (§10).
 - **Reader mark**: `{v, k: "mark", reader, seqs: {chain: n}, heads, at}`.
@@ -776,7 +771,7 @@ release objects:
   or it was refused), and the card never shows it. desk-llm-proxy gives the same signed draft again for the same ask
   and facts for 15 minutes (in memory only), so a draft desk-core did not receive is not lost. Its clear text lives
   with the question in `desk-open/`, never in `circles.db`. **Send** is the owner's own words, `kind: "owner"`, with
-  `body.text` the draft's `text` (as he edited it, for **Edit**), its draft-check verdict first; **Decline** is quiet
+  `body.text` the draft's `text` (as he edited it, for **Edit**); **Decline** is quiet
   (the unsigned dismiss: nothing is sent), and **Tell {person} no** on the declined card is `kind: "refusal"`. Both
   signed ones are the decisions below, unchanged. An app that does not know the field ignores it.
 
@@ -831,8 +826,10 @@ leaves:
   whose `ask` is the outbound item's (`wrong_ask`); desk-core refuses the decision as `bad_leaf` first.
 - **sender:** `{t: "decision.sender", salt, ask, ask_sha256, do: "send", kind: "template" | "owner" | "refusal",
   card_sha256, to, body_sha256, preview_sha256, page_leaf, body?, check?, widen?, parts?, second?}`.
-  - `kind: "owner"` carries `body: {text}` and `check`: the verdict's hash, plus `second: true` when the owner
-    confirmed a held verdict.
+  - `kind: "owner"` carries `body: {text}`.
+  - `check` and `second` are what old app builds still sign (a verdict's hash, and the second step of a held one).
+    desk-core and every sender accept them and ignore them: no verdict is asked for on any send path, and the
+    decision the owner signed is the authority.
   - `parts` is the list of part numbers sent ("Send the parts I can answer"), and any Adjust as `[{n, precision?,
     range?}]`, which only narrows.
   - `widen` is the hash of a `policy.widen` change leaf in the same envelope (`asks.decide1` only). That widen is for
@@ -847,9 +844,6 @@ leaves:
 - **Bodies.** `body_sha256` = `dhash({"text": T})` for every kind (template, owner and refusal), where `T` is the
   outgoing body exactly as sent. A sender refuses a body whose `T` is not already in canonical form (§11). Likewise,
   `preview_sha256` = `dhash({"text": P})` over the owner-language preview.
-- **`check`** = `dhash(verdict.obj)`. The verdict travels beside the decision as `{obj, sig, by: "draft-check"}`. A
-  verdict of class `held` also needs `second: true` in the sender leaf, under `asks.decide1` (the owner confirms a
-  held text on that card alone; a sender refuses a `held` verdict under `asks.decide`). `failed` is never sent.
 - **`ask_sha256`.** For a link asker it is §7's canonical ask. For a peer it is `dhash(frame)` over the inbound MLS
   ask frame, co-signature included: `{v, type: "ask", id, at, body: {text, owner_only, lang?, tz?}, cosig}`. The
   frame names which peer asked which ask, which the link canonical ask does not.
@@ -864,7 +858,7 @@ leaves:
 { type: "answer", ask, decision: {C, env, page: {leaf, index, path}, sender: {leaf, index, path}, sig,
                                   substitute?: {leaf, index, path}},
   rows: [{obj, sig, by}], manifest: {obj, sig, by}, flag: {obj, sig, by} | null, parse: {obj, sig, by} | null,
-  verdict: {obj, sig, by} | null, quotes: {"<n>": [quote row ids]} }
+  quotes: {"<n>": [quote row ids]} }
 ```
 
 It names no time: the sender draws it (§12, `slot`).
@@ -877,8 +871,8 @@ It names no time: the sender draws it (§12, `slot`).
   refuses a second decision under the same envelope, whichever goes first (its ledger keeps `C`; `not_alone`). A
   decision that brings a change leaf (a `policy.widen` of Remember, or `substitute`, the owner's `parse.substitute`
   when "No AI reads this") must be one card's: under `asks.decide` the sender refuses it (`change_in_batch`).
-- **An owner-written body** (`kind: "owner"`), a `held` verdict's `second: true` and a `flagged: true` card are
-  valid only under `asks.decide1` (`not_alone`, `held`, `flagged`).
+- **An owner-written body** (`kind: "owner"`) and a `flagged: true` card are valid only under `asks.decide1`
+  (`not_alone`, `flagged`).
 - **Batches.** Every decision of a batch shares the envelope's nonce and counter. A sender sends each once, by its ask
   id, and refuses a nonce or counter it has seen under another envelope (`replay`). Its ledger keeps
   `nonces` and `ctrs` as `{c: hex C, at}`.
@@ -932,7 +926,7 @@ It names no time: the sender draws it (§12, `slot`).
   `unknown_signer`, `bad_component_signature`, `signed_shape`, `stale`, `older_than_head`, `below_heads_min`,
   `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `trip_overridden`, `trip_lead`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
-  `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
+  `body_hash_mismatch`, `over_budget`, `render`, `malformed`, `not_alone`,
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
   `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
   `one_of_two_days`, `passed`, `unconfirmed` (every answer, owner-signed or automatic), and for phase 3 `first_ask`, `auto_intent`, `auto_off`, `today`,
@@ -950,7 +944,7 @@ vectors (`type: "auto"` cases):
 
 ```
 { type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, hisdays, slot_at,
-  approved, bind, cosig, draft, verdict }
+  approved, bind, cosig, draft }
 ```
 
 **Suslik's written answer.** In a circle that answers by itself, what goes when the owner does not answer first is
@@ -975,8 +969,6 @@ The body is the draft's `text` exactly, and `sender.auto_draft` also requires, b
 - `draft_schema.context_sha256` over those rows, the his-days statement (`hisdays`, fresh, for this ask and person)
   and the parts the circle's policy does not share equals the draft's `context_sha256` (`auto_context`): every fact it
   was given is still there, saying the same, nothing came or left, and the circle shares what it shared;
-- `verdict` is draft-check's over exactly the text (`verdict_mismatch`), with `class: "proceed"` (`held`): a held
-  text never goes without the owner;
 - the flag statement (`flag: false`, `auto: true`) covers the parts' days and every day row's date.
 
 desk-core sends Suslik's written answer for an open ask at a digest's release moment only when, besides every rule
@@ -986,8 +978,8 @@ the whole delay, and nothing goes while, or after, the card says it waits for hi
 (within 5 minutes of its moment): one sent late, after desk-core was down over its moment or once his digest times
 moved to a time already past, releases nothing, and the card names the next digest's release. A change of his digest
 times or home zone, or the person taken out of the circle (or its switch turned off), breaks the card's word at
-once, even when put back before desk-core's next tick. Further, the ask is not held, suspended or over budget, the draft check did not hold a text of his for it
-(`check_held`), he has not sent the draft check another text for it, and it is not a first answer to the person
+once, even when put back before desk-core's next tick. Further, the ask is not held, suspended or over budget, he has not sent
+another text of his own for it through the old check route (`writing`, §13), and it is not a first answer to the person
 (`approved`), nor one whose answer he took back (`undone`). Anything short of that: nothing goes, and the question waits for him. The app reads the moment as the
 card item's `auto.release_at` (suslik/docs/API.md).
 
@@ -1142,7 +1134,7 @@ chain from `GET /v1/approvers`.
   person)`, which returns the body (in `lang`: the asker's language when a pack has it, else the owner's) and the
   owner-language preview, from the resolved parts and the rows' objects. Also `render_refusal` (the polite no),
   `render_holding` (the holding reply) and `with_sentence` ("Add a sentence": the template body, a blank line, the
-  owner's canonical sentence, which needs its own verdict). Its vectors are `vectors/render.json`, byte for byte.
+  owner's canonical sentence). Its vectors are `vectors/render.json`, byte for byte.
 - Every body that leaves is in canonical form, template bodies included.
 
 ## 12. Services and their APIs
@@ -1257,12 +1249,12 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     asker's own device and desk-core's intake did, never anything the owner decided. Times are ms. `POST /v1/asks`
     returns `{state, ask}`, `state` being `held` or `sent`.
   - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
-    index, path}}, rows, manifest, flag, hisdays, parse, verdict, quotes}`. A template's text is the senders' check's
+    index, path}}, rows, manifest, flag, hisdays, parse, quotes}`. A template's text is the senders' check's
     own rendering from the signed rows; desk-core need not send it, and a `body: {text}` it sends must be that same
     text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
     `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
   - Phase 3: an outbound `auto` item is `{type: "auto", ask, switches: [hash of each auto_switch.set record], rows,
-    manifest, flag, hisdays, parse, bind, cosig, slot_at, draft, verdict}`: Suslik's written answer, the only form
+    manifest, flag, hisdays, parse, bind, cosig, slot_at, draft}`: Suslik's written answer, the only form
     (§10; one with no `draft` is refused, `auto_template`). The gate takes only switches in its own release chain, on, the
     newest for their circle and intent, all of one circle, and not switched off on the direct path; then the senders'
     `check_auto`. **The binding.** No one signs an automatic answer per ask, so two components bind it to its ask,
@@ -1508,11 +1500,14 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   - op `preview`: `sha256` is the `ask_sha256` (§7) of the canonical ask `{text, owner_only: false, lang, tz}` the
     owner typed for "What would Dana get for…?". desk-llm-proxy accepts it in place of an asker assertion; nothing
     else accepts op `preview`.
-  - op `draft.check`: `sha256` is the `body_sha256` (§10) of an owner-written body in canonical form. draft-check accepts only texts signed
-    this way (`check-in/<ask>.json`: `{signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang, ask, at}`, `at` being the ms
-    desk-core wrote it). `check-out/<ask>.json` is the ask's one verdict file. It answers a request only when its
-    `body_sha256` is the request's and its `at` is not before the request's: draft-check checks anything else afresh
-    (an edited text, or the same one asked for again after `failed`), and desk-core waits for that verdict.
+  - op `draft.check` (deprecated, old app builds only): `sha256` is the `body_sha256` (§10) of an owner-written body
+    in canonical form, posted to `POST /v1/asks/:id/check`. There is no draft check any more: desk-core verifies the
+    leaf, and at once signs a `proceed` verdict (§9) over that body with the draft-check component key, which stays
+    pinned in the genesis for this alone (desk-core mounts `keys/draft-check/` read-only). `GET /v1/asks/:id/check`
+    returns it, so an old build that verifies it against the pinned key goes on to post its decision; without the
+    key the check says `failed`. The decision does not depend on it (§10: `check` and `second` are ignored), and new
+    builds post the decision directly. A text posted this way marks the card as one he is writing on for 30 minutes
+    (`writing`): it is not drafted again meanwhile, and its automatic answer waits.
 - **The invite link** is `https://<asker host>/#i=<asker id>&t=<token>&f=<fingerprint>`: the 128-bit invite token
   (base64url), and the genesis fingerprint (hex). `asker.invite` binds only `token_sha256` = hex(H(token bytes)), so
   no server ever holds the token.

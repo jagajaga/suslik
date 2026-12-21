@@ -444,8 +444,7 @@ def test_the_graphs_readers_of_the_vault_go_through_the_view(notes, view):
 
 
 def test_lexicon_is_a_file_of_its_own(tmp_path):
-    """draft-check's image takes lexicon.py without the rest of graph-tools, and does without its counts in silence when
-    it cannot be imported (frontdesk/draftcheck.py, _stats)."""
+    """lexicon.py imports by itself, without the rest of graph-tools."""
     import shutil
     import subprocess
     import sys

@@ -751,7 +751,7 @@ CIRCLES_DIRS = (
     # the devices' key-agreement keys and the wrapped audit keys: desk-core, and the genesis login once
     ("devices", 0o700, True),
     (OPEN_DIR, 0o700, False),                            # desk-core: open asks' clear text (§7.6)
-    ("check-in", 0o700, False), ("check-out", 0o755, False),             # desk-core -> draft-check -> desk-core
+    ("check-in", 0o700, False),
     ("check-in/auto", 0o700, False), ("check-in/flags", 0o700, False),   # desk-core -> the day signer (its binds)
     ("check-in/hisdays", 0o700, False),
     ("release", 0o755, False), ("release-head", 0o755, False),           # desk-export (rebuilt)
@@ -770,8 +770,10 @@ CIRCLES_DIRS = (
     ("keys", 0o700, False), ("pub", 0o755, True), ("marks", 0o755, False),
 )
 # One key directory (700) and one public-key directory per component that signs; one mark directory per reader.
+# draft-check is gone, but the genesis pins its key: desk-core signs with it the `proceed` old app builds still wait
+# for (frontdesk/core_decide.py legacy_verdict), so its key directory stays.
 CIRCLES_COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
-CIRCLES_READERS = ("desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
+CIRCLES_READERS = ("desk-gate", "desk-export", "day-signer", "desk-llm-proxy")
 # The bearers, keys/<client>-<server>/bearer; the gateway's copy of its own also goes to DATA_DIR/suslik/keys.
 CIRCLES_BEARERS = ("suslik-gateway-desk-core", "desk-gate-desk-core", "desk-core-desk-llm", "desk-llm-desk-llm-proxy",
                    "desk-gate-desk-egress", "desk-llm-proxy-desk-egress")

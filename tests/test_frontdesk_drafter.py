@@ -835,14 +835,7 @@ def test_the_suggestion_is_sent_as_the_owners_own_words(d):
     a = asked_card(kit)
     kit.desk.suggest_again()
     text = kit.card(a)[0]["suggestion"]["signed"]["obj"]["text"]
-    sha = P.dhash({"text": text})
-    kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": text})
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": kit.clock()}
-    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
-        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
-    kit.call("GET", f"/v1/asks/{a}/check")                      # the verdict collected, as the app's look does
-    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=text,
-                                                 extra={"body": {"text": text}, "check": P.dhash(verdict)}))
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=text, extra={"body": {"text": text}}))
     assert out["results"][0]["state"] == "queued", out
 
 
