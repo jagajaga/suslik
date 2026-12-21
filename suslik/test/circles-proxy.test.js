@@ -16,7 +16,7 @@ import { buildServer } from '../src/server.js';
 import { ConnectClient } from '../src/connect.js';
 import { Inbox } from '../src/inbox.js';
 import { apnsMessage } from '../src/push.js';
-import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents, suggestCircles, withPeople } from '../src/circles-proxy.js';
+import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, handKinds, pollDeskEvents, suggestCircles, withPeople } from '../src/circles-proxy.js';
 import { Contours } from '../src/contours.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -437,4 +437,40 @@ test('the app\'s proposed circles come with the people graph-tools and desk-core
   assert.equal(r.statusCode, 200, r.body);
   assert.deepEqual(r.json(), { title: 'T', people_known: true, proposals: [{ id: 'pp_ct_job1', part: 'ct_job1',
     people: [{ id: 'pe_AAAAAAAA', facts: 3, why: { key: 'proposal.people.why', part: 'ct_job1' } }] }] });
+});
+
+test('the labelling job\'s suggested kinds reach desk-core before it answers the proposals, and nowhere else', async () => {
+  const kinds = { v: 1, kinds: { ct_job1: 'work', ct_rowing: 'interests', ct_family: 'personal_life', ct_clinic: null } };
+  const contours = { enabled: false, url: '', labels: (name) => (name === 'kinds.json' ? kinds : null) };
+  const { app, fake, h } = await setup({ proposals: [{ id: 'pp_ct_job1', part: 'ct_job1' }], contours });
+  const r = await app.inject({ method: 'GET', url: '/api/v1/trust-circles/proposals', headers: h });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.deepEqual(fake.calls.map((c) => `${c.method} ${c.path}`), ['PUT /v1/circles/part-kinds', 'GET /v1/trust-circles/proposals']);
+  assert.deepEqual(fake.calls[0].body, { kinds: { ct_job1: 'work', ct_rowing: 'interests', ct_family: 'personal_life' } });
+  assert.equal(fake.calls[0].auth, 'Bearer gw-desk-bearer');
+  // the other proposal routes and the circles list hand nothing on
+  fake.calls.length = 0;
+  await app.inject({ method: 'GET', url: '/api/v1/trust-circles', headers: h });
+  await app.inject({ method: 'POST', url: '/api/v1/trust-circles/proposals/pp_ct_job1/delete', headers: h, payload: {} });
+  assert.deepEqual(fake.calls.map((c) => c.path), ['/v1/trust-circles', '/v1/trust-circles/proposals/pp_ct_job1/delete']);
+});
+
+test('no kinds file, a strange one, or desk-core refusing: the proposals are asked for all the same', async () => {
+  const logs = [];
+  const asked = [];
+  const desk = { log: (l) => logs.push(l), call: async (m, p, o) => { asked.push([m, p, o.body]); return { status: 422, body: {} }; } };
+  for (const got of [null, {}, { kinds: null }, { kinds: ['work'] }, { kinds: 'work' }]) {
+    assert.equal(await handKinds(desk, { labels: () => got }), false);
+  }
+  assert.equal(await handKinds(desk, {}), false);
+  assert.equal(await handKinds(desk, null), false);
+  assert.deepEqual(asked, []);
+  assert.equal(await handKinds(desk, { labels: () => ({ kinds: { ct_a: 'work' } }) }), false);
+  assert.deepEqual(asked, [['PUT', '/v1/circles/part-kinds', { kinds: { ct_a: 'work' } }]]);
+  assert.match(logs.at(-1), /refused the suggested kinds \(422\)/);
+  const down = { log: (l) => logs.push(l), call: async () => { throw new TypeError('fetch failed'); } };
+  assert.equal(await handKinds(down, { labels: () => ({ kinds: { ct_a: 'work' } }) }), false);
+  const { app, h } = await setup({ down: true, contours: { enabled: false, url: '', labels: () => ({ kinds: { ct_a: 'work' } }) } });
+  const r = await app.inject({ method: 'GET', url: '/api/v1/trust-circles/proposals', headers: h });
+  assert.equal(r.statusCode, 503, 'desk-core down answers as it always did');
 });

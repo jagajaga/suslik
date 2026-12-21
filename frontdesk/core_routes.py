@@ -30,6 +30,8 @@ from fdhttp import HttpError, Router
 _WORDS = None
 LONG_POLL_S = 25
 PROPOSALS_META = "circle_proposals"    # {proposal id: {state: accepted | deleted, name, circle}}
+KINDS_META = "part_kinds_suggested"    # {part: kind}: the labelling job's suggestions, from the gateway (unsigned)
+KINDS_MAX = 1000
 PROPOSAL_NAME_MAX = 80
 
 
@@ -567,10 +569,17 @@ def owner_router(desk: Desk) -> Router:
             on = (c.get("policy") or {}).get("contours") or []
             if not c.get("deleted") and len(on) == 1:
                 alone.add(on[0])
-        out = TK.proposals(v.contours, alone, [k for k, x in done.items() if x.get("state") in ("accepted", "deleted")])
+        out = TK.proposals(v.contours, alone, [k for k, x in done.items() if x.get("state") in ("accepted", "deleted")],
+                           _suggested(v))
         for p in out:
             p["name"]["text"] = (done.get(p["id"]) or {}).get("name")       # his rename, or null: the part's name
         return out
+
+    def _suggested(v) -> dict:
+        """The suggested kinds, but for a part whose kind his app ever signed: his word on it stands, Not set too
+        (the app signs that as no kind, after it had one)."""
+        got = desk.db.meta(KINDS_META, {})
+        return {c: k for c, k in (got if isinstance(got, dict) else {}).items() if c not in v.kinds_signed}
 
     def _proposal(v, pid: str) -> dict:
         got = next((p for p in _offered(v) if p["id"] == pid), None)
@@ -584,6 +593,21 @@ def owner_router(desk: Desk) -> Router:
             done = done if isinstance(done, dict) else {}
             done[pid] = {**(done.get(pid) or {}), **kv}
             db.set_meta(PROPOSALS_META, done)
+
+    def part_kinds_put(req):
+        """The kind the labelling job suggests for each part, from its name and description alone
+        (graph-tools/contour_label.py, labels/kinds.json), which the gateway hands on before it asks for the proposals.
+        The whole map each time. Unsigned: it decides nothing. It only shapes which circles are proposed; a proposal is
+        signed by him or not at all, and a kind his app signed always wins (_suggested, ticks.proposals)."""
+        got = _body(req).get("kinds")
+        if not isinstance(got, dict) or len(got) > KINDS_MAX:
+            raise HttpError(422, "bad_kinds", f"kinds: a map of at most {KINDS_MAX} parts")
+        keep = {c: k for c, k in sorted(got.items()) if isinstance(c, str) and c.startswith(TK.PART_PREFIX)
+                and len(c) <= 64 and k in TK.kinds("part")}
+        with desk.db.tx() as db:
+            db.set_meta(KINDS_META, keep)
+        return 200, {"kept": len(keep)}
+    add("PUT", "/v1/circles/part-kinds", part_kinds_put)
 
     def proposals_get(req):
         w = TK.words(_lang(desk))

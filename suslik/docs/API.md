@@ -1663,12 +1663,17 @@ Proposal = {"id": "pp_ct_…", "part": "ct_…", "kind": "work" | "interests" | 
             "ticks": {"levels": {…}, "parts": {"ct_…": 2, …}, "automatic": false},
             "name": {"key": "proposal.work", "part": "ct_…", "text": "<his rename>" | null},
             "why": {"key": "proposal.work.why", "part": "ct_…"},
+            "suggested": true,      // only when its kind is the labelling job's suggestion, not one he signed
             "people": [{"id": "pe_…", "facts": 4, "why": {"key": "proposal.people.why", "part": "ct_…"}}]}
+PUT    /v1/circles/part-kinds              (desk-core only; the gateway, before each GET …/proposals) {"kinds": {"ct_…":
+                                          "work" | "interests" | "personal_life"}} → {"kept": n}: the labelling job's
+                                          suggestions (labels/kinds.json), the whole map each time; unsigned, decides
+                                          nothing (422 `bad_kinds` for anything but a map of at most 1000)
 ```
 
 **Proposed circles.** Circles are independent sets: none contains another, and a person in several gets the union of
 what each allows. When he first opens Circles, Suslik proposes circles from his own parts, one per job, per hobby and
-per family group: one per part whose kind (signed by his app in `contours.set`) the registry's `proposals` lists, with
+per family group: one per part whose kind the registry's `proposals` lists, with
 that part alone on at the kind's `own` level, every other part off, the kind levels the registry sets for it, and
 Answers: I approve each (`ticks.proposals`; the apps' copy is `frontdesk/vectors/ticks.json`). A part of no kind, never
 shared or deleted, a part some circle already has on alone, and a proposal he accepted or deleted are never proposed; a
@@ -1687,6 +1692,15 @@ all in one envelope; to change the ticks he edits the circle afterwards. Rename 
 sign nothing; a proposal accepted or deleted is never offered again, even when that circle is deleted later. A
 name is 1 to 80 characters, NFC, with no control or hidden characters (422 `bad_name`); an id not offered now is 404
 `no_proposal`.
+
+**Where a part's kind comes from.** Nobody has to label his parts. The kind his app signs in `contours.set` (he
+changes it under a part) is the one that counts, and it always wins. A part with no kind signed takes the kind the
+labelling job suggests (graph-tools/contour_label.py: one model call for the parts it has not seen, on the graph's
+provider and under its budget and, on the subscription, the feeders' cap; it sends each part's name and description
+and nothing else). Such a proposal carries `suggested: true`. A part he once set and then set back to Not set takes no
+suggestion. A suggestion widens nothing: its part is capped as a part of no known kind, and the drafter reads none of
+its unmarked facts until his app signs the kind. The labelling job writes `labels/kinds.json` and the gateway hands it
+to desk-core.
 
 An intent missing from `intents` is not allowed; `"none"` is the same as leaving it out. `contours`
 lists the contours (his parts) that quotes may come from: a quote is released only where **all** of its contours are

@@ -139,6 +139,14 @@ memory left to the main instance hold. Each pass is capped (`CONTOUR_LABEL_RUN_U
 quiet when nothing changed. Run it from cron right after `refresh-graph`, and every 10 minutes during the day, so
 that "Suggest my contours" in the apps gets its answer within minutes.
 
+Each pass also suggests each of the owner's parts its kind (job, hobby, family), from which Circles proposes one circle
+per job, hobby and family group (graph-tools/contour_label.py, "Kinds"). `scripts/experimental.py kinds` does only that,
+by hand: one short model call with nothing but the parts' names and descriptions, never his memory, and nothing at all
+while `circles/labels/kinds.json` is newer than his definitions. Its model is `GRAPH_LLM_PROVIDER`, else, with
+`AI_PROVIDER=claude-subscription`, the main instance's assistant's subscription (read-only, as trip-detect's), under the
+cap in `data/graph-subcap`. It is in no line `cron-block` prints, which never starts contour-label: it runs when
+someone runs it.
+
 ### Circles: the front desk
 
 Circles phases 2 and 3 (people ask the owner's Suslik by link, and every answer is one the owner signs) add five

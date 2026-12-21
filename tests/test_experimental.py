@@ -2,6 +2,7 @@
 """The experimental instance beside a main one (scripts/experimental.py, docs/CHANNELS.md): it refuses settings under
 which it could write the main instance's data, and its nightly graph refresh skips rather than risk the main one."""
 import importlib.util
+import json
 import os
 import subprocess
 
@@ -245,6 +246,93 @@ def test_the_main_instances_subscription_reaches_trip_detect_read_only():
     assert svc["volumes"] == [{"type": "bind", "source": "${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/state",
                                "target": "/oc-state", "read_only": True, "bind": {"create_host_path": False}}]
     assert svc["memswap_limit"] == "512m" and svc["oom_score_adj"] == 1000
+
+
+@pytest.fixture
+def kinding(labelling, monkeypatch, tmp_path):
+    """The front desk on, on the owner's subscription, his definitions written after the last kinds pass, and the two
+    folders it writes this user's."""
+    checkout = tmp_path / "checkout"
+    (checkout / "data" / "graph-subcap").mkdir(parents=True)
+    (tmp_path / "circles" / "labels").mkdir(parents=True)
+    (tmp_path / "circles" / "defs").mkdir(parents=True)
+    (tmp_path / "circles" / "defs" / "defs.json").write_text("{}")
+    labelling.update(PUID=str(os.getuid()), COMPOSE_PROFILES="experimental-circles", AI_PROVIDER="claude-subscription")
+    monkeypatch.setattr(exp, "ROOT", str(checkout))
+    said = []
+    monkeypatch.setattr(exp, "log", said.append)
+    return labelling, said, tmp_path / "circles"
+
+
+def _kinds_file(circles, at, error=None):
+    f = circles / "labels" / "kinds.json"
+    f.write_text(json.dumps({"v": 1, "kinds": {}, "error": error}))
+    os.utime(f, (at, at))
+
+
+def test_kinds_runs_contour_label_kinds_on_the_subscription_only_when_his_parts_changed(kinding):
+    """A kinds pass starts a container only when his definitions are newer than kinds.json, or the last pass was
+    refused and KINDS_RETRY_S has gone by; its model is the subscription (AI_PROVIDER), or the graph's own."""
+    vals, said, circles = kinding
+    ran = _Ran(out="RESULT 3 part\n")
+    assert exp.kinds(False, runner=ran) == 0
+    assert ran.calls == [("run", "--rm", "--no-deps", "-e", "GRAPH_LLM_PROVIDER=claude-subscription", "contour-label",
+                          "kinds")] and said[-1] == "kinds: 3 part"
+    defs_at = os.stat(circles / "defs" / "defs.json").st_mtime
+    _kinds_file(circles, defs_at + 60)
+    ran = _Ran()
+    assert exp.kinds(False, runner=ran, now=defs_at + 10 ** 6) == 0 and ran.calls == []        # nothing changed
+    _kinds_file(circles, defs_at - 60)
+    assert exp.kinds(False, runner=ran) == 0 and len(ran.calls) == 1                           # he changed his parts
+    _kinds_file(circles, defs_at + 60, error="CapPaused")
+    ran = _Ran()
+    assert exp.kinds(False, runner=ran, now=defs_at + 60 + exp.KINDS_RETRY_S - 1) == 0 and ran.calls == []
+    assert exp.kinds(False, runner=ran, now=defs_at + 60 + exp.KINDS_RETRY_S) == 0 and len(ran.calls) == 1
+    vals["GRAPH_LLM_PROVIDER"] = "anthropic"
+    ran = _Ran()
+    assert exp.kinds(False, runner=ran, now=defs_at + 60 + exp.KINDS_RETRY_S) == 0
+    assert "GRAPH_LLM_PROVIDER=anthropic" in ran.calls[0]
+    assert exp.kinds(True, runner=ran, now=defs_at + 60 + exp.KINDS_RETRY_S) == 0 and len(ran.calls) == 1
+    assert exp.kinds(False, runner=_Ran(code=1), now=defs_at + 60 + exp.KINDS_RETRY_S) == 1
+
+
+@pytest.mark.parametrize("why", ["circles off", "front desk off", "no model", "live call", "disk", "memory",
+                                 "no graph-subcap", "someone else's labels"])
+def test_kinds_starts_nothing_when_it_must_not(kinding, monkeypatch, tmp_path, why):
+    vals, said, circles = kinding
+    code = {"circles off": 0, "front desk off": 0, "no model": 2, "live call": 2, "disk": 2, "memory": 2,
+            "no graph-subcap": 1, "someone else's labels": 1}[why]
+    if why == "circles off":
+        vals["SUSLIK_CIRCLES_DIR"] = ""
+    if why == "front desk off":
+        vals["COMPOSE_PROFILES"] = ""
+    if why == "no model":
+        vals["AI_PROVIDER"] = "openai"
+    if why == "live call":
+        monkeypatch.setattr(exp, "live_call", lambda p: True)
+    if why == "disk":
+        monkeypatch.setattr(exp, "disk_problem", lambda *a: "free disk would fall")
+    if why == "memory":
+        monkeypatch.setattr(exp, "memory_problem", lambda *a: "too little memory left")
+    if why == "no graph-subcap":
+        (tmp_path / "checkout" / "data" / "graph-subcap").rmdir()
+    if why == "someone else's labels":
+        vals["PUID"] = str(os.getuid() + 1)
+    ran = _Ran()
+    assert exp.kinds(False, runner=ran) == code and ran.calls == []
+
+
+def test_the_main_instances_subscription_reaches_contour_label_read_only():
+    """contour-label here (the kinds pass) reads the owner's subscription as trip-detect does: the main instance's
+    assistant's token, read-only, never made by Docker; no swap, and the first the kernel picks."""
+    import yaml
+    svc = yaml.load(open(os.path.join(ROOT, "stack", "optional", "suslik", "EXPERIMENTAL_OF_DATA_DIR.yml"),
+                         encoding="utf-8").read(),
+                    type("L", (yaml.SafeLoader,), {"yaml_constructors": {**yaml.SafeLoader.yaml_constructors,
+                         "!override": lambda ld, n: ld.construct_sequence(n)}}))["services"]["contour-label"]
+    assert svc["volumes"] == [{"type": "bind", "source": "${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/state",
+                               "target": "/oc-state", "read_only": True, "bind": {"create_host_path": False}}]
+    assert svc["memswap_limit"] == "1g" and svc["oom_score_adj"] == 1000
 
 
 UPCOMING = [

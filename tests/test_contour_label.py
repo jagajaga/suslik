@@ -10,6 +10,10 @@ import contour_label as L
 import contours as C
 
 A, B, X = "ct_aaaaaaaa", "ct_bbbbbbbb", "ct_xxxxxxxx"
+J, R, F, N = "ct_jobjobjo", "ct_rowingrw", "ct_familyfa", "ct_newnewne"
+# what the stand-in model makes of an invented part's name
+KINDS_BY_NAME = {"Acme Studio": "work", "Rowing club": "interests", "Family": "personal_life", "Hobbies": "interests",
+                 "Pottery": "interests"}
 
 
 class FakeGraph:
@@ -46,6 +50,9 @@ class FakeModel(L.Model):
         self.usage.add(self.model, {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 600}, self.price)
         if self.answer:
             return self.answer(system, user, schema), 0.0
+        if "<parts>" in user:
+            return {"parts": [{"id": c, "kind": KINDS_BY_NAME.get(n.strip(), "none")}
+                              for c, n in re.findall(r"^(c\d+): ([^:\n]+)", user, re.M)]}, 0.0
         if "<sources>" in user:
             return {"floors": [{"source": "groups", "contours": ["c1"], "reason": "Group chats are busy"}]}, 0.0
         if "<sample>" in user:
@@ -283,3 +290,130 @@ def test_a_fact_carries_its_tier_and_never_categories_and_one_labelled_before_is
     assert old.tier is None and C.needs_label(old, C.Defs(), old.sha256)
     assert not C.needs_label(rows[("edge", "f1")], C.load_defs(str(tmp_path / "circles" / "defs" / "defs.json")),
                              rows[("edge", "f1")].sha256)
+
+
+# ---- kinds: each part's suggested kind, from its name and description alone (the circles' proposals rest on it)
+
+def kind_defs(tmp, extra=(), **kw):
+    write_defs(tmp, contours=[
+        {"id": J, "name": "Acme Studio", "description": "My design job for clients. " + "x" * 400, "version": 1,
+         "created_seq": 1, "origin": "add"},
+        {"id": R, "name": "Rowing club", "version": 1, "created_seq": 2, "origin": "add"},
+        {"id": F, "name": "Family", "description": "Parents and sister.", "version": 1, "created_seq": 3, "origin": "add"},
+        {"id": X, "name": "Clinic", "version": 1, "created_seq": 4, "origin": "add", "never_out": True},
+        {"id": B, "name": "Old", "version": 1, "created_seq": 5, "origin": "add", "deleted": True},
+        *extra], **kw)
+
+
+def kinds_of(tmp):
+    return json.loads((tmp / "circles" / "labels" / "kinds.json").read_text())
+
+
+def kind_calls(m):
+    return [r for r in m.requests if "<parts>" in r["user"]]
+
+
+def test_every_part_gets_a_kind_from_its_name_and_description_alone(tmp_path):
+    """One call for every live part, with nothing in it but each part's name and description (cut to the gateway's
+    own limits) under a short id: no item, fact, source, person or the owner's name. A deleted part is not sent."""
+    kind_defs(tmp_path)
+    m = FakeModel()
+    job(tmp_path, m).run()
+    assert kinds_of(tmp_path)["kinds"] == {J: "work", R: "interests", F: "personal_life", X: None}
+    [call] = kind_calls(m)
+    assert call["system"] == L.KINDS_PROMPT
+    assert call["user"] == ("<parts>\nc1: Acme Studio: My design job for clients. " + "x" * 273 + "\nc2: Rowing club"
+                            "\nc3: Family: Parents and sister.\nc4: Clinic\n</parts>")
+    sent = call["system"] + call["user"]
+    for private in ("Alex", "errands", "pottery", "Mira", "clinic", "tg_", "Old", B):
+        assert private not in sent, private
+
+
+def test_parts_are_labelled_once_and_a_new_part_when_it_comes(tmp_path):
+    """Existing parts once: the next pass asks nothing (quiet). A part he adds is asked about on the next pass, alone;
+    a renamed one again, and its old guess is not published meanwhile."""
+    kind_defs(tmp_path)
+    job(tmp_path).run()
+    m = FakeModel()
+    assert job(tmp_path, m).run() is None and not m.requests
+    kind_defs(tmp_path, extra=[{"id": N, "name": "Pottery", "version": 1, "created_seq": 6, "origin": "add"}], seq=6)
+    m = FakeModel()
+    job(tmp_path, m).run()
+    [call] = kind_calls(m)
+    assert call["user"] == "<parts>\nc1: Pottery\n</parts>"
+    assert kinds_of(tmp_path)["kinds"] == {J: "work", R: "interests", F: "personal_life", X: None, N: "interests"}
+    m = FakeModel()
+    assert job(tmp_path, m).run() is None and not m.requests
+    write_defs(tmp_path, seq=7, contours=[{"id": R, "name": "Family", "version": 1, "created_seq": 2, "origin": "add"}])
+    m = FakeModel(lambda system, user, schema: (_ for _ in ()).throw(L.ModelError("down")))
+    job(tmp_path, m).run()
+    assert kinds_of(tmp_path)["kinds"] == {}, "the guess made from the old name is not the renamed part's"
+    job(tmp_path).run()
+    assert kinds_of(tmp_path)["kinds"] == {R: "personal_life"}
+
+
+def test_kinds_wait_for_the_days_budget(tmp_path):
+    """Past the day's budget no kinds call is made at all, nothing is kept, and the next pass asks again."""
+    kind_defs(tmp_path, floors={})
+    m = FakeModel()
+    job(tmp_path, m, day_usd=0.0).run()
+    assert not kind_calls(m) and kinds_of(tmp_path)["kinds"] == {} and kinds_of(tmp_path)["error"] == "budget"
+    job(tmp_path, m).run()
+    assert kind_calls(m) and kinds_of(tmp_path)["kinds"][J] == "work"
+
+
+def test_kinds_wait_for_the_subscriptions_cap(tmp_path):
+    """On the subscription the call goes through the feeders' cap (subscription_llm.messages_sync), the one every
+    caller of the subscription shares: while the feeders' share of the week is spent nothing is sent, nothing is kept,
+    and the next pass asks again. (Skipped in the mutant harness's copy, which has no graphiti-feeder.)"""
+    import io
+    import time
+    import types
+    SC = pytest.importorskip("subscription_cap")
+    SL = pytest.importorskip("subscription_llm")
+    kind_defs(tmp_path, floors={})
+    state = tmp_path / "subcap" / "state.json"
+    state.parent.mkdir()
+    state.write_text(json.dumps({"window": time.time() + 86400, "share": 0.5, "total": 0.5, "status": "allowed"}))
+    env = {"SUBSCRIPTION_CAP_STATE": str(state)}
+    sent = []
+
+    class Answer(io.BytesIO):
+        headers = {SC.H_STATUS: "allowed"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout):
+        body = json.loads(req.data)
+        sent.append(body)
+        user = body["messages"][-1]["content"]
+        got = FakeModel().call("", user, {})[0] if "<parts>" in user else {"floors": []}
+        return Answer(json.dumps({"content": [{"type": "text", "text": json.dumps(got)}], "usage": {}}).encode())
+
+    sub = types.SimpleNamespace(messages_sync=lambda body, e: SL.messages_sync(
+        body, e, urlopen=urlopen, tokens=types.SimpleNamespace(token=lambda: "t")))
+
+    def capped():
+        return L.Model("claude-subscription", "claude-haiku-5-5", subscription=sub, env=env)
+
+    job(tmp_path, capped()).run()
+    assert sent == [] and kinds_of(tmp_path) | {"made": 0} == {"v": 1, "made": 0, "error": "CapPaused", "kinds": {}}
+    state.write_text("{}")                                   # a new week: the feeders may call again
+    job(tmp_path, capped()).run()
+    assert [b for b in sent if "<parts>" in b["messages"][-1]["content"]]
+    assert kinds_of(tmp_path)["kinds"][J] == "work" and kinds_of(tmp_path)["error"] is None
+
+
+def test_the_kinds_pass_alone_reads_nothing_of_memory(tmp_path):
+    """`contour_label.py kinds` (scripts/experimental.py kinds): his definitions, and the kinds; no graph, no
+    sources, no vault, no label."""
+    kind_defs(tmp_path)
+    m = FakeModel()
+    j = L.Job(None, m, None, circles=tmp_path / "circles", state=tmp_path / "state", vault=None)
+    assert j.kinds_pass() == 4 and [r for r in m.requests] == kind_calls(m)
+    assert kinds_of(tmp_path)["kinds"][F] == "personal_life" and not (tmp_path / "circles" / "labels" / "labels.db").exists()
+    assert j.kinds_pass() == 0 and len(m.requests) == 1

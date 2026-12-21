@@ -61,6 +61,7 @@ class View:
     cred_askers: dict = field(default_factory=dict)  # cred_sha256 -> {as}: every asker the chain names it under
     budgets: dict = field(default_factory=dict)      # "default" | tc | pe -> budgets
     contours: dict = field(default_factory=dict)     # ct -> {never_out, quotable_ok, separate_storage, deleted, version}
+    kinds_signed: set = field(default_factory=set)   # every ct any contours.set signed with a kind: his to say since
     owner_name: str | None = None
     owner_lang: str = "en"
     wording: dict = field(default_factory=dict)
@@ -273,6 +274,7 @@ def _release(v: View, rec) -> None:
         v.budgets[b.get("scope") or "default"] = b
     elif op == "contours.set":
         v.contours = {c["id"]: dict(c) for c in b.get("contours") or [] if isinstance(c, dict) and "id" in c}
+        v.kinds_signed |= {c for c, x in v.contours.items() if isinstance(x.get("kind"), str)}
     elif op == "owner.name":
         v.owner_name, v.owner_lang = b.get("name"), b.get("lang") or v.owner_lang
     elif op == "wording.set":

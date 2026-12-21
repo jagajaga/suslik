@@ -5,7 +5,9 @@ Suslik drafts an answer from what you allowed for that person's circles, and an 
 you signed in the app allow it. A circle is some of your data and some people, and circles are independent: someone in
 two circles gets what each allows, and someone in none gets nothing until you place them. The first time you open
 Circles, Suslik proposes one circle per job, hobby and family group it finds in your parts of data, each with only that
-part on and the people your facts in it name; you accept, rename or delete each. The wire format, the chains and what each side checks:
+part on and the people your facts in it name; you accept, rename or delete each. Nobody labels the parts: Suslik
+suggests each part's kind (job, hobby, family) from its name and description alone, on the graph's model, and a kind
+you set in the app always wins. The wire format, the chains and what each side checks:
 [frontdesk/PROTOCOL.md](../../frontdesk/PROTOCOL.md).
 
 Needs module `suslik`, and refuses to start without these:

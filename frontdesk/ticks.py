@@ -24,7 +24,7 @@ that could change it could make a level mean more than the owner saw.
     members_of(body, obj) -> (circle, people | None): a circle.members record as every reader takes it
     blocks(op, body) -> whether a circle's policy record makes its list a block (sender.blocked_by): a policy.set2
         carrying the signed marker `blocked`, or an old-form policy.set that shares nothing
-    proposals(contours, taken, dismissed) -> the circles Suslik proposes from his parts: one per job, hobby, family
+    proposals(contours, taken, dismissed, suggested) -> the circles Suslik proposes from his parts: one per job, hobby, family
 """
 from __future__ import annotations
 
@@ -499,23 +499,31 @@ def template(circle_id: str, preset: str = "balanced", parts_by_kind: dict | Non
 PROPOSAL_PREFIX = "pp_"
 
 
-def proposals(contours: dict, taken=(), dismissed=()) -> list[dict]:
+def proposals(contours: dict, taken=(), dismissed=(), suggested=None) -> list[dict]:
     """The circles Suslik proposes from his own parts (circles are independent sets: one per job, per hobby, per
-    family group), sorted by kind as the registry lists them, then by part id. Only from what the server knows: a
-    part's kind, signed by his app in contours.set (a part of no kind is never guessed into one), each part shareable
-    (not deleted, not never shared). One proposal per part, never for a part some circle already has on (`taken`) or
-    one he deleted (`dismissed`: proposal ids). Each is
+    family group), sorted by kind as the registry lists them, then by part id. A part's kind is the one his app signed
+    in contours.set; a part with none signed takes the kind the labelling job suggested from its name and description
+    alone (`suggested`: part -> kind, graph-tools/contour_label.py), marked `suggested: true`; a signed kind always
+    wins, and a part of neither is never guessed into one. Each part shareable (not deleted, not never shared). One
+    proposal per part, never for a part some circle already has on (`taken`) or one he deleted (`dismissed`:
+    proposal ids). Each is
 
         {id: "pp_<part>", part, kind, ticks: {levels, parts: {part: own}, automatic: false},
-         name: {key, part}, why: {key, part}}
+         name: {key, part}, why: {key, part}, suggested: true (only when its kind is the suggested one)}
 
     `ticks` is a choice the app turns into the policy.set2 body (set2_body) for him to sign; `name` and `why` are the
-    registry's words with the part's own name put in by the app. Nothing is signed or shared until he accepts it."""
+    registry's words with the part's own name put in by the app. Nothing is signed or shared until he accepts it, and
+    a suggested kind never widens what is released: the part's level is capped as a part of no known kind
+    (`effective` with the signed contours), and the drafter reads none of its unmarked facts (`facts_of`) until his
+    app signs the kind."""
     t = table()
     out = []
     order = list(t["proposals"])
+    suggested = suggested if isinstance(suggested, dict) else {}
     for cid in sorted(contours or {}):
         kind = part_kind(cid, contours)
+        guessed = kind is None and suggested.get(cid) in kinds("part")
+        kind = suggested[cid] if guessed else kind
         pid = PROPOSAL_PREFIX + cid
         if kind not in t["proposals"] or not cid.startswith(PART_PREFIX) or not _shareable(cid, contours) \
                 or cid in set(taken) or pid in set(dismissed):
@@ -525,7 +533,7 @@ def proposals(contours: dict, taken=(), dismissed=()) -> list[dict]:
         out.append({"id": pid, "part": cid, "kind": kind,
                     "ticks": {"levels": choice["levels"], "parts": choice["parts"], "automatic": False},
                     "name": {"key": f"proposal.{kind}", "part": cid},
-                    "why": {"key": f"proposal.{kind}.why", "part": cid}})
+                    "why": {"key": f"proposal.{kind}.why", "part": cid}, **({"suggested": True} if guessed else {})})
     return sorted(out, key=lambda p: (order.index(p["kind"]), p["part"]))
 
 

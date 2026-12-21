@@ -31,6 +31,15 @@
         are sealed from the vault mount and withheld by graph-tools' raw-text index and its readers of the vault,
         never deleted. Resumable, and quiet when nothing changed. The same guards as label. Exit 0: ran; 2: skipped;
         1: failed.
+    experimental.py kinds [--dry-run]
+        on the machine, by hand (contour-label has no approved schedule here: never in `cron-block`), where circles and
+        its front desk are on: each of the owner's parts gets a suggested kind (job, hobby, family) for the circles
+        Suslik proposes, by `contour-label kinds` (graph-tools/contour_label.py): one short model call with nothing but
+        the parts' names and descriptions, never his memory. It starts nothing while circles/labels/kinds.json is newer
+        than his definitions (a refused or failed pass: again after KINDS_RETRY_S). The model is the graph's
+        (GRAPH_LLM_PROVIDER), else, with AI_PROVIDER=claude-subscription, the owner's subscription through the main
+        instance's assistant's token (read-only), as trip-detect's, under the feeders' cap in data/graph-subcap.
+        The same guards as label, but no graph is needed. Exit 0: ran (or nothing to do); 2: skipped; 1: failed.
     experimental.py desk-dirty | names | horizon [--dry-run]
         on the machine (cron: the lines `cron-block` prints), where the front desk is on
         (COMPOSE_PROFILES=experimental-circles): one scheduled job of circles, through scripts/circles-jobs.sh. There is
@@ -573,6 +582,79 @@ def trip_detect(dry_run: bool, runner=None) -> int:
     return 0
 
 
+KINDS_DISK = 16 * 1024 ** 2     # kinds.json and the job's own state
+KINDS_RETRY_S = 1800            # a pass the cap or the budget refused is tried again after this, not at once
+
+
+def kinds_due(circles: str, now: float) -> bool:
+    """Whether a kinds pass has anything to do: no kinds.json yet, his definitions changed since it was written, or
+    the last pass was refused or failed (then not sooner than KINDS_RETRY_S after it)."""
+    try:
+        made = os.stat(os.path.join(circles, "labels", "kinds.json")).st_mtime
+        with open(os.path.join(circles, "labels", "kinds.json"), encoding="utf-8") as f:
+            error = json.load(f).get("error")
+    except (OSError, ValueError, AttributeError):
+        return True
+    try:
+        defs = os.stat(os.path.join(circles, "defs", "defs.json")).st_mtime
+    except OSError:
+        return False                                    # no definitions: no parts, nothing to suggest
+    return defs > made or (error is not None and now - made >= KINDS_RETRY_S)
+
+
+def kinds(dry_run: bool, runner=None, now=None) -> int:
+    """One `contour-label kinds` pass (each part's suggested kind, from its name and description alone), when one is
+    due, behind label's guards but the graph's."""
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"kinds refused: {p}")
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR") or not front_desk_on():
+        return 0
+    circles = os.path.join(_real(get("DATA_DIR")), "circles")
+    if not kinds_due(circles, time.time() if now is None else now):
+        return 0
+    provider = get("GRAPH_LLM_PROVIDER") or ("claude-subscription" if get("AI_PROVIDER") == "claude-subscription"
+                                             else "")
+    if not provider:
+        log("kinds skipped: no model for the graph here (GRAPH_LLM_PROVIDER, or AI_PROVIDER=claude-subscription)")
+        return 2
+    if live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        log("kinds skipped: a live call is on in the main instance")
+        return 2
+    free_here, free_docker = free_disk(get("DATA_DIR"))
+    why = disk_problem(free_here, KINDS_DISK, free_docker,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"kinds skipped: {why}")
+        return 2
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), mem_bytes(LABEL_MEMORY),
+                             int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"kinds skipped: {why}")
+        return 2
+    uid = int(get("PUID") or 1000)
+    for d in (os.path.join(circles, "labels"), os.path.join(ROOT, "data", "graph-subcap")):
+        if not os.path.isdir(d) or os.stat(d).st_uid != uid:
+            log(f"kinds refused: {d} is missing or not owned by uid {uid}; `scripts/experimental.py front-desk` "
+                f"makes data/graph-subcap, and one Docker made belongs to root until it is given to {uid}")
+            return 1
+    if dry_run:
+        log(f"dry run: would run contour-label kinds on {provider}; guards fine")
+        return 0
+    r = (runner or stack)("run", "--rm", "--no-deps", "-e", f"GRAPH_LLM_PROVIDER={provider}", "contour-label", "kinds",
+                          check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"kinds failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"kinds: {result[-1][7:] if result else 'nothing new'}")
+    return 0
+
+
 # ----------------------------------------------------------------------------- circles' scheduled jobs
 
 def circles_job(mode: str, dry_run: bool, runner=subprocess.run, accept: bool = False) -> int:
@@ -1009,6 +1091,7 @@ def main(argv: list[str]) -> int:
     for cmd in CRON:
         sub.add_parser(cmd).add_argument("--dry-run", action="store_true")
     sub.add_parser("trip-detect").add_argument("--dry-run", action="store_true")
+    sub.add_parser("kinds").add_argument("--dry-run", action="store_true")
     sub.add_parser("cron-block")
     sub.add_parser("accept-calendars")
     fd = sub.add_parser("front-desk")
@@ -1037,6 +1120,8 @@ def main(argv: list[str]) -> int:
         return circles_job(cron_mode(a.cmd), a.dry_run)
     if a.cmd == "trip-detect":
         return trip_detect(a.dry_run)
+    if a.cmd == "kinds":
+        return kinds(a.dry_run)
     if a.cmd == "accept-calendars":
         return accept_calendars()
     if a.cmd == "cron-block":

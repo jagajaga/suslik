@@ -192,6 +192,25 @@ export async function withPeople (body, desk, contours) {
   return { ...body, people_known: byPart != null, proposals: list.map((p) => ({ ...p, people: byPart?.[p.part] || [] })) };
 }
 
+/** The kind the labelling job suggests for each of his parts, from its name and description alone (labels/kinds.json,
+ *  graph-tools/contour_label.py), handed to desk-core before it answers the proposals: a part whose kind his app
+ *  never signed is proposed by it, marked `suggested` (frontdesk/ticks.proposals). It signs nothing and widens
+ *  nothing; a kind he signed always wins. No file, or desk-core down: desk-core keeps what it had. */
+export async function handKinds (desk, contours) {
+  const got = typeof contours?.labels === 'function' ? contours.labels('kinds.json') : null;
+  const kinds = got?.kinds;
+  if (!kinds || typeof kinds !== 'object' || Array.isArray(kinds)) return false;
+  const body = { kinds: Object.fromEntries(Object.entries(kinds).filter(([, k]) => typeof k === 'string')) };
+  try {
+    const r = await desk.call('PUT', '/v1/circles/part-kinds', { body });
+    if (r.status === 200) return true;
+    desk.log(`circles: proposals: desk-core refused the suggested kinds (${r.status})`);
+  } catch (e) {
+    desk.log(`circles: proposals: the suggested kinds could not be handed on: ${e.name}`);
+  }
+  return false;
+}
+
 /** The owner's circles routes on the signed-in `api` scope. `contact`: graph-tools' read of how often he writes to
  *  people (src/contours.js), for the suggested circle of a first-time asker; none, no suggestion. `contours`: the
  *  contours routes' graph-tools client, for the people of the proposed circles (withPeople); none, no people. */
@@ -203,6 +222,7 @@ export function registerCircles (api, desk, { contact = null, contours = null } 
     try { path = deskPath(route, req.params || {}); } catch { return reply.code(400).send({ error: 'Bad path' }); }
     const headers = {};
     for (const h of PASS_HEADERS) if (typeof req.headers[h] === 'string') headers[h] = req.headers[h];
+    if (method === 'get' && route === PROPOSALS) await handKinds(desk, contours);
     let r;
     try {
       r = await desk.call(method, path, { body: method === 'get' ? null : (req.body ?? {}), headers, query: queryOf(req) });

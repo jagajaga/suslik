@@ -10,7 +10,8 @@
 //                                 come with phase 2, which re-signs a snapshot of this state after he confirms it)
 //   <circles>/defs/defs.json      what the host's labelling job and graph-tools read, rewritten after every change
 //   <circles>/labels/*            the labelling job's (graph-tools/contour_label.py): status.json, proposals.json,
-//                                 floors.json, labels.db; read here, never written
+//                                 floors.json, kinds.json (each part's suggested kind, handed to desk-core by
+//                                 src/circles-proxy.js), labels.db; read here, never written
 // The review queue, search, counts and the person check come from graph-tools's /circles/* routes, with a bearer the
 // assistant does not hold (graph-tools/circles_api.py): review items are memory's own text.
 //

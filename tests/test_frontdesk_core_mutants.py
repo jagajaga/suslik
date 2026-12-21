@@ -1755,10 +1755,26 @@ MUTANTS = [
      '        _mark_proposal(pid, state="accepted", circle=cid)', "        _mark_proposal(pid, circle=cid)", TICKS,
      "accepts_a_proposal"),
     ("a deleted proposal is offered again", "core_routes.py",
-     'x.get("state") in ("accepted", "deleted")])', 'x.get("state") == "accepted"])', TICKS,
+     'x.get("state") in ("accepted", "deleted")],', 'x.get("state") == "accepted"],', TICKS,
      "renames_or_deletes"),
     ("a proposal's name may hide a character", "core_routes.py",
      ' or any(unicodedata.category(c)[0] == "C" for c in name):', ":", TICKS, "renames_or_deletes"),
+    # the kind the labelling job suggests for a part he signed none for (ticks.proposals, core_routes part-kinds)
+    ("a suggested kind overrides the kind he signed", "ticks.py",
+     '        guessed = kind is None and suggested.get(cid) in kinds("part")',
+     '        guessed = suggested.get(cid) in kinds("part")', TICKS, "his_kind_always_wins or hands_on_suggested"),
+    ("a suggested proposal is not marked as one", "ticks.py",
+     ', **({"suggested": True} if guessed else {})})', "})", TICKS, "his_kind_always_wins or hands_on_suggested"),
+    ("the proposals ignore the suggested kinds", "core_routes.py", "                           _suggested(v))",
+     "                           {})", TICKS, "hands_on_suggested"),
+    ("Not set after a kind takes a suggestion", "core_routes.py", ".items() if c not in v.kinds_signed}",
+     ".items()}", TICKS, "hands_on_suggested"),
+    ("the fold forgets which parts he gave a kind", "core_fold.py",
+     '        v.kinds_signed |= {c for c, x in v.contours.items() if isinstance(x.get("kind"), str)}\n', "", TICKS,
+     "hands_on_suggested"),
+    ("a suggested kind not in the registry is kept", "core_routes.py",
+     '                and len(c) <= 64 and k in TK.kinds("part")}', "                and len(c) <= 64}", TICKS,
+     "hands_on_suggested"),
 ]
 
 

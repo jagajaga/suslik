@@ -508,6 +508,30 @@ def test_suslik_proposes_one_circle_per_job_hobby_and_family_group_and_never_inv
                                   for p in TK.proposals(x["contours"], x["taken"], x["dismissed"])]
 
 
+def test_a_part_he_signed_no_kind_for_is_proposed_by_its_suggested_kind_and_his_kind_always_wins():
+    """Nobody labels parts by hand: the labelling job suggests a kind from each part's name alone. A part of no signed
+    kind takes it (`suggested: true`); a signed kind wins; a kind that is not the registry's, a part never shared or
+    one not in his contours is not proposed. A suggestion widens nothing: the part is capped as one of no known kind,
+    and the drafter reads none of its unmarked facts until his app signs the kind."""
+    cs = {"ct_acme": {}, "ct_rowing": {}, "ct_family": {}, "ct_mine": {"kind": "interests"},
+          "ct_never": {"never_out": True}, "ct_odd": {}}
+    sug = {"ct_acme": "work", "ct_rowing": "interests", "ct_family": "personal_life", "ct_mine": "work",
+           "ct_never": "work", "ct_odd": "boss", "ct_elsewhere": "work"}
+    assert [p["id"] for p in TK.proposals(cs)] == ["pp_ct_mine"]
+    got = TK.proposals(cs, suggested=sug)
+    assert [(p["id"], p["kind"], p.get("suggested")) for p in got] == [
+        ("pp_ct_acme", "work", True), ("pp_ct_mine", "interests", None), ("pp_ct_rowing", "interests", True),
+        ("pp_ct_family", "personal_life", True)]
+    pr = TK.table()["proposals"]
+    for p in got:
+        assert p["ticks"] == {**TK.effective({"levels": pr[p["kind"]]["levels"], "parts": {p["part"]: pr[p["kind"]]["own"]}},
+                                             cs), "automatic": False}
+        body = TK.set2_body("tc_x", p["ticks"], cs)
+        assert TK.derive(body, cs)["contours"] == [p["part"]]
+        if p.get("suggested"):
+            assert TK.part_kind(p["part"], cs) is None and TK.facts_of(TK.part_kind(p["part"], cs), body["parts"][p["part"]]) == 0
+
+
 def _accept(kit, pid, circle, ticks, contours, name="Rowing", people=()):
     h, row = CH.content_row(name)
     leaves = [("changes", "circle.name", f"circle:{circle}", {"circle": circle, "name_sha": h, "urgent": False}),
@@ -651,3 +675,36 @@ def test_he_renames_or_deletes_a_proposal_and_nothing_is_signed_or_shared(kit):
         s, out = kit.call("POST", f"/v1/trust-circles/proposals/pp_ct_nokind/{verb}", {"name": "Job"})
         assert (s, out["code"]) == (404, "no_proposal"), verb
     assert kit.desk.state().versions == heads                       # nothing signed, nothing appended
+
+
+def test_the_gateway_hands_on_suggested_kinds_and_jobs_hobbies_and_family_are_proposed(kit):
+    """Before he opens the proposals the gateway hands desk-core the labelling job's kinds (unsigned: nothing is
+    appended). Each part of no signed kind is proposed by its suggested kind; accepting one is his signed act. A kind
+    he signs in the app wins, and so does Not set once he had set one: neither is overwritten by a suggestion."""
+    kit.setup_person()
+    _kinds(kit, ct_acme=(None, ""), ct_rowing=(None, ""), ct_family=(None, ""), ct_mine=("interests", ""),
+           ct_odd=(None, ""))
+    assert [p["id"] for p in _proposals(kit)["proposals"]] == ["pp_ct_mine"]
+    heads = kit.desk.state().versions
+    s, out = kit.call("PUT", "/v1/circles/part-kinds", {"kinds": {
+        "ct_acme": "work", "ct_rowing": "interests", "ct_family": "personal_life", "ct_mine": "work", "ct_odd": "boss",
+        "elsewhere": "work", "ct_x": None}})
+    assert s == 200 and out == {"kept": 4}, out
+    for bad in ([], "work", None, {f"ct_{i}": "work" for i in range(CR.KINDS_MAX + 1)}):
+        s, out = kit.call("PUT", "/v1/circles/part-kinds", {"kinds": bad})
+        assert (s, out["code"]) == (422, "bad_kinds")
+    assert kit.desk.state().versions == heads                       # nothing signed, nothing appended
+    got = _proposals(kit)["proposals"]
+    assert [(p["id"], p["kind"], p.get("suggested")) for p in got] == [
+        ("pp_ct_acme", "work", True), ("pp_ct_mine", "interests", None), ("pp_ct_rowing", "interests", True),
+        ("pp_ct_family", "personal_life", True)]
+    acme = got[0]
+    cs = kit.desk.view().contours
+    s, out = _accept(kit, "pp_ct_acme", OTHER, acme["ticks"], cs, name="Acme")
+    assert s == 200, out
+    assert _circle(kit, OTHER)[1]["policy"]["contours"] == ["ct_acme"]
+    # he sets Rowing to work and Mine back to Not set in the app: his word stands over the suggestions
+    _kinds(kit, ct_acme=(None, ""), ct_rowing=("work", ""), ct_family=(None, ""), ct_mine=(None, ""), ct_odd=(None, ""))
+    got = _proposals(kit)["proposals"]
+    assert [(p["id"], p["kind"], p.get("suggested")) for p in got] == [
+        ("pp_ct_rowing", "work", None), ("pp_ct_family", "personal_life", True)]

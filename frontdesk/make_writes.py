@@ -31,11 +31,12 @@ from fdhttp import HttpError, Router  # noqa: E402
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "writes.json")
 ID = "a" * 64                                              # every id in a path and in a body: they agree
 # the owner's routes that write and take no envelope: a Deny, the relay between two devices, a card only dismissed, a
-# proposed circle renamed or deleted (nothing is shared until he signs one)
+# proposed circle renamed or deleted, the parts' suggested kinds the gateway hands on (nothing is shared until he
+# signs one)
 UNSIGNED = frozenset({("POST", "/v1/asks/dismiss"), ("POST", "/v1/approvers/pending"),
                       ("POST", "/v1/approvers/pending/pins"), ("POST", "/v1/peers/cards/:id/dismiss"),
                       ("POST", "/v1/trust-circles/proposals/:id/rename"),
-                      ("POST", "/v1/trust-circles/proposals/:id/delete")})
+                      ("POST", "/v1/trust-circles/proposals/:id/delete"), ("PUT", "/v1/circles/part-kinds")})
 # objects a body alone does not name (core_ops.obj_ok reads the leaf)
 OBJ = {"asker.peer": "<asker>", "root.pin": "<our root's fingerprint>", "statement.mark": "statement:<st>",
        "peer.revocation": "revocation:<first 32 hex of sha256(agree_pub)>",
