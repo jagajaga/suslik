@@ -25,9 +25,9 @@ STOP=75
 id="${1:-}"
 [[ "$id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "usage: extension-feed.sh ID" >&2; exit 2; }
 PASS_EPISODES="${CONNECTORS_PASS_EPISODES:-60}"
-LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}"
-LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
-LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}"
+LLM_PROVIDER="${GRAPH_LLM_PROVIDER:?set GRAPH_LLM_PROVIDER in config/instance.env}"
+LLM_MODEL="${GRAPH_LLM_MODEL:-}"
+LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-}"
 . scripts/feeder-guard.sh || exit 1
 
 read -r source lock < <(python3 scripts/memory_import.py feeder "$id" 2>>"$LOG")

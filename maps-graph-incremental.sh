@@ -31,9 +31,6 @@ DAILY_MAX_COST="${MAPS_GRAPH_DAILY_MAX_COST:-5}"
 STOP_AT="${MAPS_GRAPH_STOP_AT:-11:00}"
 RESUME_AT="${MAPS_GRAPH_RESUME_AT:-13:05}"
 LOCK_WAIT_H="${MAPS_GRAPH_LOCK_WAIT_H:-20}"
-LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}"
-LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
-LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}"
 mkdir -p data/maps-graph
 . scripts/feeder-guard.sh || exit 1
 
@@ -62,6 +59,9 @@ if ! source_on memory location; then
   grep -q "^\[$(date +%F).*$SOURCE_OFF_WHY" "$LOG" 2>/dev/null || log "maps-graph: $pending upload(s) wait: $SOURCE_OFF_WHY"
   exit 0
 fi
+LLM_PROVIDER="${GRAPH_LLM_PROVIDER:?set GRAPH_LLM_PROVIDER in config/instance.env}"
+LLM_MODEL="${GRAPH_LLM_MODEL:-}"
+LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-}"
 log "maps-graph START ($pending upload(s) to feed)"
 
 in_window() {   # true between STOP_AT and RESUME_AT (the Telegram run's slot)

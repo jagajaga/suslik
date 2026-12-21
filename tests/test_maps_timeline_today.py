@@ -95,8 +95,7 @@ def test_the_script_keeps_its_defaults_and_files():
     defaults = dict(re.findall(r'^[A-Z_]+="\$\{([A-Z_]+):-([^}]*)\}"$', text, re.M))
     assert defaults == {"MAPS_GRAPH_DAILY_MAX_COST": "5", "MAPS_GRAPH_STOP_AT": "11:00",
                         "MAPS_GRAPH_RESUME_AT": "13:05", "MAPS_GRAPH_LOCK_WAIT_H": "20",
-                        "GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": "deepseek-v4-flash",
-                        "GRAPH_LLM_BASE_URL": "https://api.deepseek.com"}
+                        "GRAPH_LLM_MODEL": "", "GRAPH_LLM_BASE_URL": ""}
     for line in ("LOG=maps-graph.log", "STATUS=data/maps-graph/status.json", "SPENT=data/maps-graph/spent.json",
                  "exec 7>./.maps-graph.lock", "flock -n 7 || exit 0", "if ! source_on memory location; then",
                  "for other in .gmail-incremental.lock .meetings-incremental.lock; do",
@@ -121,7 +120,7 @@ def _sandbox(tmp_path, scan_out, allowed="", allowed_rc=0):
     (box / "config").mkdir(parents=True)
     (box / "scripts").mkdir()
     shutil.copy(SCRIPT, box / SCRIPT.name)
-    (box / "config" / "instance_settings.sh").write_text("")
+    (box / "config" / "instance_settings.sh").write_text("GRAPH_LLM_PROVIDER=claude-subscription\n")
     (box / "scripts" / "feeder-guard.sh").write_text(
         f"source_on() {{ echo \"$*\" >> calls; SOURCE_OFF_WHY={allowed!r}; return {allowed_rc}; }}\n"
         "feeder_wait_resources() { echo wait >> calls; return 1; }\n"

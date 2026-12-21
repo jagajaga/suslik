@@ -294,7 +294,7 @@ class FakeFeederGuard:
         self.registry = tmp_path / "registry.json"
         self.registry.write_text(json.dumps([{"id": "chatapp", "title": "Chat app", "on": True, "memory_on": True,
                                               "namespace": "cx_chatapp", "source": "chatapp", "kind": "catalog"}]))
-        (tmp_path / "instance.env").write_text("MODULES=suslik\n")
+        (tmp_path / "instance.env").write_text("MODULES=suslik\nGRAPH_LLM_PROVIDER=claude-subscription\n")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("MEMORY_IMPORT", "AI_", "GRAPH_", "MODULES"))}
         self.env.update(PATH=f"{self.repo / 'bin'}:{os.environ['PATH']}", CALLS=str(self.calls),
                         CONNECTORS_REGISTRY=str(self.registry), MYBOT_INSTANCE_ENV=str(tmp_path / "instance.env"))

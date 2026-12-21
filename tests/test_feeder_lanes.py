@@ -31,6 +31,18 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 GUARD = os.path.join(ROOT, "scripts", "feeder-guard.sh")
 
 
+@pytest.mark.parametrize("path", [
+    "feeder-incremental.sh", "gmail-incremental.sh", "whatsapp-graph-incremental.sh",
+    "maps-graph-incremental.sh", "meetings-incremental.sh", "notes-incremental.sh",
+    "scripts/extension-feed.sh",
+])
+def test_imports_require_the_configured_provider(path):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as script:
+        text = script.read()
+    assert "${GRAPH_LLM_PROVIDER:?" in text
+    assert "deepseek" not in text.lower()
+
+
 def _chat(root, dirname, chat_id, days):
     d = root / dirname
     d.mkdir(parents=True, exist_ok=True)

@@ -31,10 +31,6 @@ WINDOW="${GMAIL_SYNC_WINDOW:-newer_than:4d}"
 # Changing N reassigns correspondents and desyncs every watermark -> keep at 8.
 N="${GMAIL_FEED_SHARDS:-8}"
 PASS_EPISODES="${GMAIL_PASS_EPISODES:-100}"   # a shard's share of the memory-import cap (only when a dollar cap applies)
-# Extraction model for NEW content — matches the backfill/shards: DeepSeek via its
-# OpenAI-compatible API (embeddings: the stack's embedder). Cheap, no Anthropic cap.
-LLM_ENV=(-e FEEDER_LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}" -e FEEDER_LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
-         -e FEEDER_LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}")
 
 exec 9>./.gmail-incremental.lock
 flock -n 9 || { echo "[$(date '+%F %T')] previous gmail-incremental still running; skipping" >> "$LOG"; exit 0; }
@@ -57,6 +53,9 @@ done
 
 # 2) Feed the new mail into the graph. Day-key watermark -> only days not already
 #    in the graph are ingested; fully resumable. N disjoint shards, run to completion.
+LLM_ENV=(-e FEEDER_LLM_PROVIDER="${GRAPH_LLM_PROVIDER:?set GRAPH_LLM_PROVIDER in config/instance.env}" -e FEEDER_LLM_MODEL="${GRAPH_LLM_MODEL:-}"
+         -e FEEDER_LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-}")
+
 echo "[$(date '+%F %T')] feed -> graph ($N shards)" >> "$LOG"
 pids=() grants=()
 for i in $(seq 0 $((N-1))); do

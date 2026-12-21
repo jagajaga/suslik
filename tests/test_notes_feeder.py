@@ -268,7 +268,9 @@ def wrapper(tmp_path):
 
     def go(*args, **env):
         r = subprocess.run(["bash", str(repo / "notes-incremental.sh"), *args], cwd=repo, capture_output=True, text=True,
-                           env={**os.environ, "PATH": f"{repo / 'bin'}:{os.environ['PATH']}", "CALLS": str(calls), **env},
+                           env={**os.environ, "PATH": f"{repo / 'bin'}:{os.environ['PATH']}", "CALLS": str(calls),
+                                "GRAPH_LLM_PROVIDER": "claude-subscription", "GRAPH_LLM_MODEL": "selected",
+                                "GRAPH_LLM_BASE_URL": "", **env},
                            timeout=60)
         r.calls = calls.read_text().splitlines() if calls.exists() else []
         r.log = (repo / "notes-incremental.log").read_text() if (repo / "notes-incremental.log").exists() else ""
@@ -281,11 +283,19 @@ def results(stdout):
     return [ln for ln in stdout.splitlines() if ln.startswith("RESULT ")]
 
 
+def test_no_provider_stops_before_sending_notes(wrapper):
+    out = wrapper(GRAPH_LLM_PROVIDER="")
+    assert out.returncode and "GRAPH_LLM_PROVIDER" in out.stderr
+    assert not any(c.startswith("run ") for c in out.calls)
+
+
 def test_the_wrapper_feeds_under_the_cap_and_says_what_went_in(wrapper):
     out = wrapper()
     assert out.returncode == 0 and results(out.stdout) == ["RESULT 3 note"], out.stdout + out.stderr
     assert out.calls[0] == "source_on memory notes" and out.calls[1] == "import_reserve notes 100"
     run = next(c for c in out.calls if c.startswith("run "))
+    assert "FEEDER_LLM_PROVIDER=claude-subscription" in run and "FEEDER_LLM_MODEL=selected" in run
+    assert "deepseek" not in run.lower()
     assert "notes-feeder --max-episodes 100" in run and "--profile feeder" in run
     assert 'env NOTES_OTHER_FOLDERS={"Telegram": "telegram"}' in out.calls
     assert out.calls[-1] == "settle --source notes --reserved 0 --episodes 3"
