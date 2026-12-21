@@ -100,7 +100,7 @@ def test_whatsapp_import_that_fails_says_no_count(tmp_path):
 def test_meetings_feeder_says_the_meetings_it_sent(tmp_path):
     copy(tmp_path, "meetings-incremental.sh")
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "instance_settings.sh").write_text("true\n")
+    (tmp_path / "config" / "instance_settings.sh").write_text("GRAPH_LLM_PROVIDER=claude-subscription\n")
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "feeder-guard.sh").write_text("source_on() { return 0; }\n")
     bin_ = tmp_path / "bin"

@@ -20,6 +20,23 @@ if _FEEDER_DIR not in sys.path:
 
 import gmail_feeder as gf
 
+def test_legacy_endpoint_keeps_its_own_key_and_cannot_borrow_openai():
+    for config in ({"FEEDER_LLM_PROVIDER": "deepseek"}, {"FEEDER_LLM_BASE_URL": "https://api.deepseek.com/v1"}):
+        env = {**config, "OPENAI_API_KEY": "oa"}
+        assert not gf.llm_configured(env)
+        with pytest.raises(ValueError, match="No API key"):
+            gf.F._make_sink(env)
+        env["DEEPSEEK_API_KEY"] = "ds"
+        assert gf.llm_configured(env)
+        assert gf.F._make_sink(env)._cfg["llm_api_key"] == "ds"
+        assert gf.F.extraction_model(env) == "deepseek-v4-flash"
+    with pytest.raises(ValueError, match="No API key"):
+        gf.F._make_sink({"FEEDER_LLM_PROVIDER": "openai", "DEEPSEEK_API_KEY": "ds"})
+    env = {"FEEDER_LLM_BASE_URL": "https://api.openai.com/v1", "DEEPSEEK_API_KEY": "ds"}
+    assert not gf.llm_configured(env)
+    assert gf.F.extraction_endpoint({**env, "OPENAI_API_KEY": "oa"})[1] == "oa"
+
+
 # ─── synthetic note content ────────────────────────────────────────────────────
 
 NOTE_A = """\

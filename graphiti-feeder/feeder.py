@@ -875,14 +875,48 @@ def _parse_date(s):
     return datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc) if s else None
 
 
+def extraction_endpoint(env):
+    """The configured OpenAI-compatible endpoint and its key. Keep old installations that
+    explicitly selected DeepSeek, without mixing credentials between providers."""
+    from urllib.parse import urlsplit
+    provider = llm_provider(env)
+    if provider in ("anthropic", "claude-subscription"):
+        return "", ""
+    base = env.get("FEEDER_LLM_BASE_URL") or ("https://api.deepseek.com" if provider == "deepseek" else "")
+    if not base:
+        return "", env.get("OPENAI_API_KEY") or ""
+    host = urlsplit(base).hostname
+    key = env.get("FEEDER_LLM_API_KEY")
+    if host == "api.deepseek.com":
+        key = key or env.get("DEEPSEEK_API_KEY")
+    elif host == "api.openai.com":
+        key = key or env.get("OPENAI_API_KEY")
+    else:
+        # Keep the existing key order for a manually configured compatible server.
+        key = key or env.get("DEEPSEEK_API_KEY") or env.get("OPENAI_API_KEY")
+    return base, key or ""
+
+
+def extraction_model(env):
+    """Keep the original default model only for a legacy endpoint selected explicitly."""
+    from urllib.parse import urlsplit
+    if env.get("FEEDER_LLM_MODEL"):
+        return env["FEEDER_LLM_MODEL"]
+    base, _ = extraction_endpoint(env)
+    return "deepseek-v4-flash" if urlsplit(base).hostname == "api.deepseek.com" else DEFAULT_LLM_MODEL
+
+
 def _make_sink(env):
     emb = embedding.embedding_config(env)
+    base, key = extraction_endpoint(env)
+    if not key and (base or (env.get("FEEDER_LLM_PROVIDER") and llm_provider(env) == "openai")):
+        raise ValueError("No API key for the configured extraction endpoint")
     sink = GraphitiCoreSink(
         uri=env.get("NEO4J_URI") or "bolt://memgraph:7687",
         user=env.get("NEO4J_USER") or "neo4j",
         password=env.get("NEO4J_PASSWORD") or "",
         api_key=env.get("OPENAI_API_KEY") or "",
-        llm_model=env.get("FEEDER_LLM_MODEL") or DEFAULT_LLM_MODEL,
+        llm_model=extraction_model(env),
         # The graph's embedder (embedding.py): its size MUST match graphiti-mcp's and the vector indexes'.
         embed_model=emb["model"], embed_dim=emb["dimensions"],
         embed_api_key=emb["api_key"], embed_base_url=emb["base_url"],
@@ -893,9 +927,8 @@ def _make_sink(env):
         # (DeepSeek / OpenRouter / local vLLM) via FEEDER_LLM_BASE_URL. Embeddings stay on the graph's embedder.
         llm_provider=llm_provider(env),
         anthropic_api_key=env.get("ANTHROPIC_API_KEY") or "",
-        llm_base_url=env.get("FEEDER_LLM_BASE_URL")
-        or ("https://api.deepseek.com" if llm_provider(env) == "deepseek" else ""),
-        llm_api_key=env.get("FEEDER_LLM_API_KEY") or env.get("DEEPSEEK_API_KEY") or "",
+        llm_base_url=base,
+        llm_api_key=key,
     )
     sink._env = env
     return sink

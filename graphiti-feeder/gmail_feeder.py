@@ -150,7 +150,7 @@ def _llm_complete(prompt: str, env) -> str:
     via FEEDER_LLM_BASE_URL, or anthropic). Raises on any failure; the caller defers."""
     import urllib.request
     provider = F.llm_provider(env)
-    model = env.get("FEEDER_LLM_MODEL") or F.DEFAULT_LLM_MODEL
+    model = F.extraction_model(env)
     if provider == "claude-subscription":     # the owner's subscription, under the feeders' cap
         import subscription_llm
         return subscription_llm.complete_sync(prompt, env, model)
@@ -163,11 +163,10 @@ def _llm_complete(prompt: str, env) -> str:
             headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as r:
             return json.load(r)["content"][0]["text"]
-    base = (env.get("FEEDER_LLM_BASE_URL")
-            or ("https://api.deepseek.com" if provider == "deepseek" else "https://api.openai.com/v1")).rstrip("/")
-    # Same key choice as feeder._make_sink: the provider's own key, else OPENAI_API_KEY.
-    own = (env.get("FEEDER_LLM_API_KEY") or env.get("DEEPSEEK_API_KEY")) if env.get("FEEDER_LLM_BASE_URL") else ""
-    key = own or env.get("OPENAI_API_KEY") or ""
+    base, key = F.extraction_endpoint(env)
+    if not key:
+        raise ValueError("No API key for the configured extraction endpoint")
+    base = (base or "https://api.openai.com/v1").rstrip("/")
     req = urllib.request.Request(
         base + "/chat/completions",
         data=json.dumps({"model": model, "response_format": {"type": "json_object"},
@@ -223,8 +222,7 @@ def llm_configured(env) -> bool:
         return bool(subscription_llm.token_store(env).token())
     if F.llm_provider(env) == "anthropic":
         return bool(env.get("ANTHROPIC_API_KEY"))
-    own = (env.get("FEEDER_LLM_API_KEY") or env.get("DEEPSEEK_API_KEY")) if env.get("FEEDER_LLM_BASE_URL") else ""
-    return bool(own or env.get("OPENAI_API_KEY"))
+    return bool(F.extraction_endpoint(env)[1])
 
 
 def tier_cache_path(state_file: str) -> str:
