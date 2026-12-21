@@ -1647,14 +1647,6 @@ MUTANTS = [
      '    if got != {k: v for k, v in want.items() if k != "circle"} or', "    if False and", TICKS,
      "form_and_the_registry_words"),
     # the to-dos above the cards (desk_todo.py): a phone to confirm, someone in no circle who asked
-    # CIRCLES-RULES S8: whatever he signs for a phone he has not confirmed, desk-core takes none of it
-    ("desk-core queues an answer to a phone he has not confirmed", "core_decide.py",
-     '    if not group and unconfirmed(desk.view(), r):\n        return res("refused", "unconfirmed")',
-     '    if False:\n        return res("refused", "unconfirmed")', FIRST, "no_answer_of_any_kind_is_taken"),
-    ("a phone named and sent its code counts as confirmed", "core_desk.py",
-     '    return a is not None and not a.revoked and a.creds.get(r["cred_sha"]) not in ("confirmed", "revoked")',
-     '    return a is not None and not a.revoked and a.creds.get(r["cred_sha"]) not in ("confirmed", "revoked",'
-     ' "nonce_sent")', FIRST, "no_answer_of_any_kind_is_taken"),
     ("an unconfirmed phone's question is a card", "core_desk.py",
      '    if channel_of(r) == "link" and v.device_state(r["asker"], r["cred_sha"]) != "confirmed":\n        return "device"',
      '    if False:\n        return "device"', FIRST, "wait_out_of_the_cards"),

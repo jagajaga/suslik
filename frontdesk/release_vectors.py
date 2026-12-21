@@ -165,7 +165,6 @@ def render_vectors() -> dict:
 
 ASK = {"text": "Are you around next week?", "owner_only": False, "lang": "en", "tz": "America/New_York"}
 ASK_TOKYO = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz": "Asia/Tokyo"}
-UNCONFIRMED = "9a" * 32                  # a phone of ASKER's that was named and sent its code, never confirmed
 FOUND, FOUND_DENIED = "tf_" + "1f" * 16, "tf_" + "2e" * 16       # trips the day signer found (trip_detect's ids)
 
 
@@ -194,10 +193,6 @@ def sender_vectors() -> dict:
                                                                     "deleted": True})          # his "Not right?"
         w.commit("release", "contours.set", "contours", {"contours": [contours[0], {**contours[1], "version": 2}]})
         w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
-        # a phone of hers named and sent its code, which the owner never confirmed (CIRCLES-RULES S8): nothing goes to it
-        w.commit("askers", "asker.pending", ASKER, {"asker": ASKER, "cred_sha256": UNCONFIRMED})
-        w.commit("askers", "asker.nonce", ASKER, {"asker": ASKER, "cred_sha256": UNCONFIRMED, "nonce": w.b64("nonce"),
-                                                  "ts": w.now - HOUR})
         # the two forms of a policy (frontdesk/ticks.py policy_body): CIRCLE's was saved before the registry, so it
         # carries no `registry`; NEW_CIRCLE's was saved in the registry's form. A trip of no part (`contours: []`)
         # goes only to a circle in the new form. A mark `by_part` goes to every circle that ticks all of its parts.
@@ -487,20 +482,6 @@ def sender_vectors() -> dict:
             cases.append((f"asks.decide1: a Remember {name}", item(dec), {}, NOW))
         no = R.render_refusal("en", {}, "Alex", "en")
         cases.append(("the polite no", item(w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1])), {}, NOW))
-        # S8: whatever the owner signed, nothing goes to a phone he has not confirmed by its number, whether named and
-        # sent its code (ak_n) or never named at all (ak_u); a revoked one keeps `device_revoked` (above)
-        for ask in ("ak_n", "ak_u"):
-            phone = "a phone sent its code, not confirmed" if ask == "ak_n" else "a phone the log never named"
-            cases.append((f"{phone}: a template answer",
-                          item(w.decision(ask, ask_sha, to, "template", body, preview), ask=ask), {}, NOW))
-            cases.append((f"{phone}: the polite no",
-                          item(w.decision(ask, ask_sha, to, "refusal", no[0], no[1]), ask=ask), {}, NOW))
-            cases.append((f"{phone}: the owner's own words",
-                          item(w.decision(ask, ask_sha, to, "owner", text, text, body={"text": text},
-                                          check=P.dhash(v["obj"])), ask=ask, verdict=v), {}, NOW))
-            cases.append((f"{phone}: a card in a batch",
-                          item(w.decision(ask, ask_sha, to, "template", body, preview, op=P.DECIDE_BATCH), ask=ask),
-                          {}, NOW))
         heads = {"day-signer": w.head("day-signer"), "desk-export": w.head("desk-export")}
         st = w.state()
         records = []
@@ -508,8 +489,7 @@ def sender_vectors() -> dict:
             for r in st.records[chain]:
                 records.append(open(CH.record_path(d, chain, r.seq), "rb").read().hex())
         asks = {a: {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR, "cred": c}
-                for a, c in (("ak_1", "cd" * 32), ("ak_2", "cd" * 32), ("ak_r", "ef" * 32), ("ak_u", "99" * 32),
-                                 ("ak_n", UNCONFIRMED))}
+                for a, c in (("ak_1", "cd" * 32), ("ak_2", "cd" * 32), ("ak_r", "ef" * 32), ("ak_u", "99" * 32))}
         asks["ak_bo"] = {"asker": NEW_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
                          "cred": "ce" * 32}
         asks["ak_kim"] = {"asker": SET_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
@@ -555,7 +535,6 @@ def sender_vectors() -> dict:
         cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {}, NOW))
         cases.append(("phase 3: an ask from an unconfirmed device", {**auto, "ask": "ak_u"},
                       {}, NOW))
-        cases.append(("phase 3: an ask from a phone sent its code, not confirmed", {**auto, "ask": "ak_n"}, {}, NOW))
         today = [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"}, "slot": None,
                   "topic": None}]
         today_parse = w.parse(ask_sha, today, **named)

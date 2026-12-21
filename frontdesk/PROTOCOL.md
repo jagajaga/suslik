@@ -882,21 +882,8 @@ It names no time: the sender draws it (§12, `slot`).
 - **Batches.** Every decision of a batch shares the envelope's nonce and counter. A sender sends each once, by its ask
   id, and refuses a nonce or counter it has seen under another envelope (`replay`). Its ledger keeps
   `nonces` and `ctrs` as `{c: hex C, at}`.
-- **Recipients' devices.** The gate keeps which device credential sent the ask (`asks[ask].cred`). An
+- **Recipients' devices.** When the gate knows which device credential sent the ask (`asks[ask].cred`), an
   `asker.revoke` of that `cred_sha256` stops every answer to it (`device_revoked`), approved or automatic.
-  - **Only to a confirmed phone.** Every answer, owner-signed or automatic, goes only to a device the askers chain
-    confirms under that asker: an `asker.confirm` after its `asker.nonce`, the fold of `vectors/askers-fold.json`.
-  - A device that is only pending, or whose code was sent, is refused as `unconfirmed`. So is one the chain never
-    named, or an ask whose `cred` is missing. This holds for every kind: a template, parts of one, his own words, the
-    polite no, and a card in a batch.
-  - The sender checks it at the fetch and again at the slot, on the chain as it is then.
-  - `device_revoked` keeps its place before it, so a revoked device is still refused as before.
-  - `unconfirmed` voids the decision, as the codes below do; it is not a hold. A decision signed for an unconfirmed
-    phone never waits for the confirm and goes later by itself: once he confirms the phone, he decides again.
-  - desk-core refuses such a decision itself (`results[].code` `unconfirmed`, nothing queued). Its automatic answers
-    read the askers chain as it is at the release moment, never the card's copy.
-  - The question still reaches him as a card under "a phone to confirm", which offers confirming that phone and
-    Decline (the quiet dismiss), and nothing that sends.
 - **Parts.** `n` is the part's index in the parse's `asks`. The sender leaf's `parts` (Adjust) is
   `[{n, precision?, range?, meeting?: "accept" | "suggest"}]`: only those parts are sent, each only narrower than the
   person's policy now and the parse's range. Ranges are clamped to the day manifest's `from` through `from` + 365, the
@@ -935,7 +922,7 @@ It names no time: the sender draws it (§12, `slot`).
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
   `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
-  `one_of_two_days`, `passed`, `unconfirmed` (every answer, owner-signed or automatic), and for phase 3 `first_ask`, `auto_intent`, `auto_off`, `today`,
+  `one_of_two_days`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
   `auto_blocked`, `auto_bind`, `auto_found_trip`, `auto_draft`, `auto_context`, `auto_quote`, `auto_ungranted`,
   `auto_uncited`, `auto_template`.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),

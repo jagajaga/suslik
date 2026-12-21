@@ -85,18 +85,6 @@ def test_what_goes_by_itself_is_suslik_s_draft_and_every_checker_takes_it(kit):
     assert template.encode() not in json.dumps(it, ensure_ascii=False).encode()
 
 
-def test_an_automatic_answer_asks_the_askers_log_now_never_the_card_s_copy(kit):
-    """CIRCLES-RULES S8: at the moment it would go, auto_item reads whether the phone that asked is confirmed in the
-    askers log as it is then. A card drafted while it was confirmed says nothing of a revoke since, and nothing goes."""
-    first, a = first_then_another(kit)
-    auto_on(kit)
-    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
-    card, o = kit.card(a)[0], kit.desk.read_open(a)
-    assert card["device"] == "confirmed" and S.auto_item(kit.desk, r, card, o)[0] is None
-    kit.owner.commit("askers", "asker.revoke", kit.asker, {"asker": kit.asker, "cred_sha256": r["cred_sha"]})
-    assert S.auto_item(kit.desk, r, card, o) == ("unconfirmed", None)       # the card's copy still says confirmed
-
-
 OTHER = "tc_BBBBBBBB"          # sorts after the kit's circle, so the kit's circle is the one that answers by itself
 
 

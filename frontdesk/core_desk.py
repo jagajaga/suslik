@@ -91,15 +91,6 @@ def waiting(v, r) -> str | None:
     return None
 
 
-def unconfirmed(v, r) -> bool:
-    """Whether a link ask came from a phone of a live asker that the owner has not confirmed by its number: pending,
-    its code sent, or never named. Nothing is sent to it (CIRCLES-RULES S8, PROTOCOL.md §10 "Recipients' devices"):
-    desk-core refuses the owner's decision (`unconfirmed`) and the senders refuse any answer that still comes. A
-    revoked asker or phone is refused as before (`recipient` here, `asker_revoked` or `device_revoked` there)."""
-    a = v.askers.get(r["asker"])
-    return a is not None and not a.revoked and a.creds.get(r["cred_sha"]) not in ("confirmed", "revoked")
-
-
 def in_a_circle(v, person: str) -> bool:
     """Whether any circle he has not deleted lists the person: the one test of "in no circle", whether a person is in
     one circle or in several."""

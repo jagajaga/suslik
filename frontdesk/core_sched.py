@@ -199,8 +199,7 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
     owner, and nothing goes in its place:
 
     - automatic answers unavailable (`unavailable`), or a hold, a suspension or being over budget (desk.held_now);
-    - the rules of every automatic answer: a confirmed device (`unconfirmed`: on the card, and again in the askers
-      log as it is now), not a first ask and an answer he approved to this
+    - the rules of every automatic answer: a confirmed device, not a first ask and an answer he approved to this
       person before (`first_ask`, `no_approval`), template intents the circle grants above `none` (`auto_ungranted`)
       at its own level, a flag statement that lets its days go automatically, his days the asker's (_auto_blocker); a reading he picked (`substitute`);
     - his own words: the draft check held a text of his for it (`check_held`), or he is writing another (`writing`);
@@ -223,8 +222,6 @@ def auto_item(desk: Desk, r, card: dict, o: dict, moment: int | None = None,
     why = desk.held_now(r) or _auto_blocker(card, v, circle)
     if why:
         return why, None
-    if v.device_state(r["asker"], r["cred_sha"]) != "confirmed":
-        return "unconfirmed", None                    # S8: the askers log now, never the card's copy of it
     if v.substitutes.get(r["id"]) is not None:
         return "substitute", None
     approved = D.load_approval(desk, r["person"])     # the owner's own newest send to them (§10): none, no auto

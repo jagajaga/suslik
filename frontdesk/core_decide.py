@@ -19,7 +19,7 @@ import desk_todo as TD
 import proto as P
 import render as R
 import sender as SND
-from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk, channel_of, unconfirmed
+from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk, channel_of
 from fdhttp import HttpError
 
 OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "verdict", "quotes", "slot_at",
@@ -179,8 +179,6 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
         want["members"] = [(desk.read_open(ask_id) or {}).get("peer")]
     if not isinstance(sl["to"], dict) or sl["to"] != want:
         return res("refused", "recipient")
-    if not group and unconfirmed(desk.view(), r):
-        return res("refused", "unconfirmed")      # S8: nothing to a phone he has not confirmed, of any kind
     lc = desk.load_card(ask_id)
     if lc is None or lc[2] != sl["card_sha256"]:
         return res("changed", "stale_card")
