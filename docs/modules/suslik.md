@@ -171,3 +171,8 @@ apps cannot recreate the server (a key change in Settings ▸ Secrets says Docke
 stack.
 
 Not checked: push notifications through Google.
+
+### Personal Proton Pass
+
+`PROTON_PASS_ADDON_DIR` adds [Proton Pass](logins.md#connect-from-suslik-on-a-packaged-server)
+to Secrets for signed-in owners. An enrolled device is required to change access.

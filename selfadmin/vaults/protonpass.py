@@ -2,7 +2,7 @@
 """Proton Pass, read with Proton's official `pass-cli`, ONE vault (`LOGINS_VAULT`, default `Bot`).
 
 The CLI's session and its key live in `<state>/logins/pass-cli/` (mode 700, file key provider),
-a directory no container mounts. Two ways to sign the host in (docs/modules/logins.md):
+or a private mount in the packaged selfadmin worker. Two ways to sign the host in (docs/modules/logins.md):
   * a separate Proton account the owner's `Bot` vault is shared with (viewer);
   * a personal access token of the owner's own account, granted on the `Bot` vault only
     (`scripts/logins set-pat`; `<state>/logins/pat`, mode 600). Token sessions last two hours;
@@ -110,6 +110,35 @@ class ProtonPass(Provider):
         return Availability(True, b, ".".join(map(str, v)))
 
     # -- the session
+    def replace_token(self, token: str | None) -> None:
+        """Check a replacement in an isolated session before touching the working one.
+        Called under the host's request lock. Never return the CLI's output to the phone.
+        """
+        with tempfile.TemporaryDirectory(dir=private_dir()) as tmp:
+            candidate = os.path.join(tmp, "pat")
+            if token is not None:
+                if not re.fullmatch(r"pst_[^\s:]+::[^\s:]+", token):
+                    raise ValueError("Paste the full Proton Pass token, including both parts separated by ::.")
+                session = {"PROTON_PASS_SESSION_DIR": tmp}
+                rc, _ = self.cli("login", extra_env={**session, "PROTON_PASS_PERSONAL_ACCESS_TOKEN": token})
+                if rc:
+                    raise ValueError("Proton Pass sign-in failed. Check the token and its expiry.")
+                try:
+                    self._list(self.vault(), extra_env=session)
+                finally:
+                    self.cli("logout", extra_env=session)
+                write_private(candidate, token)
+            # Detach the prior session before enabling a new credential. No old item
+            # IDs or cached CLI session may survive a change of account.
+            for path in (self.session_dir(), os.path.join(private_dir(), "index.json")):
+                if os.path.exists(path):
+                    os.rename(path, os.path.join(tmp, "old-" + os.path.basename(path)))
+            if token is None:
+                if os.path.exists(self.pat_path()):
+                    os.unlink(self.pat_path())
+            else:
+                os.replace(candidate, self.pat_path())
+
     def _login_with_pat(self) -> None:
         try:
             with open(self.pat_path(), encoding="utf-8") as f:
@@ -156,13 +185,15 @@ class ProtonPass(Provider):
         shutil.rmtree(self.session_dir(), ignore_errors=True)
 
     # -- the vault
-    def _list(self, vault: str) -> list:
+    def _list(self, vault: str, *, extra_env: dict | None = None) -> list:
         rc, out = self.cli("item", "list", vault, "--filter-type", "login", "--filter-state", "active",
-                           "--output", "json")
+                           "--output", "json", extra_env=extra_env)
         if rc != 0:
             raise VaultNotFound(f"the vault \"{vault}\" cannot be listed (not shared with this account, or renamed?)")
         try:
-            items = json.loads(out).get("items", [])
+            items = json.loads(out).get("items")
+            if not isinstance(items, list):
+                raise ValueError
         except (ValueError, AttributeError):
             raise ProviderError("pass-cli returned something that is not JSON") from None
         finally:

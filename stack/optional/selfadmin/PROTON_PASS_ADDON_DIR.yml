@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The CLI and its private state belong only to the signed operations worker.
+services:
+  selfadmin:
+    environment:
+      SUSLIK_PROTON_HOME: /run/proton-pass
+    volumes:
+      - ${PROTON_PASS_ADDON_DIR:?}/pass-cli:/usr/local/bin/pass-cli:ro
+      - ${PROTON_PASS_ADDON_DIR:?}/state:/run/proton-pass:rw

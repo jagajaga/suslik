@@ -28,7 +28,7 @@ VaultError = ProviderError
 
 
 def logins_dir() -> str:
-    return store.spath("..", "logins")
+    return vaults.base.logins_dir()
 
 
 def provider(name: str | None = None) -> vaults.Provider:

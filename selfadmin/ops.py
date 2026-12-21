@@ -263,7 +263,6 @@ class Ops:
         elif verb == "purchase.confirm":
             if again:
                 return None
-            logins._gate()
             return logins.precheck_purchase(rid, args)
         elif verb == "code.apply":
             codeprop.precheck_apply(args["proposal"], self.now())
@@ -528,6 +527,8 @@ class Ops:
         view = {"generated": int(self.now()), "enabled": enabled(), "locked": execute.locked(),
                 "mode": approval.mode(), "enrolled": approval.enrolled(), "pending": pending,
                 "grants": approval.grants(), "audit": store.audit_tail(12)}
+        if field := logins.proton_field():
+            view["proton_pass"] = field
         store.save_json(os.path.join(store.panel_dir(), "view.json"), self.redactor.deep(view))
         try:
             payments.publish(self)

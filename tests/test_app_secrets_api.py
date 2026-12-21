@@ -541,3 +541,73 @@ def test_every_install_refreshes_the_panels_list_only_where_the_panel_is_set_up(
     assert runs[0][0][-1].endswith("scripts/refresh-secrets-status.py") and runs[0][1] == str(tmp_path)
     Done.returncode = 1
     assert init.refresh_panel(str(tmp_path), run=run) is False
+
+
+def test_private_proton_pass_from_signed_phone(app, monkeypatch):
+    from selfadmin import logins, passvault
+    from selfadmin.execute import Refused
+    from selfadmin.vaults.protonpass import ProtonPass
+
+    token = "pst_mock::private-key"
+    key = {"key": "PROTON_PASS_TOKEN"}
+    change = {**key, "value": token}
+    calls = []
+
+    def cli(self, *args, extra_env=None):
+        calls.append(args)
+        assert extra_env["PROTON_PASS_SESSION_DIR"] != self.session_dir()
+        assert token not in str(args)
+        if args == ("login",):
+            return (0 if extra_env["PROTON_PASS_PERSONAL_ACCESS_TOKEN"] == token else 1), token
+        assert "PROTON_PASS_PERSONAL_ACCESS_TOKEN" not in extra_env
+        if args == ("logout",):
+            return 0, ""
+        assert args[:3] == ("item", "list", "Bot")
+        return 0, '{"items": []}'
+
+    monkeypatch.setattr(ProtonPass, "cli", cli)
+    assert logins.proton_field() is None
+    assert not panel_send(app, "secret.set", change)[1]["ok"]
+    for k, v in {"LOGINS": "on", "LOGINS_PROVIDER": "protonpass", "SUSLIK_PROTON_HOME": os.path.join(app.o.tmp, "proton"),
+                 "STACK_LAYOUT": "hardened", "DOCKER_HOST": "tcp://docker-proxy:2375"}.items():
+        monkeypatch.setenv(k, v)
+    store.settings.reload()
+    assert not panel_send(app, "secret.set", change, signed=False)[1]["ok"]
+    assert not calls
+    with pytest.raises(Refused, match="Connect Proton Pass"):
+        logins._gate()
+    rid, result = panel_send(app, "secret.set", change)
+    assert result["ok"] and result["apply"] == "applied", result
+    assert apply_state(rid)["state"] == "applied"
+    assert not os.path.exists(store.spath("app-staged-secrets.json"))
+    p = passvault.provider()
+    assert os.stat(p.pat_path()).st_mode & 0o777 == 0o600
+    assert logins.proton_field()["set"]
+    logins._gate()
+    with pytest.raises(Refused, match="only handles logins"):
+        logins._gate(purchase=True)
+    monkeypatch.delenv("DOCKER_HOST")
+    with pytest.raises(Refused):
+        logins._gate()
+    denied = panel_send(app, "secret.set", {**key, "value": "pst_invalid::bad"})[1]
+    assert not denied["ok"] and token not in str(denied)
+    assert open(p.pat_path()).read() == token
+    assert not panel_send(app, "secret.clear", key, signed=False)[1]["ok"]
+    approval.add_grant("login:example.org", "owner", "old")
+    approval.add_grant("job.run:example", "owner", "keep")
+    store.save_json(passvault._index_path(), {"items": []})
+    assert panel_send(app, "secret.clear", key)[1]["ok"]
+    assert not approval.find_grant("login:example.org") and approval.find_grant("job.run:example")
+    assert not os.path.exists(passvault._index_path())
+    assert not logins.proton_field()["set"]
+    assert token not in everything_written(app.o.tmp)
+
+
+def test_proton_pass_only_in_app_when_host_opts_in(api):
+    panel, base, data = api
+    assert not any(k["key"] == "PROTON_PASS_TOKEN" for k in call(base, "/internal/v1/secrets")[1]["secrets"])
+    field = {"key": "PROTON_PASS_TOKEN", "label": "Proton Pass", "set": False, "restartsAssistant": False}
+    (data / "selfadmin").mkdir(exist_ok=True)
+    (data / "selfadmin" / "view.json").write_text(json.dumps({"proton_pass": field}))
+    assert call(base, "/internal/v1/secrets")[1]["secrets"][-1] == field
+    assert "PROTON_PASS_TOKEN" not in panel.load_schema()

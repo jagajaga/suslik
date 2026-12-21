@@ -36,7 +36,7 @@ assistant  ◀── "logged in as j***@e***.com"  ─────────�
 **Where the secrets live.** In your password manager, in one vault (default `Bot`, a Proton
 Pass vault). `LOGINS_PROVIDER` says which manager. The
 host reads it with the manager's official CLI; its session lives under
-`~/.local/state/suslik/logins/` (mode 700), a directory no container mounts. Each secret
+`~/.local/state/suslik/logins/` (mode 700) or in the worker’s private Proton Pass mount. Each secret
 is read only when a login runs, held in the service's memory in an object that cannot be
 printed or serialised, handed to the filler on its standard input, and dropped. The
 non-secret index (item ids, sites, a masked user name) is cached for ten minutes in
@@ -255,8 +255,20 @@ result=…`, approvals, grants).
   names (`urls`, `username`, `email`, `totp_uri`). `scripts/logins check` shows whether it
   reads your vault.
 - Proton token sessions expire every two hours. Log the host out when you stop using logins.
-- The packaged ("hardened") layout is not supported yet: the filler is started with the host's
-  Docker.
+- The packaged layout supports the personal Proton Pass add-on through the isolated browser helper.
+  The add-on only handles logins. Existing payment settings are independent.
+
+## Connect from Suslik on a packaged server
+
+The owner prepares a private directory outside the checkout and shared data tree. Put the official
+executable at `pass-cli` inside it and create `state/` there with mode 700, owned by the worker user.
+Set `PROTON_PASS_ADDON_DIR` to that absolute directory and `LOGINS=on`, with the Proton Pass provider.
+Recreate selfadmin with the browser helper and updated secrets panel. Only selfadmin mounts this directory.
+
+In **Secrets → API keys & secrets → Proton Pass**, save a [personal access token](https://developer.proton.me/pass-cli/reference/pat)
+with Viewer access to the Bot vault only. The worker checks the named vault before replacing a token.
+Use the same field to rotate or remove it. Removal clears local access, the site index and login grants.
+Revoke the token in Proton to invalidate it elsewhere. Existing website sessions need their own logout.
 
 ## Tests
 

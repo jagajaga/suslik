@@ -38,7 +38,7 @@ import subprocess
 import tempfile
 import time
 
-from . import approval, connectapi, payments, payrecords, secret_formats, store, verbs
+from . import approval, connectapi, logins, payments, payrecords, secret_formats, store, verbs
 from .execute import PAYMENT_UNCERTAIN
 
 WINDOW_MS = 5 * 60 * 1000
@@ -259,7 +259,7 @@ def handle(ops, name: str, raw: bytes | None, channel: str = "gateway") -> dict:
         if op in CONNECTOR_OPS:
             res["connector"] = connectapi.instruction(op, args)
         if op in SECRET_OPS:
-            res["apply"] = "staged"
+            res["apply"] = "applied" if args.get("key") == logins.PROTON_KEY else "staged"
         return res
     except Refused as e:
         return {"ok": False, "message": str(e)}
@@ -317,7 +317,8 @@ def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
             value = secret_formats.normalise(key, a.get("value")) if op == "secret.set" else None
             if op == "secret.set" and key.startswith("GOOGLE_REFRESH_TOKEN_"):
                 raise ValueError("a Google account's token is made by signing in with Google (Connect / Re-login)")
-            if not KEY_RE.match(key) or not (key in _schema_keys() or SLACK_KEY_RE.match(key) or key in _wa_phone_keys()):
+            if not KEY_RE.match(key) or not (key == logins.PROTON_KEY or key in _schema_keys()
+                                             or SLACK_KEY_RE.match(key) or key in _wa_phone_keys()):
                 raise ValueError("no such secret")
             if op == "secret.set" and (not isinstance(value, str) or not value or len(value) > MAX_VALUE_LEN
                                        or any(ord(ch) < 32 or ch in "\x7f  " for ch in value)):
@@ -325,6 +326,11 @@ def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
             why = secret_formats.problem(key, value) if op == "secret.set" else ""
             if why:                     # e.g. a Slack token pasted as the Slack app's Client ID
                 raise ValueError(f"not saved: {why}")
+        if key == logins.PROTON_KEY:
+            message = logins.change_proton(ops, value)
+            ops.audit(rid, by, "app_proton_pass", "", "connected" if value else "disconnected")
+            apply_state(rid, "applied", [key], message)
+            return message
         stage_secrets({key: value}, rid, by, device)
         ops.audit(rid, by, "app_secret_staged", "", f"{key} {'set' if value else 'cleared'}")   # never the value
         if key.startswith("SLACK_USER_TOKEN_"):
@@ -493,6 +499,8 @@ def view(ops, pending: list[dict]) -> dict:
     secrets = [{"key": k, "description": (schema.get(k) or {}).get("description", ""),
                 "required": bool((schema.get(k) or {}).get("required")), "set": bool((status.get(k) or {}).get("set"))}
                for k in (list(schema) or list(status)) if not k.startswith("GOOGLE_REFRESH_TOKEN_")]
+    if field := logins.proton_field():
+        secrets.append(field)
     google = [{"label": label, "email": meta.get("email", ""), "linked_at": meta.get("linked_at", 0),
                "linked": bool((status.get("GOOGLE_REFRESH_TOKEN_" + label.upper()) or {}).get("set"))}
               for label, meta in sorted(accounts.items())]
