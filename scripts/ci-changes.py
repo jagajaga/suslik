@@ -122,7 +122,7 @@ VISUAL_SCREENS = {
     "setup/src/services-step.js": ("services", "services-open", "services-late", "services-guide", "done-google"),
     "setup/src/services.js": ("services", "services-open", "services-guide", "done-google", "done-services"),
     "setup/src/catalog.js": ("cloud", "backups-hetzner"),
-    "setup/src/signin.js": ("cloud-signin", "linux-signin"), "setup/src/signin-step.js": ("cloud-signin", "linux-signin"),
+    "setup/src/signin.js": ("cloud-signin", "linux-signin"),
     "setup/src/vault.js": ("step-key",), "setup/src/relay.js": ("linux", "linux-nat"),
     "setup/src/cloud.js": ("step-server", "cloud", "token", "other", "progress", "backups-hetzner"),
     "setup/src/progress.js": ("progress", "progress-no-backups", "silent", "signin", "services-late"),

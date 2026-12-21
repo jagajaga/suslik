@@ -90,14 +90,6 @@ async function hetznerCreated(page, mocks, opts = {}) {
   return m;
 }
 
-// The Claude sign-in made before Create or the command: the code Claude would show for this page's own sign-in.
-async function signInEarly(page) {
-  const state = new URL(await page.getByTestId('signin-early-open').getAttribute('href')).searchParams.get('state');
-  const pasted = `Code_123#${state}`;
-  await page.getByTestId('signin-early-code').fill(pasted);
-  return pasted;
-}
-
 const lines = (text) => text.split('\n').filter((l) => l !== '').sort();
 const codeOf = (runcmd) => setupCodeOf(runcmd);
 
@@ -490,9 +482,8 @@ test('a key or limit cleared after a refused create is not in the next one', asy
   await page.getByTestId('ai-openai-key').fill('');
   await page.getByTestId('step-next').click();
   await page.getByTestId('step-next').click();
-  // the subscription is signed in before Create: Create waits for it
-  await expect(page.getByTestId('cloud-create')).toBeDisabled();
-  await signInEarly(page);
+  await expect(page.getByTestId('cloud-create')).toBeEnabled();
+  await expect(page.getByTestId('signin-early')).toHaveCount(0);
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('server-address')).toHaveText(m.ip);
   const posts = m.requests('POST', '/v1/servers');
@@ -770,8 +761,11 @@ test('the address is reported shown without an animation frame', async ({ page, 
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
 });
 
-// The subscription is signed in before the command, so setup on the machine runs to the end alone: the page makes the
-// sign-in (its own PKCE pair), takes the pasted code, and sends code#state#verifier to the server at its first answer.
+// The server owns this sign-in and requests it while setup runs.
+const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=0123456789abcdef', user_code: null, needs_code: true, expires: 1795001800 };
+const needsClaude = () => status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn });
+const sentClaude = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/signin'));
+
 async function subscriptionToCommand(page) {
   await page.getByTestId('ai-choice-claude-subscription').click();
   await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.")).toBeVisible();
@@ -784,58 +778,48 @@ async function subscriptionToCommand(page) {
   await page.getByTestId('owner-name').fill(NAME);
   await page.getByTestId('linux-continue').click();
   await page.getByTestId('linux-backups-continue').click();
-  // no command before the sign-in
-  await expect(page.getByTestId('signin-early')).toBeVisible();
-  await expect(page.getByTestId('linux-command')).toHaveCount(0);
-  await expect(page.getByTestId('linux-signin-next')).toBeDisabled();
-  const href = await page.getByTestId('signin-early-open').getAttribute('href');
-  const url = new URL(href);
-  expect(url.origin + url.pathname).toBe('https://claude.com/cai/oauth/authorize');
-  expect(url.searchParams.get('code_challenge_method')).toBe('S256');
-  const state = url.searchParams.get('state');
-  // a code from another sign-in is refused on the page, before anything is sent
-  await page.getByTestId('signin-early-code').fill('Code_123#not-this-sign-in');
-  await expect(page.getByText('That code is from another sign-in.', { exact: false })).toBeVisible();
-  await expect(page.getByTestId('linux-signin-next')).toBeDisabled();
-  const pasted = `Code_123#${state}`;
-  await page.getByTestId('signin-early-code').fill(pasted);
-  await page.getByTestId('linux-signin-next').click();
   await expect(page.getByTestId('linux-command')).toBeVisible();
-  return pasted;
+  await expect(page.getByTestId('signin-early')).toHaveCount(0);
+  await expect(page.getByTestId('signin-url')).toHaveCount(0);
 }
 
-test('claude sign-in happens before the command, and goes to the server at its first answer', async ({ page, mocks }) => {
-  const signed = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/signin'));
+test('cloud requests Claude sign-in once during install and resumes after acceptance', async ({ page, mocks }) => {
+  let finish = false;
   const m = await mocks({
-    ip: '203.0.113.10',
-    statuses: (log) => (signed(log) ? doneStatus('https://203-0-113-10.sslip.io', { result: { ...doneStatus('x').result, server_url: 'https://203-0-113-10.sslip.io', graph: 'off-no-openai-key' } })
-      : status(['done', 'done', 'done', 'running'])),
+    statuses: (log) => !sentClaude(log) ? needsClaude()
+      : finish ? doneStatus('https://203-0-113-7.sslip.io')
+        : status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'running']),
   });
-  await linuxCommandShown(page, m);
-  const pasted = await subscriptionToCommand(page);
-  await pasteAddress(page, 'https://k7m2qx-203-0-113-10.sslip.io');
-  await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
-  // never asked again on the progress card
-  await expect(page.getByTestId('signin-url')).toHaveCount(0);
-  await expect(page.getByTestId('done-graph-off')).toBeVisible();
+  const id = (name) => page.getByTestId(name);
+  await cloudSubscription(page, m);
+  await id('cloud-create').click();
+  await expect(id('signin-url')).toHaveAttribute('href', signIn.url, { timeout: 30_000 });
+  await expect(id('progress-step-assistant')).toContainText('Waiting for Claude sign-in');
+  await id('signin-paste').fill('Code_123#0123456789abcdef');
+  expect(m.requests('POST', '/setup/signin')).toHaveLength(0);
+  await id('signin-send').click();
+  await expect(id('progress-step-backups')).toHaveAttribute('data-state', 'running');
+  await expect(id('signin-url')).toHaveCount(0);
+  page.on('dialog', (d) => d.accept());
+  await page.reload();
+  await expect(id('progress-step-backups')).toHaveAttribute('data-state', 'running', { timeout: 30_000 });
+  await expect(id('signin-url')).toHaveCount(0);
+  await expect(id('signin-early')).toHaveCount(0);
+  finish = true;
+  await expect(id('done')).toBeVisible({ timeout: 30_000 });
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
   const signin = m.requests('POST', '/setup/signin');
   expect(signin).toHaveLength(1);
-  expect(signin[0].host).toMatch(/^k7m2qx-203-0-113-10\.(sslip|nip)\.io$/);
-  const sent = JSON.parse(signin[0].body).code;
-  expect(sent.startsWith(pasted + '#')).toBe(true);
-  expect(sent.split('#').at(-1)).toMatch(/^[A-Za-z0-9_-]{43,128}$/);
+  expect(JSON.parse(signin[0].body)).toEqual({ code: 'Code_123#0123456789abcdef' });
   for (const r of m.log) if (r !== signin[0]) expect(r.body).not.toContain('Code_123');
 });
 
-for (const width of [390, 1440]) test(`claude sign-in the server could not use at ${width}px`, async ({ page, mocks }) => {
+for (const width of [390, 1440]) test(`linux requests Claude sign-in only during install at ${width}px`, async ({ page, mocks }) => {
   await page.setViewportSize({ width, height: 900 });
-  const count = (log) => log.filter((r) => r.method === 'POST' && r.url.endsWith('/setup/signin')).length;
-  const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=0123456789abcdef', user_code: null, needs_code: true, expires: 1795001800 };
   const m = await mocks({
     ip: '203.0.113.10',
-    statuses: (log) => (count(log) === 0 ? status(['done', 'done', 'done', 'running'])
-      : count(log) === 1 ? status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn, signin_early: 'failed' })
-        : doneStatus('https://203-0-113-10.sslip.io')),
+    statuses: (log) => sentClaude(log) ? doneStatus('https://203-0-113-10.sslip.io', {}, { graph: 'off-no-openai-key' })
+      : needsClaude(),
   });
   await linuxCommandShown(page, m);
   await subscriptionToCommand(page);
@@ -844,13 +828,15 @@ for (const width of [390, 1440]) test(`claude sign-in the server could not use a
   await page.getByTestId('signin-paste').fill('Code_456#fedcba9876543210');
   await page.getByTestId('signin-send').click();
   await expect(page.getByTestId('signin-feedback')).toContainText('another sign-in');
-  expect(m.requests('POST', '/setup/signin')).toHaveLength(1);
+  expect(m.requests('POST', '/setup/signin')).toHaveLength(0);
   await page.getByTestId('signin-paste').fill('Code_456#0123456789abcdef');
   await page.getByTestId('signin-send').click();
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
   const signin = m.requests('POST', '/setup/signin');
-  expect(signin).toHaveLength(2);
-  expect(JSON.parse(signin[1].body)).toEqual({ code: 'Code_456#0123456789abcdef' });
+  await expect(page.getByTestId('done-graph-off')).toBeVisible();
+  expect(signin).toHaveLength(1);
+  expect(signin[0].host).toMatch(/^k7m2qx-203-0-113-10\.(sslip|nip)\.io$/);
+  expect(JSON.parse(signin[0].body)).toEqual({ code: 'Code_456#0123456789abcdef' });
 });
 
 test('other provider shows a cloud-init text with the answers', async ({ page, mocks }) => {
@@ -1128,9 +1114,7 @@ test('linux: no backups is a choice the person makes, with a warning, and the do
   expect(m.requests('POST', '/setup/keys')).toHaveLength(0);
 });
 
-test('cloud checks a replacement Claude code after the old code expires', async ({ page, mocks }) => {
-  await page.clock.install();
-  const m = await mocks({ offAfter: 1, statuses: ['abort'] });
+async function cloudSubscription(page, m) {
   await m.open();
   const id = (name) => page.getByTestId(name);
   await id('path-cloud').click();
@@ -1142,13 +1126,22 @@ test('cloud checks a replacement Claude code after the old code expires', async 
   await id('cloud-token').fill(HZ_TOKEN);
   await checkToken(page);
   await id('backup-choice-none').click();
-  const code = await signInEarly(page);
+  await expect(id('cloud-create')).toBeEnabled();
+  await expect(id('signin-early')).toHaveCount(0);
+  await expect(id('signin-url')).toHaveCount(0);
+}
+
+test('cloud retries a stopped server without requiring a Claude code before Create', async ({ page, mocks }) => {
+  await page.clock.install();
+  const m = await mocks({ offAfter: 1, statuses: ['abort'] });
+  const id = (name) => page.getByTestId(name);
+  await cloudSubscription(page, m);
   await id('cloud-create').click();
   await expect(id('failure-again')).toBeVisible({ timeout: 30000 });
   await page.clock.fastForward('09:00');
   await id('failure-again').click();
-  await expect(id('cloud-create')).toBeDisabled();
-  await id('signin-early-code').fill(code.replace('Code_123', 'Code_456'));
-  await expect(id('cloud-create')).toBeEnabled();
-  await expect(id('cloud-answers-hint')).toBeHidden();
+  await expect(id('signin-early')).toHaveCount(0);
+  expect(m.requests('POST', '/setup/signin')).toHaveLength(0);
+  await expect.poll(() => m.requests('POST', '/v1/servers').length).toBe(2);
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
 });

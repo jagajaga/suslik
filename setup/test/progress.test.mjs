@@ -962,3 +962,23 @@ test('sign-in validates the current link, distinguishes delivery from acceptance
   v.st(null);
   assert.equal(v.ids()['signin-feedback'], undefined);
 });
+
+test('resuming a sign-in waits for acceptance and never replays a processed code', () => {
+  const calls = [];
+  const deps = { resumeSignin: () => 'saved', api: { sendSigninCode: (code) => calls.push(code) } };
+  const action = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.ai/test', needs_code: true };
+  const statusNote = (signin_early) => ({ kind: 'status', status: 200,
+    body: new TextEncoder().encode(JSON.stringify({ steps: [], action, signin_early })) });
+  const v = fakeView('cloud', deps);
+  v.st(action);
+  v.st(action);
+  assert.equal(v.ids()['signin-url'], undefined);
+  assert.deepEqual(calls, ['saved']);
+  const accepted = fakeView('cloud', deps);
+  accepted.note(statusNote('ok'));
+  assert.equal(accepted.ids()['signin-url'], undefined);
+  const rejected = fakeView('cloud', deps);
+  rejected.note(statusNote('failed'));
+  assert.ok(rejected.ids()['signin-url']);
+  assert.deepEqual(calls, ['saved']);
+});

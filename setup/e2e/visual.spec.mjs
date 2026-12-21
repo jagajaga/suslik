@@ -128,12 +128,6 @@ async function answered(page, next = 'step-next') {
   if (next === 'linux-continue') await page.getByTestId('linux-backups-continue').click();
 }
 
-// Claude's sign-in before Create or the command: paste what Claude would show for this page's own sign-in.
-async function signInEarly(page) {
-  const state = new URL(await page.getByTestId('signin-early-open').getAttribute('href')).searchParams.get('state');
-  await page.getByTestId('signin-early-code').fill(`Code_123#${state}`);
-}
-
 const BACKUP_KEY = 'K7M2 QX9P A1B2 C3D4 E5F6 G7H8 J9K2 L3M4';
 const GOOGLE_LINK = SERVER_URL + '/api/v1/connect/google/from-setup?t=' + 'A'.repeat(43);
 
@@ -305,7 +299,7 @@ const STATES = {
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
     await checkToken(page);
-    await signInEarly(page);
+    await expect(page.getByTestId('signin-early')).toHaveCount(0);
     await page.getByTestId('cloud-create').click();
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   },
@@ -454,7 +448,7 @@ const STATES = {
     await page.getByTestId('linux-paste').locator('summary').click();
     await expect(page.getByTestId('linux-command')).toContainText('--public-ip 203.0.113.50');
   },
-  // Claude's sign-in before the command (Linux) and before Create (cloud).
+  // A subscription goes straight to the Linux command or cloud Create.
   'linux-signin': async (page) => {
     await ready(page);
     await page.getByTestId('path-linux').click();
@@ -463,7 +457,8 @@ const STATES = {
     await page.getByTestId('owner-name').fill('Ada Example');
     await page.getByTestId('linux-continue').click();
     await page.getByTestId('linux-backups-continue').click();
-    await expect(page.getByTestId('signin-early-open')).toBeVisible();
+    await expect(page.getByTestId('linux-command')).toBeVisible();
+    await expect(page.getByTestId('signin-early')).toHaveCount(0);
   },
   'cloud-signin': async (page) => {
     await ready(page, await mockAll(page, { ip: IP }));
@@ -474,7 +469,7 @@ const STATES = {
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
     await checkToken(page);
-    await signInEarly(page);
+    await expect(page.getByTestId('signin-early')).toHaveCount(0);
     await expect(page.getByTestId('cloud-create')).toBeEnabled();
   },
   // The keyboard focus ring on a quiet button.
@@ -491,7 +486,7 @@ const STATES = {
     await expect(page.getByText('Run it on your Mac')).toBeVisible();
   },
   signin: async (page) => {
-    const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.ai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
+    const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=0123456789abcdef', user_code: null, needs_code: true, expires: 1795001800 };
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn })] }));
     await page.getByTestId('path-linux').click();
     await page.getByTestId('ai-choice-claude-subscription').click();
@@ -499,8 +494,7 @@ const STATES = {
     await page.getByTestId('owner-name').fill('Ada Example');
     await page.getByTestId('linux-continue').click();
     await page.getByTestId('linux-backups-continue').click();
-    await signInEarly(page);
-    await page.getByTestId('linux-signin-next').click();
+    await expect(page.getByTestId('linux-command')).toBeVisible();
     await page.getByTestId('linux-paste').locator('summary').click();
     await page.getByTestId('linux-server').fill(`https://k7m2qx-${IP.replaceAll('.', '-')}.sslip.io`);
     await expect(page.getByTestId('signin-url')).toBeVisible({ timeout: 60_000 });

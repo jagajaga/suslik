@@ -576,7 +576,8 @@ export function renderProgress(model, deps) {
   let answersRetryAt = 0;
   let answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
   let keysNextAt = 0;
-  let earlySent = false;
+  let resumed = false;
+  let checkingUntil = 0;
   let signinPost = null;
   let signinTimer = null;
 
@@ -588,6 +589,23 @@ export function renderProgress(model, deps) {
     if (input.type === 'signinPost') {
       if (signinPost) signinPost(input.http);
       return;
+    }
+    // A resumed setup may have one unsubmitted authorization from the old wizard.
+    // Wait for the exchange before showing any new request or notification.
+    if (input.type === 'status' && input.http === 200 && input.body?.action?.kind === 'sign-in'
+        && input.body.action.provider === 'claude-subscription' && !input.body.failed && !input.body.done) {
+      const body = input.body;
+      if (!resumed) {
+        resumed = true;
+        const code = deps.resumeSignin?.();
+        if (code && !body.signin_early && !body.action.error) {
+          checkingUntil = now() + 35000;
+          deps.api.sendSigninCode(code);
+        }
+      }
+      if (body.signin_early === 'ok' || (!body.signin_early && !body.action.error && now() < checkingUntil)) {
+        input = { ...input, body: { ...body, action: null, notice: 'Checking your Claude sign-in…' } };
+      }
     }
     m = progressModel(m, input, now());
     // A failed upload is sent again: a refused one only once the answers change (main.js then
@@ -637,11 +655,6 @@ export function renderProgress(model, deps) {
       answersAgain = false;
       answersRetryAt = 0;
       answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
-    }
-    // The server's first answer: the Claude sign-in made before Create goes to it at once (signin.js).
-    if (input.type === 'status' && m.answered && !earlySent && typeof deps.earlySignin === 'function') {
-      earlySent = true;
-      deps.earlySignin();
     }
     const late = Boolean(m.action && m.action.kind === 'keys' && m.action.late);
     if (m.action && m.action.kind === 'keys' && !late && input.type === 'status' && now() >= keysNextAt
@@ -808,9 +821,13 @@ export function renderProgress(model, deps) {
         // A 204 acknowledges delivery only. The server removes the action once Claude accepts.
         // Never repeat a pasted code or arbitrary server text in feedback.
         feedback.hidden = true;
-        if (a.error) show(String(a.error).includes('another sign-in')
-          ? 'That code is from another sign-in. Open the sign-in page again from here.'
-          : 'Claude refused that code. Open the sign-in page above and get a new code.');
+        if (a.error) {
+          const reason = String(a.error);
+          if (reason.includes('another sign-in')) show('That code is from another sign-in. Use the tab opened from this page.');
+          else if (reason.includes('could not reach Claude')) show('Your server could not reach Claude. Check the connection before trying again.');
+          else if (reason.includes('temporarily unavailable')) show('Claude sign-in is temporarily unavailable. Try again later.');
+          else show('Claude refused that code. Use the sign-in link above to try again.');
+        }
         signinPost = (http) => {
           if (!send.disabled) return; // the earlier automatic submission has its own status
           if (http === 204) show('Your server received the code. Checking with Claude…', true);
