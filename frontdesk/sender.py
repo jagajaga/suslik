@@ -60,8 +60,8 @@ class ReleaseState:
     contours: dict = field(default_factory=dict)        # id -> {version, never_out, quotable_ok, separate_storage,
     #                                                     kind (a part kind of the registry, or None)}
     contours_seq: int = 0
-    policies: dict = field(default_factory=dict)        # circle -> {intents, contours, trip_lead_days, seq, blocks}; from
-    #                                                     a policy.set2 also {parts, kinds, form: 2, set2: its body}
+    policies: dict = field(default_factory=dict)        # circle -> {intents, contours, trip_lead_days, seq}; from a
+    #                                                     policy.set2 also {parts, kinds, form: 2, set2: its body}
     members: dict = field(default_factory=dict)         # circle -> set(person): its newest circle.members
     joined: dict = field(default_factory=dict)          # (person, circle) -> seq of the record that put them there
     widenings: dict = field(default_factory=dict)       # person -> {obj: {intents, contours, seq}}
@@ -103,14 +103,12 @@ class ReleaseState:
         return sorted(c for c, ppl in self.members.items() if person in ppl)
 
     def blocked_by(self, person: str) -> list:
-        """The person's circles whose policy, as signed, blocks (ticks.blocks: a policy.set2 carrying the signed marker
-        `blocked`, as the registry's Blocked circle signs it, or an old-form policy.set that shares nothing, until he
-        saves it again). A policy.set2 that shares nothing with no marker is no block: it adds nothing, and its people
-        get what their other circles allow. A list that blocks is not a circle that adds nothing: anyone
+        """The person's circles whose policy, as signed, shares nothing (ticks.shares_nothing: Blocked as the registry
+        makes it, or any circle set to share nothing). Such a list is a block, not a circle that adds nothing: anyone
         on it gets nothing from ANY circle, however many others they are in. No data, no automatic answer and no
         widening; only the polite no. The day signer, the senders and desk-core all ask this through `policy_for` and
         `auto_circle`, and desk-core shows the owner each such person in several circles (`several`)."""
-        return [c for c in self.circles_of(person) if (self.policies.get(c) or {}).get("blocks")]
+        return [c for c in self.circles_of(person) if (self.policies.get(c) or {}).get("nothing")]
 
     def _one(self, person: str, circle: str, extra: list, joined: int) -> dict:
         """What one circle allows this person: its policy and the person's widenings, as policy_for had it when a
@@ -148,14 +146,14 @@ class ReleaseState:
         `parts` only from a policy.set2: a circle signed in the old form lets the drafter read no unmarked fact.
         Widenings made before the person's newest join into a circle they are in now are void, as is one naming a
         contour that is gone, merged, split or never_out. Monotonic: every contour must still be allowed by the newest
-        contours.set. Someone on a list that blocks (`blocked`, blocked_by) gets nothing at all, as someone in
+        contours.set. Someone on a list that shares nothing (`blocked`, blocked_by) gets nothing at all, as someone in
         no circle does, whatever their other circles allow."""
         circles = self.circles_of(person)
         blocked = self.blocked_by(person)
         out = {"intents": {}, "contours": set(), "where": "none", "trip_lead_days": None, "circles": circles,
                "registry": None, "parts": {}, "each": [], "blocked": blocked}
         if blocked:
-            return out              # on a list that blocks: nothing from any circle, widenings included
+            return out              # on a list that shares nothing: nothing from any circle, widenings included
         joined = max((self.joined.get((person, c), 0) for c in circles), default=0)
         extra = list(self.widenings.get(person, {}).values())
         if ask is not None:
@@ -294,7 +292,7 @@ def release_state(st: CH.State) -> ReleaseState:
             elif op == "policy.set":
                 intents = {i: p for i, p in (b.get("intents") or {}).items() if i in R.LADDER and p in R.LADDER[i]}
                 rs.policies[b["circle"]] = {"intents": intents, "contours": _ids(b.get("contours")), "seq": seq,
-                                            "blocks": TK.blocks(op, b),       # the old form: it shares nothing
+                                            "nothing": TK.shares_nothing(op, b),
                                             "trip_lead_days": int(b.get("trip_lead_days", 3)),
                                             "quotes_auto": bool(b.get("quotes_auto")),
                                             # saved in the registry's form (ticks.policy_body): its version
@@ -381,7 +379,7 @@ def release_state(st: CH.State) -> ReleaseState:
     for circle, pol in rs.policies.items():  # a policy.set2's levels mean what the registry says, by today's parts
         if "set2" in pol:
             rs.policies[circle] = {**TK.derive(pol["set2"], rs.contours), "seq": pol["seq"], "set2": pol["set2"],
-                                   "blocks": TK.blocks("policy.set2", pol["set2"])}     # its signed marker
+                                   "nothing": TK.shares_nothing("policy.set2", pol["set2"])}
     for (p, circle), seq in member_since.items():
         if p in rs.members.get(circle, set()):
             rs.joined[(p, circle)] = seq
@@ -1291,7 +1289,7 @@ def _auto_policy(item: dict, rel: ReleaseState, person: str, parse: dict) -> tup
     for the person's circle, named by the item; the circle's own policy, never a widening (an automatic answer is at
     the circle's own level), with the parts of a policy.set2 the drafter reads from. The circle is auto_circle's, one
     of the person's with every switch the item names on, never the union of their circles, and none for someone on a
-    list that blocks."""
+    list that shares nothing."""
     _need(any(c in rel.policies for c in rel.circles_of(person)), "policy_intent")
     owner = rel.owner
     _need(owner.get("name") and owner.get("lang"), "no_owner_name")
@@ -1408,7 +1406,7 @@ def draft_policy(rel: ReleaseState, person: str, parse: dict | None = None) -> d
     intents of `parse`, the proxy's reading of it), that circle's own policy alone (auto_policy), which is what
     auto_draft checks the draft against, so a draft for someone in two circles can go by itself; else the union of
     the person's circles (policy_for), for an answer he approves. Either is narrower than or the same as the union, and
-    someone on a list that blocks gets the empty policy either way."""
+    someone on a list that shares nothing gets the empty policy either way."""
     asks = parse.get("asks") if isinstance(parse, dict) else None
     intents = [a.get("intent") for a in asks if isinstance(a, dict)] if isinstance(asks, list) else []
     circle = auto_circle(rel, person, intents) if intents else None
@@ -1419,7 +1417,7 @@ def auto_circle(rel: ReleaseState, person: str, intents: list, switches=None) ->
     """The circle an automatic answer goes through: the first of the person's circles (sorted) with a policy and a
     switch on for every intent, each switch named in `switches` when given (an item's switches are all of one
     circle). The answer is that circle's own: its policy alone, never the union of the person's circles. None for
-    someone on a list that blocks (blocked_by), whatever switch another circle of theirs has on."""
+    someone on a list that shares nothing (blocked_by), whatever switch another circle of theirs has on."""
     if rel.blocked_by(person):
         return None
     for c in rel.circles_of(person):

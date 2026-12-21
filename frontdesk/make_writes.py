@@ -25,7 +25,6 @@ import core_ops as OPS  # noqa: E402
 import core_routes as R  # noqa: E402
 import gate as G  # noqa: E402
 import proto as P  # noqa: E402
-import ticks as TK  # noqa: E402
 from fdhttp import HttpError, Router  # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "writes.json")
@@ -106,12 +105,11 @@ def _request(desk: Desk, path: str) -> dict:
                      "blob": P.b64u(b"b")}}
 
 
-def _run(desk: Desk, path: str, handler, ops: list | None, of: str = ID, bodies: dict | None = None) -> str:
-    """How the handler ends: "done" at its first write, or the refusal of its own. `bodies`: op -> the body its
-    change carries instead of one with every field there."""
+def _run(desk: Desk, path: str, handler, ops: list | None, of: str = ID) -> str:
+    """How the handler ends: "done" at its first write, or the refusal of its own."""
     desk.asked = None
     desk.leaves = None if ops is None else [{"leaf": {"t": "change", "op": op, "chain": OPS.OPS[op][0], "obj": ID,
-                                                      "body": (bodies or {}).get(op, Body(of))}, "index": i, "path": []}
+                                                      "body": Body(of)}, "index": i, "path": []}
                                             for i, op in enumerate(ops)]
     try:
         handler(_request(desk, path))
@@ -143,15 +141,6 @@ def _route(desk: Desk, method: str, path: str, handler) -> dict | None:
         other = _run(desk, path, handler, one_each, of="b" * 64)
         if ":" in path and other != alone and other.startswith("400 "):
             out["of_path"] = True
-        # a policy.set2 every reader reads as signed, or none (ticks.readable): the Blocked marker alone passes, the
-        # marker with anything ticked beside it is refused
-        if "policy.set2" in ops:
-            marked = TK.set2_body(ID, {"levels": {}, "parts": {}, "blocked": True}, {})
-            ticked = {**marked, "kinds": {**marked["kinds"], TK.kinds("kind")[0]: 1}}
-            alone_ok = _run(desk, path, handler, one_each, bodies={"policy.set2": marked})
-            refused = _run(desk, path, handler, one_each, bodies={"policy.set2": ticked})
-            if refused != alone_ok and refused.startswith("422 bad_policy"):
-                out["set2_readable"] = True
     return out
 
 
@@ -208,9 +197,7 @@ def writes() -> dict:
         "about": "Every route that takes the owner's signed envelope, generated from desk-core's and desk-gate's own "
                  "handlers (frontdesk/make_writes.py). A route refuses any op outside `ops`, and any `env.op` outside "
                  "`env_op`. For changes, `env.op` is the first leaf's op. `once`: exactly one change of that op. "
-                 "`of_path`: every change names the object in the path. `set2_readable`: a policy.set2 body every "
-                 "reader does not read as signed (ticks.readable) is refused, 422 bad_policy, nothing appended: one "
-                 "of another shape, or the Blocked marker (`blocked: true`) with anything ticked beside it. Leaves are appended in their order, so "
+                 "`of_path`: every change names the object in the path. Leaves are appended in their order, so "
                  "`base_version` counts the envelope's earlier leaves for the same chain and object; a second change of one object is stale on the approvers chain and beside a decision. "
                  "heads.accept is signed alone. `after`: a change that does nothing unless the other is in the chain "
                  "before it. `unrouted`: ops no route takes. `direct`: desk-gate's routes on the asker host.",

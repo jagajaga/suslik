@@ -274,8 +274,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     whole-asker revoke keeps her link shut until a re-invite replaces it.
 - `release`:
   - `policy.set` (its optional `registry`: saved in the registry's form; only such a circle gets a confirmed trip of
-    no contour), `policy.set2` (the same circle's levels themselves: `{circle, kinds, parts, registry}`, and
-    `blocked: true` for a circle that blocks; read below),
+    no contour), `policy.set2` (the same circle's levels themselves: `{circle, kinds, parts, registry}`, read below),
     `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;
   - `statement.mark`, `quote.mark`, `trip.confirm` (hashes, contours, receivers: `"by_part"` names every circle whose
@@ -323,10 +322,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   finest level), a part deleted or `never_out` dropped. A body of any other shape (a level that is not a number or
   `ask`/`off`/`never`, a map or a list included; an unknown kind, level or part) releases nothing and fails no
   reader; it never falls back to an older record of the circle. desk-core refuses such a body before it is
-  appended (422 `bad_policy`, `ticks.readable`). The one optional key is the Blocked marker, `blocked`: exactly
-  `true`, with every kind `ask`, `off` or `never` and `parts` `{}` (anything ticked beside it is no body: 422
-  `bad_policy`, and a reader releases nothing for it). Every other circle's body has no `blocked` key at all, never
-  `blocked: false`. `contours.set` entries carry an optional `kind` (`work`, `interests`,
+  appended (422 `bad_policy`, `ticks.readable`). `contours.set` entries carry an optional `kind` (`work`, `interests`,
   `personal_life`, or `null`). Only a circle signed with `policy.set2` gets part rows (below): its part levels say how
   detailed a fact (`facts`, the table's tier 1 to `fact_tiers`) may be; a circle signed with `policy.set` gets only
   the facts the owner marked.
@@ -360,17 +356,10 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   Budgets: each the largest of the person's circles', then the person's own; an automatic answer takes its own
   circle's budgets alone, then the person's own (`ReleaseState.budget(person, circle)`). A person in no circle gets
   nothing.
-- **A list that blocks** (`sender.ReleaseState.blocked_by`, `ticks.blocks`, the one check every reader runs): a
-  circle whose newest policy record is a `policy.set2` carrying the signed marker `blocked` (as the registry's
-  Blocked circle signs it), or an old-form `policy.set` that turns nothing on (no intent above `none` and no
-  contour), is a block list. A `policy.set2` decides by the marker alone: one with no `blocked` key never blocks, even
-  when every kind and part is `ask`, `off` or `never`. Such a circle simply shares nothing, and its people get what
-  their other circles allow, so a new or emptied circle cuts nobody off. A `blocked` key of any value blocks (desk-core
-  takes only `true`; fail closed). The old form has no marker: one that shares nothing keeps blocking until the owner
-  saves that circle again, and desk-core reads it back as `form: "old"` (`ticks.form_of`) so the app asks him whether
-  it blocks (he signs `policy.set2` with `blocked: true`) or simply shares nothing (with no `blocked`). The marker is
-  signed, so a server can neither add nor remove it.
-  Anyone on it gets nothing from any circle, however many others they are in: `policy_for` gives them
+- **A list that shares nothing blocks** (`sender.ReleaseState.blocked_by`, `ticks.shares_nothing`): a circle whose
+  newest policy record, as signed, turns nothing on (a `policy.set2` whose every kind and part is `ask`, `off` or
+  `never`, or a `policy.set` with no intent above `none` and no contour) is a block list, as Blocked is in the
+  registry. Anyone on it gets nothing from any circle, however many others they are in: `policy_for` gives them
   nothing (no widening counts either) and `auto_circle` no circle, in the senders, the day signer (no rows) and
   desk-core alike; only the polite no goes. What he signed decides, never what it releases today, so a circle
   whose parts were deleted since is no block. desk-core lists such a person under `several` with `blocked`, under
@@ -758,7 +747,7 @@ release objects:
   the card, once the question is read). `ready`: `signed` is the proxy-signed draft. `failed` with `why`: `paused`
   (the model or the subscription's allowance is not reachable now; desk-core asks again after 1, 5, 15 and 60 minutes,
   then hourly, and the card is signed again when it comes), `no_ai` (the asker asked that no AI reads it), `blocked`
-  (the person is on a list that blocks: no model reads their question, and only the polite no goes), `changed`
+  (the person is on a list that shares nothing: no model reads their question, and only the polite no goes), `changed`
   (a ready draft withdrawn: a fact it was written from is no longer among the person's current rows as it was, and no
   new draft replaced it; or those rows cannot be read now), `model` or `unsafe_text` (`signed` then carries the
   proxy's draft with no text). desk-core drafts only while the person's signed rows are there and fresh (not between
@@ -785,7 +774,7 @@ release objects:
   from a statement made for this very ask, its `asked_at`, zone and reading; until one is there, the part waits
   (`stale`) and the card is drafted again when it comes. An answer leaves with the statement of the day signer's
   newest run, and only while it says what the card's said; otherwise the card goes back to the owner.
-- **Someone on a list that blocks** (§4): `parts` is empty, `body` null and `ready_reason` is `blocked`,
+- **Someone on a list that shares nothing** (§4): `parts` is empty, `body` null and `ready_reason` is `blocked`,
   whether or not the question was read before they were put on it; nothing of it goes to a model and it is never
   urgent. The owner can still say no (or write his own words). Taken off that list, it is read and drafted as any.
 - **A question that was not read.** `parse` is null and `parts` is empty in two cases, and `ready_reason` says which.

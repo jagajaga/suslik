@@ -1,5 +1,5 @@
 {
- "about": "Every route that takes the owner's signed envelope, generated from desk-core's and desk-gate's own handlers (frontdesk/make_writes.py). A route refuses any op outside `ops`, and any `env.op` outside `env_op`. For changes, `env.op` is the first leaf's op. `once`: exactly one change of that op. `of_path`: every change names the object in the path. `set2_readable`: a policy.set2 body every reader does not read as signed (ticks.readable) is refused, 422 bad_policy, nothing appended: one of another shape, or the Blocked marker (`blocked: true`) with anything ticked beside it. Leaves are appended in their order, so `base_version` counts the envelope's earlier leaves for the same chain and object; a second change of one object is stale on the approvers chain and beside a decision. heads.accept is signed alone. `after`: a change that does nothing unless the other is in the chain before it. `unrouted`: ops no route takes. `direct`: desk-gate's routes on the asker host.",
+ "about": "Every route that takes the owner's signed envelope, generated from desk-core's and desk-gate's own handlers (frontdesk/make_writes.py). A route refuses any op outside `ops`, and any `env.op` outside `env_op`. For changes, `env.op` is the first leaf's op. `once`: exactly one change of that op. `of_path`: every change names the object in the path. Leaves are appended in their order, so `base_version` counts the envelope's earlier leaves for the same chain and object; a second change of one object is stale on the approvers chain and beside a decision. heads.accept is signed alone. `after`: a change that does nothing unless the other is in the chain before it. `unrouted`: ops no route takes. `direct`: desk-gate's routes on the asker host.",
  "routes": [
   {
    "method": "POST",
@@ -392,8 +392,7 @@
    ],
    "once": [
     "circle.name"
-   ],
-   "set2_readable": true
+   ]
   },
   {
    "method": "DELETE",
@@ -425,8 +424,7 @@
     "policy.set",
     "policy.set2"
    ],
-   "of_path": true,
-   "set2_readable": true
+   "of_path": true
   },
   {
    "method": "PUT",
@@ -461,8 +459,7 @@
     "policy.set",
     "policy.set2"
    ],
-   "of_path": true,
-   "set2_readable": true
+   "of_path": true
   },
   {
    "method": "POST",

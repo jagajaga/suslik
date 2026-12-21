@@ -232,35 +232,6 @@ def test_no_model_reads_a_question_from_someone_on_a_list_that_shares_nothing(ki
     assert set(drafted) == {"Free on the 20th?", "Free on the 21st?"}
 
 
-@pytest.mark.parametrize("marker", [True, False])
-def test_desk_core_blocks_by_the_signed_marker_never_by_a_circle_that_shares_nothing(kit, marker):
-    """The owner's rule for Blocked: a policy.set2 blocks by its signed marker alone. Signed as Blocked
-    (`blocked: true`), her question gets only the polite no (no model reads it, not urgent, `ready_reason`
-    `blocked`); a circle saved with nothing ticked and no marker simply shares nothing, and her question is read and
-    marked urgent as her other circle says, as if that circle were not there."""
-    import ticks as TK
-    kit.setup_person()
-    kit.days(kit.person, "2027-01-20", 3)
-    kit.owner.commit("changes", "circle.name", f"circle:{kit.circle}", {
-        "circle": kit.circle, "name_sha": kit.desk.view().circles[kit.circle]["name_sha"], "urgent": True})
-    s, out = kit.call("PUT", f"/v1/trust-circles/{BLOCKED}/policy", kit.signed([
-        ("release", "policy.set2", f"policy:{BLOCKED}",
-         TK.set2_body(BLOCKED, {"levels": {}, "parts": {}, **({"blocked": True} if marker else {})}, {}))]))
-    assert s == 200, out
-    assert members(kit, BLOCKED, [kit.person])[0] == 200
-    kit.llm_calls.clear()
-    a, _, _ = kit.ask(text="Free on the 21st?")
-    kit.desk.process_pending()
-    worker(kit)
-    card = kit.card(a)[0]
-    urgent = kit.desk.db.one("SELECT urgent FROM asks WHERE id=?", a)["urgent"]
-    if marker:
-        assert kit.llm_calls == [] and (card["ready_reason"], card["parts"]) == ("blocked", []) and urgent == 0
-    else:
-        assert [x["text"] for x, _ in kit.llm_calls] == ["Free on the 21st?"]
-        assert card["ready_reason"] != "blocked" and card["parts"] and urgent == 1
-
-
 def test_no_phone_to_confirm_once_confirmed_revoked_or_copied(kit):
     kit.setup_person()
     assert asks_page(kit)["to_confirm"] == []                                # confirmed

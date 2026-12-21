@@ -9,9 +9,8 @@ the apps offer no level the server does not enforce. The apps turn the choice in
 take the registry from frontdesk/vectors/ticks.json, which this module writes, never from a server answer: a server
 that could change it could make a level mean more than the owner saw.
 
-    choice = {"levels": {kind: level | "ask" | "never"}, "parts": {"ct_…": level | "off" | "never"}, "blocked": true?}
-    set2_body(circle, choice, contours) -> the policy.set2 body (the levels themselves, as signed; `blocked: true`
-        only for a circle that blocks, which then shares nothing at all)
+    choice = {"levels": {kind: level | "ask" | "never"}, "parts": {"ct_…": level | "off" | "never"}}
+    set2_body(circle, choice, contours) -> the policy.set2 body (the levels themselves, as signed)
     derive(body, contours) -> what a policy.set2 record means to every reader: its intents and contours as policy.set
         had them, and each part's level (never raises: a body it cannot read releases nothing)
     readable(body, contours) -> whether derive reads that body as signed (desk-core appends no other)
@@ -22,8 +21,7 @@ that could change it could make a level mean more than the owner saw.
     form_of(policy, auto, contours) -> "ticks" when the records are exactly what their read-back signs, else "old"
     template(circle, preset, parts_by_kind) -> [(name, choice)]: a ready-made circle (one per job for `per_part`)
     members_of(body, obj) -> (circle, people | None): a circle.members record as every reader takes it
-    blocks(op, body) -> whether a circle's policy record makes its list a block (sender.blocked_by): a policy.set2
-        carrying the signed marker `blocked`, or an old-form policy.set that shares nothing
+    shares_nothing(op, body) -> whether a circle's policy record turns nothing on: its list blocks (sender.blocked_by)
     proposals(contours, taken, dismissed) -> the circles Suslik proposes from his parts: one per job, hobby, family
 """
 from __future__ import annotations
@@ -111,7 +109,7 @@ def _check(t: dict) -> dict:
             *(f"cell.{c}" for c in ("ask", "off", "never")), *(f"preset.{p['id']}" for p in t["presets"]),
             *(f"never.{n['id']}" for n in t["never"]), *(f"rule.{r}" for r in rules), "level.notYet", "never.title",
             *(f"proposal.{k}" for k in t["proposals"]), *(f"proposal.{k}.why" for k in t["proposals"]),
-            "proposal.people.why", "proposal.shares", "proposal.asksFirst", "proposal.people", "proposal.none", "proposal.title", "proposal.accept", "proposal.rename",
+            "proposal.people.why", "proposal.none", "proposal.title", "proposal.accept", "proposal.rename",
             "proposal.delete"]
     assert set(t["words"]["en"]) == set(t["words"]["ru"]) and set(keys) <= set(t["words"]["en"]), \
         set(keys) - set(t["words"]["en"])
@@ -244,22 +242,13 @@ def policy_body(circle: str, choice: dict, contours: dict) -> dict:
 
 def set2_body(circle: str, choice: dict, contours: dict) -> dict:
     """The policy.set2 body this choice signs: the levels themselves, capped to what the server enforces, and only
-    the parts that are on (a part left out is off). A part that is gone or never shared cannot be on. A choice with
-    `blocked` (the Blocked circle) signs `blocked: true`, and it must share nothing: every kind at a cell that
-    releases nothing, every part off. Any other circle's body has no `blocked` key at all."""
+    the parts that are on (a part left out is off). A part that is gone or never shared cannot be on."""
     eff = effective(choice, contours)
     on = {p: v for p, v in sorted(eff["parts"].items()) if v not in NONE}
     for p in on:
         if not _shareable(p, contours):
             raise TickError(f"{p} cannot be shared")
-    body = {"circle": circle, "kinds": eff["levels"], "parts": on, "registry": table()["version"]}
-    if choice.get("blocked") is not None:
-        if choice["blocked"] is not True:
-            raise TickError("`blocked` is true or left out")
-        if on or any(v not in NONE for v in eff["levels"].values()):
-            raise TickError("a blocked circle shares nothing")
-        body["blocked"] = True
-    return body
+    return {"circle": circle, "kinds": eff["levels"], "parts": on, "registry": table()["version"]}
 
 
 EMPTY = dict(intents={}, contours=[], parts={}, kinds={}, registry=None)     # what a body it cannot read means
@@ -269,16 +258,11 @@ def _read(body, contours: dict):
     """A policy.set2 body as effective reads it with the contours as they are now, or None when it is not one: its
     keys, a level for every kind and part (a number, or a cell that releases nothing: cap refuses anything else, a
     map or a list too), every kind and level the registry's, every part one of his contours, the registry's version a
-    number. A part whose kind changed since he signed may have fewer levels now: its finest, never more. The marker
-    `blocked`, when there, is exactly true, with every kind at a cell that releases nothing and no part."""
-    keys = set(set2_body("", {}, {}))
-    if not isinstance(body, dict) or set(body) - {"blocked"} != keys or not isinstance(body["circle"], str) \
+    number. A part whose kind changed since he signed may have fewer levels now: its finest, never more."""
+    if not isinstance(body, dict) or set(body) != set(set2_body("", {}, {})) or not isinstance(body["circle"], str) \
             or not isinstance(body["kinds"], dict) or not isinstance(body["parts"], dict) \
             or not isinstance(body["registry"], int) or isinstance(body["registry"], bool):
         return None
-    if "blocked" in body and (body["blocked"] is not True or body["parts"] != {}
-                              or not all(isinstance(v, str) and v in NONE for v in body["kinds"].values())):
-        return None                      # a block shares nothing: the marker with anything ticked is no body
     parts = {p: min(v, len(_levels_of(p, contours))) if isinstance(v, int) and not isinstance(v, bool) and v >= 1
              else v for p, v in body["parts"].items()}
     try:
@@ -311,11 +295,12 @@ def derive(body: dict, contours: dict) -> dict:
 
 
 def shares_nothing(op: str, body) -> bool:
-    """Whether a circle's policy record, as signed, turns nothing on (every kind and part at a cell that releases
-    nothing, or no intent above `none` and no contour): read from the body as he signed it, never from what it
-    releases today. A body of another shape is not (every reader already releases nothing for it). Since the marker
-    (`blocks`), only an old-form policy.set that shares nothing blocks; a policy.set2 that shares nothing simply
-    shares nothing."""
+    """Whether a circle's policy record, as signed, turns nothing on: Blocked as the registry makes it, or any circle
+    set to share nothing, in either form. A policy.set2 whose every kind and part is at a cell that releases nothing
+    (`ask`, `off`, `never`), or a policy.set with no intent above `none` and no contour. Its list is a block: anyone
+    on it gets nothing from any circle, however many others they are in (sender.ReleaseState.blocked_by). Read from
+    the body as he signed it, never from what it releases today, so a part deleted since never turns a circle into a
+    block; a body of another shape is none (every reader already releases nothing for it)."""
     if not isinstance(body, dict):
         return False
     if op == "policy.set2":
@@ -326,23 +311,6 @@ def shares_nothing(op: str, body) -> bool:
         intents, contours = body.get("intents"), body.get("contours")
         return (intents is None or isinstance(intents, dict) and all(v == "none" for v in intents.values())) \
             and (contours is None or contours == [])
-    return False
-
-
-def blocks(op: str, body) -> bool:
-    """Whether a circle's newest policy record makes its list a block: anyone on it gets nothing from ANY circle,
-    however many others they are in (sender.ReleaseState.blocked_by; the day signer, the senders and desk-core all
-    read it there). The one check every reader runs, from the body as he signed it:
-
-    - policy.set2: the signed marker alone. A body with a `blocked` key blocks (desk-core takes only `blocked: true`
-      with nothing ticked; any other value, signed anyway, still blocks: fail closed). One without it never blocks,
-      even when it shares nothing: a new or emptied circle cuts nobody off from their other circles.
-    - policy.set (the old form, before the marker): one that shares nothing (`shares_nothing`) keeps blocking until
-      he saves that circle again (form_of says "old")."""
-    if op == "policy.set2":
-        return isinstance(body, dict) and "blocked" in body
-    if op == "policy.set":
-        return shares_nothing(op, body)
     return False
 
 
@@ -394,13 +362,11 @@ def _covering(levels: list, intents: dict):
 def ticks_of(policy: dict | None, auto: dict) -> dict:
     """A circle's records read back: each kind at the coarsest enforced level that covers what the policy lets go,
     each part the policy names at the part level that covers it; Automatic when any switch of the registry's is
-    on; `blocked: true` for a policy.set2 that carries the marker (`policy` as desk-core folds it, with `set2`: the
-    body as signed), and no `blocked` key otherwise."""
+    on."""
     pol = policy or {}
-    if pol.get("form") == 2:                  # policy.set2: the levels as signed, and the marker of a block
-        out = {"levels": dict(pol.get("kinds") or {}), "parts": dict(pol.get("parts") or {}),
-               "automatic": any(bool(auto.get(i)) for i in table()["automatic"])}
-        return {**out, "blocked": True} if blocks("policy.set2", pol.get("set2")) else out
+    if pol.get("form") == 2:                  # policy.set2: the levels as signed
+        return {"levels": dict(pol.get("kinds") or {}), "parts": dict(pol.get("parts") or {}),
+                "automatic": any(bool(auto.get(i)) for i in table()["automatic"])}
     intents = pol.get("intents") or {}
     levels = {k: _covering(_kind(k)["levels"], intents) for k in kinds("kind")}
     held = _covering(_part_levels(), intents)
@@ -415,12 +381,9 @@ def form_of(policy: dict | None, auto: dict, contours: dict) -> str:
     """"ticks" when the records are exactly what their own read-back signs; "old" when the owner must check and save
     again (a precision no level makes, a part gone or never shared, the old lead or quotes setting, a switch the cells
     would not set, or a body saved before the registry). A circle with no policy yet and no switch on has nothing to
-    migrate. An old-form circle that shares nothing is "old" too: it blocks until he saves it again, and saving it
-    asks him whether it blocks (a policy.set2 with `blocked`) or simply shares nothing."""
+    migrate."""
     if policy is None:
         return "old" if any(auto.values()) else "ticks"
-    if policy.get("form") != 2 and blocks("policy.set", policy):
-        return "old"
     tk = ticks_of(policy, auto)
     if policy.get("form") == 2:
         choice = {"levels": tk["levels"], "parts": tk["parts"]}
@@ -482,10 +445,8 @@ def template(circle_id: str, preset: str = "balanced", parts_by_kind: dict | Non
                 else:
                     v = cell_of(lambda s, k=k: _shift(k, s["parts"][k], by))
                 parts[part] = v
-        out = effective({"levels": levels, "parts": parts},
-                        {part: {"kind": k} for k, ps in parts_by_kind.items() for part in ps})
-        # the registry's Blocked circle signs the marker: its list blocks (blocks), whatever else its people are in
-        return {**out, "blocked": True} if circle_id == t["blocked"]["id"] else out
+        return effective({"levels": levels, "parts": parts},
+                         {part: {"kind": k} for k, ps in parts_by_kind.items() for part in ps})
 
     if c.get("per_part") and t["part_kinds"]["enforced"]:
         return [(part, choice(part)) for part in parts_by_kind.get(c["per_part"], [])]
@@ -571,13 +532,7 @@ def vectors() -> dict:
              ({**full, "contours": ["ct_never"]}, {}, "a part never shared since"),
              ({**full, "intents": {i: "none" for i in POLICY_INTENTS}, "contours": []},
               {"availability": True}, "a switch on that no cell grants"),
-             (None, {"availability": True}, "a switch with no policy"),
-             ({**full, "intents": {i: "none" for i in POLICY_INTENTS}, "contours": []}, {},
-              "the old form sharing nothing: it blocks until he saves it again, as Blocked or as sharing nothing")]
-    for blocked in (True, False):         # policy.set2 as desk-core folds it: what it derives, and its body as signed
-        b2 = set2_body("tc_x", {"levels": {}, "parts": {}, **({"blocked": True} if blocked else {})}, contours)
-        reads.append(({**derive(b2, contours), "set2": b2}, {}, "policy.set2 with the Blocked marker" if blocked
-                      else "policy.set2 sharing nothing, no marker: no block"))
+             (None, {"availability": True}, "a switch with no policy")]
     readback = [{"policy": p, "auto": a, "contours": contours, "ticks": ticks_of(p, a),
                  "form": form_of(p, a, contours), "why": why} for p, a, why in reads]
     jobs = {"work": ["ct_job1", "ct_job2"], "interests": ["ct_rowing"], "personal_life": ["ct_family"]}
@@ -602,42 +557,21 @@ def vectors() -> dict:
             ({**signed, "intents": {}}, kc, "a key the body does not have: nothing goes"),
             ({k_: v for k_, v in signed.items() if k_ != "registry"}, kc, "a key missing: nothing goes")):
         set2.append({"choice": None, "contours": cs, "body": body, "derived": derive(body, cs), "why": why})
-    # which lists block (ticks.blocks, sender.blocked_by): every ready-made circle's records, in both forms (only
-    # Blocked's policy.set2 carries the marker; any old-form record that shares nothing blocks until he saves it
-    # again), a policy.set2 that shares nothing with no marker (no block), and the marker in bodies of other shapes
+    # a list that shares nothing blocks (sender.blocked_by): every ready-made circle's records, in both forms, and a
+    # policy.set2 with every kind at a cell that releases nothing, of its shape and not
     every = {c: {"kind": kind} for kind, cs in jobs.items() for c in cs}
-    blocks_ = []
+    blocks = []
     for t in templates:
         ch, why = t["choices"][0]["choice"], f"ready-made {t['circle']}, {t['preset']}"
-        blocks_.append({"op": "policy.set2", "body": set2_body("tc_x", ch, every), "why": why})
-        blocks_.append({"op": "policy.set", "body": policy_body("tc_x", ch, every), "why": f"{why}, the old form"})
+        blocks.append({"op": "policy.set2", "body": set2_body("tc_x", ch, every), "why": why})
+        blocks.append({"op": "policy.set", "body": policy_body("tc_x", ch, every), "why": f"{why}, the old form"})
     cells = {k: NONE[n % len(NONE)] for n, k in enumerate(kinds("kind"))}
     off = {**set2_body("tc_x", {"levels": {}, "parts": {}}, every), "kinds": cells}
-    marked = set2_body("tc_x", {"levels": {}, "parts": {}, "blocked": True}, every)
-    blocks_ += [
-        {"op": "policy.set2", "body": off, "why": "every kind at a cell that releases nothing, no marker: no block"},
-        {"op": "policy.set2", "body": {**off, "kinds": list(cells)}, "why": "not of its shape, no marker: no block"},
-        {"op": "policy.set2", "body": marked, "why": "the marker, nothing ticked: a block"},
-        {"op": "policy.set2", "body": {**marked, "blocked": False},
-         "why": "the marker false: desk-core refuses it; signed anyway, it blocks (fail closed)"},
-        {"op": "policy.set2", "body": {**marked, "kinds": {**marked["kinds"], k[0]: 1}},
-         "why": "the marker with a kind ticked: desk-core refuses it; signed anyway, it blocks and releases nothing"},
-        {"op": "policy.set", "body": {**policy_body("tc_x", {"levels": {}, "parts": {}}, every), "blocked": False},
-         "why": "the old form, sharing nothing: its marker is not read, it blocks"}]
-    for b in blocks_:
-        b["blocks"] = blocks(b["op"], b["body"])
-        b["readable"] = readable(b["body"], every) if b["op"] == "policy.set2" else None
-    # choices that sign no policy.set2: the marker on a choice that shares something, or not true
-    blocked_refusals = [{"choice": ch, "contours": every, "why": why} for ch, why in (
-        ({"levels": {k[0]: 1}, "parts": {}, "blocked": True}, "the marker with a kind ticked"),
-        ({"levels": {}, "parts": {"ct_job1": 1}, "blocked": True}, "the marker with a part on"),
-        ({"levels": {}, "parts": {}, "blocked": False}, "the marker false: left out instead"))]
-    for r in blocked_refusals:
-        try:
-            set2_body("tc_x", r["choice"], every)
-        except TickError:
-            continue
-        raise SystemExit(f"{r['choice']} made a body")
+    blocks.append({"op": "policy.set2", "body": off, "why": "every kind at a cell that releases nothing"})
+    blocks.append({"op": "policy.set2", "body": {**off, "kinds": list(cells)},
+                   "why": "not of its shape: no block (it releases nothing anyway)"})
+    for b in blocks:
+        b["nothing"] = shares_nothing(b["op"], b["body"])
     job, hobby, family = table()["proposals"]           # the kinds proposed, in the registry's order
     pc = {"ct_job1": {"kind": job}, "ct_job2": {"kind": job}, "ct_rowing": {"kind": hobby},
           "ct_family": {"kind": family}, "ct_nokind": {}, "ct_health": {"kind": family, "never_out": True},
@@ -657,15 +591,11 @@ def vectors() -> dict:
                  "for invented parts by kind (a Work circle of its own per job where the preset makes one). A "
                  "part's id starts with \"ct_\": it is one of the owner's contours. `set2` is policy.set2: a choice "
                  "(null: a body built by hand), the body it signs and what every reader derives from it with "
-                 "the contours (each with its `kind`) as they are now. `blocks`: whether a circle's newest policy "
-                 "record makes its list a block (`blocks`, ticks.blocks): a policy.set2 carrying the signed marker "
-                 "`blocked` (desk-core takes only `blocked: true` with every kind at ask, off or never and no part, "
-                 "`readable`), or an old-form policy.set that shares nothing; anyone on such a list gets nothing "
-                 "from any circle. A policy.set2 with no `blocked` key never blocks, even when it shares nothing. "
-                 "`blocked_refusals` are choices that sign no policy.set2: the marker with anything on, or not "
-                 "true. The ready-made Blocked circle's choices carry `blocked: true` (`templates`). `proposals` are the circles Suslik proposes "
+                 "the contours (each with its `kind`) as they are now. `blocks`: whether a circle's policy record "
+                 "shares nothing (`nothing`, ticks.shares_nothing): its list then blocks, and anyone on it gets "
+                 "nothing from any circle. `proposals` are the circles Suslik proposes "
                  "from invented parts (ticks.proposals: one per part of a kind the registry's `proposals` lists, "
                  "never for a part of no kind, never shared, deleted, already on in a circle (`taken`) or "
                  "deleted as a proposal (`dismissed`)), each with the policy.set2 body its ticks sign.",
         "table": table(), "makes": makes, "refusals": refusals, "readback": readback, "templates": templates,
-        "set2": set2, "blocks": blocks_, "blocked_refusals": blocked_refusals, "proposals": proposed}}
+        "set2": set2, "blocks": blocks, "proposals": proposed}}

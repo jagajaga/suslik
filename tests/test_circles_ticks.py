@@ -117,8 +117,7 @@ def test_a_choice_makes_the_body_and_reads_back_to_itself():
             eff = TK.effective(choice)
             want = automatic and any(v != "ask" for v in eff["levels"].values())     # a part goes by itself never
             assert TK.ticks_of(body, auto) == {**eff, "automatic": want}
-            # the old form sharing nothing blocks until saved again as policy.set2: "old" (the owner rule's migration)
-            assert TK.form_of(body, auto, contours) == ("old" if choice == {"levels": {}, "parts": {}} else "ticks")
+            assert TK.form_of(body, auto, contours) == "ticks"
     for choice in ({"levels": {}, "parts": {"ct_never": 1}}, {"levels": {}, "parts": {"ct_gone": 1}},
                    {"levels": {}, "parts": {"ct_b2": 1}}, {"levels": {}, "parts": {"x": 1}},
                    {"levels": {"nowhere": 1}, "parts": {}}, {"levels": {"availability": 9}, "parts": {}}):
@@ -183,9 +182,6 @@ def test_ready_made_circles_presets_and_one_work_circle_per_job():
     assert ff["levels"]["availability"] == 2 and ff["parts"]["ct_row"] == 2           # interests 1, one up
     (_, blocked), = TK.template("blocked", "open", jobs)
     assert set(blocked["levels"].values()) == {"ask"} and set(blocked["parts"].values()) == {"off"}
-    # Blocked alone signs the marker; no other ready-made circle carries the key
-    assert blocked["blocked"] is True and TK.set2_body(CIRCLE, blocked, {})["blocked"] is True
-    assert not any("blocked" in ch for c in TK.table()["circles"] for _, ch in TK.template(c["id"], "balanced", jobs))
 
 
 def test_the_circles_answer_has_each_circle_s_choice_form_and_the_registry_words(kit):
@@ -341,69 +337,6 @@ def test_a_policy_set2_of_maps_or_lists_is_refused_and_one_appended_anyway_relea
     assert s == 200, out
     out, c = _circle(kit, CIRCLE)
     assert c["policy"]["contours"] == [] and c["policy"]["intents"] == {} and c["ticks"]["parts"] == {}
-
-
-def test_the_blocked_marker_is_signed_alone_and_refused_beside_anything_ticked(kit):
-    """policy.set2's marker `blocked: true` (the owner's Blocked) carries nothing else: a choice with the marker and a
-    kind or part on signs no body, and desk-core refuses such a body, or the marker false, with 422 `bad_policy` and
-    appends nothing. The marker alone is taken and read back (`ticks.blocked`); a circle with nothing ticked and no
-    marker has no `blocked` key, and its body is exactly what it was before the marker."""
-    contours = {"ct_job": {"kind": "work"}}
-    marked = TK.set2_body(CIRCLE, {"levels": {}, "parts": {}, "blocked": True}, contours)
-    empty = TK.set2_body(CIRCLE, {"levels": {}, "parts": {}}, contours)
-    assert set(empty) == {"circle", "kinds", "parts", "registry"} and marked == {**empty, "blocked": True}
-    assert TK.readable(marked, contours) and TK.readable(empty, contours)
-    assert TK.blocks("policy.set2", marked) and not TK.blocks("policy.set2", empty)
-    assert TK.set2_body(CIRCLE, {"levels": {"availability": "never"}, "parts": {"ct_job": "off"}, "blocked": True},
-                        contours)["blocked"] is True
-    for choice in ({"levels": {"availability": 1}, "parts": {}, "blocked": True},
-                   {"levels": {}, "parts": {"ct_job": 1}, "blocked": True},
-                   {"levels": {}, "parts": {}, "blocked": False}, {"levels": {}, "parts": {}, "blocked": 1}):
-        with pytest.raises(TK.TickError):
-            TK.set2_body(CIRCLE, choice, contours)
-    bads = [{**marked, "kinds": {**marked["kinds"], "availability": 1}}, {**marked, "parts": {"ct_job": 1}},
-            {**marked, "blocked": False}, {**marked, "blocked": 1}, {**marked, "blocked": None}]
-    for bad in bads:
-        assert not TK.readable(bad, contours), bad
-        assert TK.derive(bad, contours)["intents"] == {} and TK.blocks("policy.set2", bad), bad
-    kit.setup_person()
-    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "contours.set", "contours", {"contours": [
-        {"id": "ct_job", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
-         "deleted": False, "kind": "work"}]})]))
-    assert s == 200, out
-    before, _ = _circle(kit, CIRCLE)
-    for bad in bads:
-        s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
-            ("release", "policy.set2", f"policy:{CIRCLE}", bad)]))
-        assert (s, out["code"]) == (422, "bad_policy"), out
-    assert _circle(kit, CIRCLE)[0]["versions"] == before["versions"]          # nothing appended
-    for body, blocked in ((marked, True), (empty, False)):
-        s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
-            ("release", "policy.set2", f"policy:{CIRCLE}", body)]))
-        assert s == 200, out
-        _, c = _circle(kit, CIRCLE)
-        assert c["ticks"].get("blocked") is (True if blocked else None) and c["form"] == "ticks", c["ticks"]
-
-
-def test_an_old_form_circle_that_shares_nothing_blocks_until_he_saves_it_again(kit):
-    """An old-form policy.set that shares nothing still blocks (no marker to read: fail closed), and reads back
-    `form: "old"`, so the app asks him once whether it blocks or simply shares nothing. Saved again as policy.set2,
-    the marker alone decides; the old form that shares something reads as before."""
-    nothing = {"circle": CIRCLE, "contours": [], "trip_lead_days": 3, "quotes_auto": False,
-               "intents": {i: "none" for i in TK.POLICY_INTENTS}, "registry": TK.table()["version"]}
-    assert TK.blocks("policy.set", nothing) and TK.form_of(nothing, {}, {}) == "old"
-    assert TK.form_of(TK.policy_body(CIRCLE, {"levels": {"availability": 1}, "parts": {}}, {}), {}, {}) == "ticks"
-    kit.setup_person()
-    s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
-        ("release", "policy.set", f"policy:{CIRCLE}", nothing)]))
-    assert s == 200, out
-    _, c = _circle(kit, CIRCLE)
-    assert c["form"] == "old" and "blocked" not in c["ticks"]
-    s, out = kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/policy", kit.signed([
-        ("release", "policy.set2", f"policy:{CIRCLE}", TK.set2_body(CIRCLE, {"levels": {}, "parts": {}}, {}))]))
-    assert s == 200, out
-    _, c = _circle(kit, CIRCLE)
-    assert c["form"] == "ticks" and "blocked" not in c["ticks"]
 
 
 def test_a_part_never_shared_or_deleted_since_is_off_and_a_level_not_enforced_reads_no_facts(monkeypatch):
@@ -562,23 +495,17 @@ def test_an_accept_signs_exactly_the_proposal_as_offered_or_nothing_is_appended(
     assert "pp_ct_job1" not in ids and "pp_ct_job2" in ids
 
 
-@pytest.mark.parametrize("form", ["old", "marker"])
-def test_an_accept_never_puts_someone_blocked_in_the_new_circle(kit, form):
-    """The review of #265, round 3 (what could confuse the owner, 4): someone on a list that blocks (an old-form list
-    that shares nothing, or one signed with the Blocked marker) would get nothing in the new circle, while its reason
-    says what it shares. Accept refuses them (409 `blocked_member`, who and by which list, with
-    circle.member.blocked.accept) and appends nothing; without them it goes."""
+def test_an_accept_never_puts_someone_blocked_in_the_new_circle(kit):
+    """The review of #265, round 3 (what could confuse the owner, 4): someone on a list that shares nothing would get
+    nothing in the new circle, while its reason says what it shares. Accept refuses them (409 `blocked_member`, who
+    and by which list, with circle.member.blocked.accept) and appends nothing; without them it goes."""
     kit.setup_person()
     _kinds(kit, **PARTS)
     cs = kit.desk.view().contours
     rowing = next(p for p in _proposals(kit)["proposals"] if p["id"] == "pp_ct_rowing")
     blocked = "tc_CCCCCCCC"
-    if form == "old":
-        kit.owner.commit("release", "policy.set", f"policy:{blocked}", {"circle": blocked, "intents": {},
-                                                                        "contours": [], "trip_lead_days": 3})
-    else:
-        kit.owner.commit("release", "policy.set2", f"policy:{blocked}", TK.set2_body(
-            blocked, {"levels": {}, "parts": {}, "blocked": True}, {}))
+    kit.owner.commit("release", "policy.set", f"policy:{blocked}", {"circle": blocked, "intents": {}, "contours": [],
+                                                                    "trip_lead_days": 3})
     kit.owner.commit("release", "circle.members", f"members:{blocked}", {"circle": blocked, "people": ["pe_BBBBBBBB"]})
     before = sorted(str(p) for p in Path(kit.dir, "log").rglob("*.cbor"))
     s, out = _accept(kit, "pp_ct_rowing", OTHER, rowing["ticks"], cs, people=["pe_AAAAAAAA", "pe_BBBBBBBB"])

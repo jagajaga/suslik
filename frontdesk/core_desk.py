@@ -867,7 +867,7 @@ class Desk:
         return True
 
     def blocked(self, person: str) -> bool:
-        """The person is on a list that blocks (sender.ReleaseState.blocked_by, as every reader reads the
+        """The person is on a list that shares nothing (sender.ReleaseState.blocked_by, as every reader reads the
         signed chain): they get nothing from any circle, only the polite no. Nothing of their questions goes to a
         model (no parse, no draft) and none is urgent: there is nothing to answer but no."""
         return bool(SND.release_state(self.state()).blocked_by(person))
@@ -1054,7 +1054,7 @@ class Desk:
         policy["each"] = [copy(one) for one in policy.get("each") or []]
         for leaf in pending or []:
             if policy.get("blocked") and leaf.get("op") == "policy.widen":
-                continue            # on a list that blocks: a widening counts for them nowhere (policy_for)
+                continue            # on a list that shares nothing: a widening counts for them nowhere (policy_for)
             b = leaf.get("body") or {}
             if leaf.get("op") == "parse.substitute" and b.get("ask") == ask:
                 parse = b.get("parse")
@@ -1093,7 +1093,7 @@ class Desk:
             sub = sub if sub is not None else next((1 for x in pending if x.get("op") == "parse.substitute"), None)
         blocked = bool(policy.get("blocked"))
         if blocked:
-            parse = None             # on a list that blocks: no part to answer, only the polite no
+            parse = None             # on a list that shares nothing: no part to answer, only the polite no
         manifest = store.day_manifest(person)
         stale = manifest is None or not store.heads_ok()
         first_day = manifest["obj"]["from"] if manifest else self.today(r["tz"]).isoformat()
@@ -1157,7 +1157,7 @@ class Desk:
         check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
         reason = self._ready_reason(parts, body, flag, first, dev, v, circles, stale, rng is not None, held, proof,
                                     check_held, self._unread(r, o), his == "stale", blocked)
-        # someone on a list that blocks gets nothing, widenings included (sender.blocked_by): none to offer
+        # someone on a list that shares nothing gets nothing, widenings included (sender.blocked_by): none to offer
         widen = None if policy.get("blocked") else self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
@@ -1784,7 +1784,7 @@ class Desk:
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
         if blocked:
-            return "blocked"                     # on a list that blocks: only the polite no goes
+            return "blocked"                     # on a list that shares nothing: only the polite no goes
         if check_held:
             return "check_held"                  # the draft check held the owner's own text: he confirms it again
         if not parts:
