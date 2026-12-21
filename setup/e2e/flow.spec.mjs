@@ -284,12 +284,15 @@ test('closing the tab after create and opening the page again offers resume and 
   expect(JSON.stringify(record)).not.toContain(KEY_A);
 });
 
-test('a new tab after create, then delete, sends DELETE and says nothing more is billed', async ({ page, mocks }) => {
+test('deletion after opening a new tab waits for confirmation and warns about separate storage billing', async ({ page, mocks }) => {
   const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
   await inNewTab(page);
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await page.getByTestId('cloud-delete').click();
-  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await expect(page.getByTestId('cloud-delete-confirm')).toBeVisible();
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(0);
+  await page.getByTestId('cloud-delete-confirm').click();
+  await expect(page.getByText('Server deleted. Backup storage may still be billed separately.')).toBeVisible();
   expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
   expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
   expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
@@ -440,7 +443,10 @@ test('delete in a new tab, then a new server can be created', async ({ page, moc
   await inNewTab(page);
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await page.getByTestId('cloud-delete').click();
-  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await expect(page.getByTestId('cloud-delete-confirm')).toBeVisible();
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(0);
+  await page.getByTestId('cloud-delete-confirm').click();
+  await expect(page.getByText('Server deleted. Backup storage may still be billed separately.')).toBeVisible();
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await checkToken(page);

@@ -558,6 +558,7 @@ function runPage(gate) {
             : backups !== null && !backups.model().ready ? 'Choose where backups go above, or No backups, and fill in its fields; then this unlocks.'
             : null),
           onAnswersChange: (cb) => onAnswers.push(cb),
+          backupChoice: () => backups?.state().choice,
           backupStep,
           onRegion: (region) => { if (backups !== null) backups.setServerRegion(region); },
           linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),

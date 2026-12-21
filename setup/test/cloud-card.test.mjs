@@ -65,18 +65,66 @@ test('reload with a record offers Resume and Delete, never Create, and restores 
     ['setSecret', 'cloudToken', 'hz-token'], ['resume', '77', 'suslik-zz99']]);
 });
 
-test('Delete resumes, then deletes once the server is known, and deleted clears the record', () => {
+const found = { id: 77, name: saved.serverName, host: '203.0.113.5' };
+
+test('Delete reviews the server found, requires a fresh confirmation and blocks duplicate deletes', () => {
   const t = setup(saved);
+  typeToken(t, 'hz-token');
   t.root.find('cloud-delete').fire('click');
-  t.handlers.serverKnown({ id: 77, name: 'suslik-zz99', host: '203.0.113.5' });
-  assert.ok(names(t.calls).includes('deleteServer'));
+  t.handlers.serverKnown(found);
+  assert.equal(names(t.calls).includes('deleteServer'), false);
   assert.equal(t.created.length, 0);
+  const confirm = t.root.find('cloud-delete-confirm');
+  assert.equal(confirm.textContent, 'Delete ' + saved.serverName);
+  confirm.fire('click');
+  confirm.fire('click');
+  assert.equal(names(t.calls).filter((n) => n === 'deleteServer').length, 1);
   t.handlers.deleted({});
   assert.equal(t.record(), null);
   assert.ok(t.root.find('provider-hetzner'));
-  assert.match(t.root.text(), new RegExp('Deleted\\. Nothing more is billed for it\\.'));
+  assert.match(t.root.text(), /Server deleted. Backup storage may still be billed separately/);
   t.root.find('provider-hetzner').fire('click');
-  assert.doesNotMatch(t.root.text(), new RegExp('Nothing more is billed'));
+  assert.doesNotMatch(t.root.text(), /Server deleted/);
+});
+
+test('a failed Delete lookup followed by Resume cannot delete the server', () => {
+  for (const token of ['', 'bad token', 'revoked']) {
+    const t = setup(saved);
+    typeToken(t, token);
+    t.root.find('cloud-delete').fire('click');
+    if (token === 'revoked') t.handlers.providerError({ op: 'getServer', status: 401 });
+    typeToken(t, 'hz-token');
+    t.root.find('cloud-resume').fire('click');
+    t.handlers.serverKnown(found);
+    assert.equal(names(t.calls).includes('deleteServer'), false);
+    assert.equal(t.root.find('cloud-delete-confirm'), null);
+    assert.equal(t.created.length, 1);
+  }
+});
+
+test('Keep and resume invalidates the delete confirmation', () => {
+  const t = setup(saved);
+  typeToken(t, 'hz-token');
+  t.root.find('cloud-delete').fire('click');
+  t.handlers.serverKnown(found);
+  const confirm = t.root.find('cloud-delete-confirm');
+  t.root.find('cloud-resume').fire('click');
+  confirm.fire('click');
+  assert.equal(t.created.length, 1);
+  assert.equal(names(t.calls).includes('deleteServer'), false);
+});
+
+test('a failed delete keeps the recovery record and offers a choice again', () => {
+  const t = setup(saved);
+  typeToken(t, 'hz-token');
+  t.root.find('cloud-delete').fire('click');
+  t.handlers.serverKnown(found);
+  t.root.find('cloud-delete-confirm').fire('click');
+  t.handlers.providerError({ op: 'delete', status: 503, body: '' });
+  assert.equal(t.record().serverName, saved.serverName);
+  assert.ok(t.root.find('cloud-delete-confirm'));
+  t.root.find('cloud-resume').fire('click');
+  assert.equal(t.created.length, 1);
 });
 
 async function toReady(t, provider = 'hetzner') {
@@ -332,7 +380,7 @@ test('Try again deletes the server, then creates a new one with the same choices
   const at = t.calls.length;
   t.handlers.deleted({});
   assert.deepEqual(recreated, ['card']);
-  assert.match(t.root.text(), /Deleted suslik-ab12\. Nothing more is billed for it\./);
+  assert.match(t.root.text(), /Server deleted. Backup storage may still be billed separately/);
   // the create waits for the next turn, outside the gate's own output
   assert.equal(names(t.calls.slice(at)).includes('create'), false);
   assert.equal(t.timers.length, 1);
@@ -372,4 +420,54 @@ test('Try again before a server exists does nothing', () => {
   let control = null;
   setup(null, { onControl: (c) => { control = c; } });
   assert.equal(control.again(), false);
+});
+
+test('replacement refuses to delete a resumed server when the plan is unavailable', () => {
+  let control;
+  const t = setup(saved, { onControl: (c) => { control = c; } });
+  typeToken(t, 'hz-token');
+  t.root.find('cloud-resume').fire('click');
+  t.handlers.serverKnown(found);
+  assert.equal(control.canReplace(), false);
+  assert.equal(control.again(), false);
+  assert.equal(names(t.calls).includes('deleteServer'), false);
+  assert.ok(t.record());
+});
+
+test('replacement checks the answers again before deleting', async () => {
+  let control;
+  let ready = true;
+  const t = setup(null, { onControl: (c) => { control = c; }, answersReady: () => ready });
+  await created(t);
+  assert.equal(control.canReplace(), true);
+  ready = false;
+  assert.equal(control.canReplace(), false);
+  assert.equal(control.again(), false);
+  assert.equal(names(t.calls).includes('deleteServer'), false);
+});
+
+test('billing summary follows the backup choice without losing the plan', async () => {
+  let update;
+  let choice = 'storagebox';
+  const t = setup(null, { backupChoice: () => choice, onAnswersChange: (cb) => { update = cb; } });
+  await toReady(t);
+  const billing = t.root.find('cloud-billing');
+  assert.match(billing.text(), /Exampleburg, DE · 4 GB. About €10.69/);
+  choice = 's3';
+  update();
+  assert.match(billing.text(), /€7.49.*Storage billed separately/);
+  choice = 'none';
+  update();
+  assert.match(billing.text(), /€7.49.*No backups/);
+});
+
+test('DigitalOcean separates the Spaces minimum from the server price', () => {
+  const t = setup(null, { backupChoice: () => 'spaces' });
+  t.root.find('provider-digitalocean').fire('click');
+  typeToken(t, 'do-token');
+  t.root.find('cloud-check').fire('click');
+  t.handlers.tokenOk({});
+  t.handlers.catalog({ part: 1, body: { regions: [{ slug: 'ex', name: 'Example' }] } });
+  t.handlers.catalog({ part: 2, body: { sizes: [{ slug: 's-16', memory: 16384, vcpus: 8, price_monthly: 96, regions: ['ex'] }] } });
+  assert.ok(t.root.find('cloud-billing').text().includes('From $101.00/month ($96.00 server + $5 Spaces)'));
 });
