@@ -637,6 +637,56 @@ def test_a_refused_pasted_code_gives_a_new_link_and_says_why(tmp_path):
     assert w.setup.action()["url"] == again["url"] and "another sign-in" in w.setup.action()["error"]
 
 
+@pytest.mark.parametrize("early", [True, False])
+def test_blocked_claude_signin_can_change_provider_on_the_same_server(tmp_path, early):
+    w = claude_world(tmp_path, answer=(403, {"error": CLAUDE_TOKEN}))
+    w.boot.cloud_server = True
+    if early:
+        w.setup.save_early_signin(EARLY)
+        w.boot.signin_tick()  # watch thread, even before the certificate
+    failures = []
+
+    def sleep(s):
+        w.sleep(s)
+        st = w.setup.status(0)
+        if st["failed"] and not failures:
+            failures.append(st)
+            assert w.t[0] - 1_000_000 < 60
+            w.setup.request_retry()
+        elif st["action"] == {"kind": "answers"}:
+            w.setup.save_answers(ANSWERS)
+        elif not early and w.boot.step == "assistant" and not w.exchanges:
+            state = urllib.parse.parse_qs(urllib.parse.urlsplit(st["action"]["url"]).query)["state"][0]
+            w.setup.save_signin_code(f"secret-pasted-code#{state}")
+
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    failed, = failures
+    assert failed["action"] is None
+    assert failed["failed"]["step"] == ("install" if early else "assistant")
+    assert failed["failed"]["retry"] == "answers"
+    assert "HTTP 403" in failed["failed"]["message"]
+    assert failed["signin_early"] == ("failed" if early else None)
+    assert w.setup.status(0)["done"] and w.boot.given["AI_PROVIDER"] == "anthropic-key"
+    assert len(w.exchanges) == 1 and w.fake.index("poweroff") == -1
+    for secret in (CLAUDE_TOKEN, EARLY_VERIFIER, "page-auth-code", "secret-pasted-code"):
+        assert secret not in _logs(w) + str(failed)
+
+
+@pytest.mark.parametrize("http,why", [(0, "could not reach"), (429, "temporarily unavailable"),
+                                      (503, "temporarily unavailable")])
+def test_temporary_exchange_failure_explains_why_and_allows_a_fresh_code(tmp_path, http, why):
+    w = claude_world(tmp_path, answer=[(http, {"error": CLAUDE_TOKEN}), (200, {"access_token": CLAUDE_TOKEN})])
+    w.setup.save_early_signin(EARLY)
+    w.boot.claude.want()
+    a = w.setup.action()
+    assert why in a["error"] and CLAUDE_TOKEN not in str(a) + _logs(w)
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(a["url"]).query)["state"][0]
+    w.setup.save_signin_code(f"another-code#{state}")
+    assert w.boot.claude.wait(w.sleep) == CLAUDE_TOKEN
+    assert w.setup.action() is None
+
+
 def test_no_sign_in_at_all_fails_the_assistant_step_after_30_minutes(tmp_path):
     w = claude_world(tmp_path)
     w.boot.run_from("certificate")
