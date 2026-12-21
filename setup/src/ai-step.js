@@ -130,7 +130,6 @@ export function renderAiStep(deps = {}) {
     if (form.choice === 'openai-key') items.push(...input({ label: 'OpenAI API key', testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'));
     if (aiKeyChecker(form.choice)) items.push(keyChecked(aiKeyChecker(form.choice)));
     if (m.asksOpenaiOptional) {
-      items.push(para('Keep the setup tab open. Your server will ask for authorization during installation.'));
       items.push(disclosure('Optional: an OpenAI key', AI_OPENAI_OPTIONAL_SUMMARY, [
         ...input({ label: AI_OPENAI_OPTIONAL_LABEL, testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'),
         para(AI_OPENAI_OPTIONAL_NOTE, 'note'),

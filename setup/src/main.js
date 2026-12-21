@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Page entry: starts the gate and walks the user through hero -> the path's steps (steps.js: your AI,
-// about you, backups on Linux, the server or the command) -> install, with Connect your services beside it -> done. Every module it wires is given what it needs (DI); this file
+// about you, backups on Linux, the server or the command) -> install, then optional services -> done. Every module it wires is given what it needs (DI); this file
 // owns which card is on screen, the gate's lifetime and the unload warnings.
 import { aurora } from '../vendor/coaurora/src/index.js';
 import { createGate, lockdownMissed } from './gate-host.js';
@@ -326,14 +326,7 @@ function runPage(gate) {
     setTimeout(look, 0);
   }
 
-  // The services step beside the install.
-  function servicesCard(services) {
-    const box = card('Connect your services', [para('While your server installs: each one turns on one more thing Suslik can do.', 'step-lede'), services.element]);
-    box.setAttribute('data-testid', 'services-card');
-    return box;
-  }
-
-  // The install, with Connect your services under it. `services`: { element, ready(), values() } or null.
+  // The server requests optional services only after the assistant is up.
   function startProgress(mode, provider, server, before, onChangeAnswers, onTryAgain, hooks = {}) {
     if (progress || failed) return;
     const now = Date.now();
@@ -341,12 +334,25 @@ function runPage(gate) {
     if (server) model = progressModel(model, { type: 'server', id: server.id, name: server.name, host: server.host }, now);
     // While setup is stopped (a failure, a deleted server) the card says so instead of promising minutes.
     const TITLE = 'Setting up your server';
-    // A pre-release pins no images: its server builds them all (about 30 minutes on 4 GB).
-    const TIME = info.prerelease ? 'about 30 minutes for a test build, keep this tab open' : 'about 10 minutes, keep this tab open';
+    const TIME = 'keep this tab open';
     let box = null;
     let stoppedNow = false;
     let signinNotified = false;
     const services = hooks.services ?? null;
+    let choosing = false;
+    let servicePanel;
+    const showServices = (visible) => {
+      if (!services || choosing === visible || !box || finished) return;
+      choosing = visible;
+      view.element.classList.toggle('choosing-services', visible);
+      servicePanel.hidden = !visible;
+      const title = box.querySelector('h2');
+      title.textContent = visible ? 'Connect your services' : TITLE;
+      title.tabIndex = -1;
+      title.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+      if (visible) notify('Choose optional services', 'Connect services now or continue without them.');
+    };
     const sayStopped = () => {
       if (box === null) return;
       box.querySelector('h2').textContent = stoppedNow ? 'Setup stopped' : TITLE;
@@ -365,7 +371,6 @@ function runPage(gate) {
       clearResume,
       sendLinuxAnswers: () => api.sendLinuxAnswers(),
       sendKeys: () => {
-        if (services && services.ready()) keySecrets();
         return automation ? automation.sendKeys(() => gate.send({ kind: 'sendKeys' })) : gate.send({ kind: 'sendKeys' });
       },
       sendKeysLate: () => { keySecrets(); gate.send({ kind: 'sendKeysLate' }); },
@@ -375,14 +380,14 @@ function runPage(gate) {
       resumeSignin: () => resumeSignin(vault, mode === 'cloud'
         ? saved?.provider === provider && saved?.serverId === server?.id && saved?.serverName === server?.name
         : resumedLinuxAddress && resumedLinuxAddress === vault.get('linuxAddress') && wizardPath === 'linux'),
-      onAction: (action) => {
+      onAction: (action, state) => {
+        if (state.answered) for (const c of before) c.remove();
+        if (state.failure || state.done || state.deleted) return;
+        showServices(Boolean(action?.kind === 'keys' && action.late && services && !services.ready()));
         // Only notify when the server is ready to receive the code.
         if (action && action.kind === 'sign-in' && !signinNotified) {
           signinNotified = true;
           notify('Suslik needs you for a minute', 'Sign in with Claude to let setup finish.');
-        }
-        if (action && action.kind === 'keys' && action.late && services && !services.ready()) {
-          notify('Suslik is installed', 'Connect or skip your services to finish setup.');
         }
       },
       subscribe: (cb) => gate.onOutput(cb),
@@ -398,7 +403,7 @@ function runPage(gate) {
         progress = null;
         choose(path);
       },
-      onStopped: (stopped) => { stoppedNow = stopped; sayStopped(); },
+      onStopped: (stopped) => { stoppedNow = stopped; if (stopped) showServices(false); sayStopped(); },
       mode,
       provider,
     });
@@ -412,7 +417,14 @@ function runPage(gate) {
       box.classList.add('step');
     }
     sayStopped();
-    showStep(...before, box, services ? servicesCard(services) : null);
+    if (services) {
+      servicePanel = block('optional-services', [services.element]);
+      box.append(servicePanel);
+      servicePanel.setAttribute('data-testid', 'services-card');
+      servicePanel.hidden = true;
+      services.onSubmit(() => showServices(false));
+    }
+    showStep(...before, box);
   }
 
   function showDone(result, provider, googleParts = [], servicesLeft = []) {
@@ -420,7 +432,7 @@ function runPage(gate) {
     if (current) current.dispose();
     current = null;
     progress.dispose();
-    notify('Your Suslik is ready', 'Scan the code on the setup page with your phone.');
+    notify('Your Suslik is ready', result.backup_key ? 'Save your backup key, then connect your device.' : 'Open the setup page to connect your device.');
     done = renderDone(doneModel(result, Date.now(), provider, googleParts, servicesLeft), { card, button, anchor, disclosure, copy: copyText });
     if (wizardPath !== null) {
       done.element.prepend(stepper(wizardPath, wizardPath === 'linux' ? 6 : 5));
@@ -455,19 +467,24 @@ function runPage(gate) {
     s.api.on('serverKnown', () => slot.replaceChildren());
   }
 
-  // Connect your services (services-step.js), beside the install: every service its own Connect or Skip, no skip-all.
+  // Connect your services (services-step.js), only when requested by the server.
   // Keys are kept for the tab as they are typed, checked through the gate where their service allows it, and go to the
-  // server only in its late keys round, once every row is decided (progress.js sendKeysLate).
+  // server only in its late keys round, after an explicit Continue (progress.js sendKeysLate).
   function servicesStep() {
     let step = null;
+    let submitted = false;
+    let onSubmit;
     step = renderServicesStep({
+      optional: true,
+      onContinue: () => { submitted = true; onSubmit(); },
       checkKey,
       anchor,
       onChange: () => { if (step) for (const [k, v] of Object.entries(step.values())) vault.setKey(k, v); },
     });
     return {
       element: step.element,
-      ready: () => step.model().ready,
+      ready: () => submitted,
+      onSubmit: (fn) => { submitted = false; onSubmit = fn; },
       values: () => step.values(),
       googleParts: () => step.model().connectInApp.filter((id) => GOOGLE_SIGNIN_PARTS.includes(id)),
       // what did not reach the server: everything not skipped when its late round timed out (missed), else the rows
@@ -537,6 +554,7 @@ function runPage(gate) {
     let serverMaybe = false;
     let cloudControl = null;
     const services = servicesStep();
+    s.own(services.dispose);
     // Step 3, made once: it holds the server (and its listeners) from the first look on.
     function serverStep() {
       if (cardEl === null) {
@@ -564,7 +582,7 @@ function runPage(gate) {
           linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
           onLinux: () => choose('linux'),
           onCreated: (srv) => startProgress('cloud', srv.provider, srv, [], changeAnswers,
-            () => (cloudControl ? cloudControl.again() : false), { services }),
+            cloudControl?.canReplace() ? () => cloudControl.again() : undefined, { services }),
           onControl: (c) => { cloudControl = c; },
           // Try again: the old server is deleted; the card creates the new one, whose progress starts afresh
           onRecreate: () => {
@@ -606,6 +624,7 @@ function runPage(gate) {
     const ai = aiStep({ heading: false }, remembered, recheck);
     backups = renderBackupsStep({ provider: null, heading: false, initial: vault.backups(), onChange: () => { if (backups) vault.setBackups(backups.state()); recheck(); } });
     const services = servicesStep();
+    s.own(services.dispose);
     let code = vault.get('setupCode');
     let again = null;
     const back = backLink();
