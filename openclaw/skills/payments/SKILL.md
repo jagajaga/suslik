@@ -50,7 +50,7 @@ python3 {baseDir}/pay.py pay.check <PAY-XXXX>
    shop charges its saved card) and a reference `PAY-XXXX`.
    If the host returns `data.quick: true`, call `pay.fill` once immediately and go to step 5.
    This requires the owner's own recent app message such as “Pay €12.50 at shop.example.com”
-   or “Оплати 12,50 € на shop.example.com” and a matching card checkout under €100.
+   and a matching card checkout under €100. This exact command format is required.
    Never assume it from the price alone. If that order expires, stop and get a new summary.
 3. **Show it.** First call `suslik_card` with exactly `data.card` as its parameters (the Pay /
    Cancel buttons; in Telegram they show as buttons too). Then send `data.summary` as your reply,

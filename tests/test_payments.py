@@ -982,7 +982,7 @@ def quick_setup(o, monkeypatch, words="Pay €79 at shop.example.com", *, record
     o.clock[0] += 2
 
 
-@pytest.mark.parametrize("words", ["Pay €79 at shop.example.com", "Оплати 79,00 € на shop.example.com"])
+@pytest.mark.parametrize("words", ["Pay €79 at shop.example.com", "Pay €79,00 at shop.example.com"])
 def test_one_exact_order_pays_once_without_a_second_message(pay, monkeypatch, words):
     quick_setup(pay, monkeypatch, words)
     ref, _ = summarise(pay)
@@ -996,7 +996,7 @@ def test_one_exact_order_pays_once_without_a_second_message(pay, monkeypatch, wo
 
 
 @pytest.mark.parametrize("amount,currency,words,ok", [
-    ("99.99", "EUR", "Pay 99.99 EUR at shop.example.com", True),
+    ("99.99", "EUR", "Pay €99.99 at shop.example.com", True),
     ("100.00", "EUR", "Pay €100 at shop.example.com", False),
     ("79.00", "USD", "Pay €79 at shop.example.com", False),
     ("79.00", "EUR", "Pay €79 at other.example.com", False),

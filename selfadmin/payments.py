@@ -872,12 +872,12 @@ def quick_order(rec: dict, now: float) -> dict | None:
                              "ORDER BY id DESC LIMIT 1", (chat,)).fetchone()
         if not row or row["text"] != ev["text"] or not 0 <= now - row["date"] <= 300:
             return None
-        order = re.fullmatch(r"(?:pay|оплати) (?:€([0-9]{1,2}(?:[.,][0-9]{1,2})?)|"
-                             r"([0-9]{1,2}(?:[.,][0-9]{1,2})?) ?(?:eur|€)) (?:at|на) ([a-z0-9.-]+)",
+        # A fixed command, never an inference from free-form conversation.
+        order = re.fullmatch(r"pay €([0-9]{1,2}(?:[.,][0-9]{1,2})?) at ([a-z0-9.-]+)",
                              row["text"].strip().lower(), re.ASCII)
-        if not order or "https://" + order[3] != rec["origin"]:
+        if not order or "https://" + order[2] != rec["origin"]:
             return None
-        if norm_amount((order[1] or order[2]).replace(",", ".")) != rec["amount"]:
+        if norm_amount(order[1].replace(",", ".")) != rec["amount"]:
             return None
         mark = f"{chat}:{row['id']}:{row['date']}"
         # Also exclude an instruction already used as a standard summary reply.
