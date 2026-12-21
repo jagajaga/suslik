@@ -16,7 +16,7 @@ What it does, and nothing else:
     (refused by desk-core, or held too long) reads as failed, never as waiting;
   - before anything leaves: its own checks (the direct narrowing path, the recipient, the ask's hash, the approver
     signature at the current head) and then the senders' check (frontdesk/sender.py `check_outbound`); delivery at
-    the next slot; a signed receipt and a ledger row per delivered answer;
+    once, after the same checks run again; a signed receipt and a ledger row per delivered answer;
   - phase 3's automatic answers: the owner's switches as this reader verified them, the senders' `check_auto`, and
     delivery only at a digest's release moment, never at a slot, with the envelope the page verifies;
   - GET /v1/approvers for the page to verify answers; the confirmation nonce relay; opt-in, content-free Web Push
@@ -62,10 +62,10 @@ READER = "desk-gate"
 GATE_CHAINS = ("approvers", "askers", "release")      # what it mounts; never `changes` (§4)
 HOLD_S, JITTER_S = 2.0, 1.0             # the holding reply: 2 s plus up to 1 s, for every authenticated ask
 SENT_FOR_S = 120                        # "sent" becomes "waiting" after this, on the gate's clock alone
-SLOT_S = 1800                           # delivery slots: every 30 minutes, at a random offset inside the slot (§7.3)
-MIN_AFTER_ASK_S = 600                   # never sooner than 10 minutes after the ask
-# Phase 3: automatic answers leave only at a digest's release moment (its time plus a fixed delay, §7.2), never at the
-# slots. The digest times are a `changes` setting, which the gate never mounts (§4), so it takes the moment desk-core
+SLOT_S = 1800                           # an ask closes at a random offset within this after its ask_ttl (§7.1)
+MIN_AFTER_ASK_S = 600                   # an automatic answer never leaves sooner than 10 minutes after the ask
+# The owner's own answers leave as soon as they are checked. Phase 3: automatic answers leave only at a digest's release
+# moment (its time plus a fixed delay, §7.2). The digest times are a `changes` setting, which the gate never mounts (§4), so it takes the moment desk-core
 # names (`slot_at`) only within these bounds: a whole minute, near the gate's own clock, and at most a few distinct
 # moments in any 24 hours, so a faulty desk-core cannot turn automatic answers into per-ask timing.
 RELEASE_LATE_S = 5 * 60                 # an automatic answer may reach the gate up to this long after its moment
@@ -1438,7 +1438,7 @@ class Gate:
         return res
 
     def accept_answer(self, item: dict) -> None:
-        ask_id, asker, cred, ask_h, received, v = self._open_ask(item)
+        ask_id, asker, cred, ask_h, _, v = self._open_ask(item)
         now = self.clock()
         page, text = self.check_gate_side(item, v, asker, cred, ask_h)
         res = self._senders_check(item, v, now)
@@ -1452,8 +1452,8 @@ class Gate:
         # what leaves is bound by the owner's signature, whoever rendered it
         if not isinstance(text, str) or body_sha256(text) != page["leaf"].get("body_sha256"):
             raise Refuse("body hash")
-        self._deliver(item, v, asker, now, self.slot_after(max(now, received + MIN_AFTER_ASK_S)),
-                      {**page, "body": {"text": text}}, kind="answer")
+        # the owner chose to send at once: no delivery slot, the next release_due lets it go
+        self._deliver(item, v, asker, now, now, {**page, "body": {"text": text}}, kind="answer")
 
     def accept_auto(self, item: dict) -> None:
         """Phase 3 (§7.2, §19): an answer no one signed per ask. It leaves only at a digest's release moment, after the
@@ -1563,8 +1563,9 @@ class Gate:
         and the senders' check, against the chains now and the slot's clock, so slices past their `not_after` (home
         midnight) are stale. One that passes is released; one that does not is taken back as if it had never been
         fetched (its answer, its ledger row and the senders' record of it, in one transaction), and desk-core gets the
-        refusal notice. To the asker it stays an ask not yet answered. Runs on the gate's clock only, never on a
-        page's request, so no request takes longer for what happens at a slot."""
+        refusal notice. To the asker it stays an ask not yet answered. Runs on the gate's clock and right after an
+        outbound round that took items, never on a page's request, so no request takes longer for what happens at a
+        slot."""
         with self._slot_lock:
             return self._release_due()
 
@@ -1746,11 +1747,6 @@ class Gate:
             pos = v.state.positions
             if any(pos[c].get(heads.get(c), -1) < pos[c][head] for c, head in wants):
                 raise Refuse("heads.min")
-
-    def slot_after(self, t: float) -> float:
-        k = int(t // SLOT_S)
-        at = k * SLOT_S + self.rand.uniform(0, SLOT_S)
-        return at if at >= t else (k + 1) * SLOT_S + self.rand.uniform(0, SLOT_S)
 
     def module_sender(self, item: dict, st: CH.State, ledger_rows: list, now_ms: int):
         """frontdesk/sender.py's check_outbound with the state it wants: the fold of the chains this reader verified,
@@ -2384,6 +2380,8 @@ def workers(g: Gate) -> list[threading.Thread]:
             try:
                 if g.poll_outbound() == 0:
                     g.stop.wait(2)
+                else:
+                    g.release_due()      # an answer the owner just sent leaves now, not at the next tick
             except Exception as e:
                 log(f"outbound failed ({type(e).__name__})")
                 g.stop.wait(5)

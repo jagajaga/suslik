@@ -550,6 +550,7 @@ def test_a_slot_notice_of_the_decision_before_never_gives_its_time_to_the_next(f
     (old,) = [i for i in sent if i["type"] == "slot"]
     assert real(old) is True
     assert shown(front, ask_id).get("slot_at") is None                       # no time until desk-gate draws its own
+    front.at(front.now_ms + 60_000)                                          # sent at once: a minute later, its own
     at = fetched(front, ask_id)
     front.gate.push_inbound()
     assert real(old) is True and shown(front, ask_id)["slot_at"] == at != old["slot_at"]
