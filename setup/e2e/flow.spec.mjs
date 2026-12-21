@@ -989,6 +989,8 @@ test('connect your services: when the server stops waiting, the done screen list
   await expect(left).toBeVisible();
   await expect(left.getByRole('heading')).toHaveText('Services not connected yet');
   await expect(left).toContainText('Your server stopped waiting for Connect your services');
+  await expect(left.getByTestId('done-service-elevenlabs')).toBeHidden();
+  await left.getByTestId('done-services-more').locator('summary').click();
   await expect(left.getByTestId('done-service-elevenlabs')).toContainText('In the app: Settings ▸ Secrets, ElevenLabs API key.');
   await expect(left.getByTestId('done-service-telegram')).toContainText('In the app: Settings ▸ Connections ▸ Telegram account.');
   await expect(left.getByTestId('done-service-obsidian').getByRole('link', { name: 'Open its guide' }))

@@ -21,7 +21,7 @@ export const DONE_TESTFLIGHT_APP_URL = 'https://apps.apple.com/app/testflight/id
 export const DONE_IPHONE_STEPS = 'On your iPhone: install TestFlight from the App Store, then open Suslik for iPhone and tap Install.';
 export const DONE_ANDROID_STEPS = 'On Android: open Suslik for Android, download the file and tap it to install (allow your browser to install apps if asked).';
 export const DONE_MAC_STEPS = 'On a Mac (macOS 26 or later): open Suslik for Mac and drag Suslik to Applications.';
-export const DONE_SCAN_TEXT = "Once the app is installed, scan this code with your phone's camera and tap the link: the app opens, connected to your server.";
+export const DONE_SCAN_TEXT = "Scan with your phone’s camera and tap the link. Install Suslik first if you need it.";
 // The authenticator code, in one plain sentence, and where to get an app for it.
 export const DONE_TOTP_TEXT = 'An authenticator app on your phone shows a new 6-digit number every 30 seconds; Suslik asks for it, '
   + 'with your password, when you sign in without the QR code, for example on a new phone.';
@@ -57,15 +57,14 @@ export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server 
 export const DONE_HISTORY_TEXT = `Want your Telegram or WhatsApp chats in Suslik's memory? Turn the import on in the app: ${APP_CONNECTIONS}. Nothing is imported until you do.`;
 export const DONE_FEATURES_OFF_TEXT = 'These stay off until you add their keys: ';
 export const DONE_EXPIRED_TEXT =
-  'This pairing code has expired. Sign in on your phone with the username and password below and the code from your authenticator app.';
-// The pairing code lasts until the first device pairs, a day at most (suslik/src/pairing.js mint setup): nothing here
-// counts down while the app installs.
-export const DONE_WAITS_TEXT = 'No app yet? Install it first: this code waits for you.';
+  'This pairing code has expired. Use Sign in without the QR below to connect your device.';
+// The first device shortens the original deadline (suslik/src/pairing.js redeem).
+export const DONE_WAITS_TEXT = 'Valid for up to 24 hours. Once you connect a device, you have at most 15 minutes to add others.';
 export const DONE_SIGNIN_TITLE = 'Sign in without the QR';
-export const DONE_SIGNIN_NOTE = 'Optional: for a phone that cannot scan, or a new phone later. Keep these in your password manager.';
+export const DONE_SIGNIN_NOTE = 'Use these Suslik credentials in the app. Keep them in your password manager.';
 // The backup key (scripts/backup_key.py): shown once here, with a check that says it is saved.
-export const DONE_BACKUP_KEY_TEXT = 'It unlocks your backups if this server is ever lost: without it nobody can read them, not even you. '
-  + 'Keep it in your password manager or on paper. This page shows it only now; until you confirm it in the app, the app reminds you.';
+export const DONE_BACKUP_KEY_TEXT = 'Save this key in your password manager or on paper before connecting your first device. '
+  + 'It appears here only once. You need it to restore your backups if you lose this server.';
 
 // The app link (contract §5): opens the Mac app, or the iPhone app (it registers suslik:// too).
 export function pairLink(serverUrl, pairCode) {
@@ -93,7 +92,7 @@ export const DONE_GOOGLE_TEXT = 'Sign in once and review the permissions Google 
 export const DONE_SERVICES_TITLE = 'Services not connected yet';
 // The server waits LATE_KEYS_WAIT (20 minutes) for the services step, then finishes without it (result.late_keys).
 export const DONE_SERVICES_MISSED = 'Your server stopped waiting for Connect your services (it waits 20 minutes), so nothing chosen there reached it. '
-  + 'Connect these after setup:';
+  + 'You can still connect them later.';
 export const DONE_SERVICES_UNDECIDED = 'Setup finished before you decided on these. Connect them after setup:';
 
 /** The services that did not reach the server, each with how to connect it after setup: { missed, items: [{ id,
@@ -192,56 +191,15 @@ export function doneForgetSaved() {
   doneSaved = false;
 }
 
-// Returns { element, dispose }; dispose() removes the unload warning.
-// deps: { card, button, anchor, disclosure, copy? } from ui.js and links.js; optional { window } for tests.
-// In the order the person does it, calm: 1. connect your phone (the QR, with the apps for who has none yet),
-// 2. the backup key, if backups are on, 3. tidy up (the cloud token), then what is worth knowing, and last, closed,
-// signing in without the QR.
+// Returns { element, dispose }; dispose() removes the unload warning and the expiry timer.
+// deps: { card, button, anchor, disclosure, copy? } from ui.js and links.js; optional { window, now } for tests.
 export function renderDone(model, deps) {
   const win = deps.window || globalThis.window;
   const body = doneEl('div', null, null, 'done-body');
 
   body.appendChild(doneEl('p', model.serverUrl, 'done-server-url', 'done-url'));
 
-  // 1. The phone: scan the QR (or, a day later, sign in by hand). No countdown: the code waits until it is used.
-  const phoneSection = doneSection('Connect your phone', 'done-connect');
-  if (model.expired) {
-    phoneSection.appendChild(doneEl('p', DONE_EXPIRED_TEXT, 'done-expired'));
-  } else {
-    const pairRow = doneEl('div', null, null, 'done-pair');
-    const qr = qrSvg(qrMatrix(model.landingLink), 6, 'QR code to open Suslik on your phone');
-    qr.setAttribute('data-testid', 'done-qr');
-    pairRow.appendChild(qr);
-    const caption = doneEl('div');
-    caption.appendChild(doneEl('p', DONE_SCAN_TEXT));
-    caption.appendChild(doneEl('p', DONE_WAITS_TEXT, 'done-waits', 'note'));
-    pairRow.appendChild(caption);
-    phoneSection.appendChild(pairRow);
-  }
-  // The apps, one line each, for who has none yet.
-  const apps = doneEl('ul', null, 'done-apps', 'done-apps');
-  const appLine = (testid, text, link, more) => {
-    const li = doneEl('li', null, testid);
-    if (link) li.appendChild(link);
-    // what to do, under the link, as its own line
-    const how = doneEl('span', text, null, 'done-app-how');
-    if (more) { how.appendChild(document.createTextNode(' ')); how.appendChild(more); }
-    li.appendChild(how);
-    apps.appendChild(li);
-  };
-  if (model.iphoneUrl) appLine('done-iphone-steps', 'Install TestFlight from the App Store first, then tap Install.', deps.anchor('Suslik for iPhone', model.iphoneUrl), deps.anchor('TestFlight', DONE_TESTFLIGHT_APP_URL));
-  else apps.appendChild(doneEl('li', DONE_IPHONE_INVITE_TEXT, 'done-iphone'));
-  appLine('done-android', 'Download the file and tap it to install.', deps.anchor('Suslik for Android', model.androidUrl));
-  appLine('done-mac', 'macOS 26 or later: open it and drag Suslik to Applications.', deps.anchor('Suslik for Mac', model.macUrl));
-  phoneSection.appendChild(apps);
-  const onMac = doneEl('p', 'Suslik already on this Mac or iPhone? ', null, 'note');
-  const pair = deps.anchor('Open in Suslik', model.pairLink);
-  pair.setAttribute('data-testid', 'done-pair-link');
-  onMac.appendChild(pair);
-  phoneSection.appendChild(onMac);
-  body.appendChild(phoneSection);
-
-  // 2. The backup key, once, with its own "saved" check.
+  // Pairing can end the setup session. Offer to save the one-time key first.
   let confirm = null;
   if (model.backupKey) {
     const keySection = doneSection('Save your backup key', 'done-backup-key');
@@ -270,6 +228,94 @@ export function renderDone(model, deps) {
     body.appendChild(keySection);
   }
 
+  const phoneSection = doneSection('Connect your device', 'done-connect');
+  const pairing = doneEl('div');
+  pairing.setAttribute('aria-live', 'polite');
+  const expire = () => pairing.replaceChildren(doneEl('p', DONE_EXPIRED_TEXT, 'done-expired'));
+  let expiryTimer = null;
+  if (model.expired) {
+    expire();
+  } else {
+    const pairRow = doneEl('div', null, null, 'done-pair');
+    const qr = qrSvg(qrMatrix(model.landingLink), 6, 'QR code to open Suslik on your phone');
+    qr.setAttribute('data-testid', 'done-qr');
+    pairRow.appendChild(qr);
+    const caption = doneEl('div');
+    caption.appendChild(doneEl('p', DONE_SCAN_TEXT));
+    const onMac = doneEl('p', 'Suslik already on this Mac or iPhone? ', null, 'note');
+    const pair = deps.anchor('Open in Suslik', model.pairLink);
+    pair.setAttribute('data-testid', 'done-pair-link');
+    onMac.appendChild(pair);
+    caption.appendChild(onMac);
+    caption.appendChild(doneEl('p', DONE_WAITS_TEXT, 'done-waits', 'note'));
+    pairRow.appendChild(caption);
+    pairing.appendChild(pairRow);
+    // Remove both ways of using the expired code. Never reveal credentials on an unattended timer.
+    expiryTimer = win.setTimeout(expire, Math.max(0, model.pairExpires * 1000 - (deps.now ?? Date.now)()));
+  }
+  phoneSection.appendChild(pairing);
+  // Keep the manual alternative next to the pairing code.
+  const signin = doneEl('div', null, null, 'done-signin-body');
+  signin.appendChild(doneEl('p', DONE_SIGNIN_NOTE, null, 'note'));
+  const rows = doneEl('div', null, null, 'done-signin');
+  const field = (label, value, testid) => {
+    rows.appendChild(doneEl('span', label));
+    rows.appendChild(doneEl('code', value, testid));
+  };
+  field('Username', model.owner.username, 'done-owner-username');
+  field('Password', model.owner.password, 'done-owner-password');
+  signin.appendChild(rows);
+  let totpMatrix = null;
+  try {
+    totpMatrix = qrMatrix(model.owner.totpUri);
+  } catch {
+    totpMatrix = null; // too long for a QR: the text below still works
+  }
+  signin.appendChild(doneEl('p', 'Set up your authenticator app', null, 'done-subhead'));
+  signin.appendChild(doneEl('p', DONE_TOTP_TEXT, 'done-totp-what'));
+  const where = doneEl('p', DONE_TOTP_APPS_TEXT, 'done-totp-apps');
+  const forIphone = deps.anchor('Google Authenticator for iPhone', DONE_TOTP_IPHONE_URL);
+  const forAndroid = deps.anchor('for Android', DONE_TOTP_ANDROID_URL);
+  if (forIphone) where.appendChild(forIphone);
+  where.appendChild(document.createTextNode(' or '));
+  if (forAndroid) where.appendChild(forAndroid);
+  where.appendChild(document.createTextNode('.'));
+  signin.appendChild(where);
+  const totpRow = doneEl('div', null, null, 'done-pair');
+  if (totpMatrix) {
+    const totp = qrSvg(totpMatrix, 6, 'Authenticator setup QR code');
+    totp.setAttribute('data-testid', 'done-totp-qr');
+    totp.setAttribute('class', 'qr small');
+    totpRow.appendChild(totp);
+  }
+  const totpText = doneEl('div');
+  totpText.appendChild(doneEl('p', totpMatrix ? 'In the authenticator app, add an account and scan this, or type the setup key below.' : 'In the authenticator app, add an account and type this setup key.'));
+  const secret = doneEl('p', 'Setup key: ', 'done-totp-text');
+  secret.appendChild(doneEl('code', model.owner.totpSecret || model.owner.totpUri));
+  totpText.appendChild(secret);
+  totpRow.appendChild(totpText);
+  signin.appendChild(totpRow);
+  const signinBox = deps.disclosure(DONE_SIGNIN_TITLE, 'Username, password and authenticator', [signin], { testid: 'done-signin-section', expanded: model.expired });
+  phoneSection.appendChild(signinBox.element);
+
+  // The apps, one line each, for who has none yet.
+  const apps = doneEl('ul', null, 'done-apps', 'done-apps');
+  const appLine = (testid, text, link, more) => {
+    const li = doneEl('li', null, testid);
+    if (link) li.appendChild(link);
+    // what to do, under the link, as its own line
+    const how = doneEl('span', text, null, 'done-app-how');
+    if (more) { how.appendChild(document.createTextNode(' ')); how.appendChild(more); }
+    li.appendChild(how);
+    apps.appendChild(li);
+  };
+  if (model.iphoneUrl) appLine('done-iphone-steps', 'Install TestFlight from the App Store first, then tap Install.', deps.anchor('Suslik for iPhone', model.iphoneUrl), deps.anchor('TestFlight', DONE_TESTFLIGHT_APP_URL));
+  else apps.appendChild(doneEl('li', DONE_IPHONE_INVITE_TEXT, 'done-iphone'));
+  appLine('done-android', 'Download the file and tap it to install.', deps.anchor('Suslik for Android', model.androidUrl));
+  appLine('done-mac', 'macOS 26 or later: open it and drag Suslik to Applications.', deps.anchor('Suslik for Mac', model.macUrl));
+  phoneSection.appendChild(apps);
+  body.appendChild(phoneSection);
+
   // Google, chosen in Connect your services: the one sign-in that needs the finished server.
   if (model.googleLink) {
     const google = doneSection(DONE_GOOGLE_TITLE, 'done-google');
@@ -295,11 +341,13 @@ export function renderDone(model, deps) {
       if (guide) li.appendChild(guide);
       list.appendChild(li);
     }
-    left.appendChild(list);
+    const count = model.servicesLeft.items.length;
+    const hint = count === 1 ? model.servicesLeft.items[0].title : count + ' services';
+    left.appendChild(deps.disclosure('How to connect later', hint, [list], { testid: 'done-services-more' }).element);
     body.appendChild(left);
   }
 
-  // 3. The cloud token.
+  // The cloud token.
   if (model.tokenConsole && model.tokenSteps && model.tokenTitle) {
     const revoke = doneSection(model.tokenTitle, 'done-revoke');
     revoke.appendChild(doneEl('p', model.tokenText));
@@ -326,55 +374,14 @@ export function renderDone(model, deps) {
   if (model.featuresOff.length) {
     const off = doneEl('div', null, 'done-features-off', 'message info done-off');
     off.appendChild(doneEl('p', DONE_FEATURES_OFF_TEXT + model.featuresOff.map((g) => g.title).join(', ') + '.'));
-    off.appendChild(doneEl('p', doneAddLater(model.featuresOff), 'done-add-later'));
     notes.appendChild(off);
   }
-  notes.appendChild(doneEl('p', DONE_HISTORY_TEXT, 'done-history', 'note'));
-  body.appendChild(notes);
-
-  // Last, closed: the owner's sign-in, for a phone that cannot scan (or once the code has expired, open).
-  const signin = doneEl('div', null, null, 'done-signin-body');
-  signin.appendChild(doneEl('p', DONE_SIGNIN_NOTE, null, 'note'));
-  const rows = doneEl('div', null, null, 'done-signin');
-  const field = (label, value, testid) => {
-    rows.appendChild(doneEl('span', label));
-    rows.appendChild(doneEl('code', value, testid));
-  };
-  field('Username', model.owner.username, 'done-owner-username');
-  field('Password', model.owner.password, 'done-owner-password');
-  signin.appendChild(rows);
-  let totpMatrix = null;
-  try {
-    totpMatrix = qrMatrix(model.owner.totpUri);
-  } catch {
-    totpMatrix = null; // too long for a QR: the text below still works
-  }
-  signin.appendChild(doneEl('p', 'Authenticator app', null, 'done-subhead'));
-  signin.appendChild(doneEl('p', DONE_TOTP_TEXT, 'done-totp-what'));
-  const where = doneEl('p', DONE_TOTP_APPS_TEXT, 'done-totp-apps');
-  const forIphone = deps.anchor('Google Authenticator for iPhone', DONE_TOTP_IPHONE_URL);
-  const forAndroid = deps.anchor('for Android', DONE_TOTP_ANDROID_URL);
-  if (forIphone) where.appendChild(forIphone);
-  where.appendChild(document.createTextNode(' or '));
-  if (forAndroid) where.appendChild(forAndroid);
-  where.appendChild(document.createTextNode('.'));
-  signin.appendChild(where);
-  const totpRow = doneEl('div', null, null, 'done-pair');
-  if (totpMatrix) {
-    const totp = qrSvg(totpMatrix, 6, 'Authenticator setup QR code');
-    totp.setAttribute('data-testid', 'done-totp-qr');
-    totp.setAttribute('class', 'qr small');
-    totpRow.appendChild(totp);
-  }
-  const totpText = doneEl('div');
-  totpText.appendChild(doneEl('p', totpMatrix ? 'In the authenticator app, add an account and scan this, or type the setup key below.' : 'In the authenticator app, add an account and type this setup key.'));
-  const secret = doneEl('p', 'Setup key: ', 'done-totp-text');
-  secret.appendChild(doneEl('code', model.owner.totpSecret || model.owner.totpUri));
-  totpText.appendChild(secret);
-  totpRow.appendChild(totpText);
-  signin.appendChild(totpRow);
-  const signinBox = deps.disclosure(DONE_SIGNIN_TITLE, 'Username, password and authenticator', [signin], { testid: 'done-signin-section', expanded: model.expired });
-  body.appendChild(signinBox.element);
+  if (notes.children.length) body.appendChild(notes);
+  const later = [];
+  if (model.featuresOff.length) later.push(doneEl('p', doneAddLater(model.featuresOff), 'done-add-later'));
+  later.push(doneEl('p', DONE_HISTORY_TEXT, 'done-history', 'note'));
+  body.appendChild(deps.disclosure('Optional settings', model.featuresOff.length ? 'Service keys and chat history' : 'Chat history',
+    later, { testid: 'done-later' }).element);
 
   // Leaving warns only while the backup key, shown only here, is not ticked as saved.
   const warn = (event) => {
@@ -390,5 +397,9 @@ export function renderDone(model, deps) {
   // The resume record stays: a reload comes back to this screen until an app pairs (main.js clears it on 410).
   const section = deps.card('Your Suslik is ready', body);
   section.setAttribute('data-testid', 'done');
-  return { element: section, dispose: stopWarning };
+  function dispose() {
+    stopWarning();
+    if (expiryTimer !== null) win.clearTimeout(expiryTimer);
+  }
+  return { element: section, dispose };
 }
