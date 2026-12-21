@@ -21,6 +21,7 @@
 "tests/test_bootstrap_budget.py": 0.0,
 "tests/test_bot_home.py": 0.8,
 "tests/test_build_inputs.py": 0.1,
+"tests/test_calendar_export_mutants.py": 5.4,
 "tests/test_calendar_horizon.py": 0.0,
 "tests/test_capture.py": 0.0,
 "tests/test_cdpfill_buttons.py": 0.2,

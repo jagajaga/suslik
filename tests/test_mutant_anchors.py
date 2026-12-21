@@ -9,13 +9,15 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 FILES = sorted(p.stem for p in (ROOT / "tests").glob("test_*mutant*.py") if p.stem != "test_mutant_anchors")
 # what it reads, for the planner (scripts/ci-changes.py MUTANT_TARGETS): every harness's sources, in place
-COPIED = ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/circles-jobs.sh",
-          "scripts/desk-inputs.py", "scripts/experimental.py", "tests/extension_guards.py")
-# where a mutant file's paths start; desk-egress names no file: its mutants are all in the proxy
+COPIED = ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/calendar-export.py",
+          "scripts/circles-jobs.sh", "scripts/desk-inputs.py", "scripts/experimental.py", "tests/extension_guards.py")
+# where a mutant file's paths start
 ROOTS = {"test_contours_mutants": ROOT / "graph-tools", "test_keyring_mutants": ROOT, "test_sealed_copy_mutants": ROOT,
          "test_extension_shrink_mutants": ROOT, "test_circles_jobs_mutants": ROOT,
          "test_sealed_units_mutants": ROOT}
-FIXED = {"test_desk_egress_mutants": ROOT / "stack" / "cxegress" / "proxy.py"}
+# one file each, every mutant (name, text, replacement): desk-egress's are all in the proxy, the calendar export's in it
+FIXED = {"test_desk_egress_mutants": ROOT / "stack" / "cxegress" / "proxy.py",
+         "test_calendar_export_mutants": ROOT / "scripts" / "calendar-export.py"}
 
 
 def anchors(mod: str):

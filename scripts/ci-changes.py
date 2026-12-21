@@ -379,8 +379,9 @@ MUTANT_TARGETS = {
         "tests/test_sealed_units_routes.py", "tests/test_sealed_copy_routes.py", "tests/test_contour_seal.py",
         "tests/test_contour_label.py", "tests/test_graphtools_ask.py"),
     # not a harness: every mutant's text, read in place where each harness copies it from
-    "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/circles-jobs.sh",
-                                     "scripts/desk-inputs.py", "scripts/experimental.py", "tests/extension_guards.py"),
+    "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/calendar-export.py",
+                                     "scripts/circles-jobs.sh", "scripts/desk-inputs.py", "scripts/experimental.py",
+                                     "tests/extension_guards.py"),
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier
