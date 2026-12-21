@@ -1563,7 +1563,16 @@ already), `declined` (he declined the card: only "Tell {person} no" is taken, un
 `stale_card` (the card was redrafted: `card_sha256` differs), `not_once` (a widening not for this answer alone),
 `batch_change` (a change leaf in a
 batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_batch`, `no_check` (an owner body
-without a finished check), `held_needs_second` (a held verdict without `second: true`).
+without a finished check), `held_needs_second` (a held verdict without `second: true`), `unconfirmed` (the phone
+that asked is one he has not confirmed by its number).
+
+**Nothing goes to an unconfirmed phone.** A phone the askers chain names but has not confirmed, or never named, gets
+no answer of any kind: a template, parts of one, his own words, the polite no ("Tell {person} no" too), a card in a
+batch, or an automatic answer. desk-core refuses the decision as `unconfirmed` and queues nothing. The senders refuse
+any such answer that still reaches them with the same code (PROTOCOL.md §10 "Recipients' devices"), and a revoked
+phone keeps `device_revoked`. The refusal is final, not a hold: once he confirms the phone, the card is drafted again
+and he decides again. Its question still comes to him under `to_confirm`, where the app offers confirming the phone
+and Decline.
 
 ```json
 POST /api/v1/asks/dismiss {"asks": ["ak_…"]}                → {"dismissed": ["ak_…"], "words": Words}

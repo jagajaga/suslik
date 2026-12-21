@@ -129,6 +129,48 @@ def test_its_questions_wait_out_of_the_cards_and_come_once_he_confirms(kit):
     assert card["device"] == "confirmed" and card["ready_reason"] != "unconfirmed" and card["body"] is not None
 
 
+def test_no_answer_of_any_kind_is_taken_for_a_phone_he_has_not_confirmed(kit):
+    """CIRCLES-RULES S8 on desk-core: the question reaches him (its card waits under "a phone to confirm"), but
+    nothing he signs for it is taken: the polite no, his own words, a template, a card in a batch, and "Tell {person}
+    no" after Decline are each refused as `unconfirmed`, and nothing is queued for desk-gate. Once he confirms the
+    phone, the same polite no goes, and the senders take it."""
+    from test_frontdesk_core import answers, sender_state
+    import sender as SND
+    kit.setup_person(confirm=False)                      # named and its code sent: nonce_sent
+    kit.days(kit.person, "2027-01-20", 3)
+    a, s, _ = kit.ask()
+    assert s == 200
+    kit.desk.process_pending()
+    card, _ = kit.card(a)
+    assert card["device"] == "pending" and card["body"] is None
+    (row,) = asks_page(kit)["to_confirm"]                                         # his question is in front of him
+    assert row["state"] == "nonce_sent"
+    no = kit.desk.refusal_body(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+    own = "Sorry, I'm away then."
+
+    def polite_no():
+        return kit.decision_leaves(a, kind="refusal", body_text=no["text"], preview_text=no["preview"])
+    tries = {"the polite no": (polite_no(), None),
+             "his own words": (kit.decision_leaves(a, kind="owner", body_text=own, preview_text=own,
+                                                   extra={"body": {"text": own}}), None),
+             "a template": (kit.decision_leaves(a, body_text="Alex is free.", preview_text="Alex is free."), None),
+             "a card in a batch": (polite_no(), P.DECIDE_BATCH)}
+    for name, (leaves, op) in tries.items():
+        (s, out), _ = kit.decide(leaves, op=op)
+        assert s == 200 and out["results"][0]["state"] == "refused", (name, out)
+        assert out["results"][0]["code"] == "unconfirmed", (name, out)
+    s, out = kit.call("POST", "/v1/asks/dismiss", {"asks": [a]})                    # Decline: quiet
+    assert s == 200 and out["dismissed"] == [a]
+    (s, out), _ = kit.decide(polite_no())                                           # then "Tell {person} no"
+    assert out["results"][0]["code"] == "unconfirmed", out
+    assert answers(kit, a) == [] and kit.desk.db.q("SELECT * FROM decisions WHERE ask=?", a) == []
+    confirm(kit)
+    (s, out), _ = kit.decide(polite_no())
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    (it,) = answers(kit, a)
+    assert SND.check_outbound(it, sender_state(kit, a), SND.Ledger(), kit.clock()).ok
+
+
 def drafter_of(kit):
     """A drafter that writes down the question it was given and drafts nothing (no try left)."""
     def drafter(ask, sig, rows, manifest, hisdays, parse=None):

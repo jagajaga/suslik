@@ -875,13 +875,17 @@ def _canonical(body: str, lang: str, owner: dict, asked: dict) -> None:
 
 
 def _recipient(to, asked: dict, state: SenderState) -> tuple[str, str]:
-    """`to` names this channel, the asker who sent this ask id, and the person the askers chain binds it to."""
+    """`to` names this channel, the asker who sent this ask id, and the person the askers chain binds it to; and the
+    device that sent the ask is one the owner confirmed by its number (`asker.confirm`), whatever the answer: his own
+    words, the polite no, a template, one card or a batch. A device only pending or sent its code, or one the chain
+    never named, gets nothing (`unconfirmed`); a revoked one keeps its own code (`device_revoked`)."""
     _need(isinstance(to, dict) and to.get("channel") == state.channel, "wrong_channel")
     _need(to.get("asker") == asked["asker"], "wrong_recipient")
     a = state.rel.askers.get(asked["asker"])
     _need(a is not None and not a["revoked"], "asker_revoked")
     _need(a["creds"].get(asked.get("cred")) != "revoked", "device_revoked")    # the device that sent this ask
     _need(a["person"] == to.get("person") and a["channel"] == state.channel, "wrong_recipient")
+    _need(a["creds"].get(asked.get("cred")) == "confirmed", "unconfirmed")      # S8: never to a phone he has not confirmed
     return a["person"], asked["asker"]
 
 
