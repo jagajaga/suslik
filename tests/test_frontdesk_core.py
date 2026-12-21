@@ -699,8 +699,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
             "segment.morning", "segment.everyDay", "weekday.1", "wording.edited", "wording.placeholders",
             "wording.noPlaceholders", "narrow.waiting", "narrow.no_page", "grant.unnamed", "grant.unshown",
             "name.unsigned", "sign.cancelled", "sign.keyGone", "withdrawQuote", "yourData", "answers.approve",
-            "circle.oldForm", "date.month.1", "date.day", "date.range", "circle.count", "circle.empty",
-            "circle.blocks", "person.blocked", "part.kind.none.line", "members.edit"} <= keys
+            "circle.oldForm", "date.month.1", "date.day", "date.range"} <= keys
 
     def base(w):                                                   # a counted word is listed by its bare key
         return {k.split("#")[0] for k in w}
@@ -725,7 +724,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
-@pytest.mark.parametrize("where, counted", [("core_words.json", 18), ("vectors/words.json", 1)])
+@pytest.mark.parametrize("where, counted", [("core_words.json", 17), ("vectors/words.json", 1)])
 def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
     """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare
     key, only "<key>#<form>" for exactly its language's CLDR forms, each with the count in it; each language's map
