@@ -228,3 +228,17 @@ def test_a_button_that_is_not_there_is_not_guessed(shop):
     r = cdpfill.op_pay_saved(open_page(shop), cmd(shop, button="Place order"))
     assert not r["ok"] and r["why"] == "no_pay_button" and shop.orders == 0
     assert json.dumps(r)
+
+
+def test_security_code_with_autocomplete_off_must_belong_to_one_card_form(shop):
+    b = open_page(shop)
+    _, session = cdpfill._one_tab(b, cmd(shop))
+    start = ('<form><input autocomplete="cc-number"><select autocomplete="cc-exp-month"><option>01</option></select>'
+             '<select autocomplete="cc-exp-year"><option>2030</option></select>')
+    cvv = '<input name="cvvfield" type="tel" autocomplete="OFF" maxlength="3">'
+    for html, expected in [(start + cvv, True), (start + cvv * 2, False), (start + '</form><form>' + cvv, False),
+                           (start + cvv.replace("cvvfield", "otp"), False), (start + cvv.replace("3", "6"), False)]:
+        b.run(session, "function(html) {document.body.innerHTML = html; return true;}", html + "</form>")
+        kinds = [f["kind"] for f in b.run(session, cdpfill.FIND, {})["found"]]
+        assert ("cvc" in kinds) is expected, kinds
+    assert shop.orders == 0

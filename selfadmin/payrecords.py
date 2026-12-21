@@ -113,7 +113,9 @@ def _entry(rec: dict) -> dict:
 
 
 def started(rec: dict, now: float) -> None:
-    append({**_entry(rec), "event": "started", "chat": (rec.get("approval") or {}).get("source", "")}, now)
+    approval = rec.get("approval") or {}
+    order = {"order": approval["order"]} if approval.get("order") else {}
+    append({**_entry(rec), "event": "started", "chat": approval.get("source", ""), **order}, now)
 
 
 def outcome(rec: dict, result: str, now: float, why: str = "") -> None:

@@ -44,7 +44,7 @@ def enabled() -> bool:
 
 def secret_literals() -> list[str]:
     """Every secret value this process could read, to be masked wherever it might surface."""
-    out = [os.environ.get("TELEGRAM_BOT_TOKEN", "")]
+    out = [os.environ.get(k, "") for k in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")]
     for name in ("secrets.env", ".env"):
         try:
             with open(os.path.join(store.ROOT, name), encoding="utf-8") as f:
@@ -163,7 +163,12 @@ class Ops:
         pol = execute.policy()
         if tier == "read":
             return "too many read requests in the last hour" if len([r for r in recent if r.get("tier") == "read"]) >= READS_PER_HOUR else ""
-        changes = [r for r in recent if r.get("tier") != "read"]
+        # pay.summary spends the change slot. Redeeming that single-use summary
+        # can never create a second purchase, even after a delayed approval.
+        # Don't lock out its owner with the assistant's own failed polls.
+        if verb == "pay.fill":
+            return ""
+        changes = [r for r in recent if r.get("tier") != "read" and r.get("verb") != "pay.fill"]
         if len(changes) >= int(pol["changes_per_hour"]):
             return "too many requests in the last hour; wait, or ask the owner"
         if verb == "code.propose" and len([r for r in changes if r.get("verb") == verb]) >= PROPOSALS_PER_HOUR:

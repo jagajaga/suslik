@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The hands of the credential broker: a small Chrome DevTools Protocol client that runs in a
-throw-away container sharing the gateway's network namespace (so it reaches the browser's
+dedicated container sharing the gateway's network namespace (so it reaches the browser's
 loopback-only CDP port) but nothing else of it: its own process namespace, no mounts but this
 file, no capabilities, an unprivileged user.
 
-The host (selfadmin/browser.py) starts it with `docker run -i`, sends ONE JSON command on stdin
+The host (selfadmin/browser.py) starts a fresh process, sends ONE JSON command on stdin
 and reads ONE JSON answer from stdout. Secrets arrive on stdin, are used inside the page through
 an isolated JavaScript world, and never appear in the answer: the answer says what happened
 ("logged_in", "no_password_field", ...) and nothing typed.
@@ -526,10 +526,18 @@ FIND = r"""function(hints) {
     label: ((el.labels && el.labels[0] && el.labels[0].innerText) || '').slice(0, 80), max: el.maxLength > 0 ? el.maxLength : 0,
     inputmode: el.inputMode || '', n});
   const print = (d) => [location.origin, d.tag, d.type, d.name, d.id, d.placeholder, d.aria, d.label, d.n].join('|');
+  // Sips marks the number and expiry but disables autocomplete on its security code.
+  // Infer only one unambiguous, short CVV input in that same card form.
+  const cvvs = els.filter(el => el.form && ['tel', 'text'].includes(el.type) && [3, 4].includes(el.maxLength)
+    && /^(cvv|cvc|csc)(2|field)?$/i.test(el.name || el.id)
+    && (!autofill(el).length || autofill(el).join(' ') === 'off'));
+  const has = token => cvvs.length === 1 && els.some(e => e.form === cvvs[0].form && autofill(e).includes(token));
+  const cvv = has('cc-number') && (has('cc-exp') || (has('cc-exp-month') && has('cc-exp-year')))
+    && !els.some(e => autofill(e).includes('cc-csc')) ? cvvs[0] : null;
   const found = [], store = [], unknown = [], taken = new Set();
   els.forEach((el, n) => {
     const d = desc(el, n), fp = print(d);
-    const kind = autofill(el).map(t => TOKEN[t]).find(Boolean) || (hints || {})[fp] || '';
+    const kind = autofill(el).map(t => TOKEN[t]).find(Boolean) || (el === cvv ? 'cvc' : (hints || {})[fp]) || '';
     if (!kind) { unknown.push({...d, print: fp}); return; }
     if (taken.has(kind)) return;
     if (kind === 'postal' && !autofill(el).includes('billing') && !els.some(e => autofill(e).includes('cc-number'))
@@ -782,6 +790,11 @@ def _total_check(b: Browser, s: str, cmd: dict) -> dict:
     t.update(url=r.get("url", ""), buttons=r.get("buttons") or [])
     if not t.get("ok"):
         return t
+    if cmd.get("exact_url"):
+        if t["url"] != cmd["exact_url"]:
+            return {"ok": False, "why": "origin_changed"}
+        if t["currency"] != "EUR" or t["amount"] != cmd["amount"]:
+            return {"ok": False, "why": "currency_differs" if t["currency"] != "EUR" else "total_changed"}
     if cmd.get("amount") is not None:
         if t["currency"] and cmd.get("currency") and t["currency"] != cmd["currency"]:
             return {"ok": False, "why": "currency_differs", "total": t["total"]}
@@ -811,7 +824,7 @@ def op_pay_total(b: Browser, cmd: dict) -> dict:
     if t.get("ok"):
         fr = Frames(b, s)
         fr.scan()
-        t.update(card_fields=fr.any_number, unknown=fr.unknown[:20])
+        t.update(card_fields=fr.any_number, unknown=fr.unknown[:20], supports_exact_order=True)
     return t
 
 

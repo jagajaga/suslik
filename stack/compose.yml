@@ -9,7 +9,7 @@
 #                        graph-tools-proxy, scheduler, docker-proxy
 #   auth                 edge (Caddy), secrets-panel, graph-ui
 #   authelia             authelia (the login portal); scripts/stack adds it with AUTH_MODE=domain
-#   selfadmin            selfadmin (the assistant's requests to change itself; docs/SELF_ADMIN.md)
+#   selfadmin            browser-helper, selfadmin (the assistant's requests to change itself; docs/SELF_ADMIN.md)
 #   sync                 couchdb, bridge (Obsidian LiveSync <-> the vault directory)
 #   media                media-proxy
 #   meetings             meeting-sync
@@ -1058,6 +1058,30 @@ services:
       retries: 3
       start_period: 5s
 
+  # Provisioned by the installer. The Docker proxy deliberately refuses namespace
+  # sharing at container creation. Only a short-lived process runs per request.
+  browser-helper:
+    <<: *hardening
+    image: python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+    profiles: ["selfadmin"]
+    restart: unless-stopped
+    network_mode: service:openclaw-gateway
+    depends_on:
+      openclaw-gateway:
+        condition: service_started
+        restart: true
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 32
+    logging:
+      driver: "none"
+    volumes:
+      - ./selfadmin/cdpfill.py:/cdpfill.py:ro
+    command: ["sleep", "infinity"]
+
   # ── selfadmin: the assistant's self-administration, host side (docs/SELF_ADMIN.md) ──
   # Reads the requests the assistant writes under its home's selfadmin/ (OPENCLAW_CONFIG_DIR), asks the owner, and
   # executes a fixed list of verbs. Off unless the module is in MODULES, and then still off
@@ -1075,6 +1099,7 @@ services:
         required: false
     environment:
       MYBOT_STATE_DIR: ${DATA_DIR}/home/.local/state/suslik
+      PAYMENTS_SUSLIK_DB: /suslik-approvals/suslik.sqlite
       HOME: ${DATA_DIR}/home
       DOCKER_HOST: tcp://docker-proxy:2375
       TZ: ${OWNER_TZ:-UTC}
@@ -1084,12 +1109,16 @@ services:
       - ${PROJECT_ROOT}:${PROJECT_ROOT}
       - ${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}   # the requests the assistant writes, the results it reads
       - ${DATA_DIR}/home:${DATA_DIR}/home
+      # Check the owner's reply and card record against the live database, including its WAL.
+      - ${DATA_DIR}/suslik/data:/suslik-approvals:ro
       - ./stack/selfadmin/mask/empty:${PROJECT_ROOT}/secrets.env:ro
       - ./stack/selfadmin/mask/empty:${PROJECT_ROOT}/.env:ro
       - ./stack/selfadmin/mask/dir:${STATE_DIR:-${PROJECT_ROOT}/state}/secrets:ro
     cap_drop:
       - ALL
     depends_on:
+      browser-helper:
+        condition: service_started
       docker-proxy:
         condition: service_healthy
     networks:

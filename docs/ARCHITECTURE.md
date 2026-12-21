@@ -91,6 +91,7 @@ for containers the scheduler starts).
 | `connectors-proxy` | `suslik` | mcp |
 | `ts-openclaw` | `tailnet` | browser |
 | `google-actions` | `google` | mcp, egress, contacts, addonmail |
+| `browser-helper` | `selfadmin` | — |
 | `selfadmin` | `selfadmin` | egress, control |
 | `telegram-backup` | `jobs` | egress, contacts |
 | `whatsapp-importer` | `jobs` | egress |

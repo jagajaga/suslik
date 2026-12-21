@@ -402,13 +402,35 @@ def test_the_client_knows_the_new_verbs():
     assert set(client.VERBS) == set(verbs.VERBS)
 
 
-def test_the_filler_runs_isolated():
+def test_the_filler_runs_isolated(monkeypatch):
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
     from selfadmin import browser
     a = browser.argv()
     assert a[:4] == ["docker", "run", "--rm", "-i"] and "--read-only" in a and "ALL" in a
     assert a[a.index("--network") + 1].startswith("container:") and a[a.index("--user") + 1] == "65534:65534"
     assert not any(x.startswith("-p") or x == "--privileged" for x in a)
     assert sum(1 for x in a if x == "-v") == 1
+
+
+def test_proxied_payment_uses_a_fresh_process_in_the_project_helper(monkeypatch):
+    from selfadmin import browser
+    monkeypatch.setenv("DOCKER_HOST", "tcp://docker-proxy:2375")
+    monkeypatch.setattr(browser.execute, "project", lambda: "demo")
+    calls = []
+
+    def launch(argv, **kwargs):
+        calls.append((argv, kwargs["input"]))
+        return browser.subprocess.CompletedProcess(argv, 0, stdout='{"ok":true}\n')
+
+    monkeypatch.setattr(browser.subprocess, "run", launch)
+    for op in ("pay_total", "pay_fill"):
+        cmd = {"op": op, "example": "stdin only"}
+        assert browser.run(cmd) == {"ok": True}
+        argv, data = calls[-1]
+        assert argv == ["docker", "exec", "-i", "--user", "65534:65534", "demo-browser-helper-1",
+                        "python3", "-I", "-B", "/cdpfill.py"]
+        assert json.loads(data) == cmd
+    assert len(calls) == 2
 
 
 def test_the_filler_checks_the_page_in_the_same_call_that_types():
