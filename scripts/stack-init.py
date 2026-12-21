@@ -979,12 +979,22 @@ def front_desk_alone(get, modules, docker_version=docker_server_version) -> int:
     return 0
 
 
-def make_circles_dirs(data_dir: str, uid: int, gid: int, missing_only: bool = False) -> list[str]:
+def circles_bearer_wanted(get, modules) -> bool:
+    """Whether graph-tools's /circles routes are open to the gateway here: where something calls them (the front desk,
+    circles_on; an experimental instance's Memory ▸ Contours, SUSLIK_CIRCLES_DIR; task profiles, whose plain routes
+    take the same bearer). Elsewhere there is no token, and those routes answer 404 like an unknown path."""
+    return (circles_on(get, modules) or bool(get("SUSLIK_CIRCLES_DIR", ""))
+            or get("SUSLIK_TASK_PROFILES", "") == "on")
+
+
+def make_circles_dirs(data_dir: str, uid: int, gid: int, missing_only: bool = False, bearer: bool = True) -> list[str]:
     """`<DATA_DIR>/circles` (docs/CIRCLES.md §4): one writer per directory, made here before Docker makes them as root.
     core/ (700) and defs/ are the gateway's, labels/ the labelling job's, bearer/ holds the token graph-tools's
     /circles routes take from the gateway (made once, 0640; the assistant never mounts it). Every installation has
-    them: the gateway and graph-tools mount them whether circles is on or not. As root they are handed to uid:gid.
-    `missing_only`: what is there is left as it is, whoever owns it, and no token is made (a ship's use)."""
+    the directories: the gateway and graph-tools mount them whether circles is on or not. As root they are handed to
+    uid:gid. The token only where circles is on (`bearer`, circles_bearer_wanted): off, one left from before is
+    removed, so the routes answer 404. `missing_only`: what is there is left as it is, whoever owns it, and no token is
+    made or removed (a ship's use)."""
     out = []
     root = os.path.join(data_dir, "circles")
     for sub, mode, _ in CIRCLES_BASE_DIRS:
@@ -999,6 +1009,10 @@ def make_circles_dirs(data_dir: str, uid: int, gid: int, missing_only: bool = Fa
     if missing_only:
         return out
     token = os.path.join(root, "bearer", "token")
+    if not bearer:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(token)
+        return out
     try:
         with open(token, encoding="utf-8") as f:
             has = bool(f.read().strip())
@@ -1309,8 +1323,10 @@ def main(argv: list[str]) -> int:
     # before Docker makes the missing ones as root (make_connector_dirs)
     make_connector_dirs(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
                         int(get("PUID") or 1000), int(get("PGID") or 1000), home=os.path.join(get("DATA_DIR"), "home"))
-    # circles: the gateway's store and definitions, the labelling job's labels, graph-tools's bearer (make_circles_dirs)
-    make_circles_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
+    # circles: the gateway's store and definitions, the labelling job's labels, graph-tools's bearer where circles is
+    # on (make_circles_dirs)
+    make_circles_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000),
+                      bearer=circles_bearer_wanted(get, modules))
     # the front desk (module circles, or an experimental instance's experimental-circles profile): refused where it may
     # not run, else its directories, keys and bearers
     refused, made = front_desk(get, modules)

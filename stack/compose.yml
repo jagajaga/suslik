@@ -306,7 +306,8 @@ services:
       PEOPLE_REGISTRY_CODE: /people-registry
       CONNECTORS_REGISTRY_FILE: /connectors/registry.json
       # Memory ▸ Contours (circles_api.py): the owner's definitions and the labels, read-only; the routes take the
-      # gateway's bearer, which the assistant (also on `suslik`) does not hold. No bearer file: the routes answer 404.
+      # gateway's bearer, which the assistant (also on `suslik`) does not hold. stack-init.py writes it only where circles
+      # is on (circles_bearer_wanted); no bearer file, as with circles off: the routes answer 404.
       CIRCLES_DIR: /circles
       CIRCLES_BEARER_FILE: /circles-bearer/token
       # Least privilege for the owner's agent (profiles.py; docs/CIRCLES.md §12b): on, every tool call must have been

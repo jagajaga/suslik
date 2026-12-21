@@ -1808,6 +1808,34 @@ def test_circles_directories_and_the_bearer_are_made_once_for_the_installation(t
     assert "make_circles_dirs(" in src[src.index("def main("):]
 
 
+def test_the_circles_bearer_exists_only_where_circles_is_on(tmp_path, monkeypatch):
+    """graph-tools's /circles routes answer 404 without a token (graph-tools/server.py _circles_refused): with circles
+    off stack-init writes none, and removes one left from when it was on; on, it is made once and kept, as before."""
+    monkeypatch.setattr(init.os, "getuid", lambda: 1000)
+    token = tmp_path / "circles" / "bearer" / "token"
+    init.make_circles_dirs(str(tmp_path), 1000, 1000, bearer=False)
+    assert (tmp_path / "circles" / "bearer").is_dir() and not token.exists()
+    init.make_circles_dirs(str(tmp_path), 1000, 1000)
+    kept = token.read_text()
+    init.make_circles_dirs(str(tmp_path), 1000, 1000, bearer=True)
+    assert token.read_text() == kept and len(kept) == 64
+    init.make_circles_dirs(str(tmp_path), 1000, 1000, bearer=False)
+    assert not token.exists()
+    init.make_circles_dirs(str(tmp_path), 1000, 1000, bearer=False)
+    of = lambda d: (lambda k, default="": d.get(k, default))  # noqa: E731
+    assert not init.circles_bearer_wanted(of({}), {"suslik"})
+    assert not init.circles_bearer_wanted(of({"COMPOSE_PROFILES": "experimental-circles"}), {"suslik"})
+    assert not init.circles_bearer_wanted(of({"SUSLIK_TASK_PROFILES": "off", "SUSLIK_CIRCLES_DIR": ""}), {"suslik"})
+    assert init.circles_bearer_wanted(of({}), {"suslik", "circles"})
+    assert init.circles_bearer_wanted(of({"EXPERIMENTAL_OF_DATA_DIR": "/x", "COMPOSE_PROFILES": "a,experimental-circles"}),
+                                      {"suslik"})
+    assert init.circles_bearer_wanted(of({"SUSLIK_CIRCLES_DIR": "/circles"}), {"suslik"})
+    assert init.circles_bearer_wanted(of({"SUSLIK_TASK_PROFILES": "on"}), {"suslik"})
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    main = src[src.index("def main("):]
+    assert "bearer=circles_bearer_wanted(get, modules))" in main[:main.index("front_desk(get, modules)")]
+
+
 def test_the_keyring_has_no_network_and_each_caller_reaches_only_its_own_socket():
     """docs/CIRCLES.md §11, §13: the keyring is network_mode none, read-only, hardened; only it mounts its keys; each
     caller mounts only its own socket directory, read-only; it is off unless SUSLIK_KEYRING=on."""
