@@ -481,13 +481,13 @@ def test_keys_are_asked_hidden_and_pairs_come_together():
     term = Script(["y", "EL-key-1",                  # voice
                    "y", "client-id", "client-secret",   # google
                    "n",                              # flights
-                   "y", "1234 " * 16, "777", "hash", ""])   # imports: whatsapp, tg id+hash, no deepseek
+                   "y", "1234 " * 16, "777", "hash"])   # imports: whatsapp, tg id+hash
     answers = {}
     T.ask_keys(term, answers)
     assert answers == {"ELEVENLABS_API_KEY": "EL-key-1", "GOOGLE_OAUTH_CLIENT_ID": "client-id",
                        "GOOGLE_OAUTH_CLIENT_SECRET": "client-secret", "WHATSAPP_DECRYPTION_KEY": "1234" * 16,
                        "TG_API_ID": "777", "TG_API_HASH": "hash"}
-    assert "EL-key-1" not in "\n".join(term.seen) and len(term.hidden_prompts) == 7
+    assert "EL-key-1" not in "\n".join(term.seen) and len(term.hidden_prompts) == 6
 
 
 def test_a_required_key_of_a_chosen_group_is_asked_again():
@@ -984,7 +984,7 @@ def test_a_city_in_two_regions_is_not_guessed():
 
 
 def test_half_a_key_pair_from_an_earlier_answer_is_dropped():
-    term = Script(["n", "n", "n", "y", "", "", ""])             # imports: no WhatsApp key, no api_id, no DeepSeek
+    term = Script(["n", "n", "n", "y", "", ""])             # imports: no WhatsApp key, no api_id
     answers = {"TG_API_HASH": "old-hash"}
     T.ask_keys(term, answers)
     assert "TG_API_HASH" not in answers
@@ -1192,7 +1192,7 @@ def test_the_summary_says_the_import_cap_in_words():
 
 
 def test_chat_imports_are_never_listed_as_off_their_keys_are_optional():
-    names = ["ELEVENLABS_API_KEY", "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH", "DEEPSEEK_API_KEY",
+    names = ["ELEVENLABS_API_KEY", "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH",
              "TRAVELPAYOUTS_TOKEN"]
     assert T.features_off(names) == ["Voice"]
     assert T.features_off(["GOOGLE_OAUTH_CLIENT_SECRET", "SERPAPI_KEY"]) == ["Gmail and Calendar", "Flight search"]

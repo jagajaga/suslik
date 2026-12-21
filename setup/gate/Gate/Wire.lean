@@ -38,7 +38,7 @@ Event: `u8 tag`, then its fields.
 | 21 | deleteStorageBox | `bytes` id |
 | 22 | createSpacesKey | `bytes` name |
 | 23 | deleteSpacesKey | |
-| 24 | checkKey | `u8` secret kind (as for setSecret): 2 anthropicKey, 3 openaiKey, 16 ELEVENLABS, 17 DEEPSEEK, 23 FIREFLIES (`SecretKind.checkedAt`; others are refused) |
+| 24 | checkKey | `u8` secret kind (as for setSecret): 2 anthropicKey, 3 openaiKey, 16 ELEVENLABS, 23 FIREFLIES (`SecretKind.checkedAt`; others are refused) |
 | 25 | pollRelay | `bytes` topic (32 `[0-9a-f]`) |
 | 26 | sendKeysLate | |
 | 200 | response | `u32` request id, `u16` HTTP status, `bytes` body |
@@ -74,7 +74,7 @@ Output: `u32` count, then the items, each `u8 kind` and its fields.
 Op codes follow `Op`: 1 checkToken, 2 catalogA, 3 catalogB, 4 create, 5 getServer,
 6 findServer, 7 delete, 8 status, 9 linuxAnswers, 10 signinCode, 11 retry, 12 keys,
 13 createBox, 14 getBox, 15 findBox, 16 deleteBox, 17 createSpacesKey, 18 deleteSpacesKey,
-19–23 keyCheck (anthropic, openai, elevenlabs, deepseek, fireflies), 24 relay, 25 keysLate.
+19–21 and 23 keyCheck (anthropic, openai, elevenlabs, fireflies), 24 relay, 25 keysLate.
 Requests come first, in `step`'s order, then notes;
 a request whose secrets are not all set becomes `invalid "secret"`.
 
@@ -148,7 +148,6 @@ def providerOf (c : UInt8) : Option Provider :=
 the app 33. -/
 def FeatureKey.code : FeatureKey → UInt8
   | .elevenlabs => 16
-  | .deepseek => 17
   | .googleClientId => 18
   | .googleClientSecret => 19
   | .whatsappKey => 20
@@ -167,7 +166,7 @@ def FeatureKey.code : FeatureKey → UInt8
   | .connectInApp => 33
 
 def featureKeyOf (c : UInt8) : Option FeatureKey :=
-  if c = 16 then some .elevenlabs else if c = 17 then some .deepseek
+  if c = 16 then some .elevenlabs
   else if c = 18 then some .googleClientId else if c = 19 then some .googleClientSecret
   else if c = 20 then some .whatsappKey else if c = 21 then some .telegramApiId
   else if c = 22 then some .telegramApiHash else if c = 23 then some .fireflies
@@ -243,7 +242,6 @@ def Op.code : Op → UInt8
   | .keyCheck .anthropic => 19
   | .keyCheck .openai => 20
   | .keyCheck .elevenlabs => 21
-  | .keyCheck .deepseek => 22
   | .keyCheck .fireflies => 23
   | .relay => 24
   | .keysLate => 25

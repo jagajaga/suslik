@@ -208,7 +208,7 @@ async function certificateDoneOrFinished(page, timeoutMs, pollMs) {
 // does Fireflies' since it asks for it, would be refused there): it went to the new server and nowhere else but its
 // own service's check, in any form (never to Hetzner inside the cloud-init), and the server has it: its result does
 // not list it as off. `serverHosts`: the server's names.
-export const KEY_CHECK_HOST = {ELEVENLABS_API_KEY: 'api.elevenlabs.io', DEEPSEEK_API_KEY: 'api.deepseek.com', FIREFLIES_API_KEY: 'api.fireflies.ai'};
+export const KEY_CHECK_HOST = {ELEVENLABS_API_KEY: 'api.elevenlabs.io', FIREFLIES_API_KEY: 'api.fireflies.ai'};
 export const EXTRA_KEY = 'SERPAPI_KEY';
 export function assertExtraKeys(X, carriers, result, serverHosts) {
   for (const [name, value] of Object.entries(X.extraKeys ?? {})) {
@@ -235,7 +235,7 @@ export async function assertExtraKeysOnVm(X, {ip, keyPath, sshFn = ssh}) {
 
 // Hosts the page contacts by design, besides the provider and the new server (the gate's connect-src): each key's own
 // service, which checks it before it is used, and, on the Linux path, the relay the machine reports its address on.
-export const KEY_CHECK_HOSTS = ['api.anthropic.com', 'api.openai.com', 'api.elevenlabs.io', 'api.deepseek.com', 'api.fireflies.ai'];
+export const KEY_CHECK_HOSTS = ['api.anthropic.com', 'api.openai.com', 'api.elevenlabs.io', 'api.fireflies.ai'];
 export const RELAY_HOST = 'ntfy.sh';
 
 function assertDestinations(destinations, allowed, check = 'destinations') {

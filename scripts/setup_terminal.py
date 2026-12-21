@@ -128,9 +128,7 @@ KEY_GROUPS = [
         ("WHATSAPP_DECRYPTION_KEY", "WhatsApp backup key, 64 digits",
          "on your phone: WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup", "digits64"),
         ("TG_API_ID", "Telegram api_id", "https://my.telegram.org/apps ▸ API development tools", "number"),
-        ("TG_API_HASH", "Telegram api_hash", "it comes with the api_id", "pair:TG_API_ID"),
-        ("DEEPSEEK_API_KEY", "DeepSeek API key, to read imports for less", "https://platform.deepseek.com/api_keys",
-         "optional")]),
+        ("TG_API_HASH", "Telegram api_hash", "it comes with the api_id", "pair:TG_API_ID")]),
 ]
 # A group's keys that must come together (the page's `pair`).
 KEY_PAIRS = {"GOOGLE_OAUTH_CLIENT_ID": "GOOGLE_OAUTH_CLIENT_SECRET", "TG_API_ID": "TG_API_HASH"}

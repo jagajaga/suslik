@@ -660,7 +660,7 @@ def required_secrets(settings: dict[str, str]) -> dict[str, str]:
     key = provider_key(settings)
     if key:
         out[key] = "the assistant's AI"
-    alternatives = {"OPENAI_API_KEY", "DEEPSEEK_API_KEY"}
+    alternatives = {"OPENAI_API_KEY"}
     for module in csv(settings.get("MODULES", "")):
         for key in MODULES.get(module, {}).get("secrets", []):
             if key not in out and key not in GENERATED_SECRETS and key not in alternatives:
@@ -693,7 +693,7 @@ MODULES: dict[str, dict] = {
     },
     "telegram": {
         "what": "daily backup of your Telegram history into the vault and the graph",
-        "secrets": ["TG_API_ID", "TG_API_HASH", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"], "requires": ["media"],
+        "secrets": ["TG_API_ID", "TG_API_HASH", "OPENAI_API_KEY"], "requires": ["media"],
         "next": "TG_API_ID and TG_API_HASH are your own Telegram application's (my.telegram.org > API "
                 "development tools). Sign the backup tool in to your account once: ./install module login telegram "
                 "(docs/modules/telegram.md). To try with an export instead: docs/VAULT_FORMAT.md",
@@ -707,7 +707,7 @@ MODULES: dict[str, dict] = {
     },
     "gmail": {
         "what": "mail into the vault and the graph; drafts from the assistant",
-        "secrets": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"],
+        "secrets": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "OPENAI_API_KEY"],
         "requires": [],
         "next": "Create the Google OAuth client and link each account: ./install module login gmail "
                 "(docs/modules/google.md)",

@@ -49,7 +49,7 @@ const SECRET_KEYS = {
 };
 // The "More features" keys (Gate/Wire.lean FeatureKey.code), by their name on the server.
 export const FEATURE_KEY_CODES = {
-  ELEVENLABS_API_KEY: 16, DEEPSEEK_API_KEY: 17, GOOGLE_OAUTH_CLIENT_ID: 18, GOOGLE_OAUTH_CLIENT_SECRET: 19,
+  ELEVENLABS_API_KEY: 16, GOOGLE_OAUTH_CLIENT_ID: 18, GOOGLE_OAUTH_CLIENT_SECRET: 19,
   WHATSAPP_DECRYPTION_KEY: 20, TG_API_ID: 21, TG_API_HASH: 22, FIREFLIES_API_KEY: 23, SERPAPI_KEY: 24,
   TRAVELPAYOUTS_TOKEN: 25,
   // where backups go (backups.js; the server checks the bucket itself)
@@ -75,7 +75,7 @@ const OPS = {
   1: 'checkToken', 2: 'catalogA', 3: 'catalogB', 4: 'create', 5: 'getServer',
   6: 'findServer', 7: 'delete', 8: 'status', 9: 'linuxAnswers', 10: 'signinCode', 11: 'retry', 12: 'keys',
   13: 'createBox', 14: 'getBox', 15: 'findBox', 16: 'deleteBox', 17: 'createSpacesKey', 18: 'deleteSpacesKey',
-  19: 'keyCheckAnthropic', 20: 'keyCheckOpenai', 21: 'keyCheckElevenlabs', 22: 'keyCheckDeepseek',
+  19: 'keyCheckAnthropic', 20: 'keyCheckOpenai', 21: 'keyCheckElevenlabs',
   23: 'keyCheckFireflies', 24: 'relay', 25: 'keysLate',
 };
 // The op of a `storageBox` or `spacesKey` note, as the page reads it.

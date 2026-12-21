@@ -94,7 +94,6 @@ try the system on that: [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md).
 | `ANTHROPIC_API_KEY` | the assistant (default model), proactive jobs, the people panel |
 | `OPENAI_API_KEY` | optional: the graph's fact extraction when OpenAI is the AI provider, or on a Claude subscription what the assistant saves while you chat (off the weekly share); voice-note transcription; chat pictures. Can also run the assistant (`BOT_MODEL=openai/<model>`) |
 | `BOT_LLM_BASE_URL` + `BOT_LLM_API_KEY` | the assistant on any OpenAI-compatible endpoint (a local model) instead |
-| `DEEPSEEK_API_KEY` | optional cheaper extraction for the bulk importers (`GRAPH_LLM_*`) |
 | `ELEVENLABS_API_KEY` | optional: voice notes with speaker separation |
 
 With only an Anthropic key everything works, graph memory included: Claude extracts the facts
@@ -147,7 +146,7 @@ receives nothing: there is no telemetry and no call home.
 | core: web tools | **the search provider and the sites the browser opens** | queries and page requests, which can contain details of what you asked | when the assistant searches or browses | `BROWSER_ENABLED=off`, search off |
 | core: update check | **GitHub, Docker Hub, osv.dev** | which software versions you run | daily | remove the `update-check` job |
 | core: app updates | **GitHub** | your server's address, asking for the apps' newest releases (the apps themselves download only from your server) | at start and every 10 minutes | `SUSLIK_APP_RELEASES=off` (your apps then get no updates) |
-| `telegram`, `whatsapp`, `gmail`, `meetings` importers | **the extraction endpoint** — DeepSeek in the example settings (`GRAPH_LLM_*`) | the full text of imported chats, mail and meeting notes | each import run | point `GRAPH_LLM_*` at an endpoint you trust or run; or import into the vault only and skip the graph feeders |
+| `telegram`, `whatsapp`, `gmail`, `meetings` importers | **the extraction endpoint** — your configured AI provider (`GRAPH_LLM_*`) | the full text of imported chats, mail and meeting notes | each import run | point `GRAPH_LLM_*` at an endpoint you trust or run; or import into the vault only and skip the graph feeders |
 | `whatsapp` | **Google Drive** | nothing new: the importer downloads the backup your phone already stores there | each run | — |
 | `gmail`, `calendar` | **Google** | nothing new on import; the events and drafts the assistant creates | when you ask | `GOOGLE_MAIL_TOOL=off` removes mail access and keeps events and drafts |
 | `gmail` skill | **the assistant's model provider** | the mail the assistant reads | when you ask about your mail — or when an instruction hidden in something it reads does | `GOOGLE_MAIL_TOOL=off` |

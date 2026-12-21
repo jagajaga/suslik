@@ -9,7 +9,7 @@ Two kinds of request that need no server and no cloud token:
 * **A key check** (`checkKey`): before a create, the page asks a key service whether the key the
   user typed works. Each request goes to that service's API (`Dest.keyCheck`) and carries that
   service's key only: the Anthropic key to `api.anthropic.com`, the OpenAI key to
-  `api.openai.com`, the ElevenLabs, DeepSeek and Fireflies "More features" keys each to their own
+  `api.openai.com`, the ElevenLabs and Fireflies "More features" keys each to their own
   API. Each reads the key's account and changes nothing. Only the HTTP status goes back to the
   page (`Note.keyChecked`), never the body.
 * **The relay poll** (`pollRelay`): the Linux command reports the machine's address to an ntfy.sh
@@ -22,7 +22,6 @@ Two kinds of request that need no server and no cloud token:
 /-- The service a secret can be checked at, if any. -/
 def FeatureKey.checkedAt : FeatureKey → Option KeyService
   | .elevenlabs => some .elevenlabs
-  | .deepseek => some .deepseek
   | .fireflies => some .fireflies
   | _ => none
 
@@ -37,7 +36,6 @@ def KeyService.secret : KeyService → SecretKind
   | .anthropic => .anthropicKey
   | .openai => .openaiKey
   | .elevenlabs => .feature .elevenlabs
-  | .deepseek => .feature .deepseek
   | .fireflies => .feature .fireflies
 
 /-- The request that checks the key of service `v`: a read of the key's own account. -/
@@ -51,9 +49,6 @@ def KeyService.request (id : UInt32) : KeyService → Request
       [(b!"Authorization", [.lit b!"Bearer ", .secret .openaiKey])], []⟩
   | .elevenlabs =>
     ⟨id, .get, .keyCheck .elevenlabs, b!"/v1/user", [(b!"xi-api-key", [.secret (.feature .elevenlabs)])], []⟩
-  | .deepseek =>
-    ⟨id, .get, .keyCheck .deepseek, b!"/user/balance",
-      [(b!"Authorization", [.lit b!"Bearer ", .secret (.feature .deepseek)])], []⟩
   | .fireflies =>
     -- GraphQL takes a query only in a POST body; this one reads the key's own user id
     ⟨id, .post, .keyCheck .fireflies, b!"/graphql",

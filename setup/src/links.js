@@ -25,7 +25,6 @@ const LINK_PREFIXES = [
   'https://serpapi.com/manage-api-key',
   'https://app.travelpayouts.com/profile/api-token',
   'https://my.telegram.org/apps',
-  'https://platform.deepseek.com/api_keys',
   'https://app.fireflies.ai/integrations/custom/fireflies',
   // the guides of the modules the apps cannot add yet (services.js `guide`)
   'https://github.com/jagajaga/suslik/blob/main/docs/',

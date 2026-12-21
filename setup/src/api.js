@@ -41,7 +41,7 @@ export function createApi(gate) {
     createSpacesKey: (name) => send({ kind: 'createSpacesKey', name }),
     deleteSpacesKey: () => send({ kind: 'deleteSpacesKey' }),
     // Check a key the user typed, before Create, in any mode: 'anthropicKey', 'openaiKey',
-    // 'ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY' or 'FIREFLIES_API_KEY', set first with setSecret. The
+    // 'ELEVENLABS_API_KEY' or 'FIREFLIES_API_KEY', set first with setSecret. The
     // gate sends it to its own service only, one check per key pending, and answers with
     // on('keyChecked', ({ key, status }) => …): the HTTP status only, 0 for no answer.
     checkKey: (key) => send({ kind: 'checkKey', key }),

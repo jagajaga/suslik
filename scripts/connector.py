@@ -312,12 +312,14 @@ def human(text: str) -> str:
     return text
 
 
-def catalog(settings: dict | None = None) -> list[dict]:
+def catalog(settings: dict | None = None, *, legacy_deepseek: bool = False) -> list[dict]:
     """Every key with its label, description, format and whether this installation needs it: its AI provider's
     key, and what a switched-on module needs (installer.required_secrets), never a fixed list."""
     needed = installer.required_secrets(settings or {})
     out = []
     for key, label, text in KEYS:
+        if key == "DEEPSEEK_API_KEY" and not legacy_deepseek:
+            continue
         fmt = secret_formats.hint(key)
         pattern, hint = APP_PATTERNS.get(key) or PATTERNS.get(key, (fmt.get("pattern", ""), fmt.get("hint", "")))
         out.append({"key": key, "label": label, "description": text, "pattern": pattern, "hint": hint,
@@ -1058,7 +1060,9 @@ class Connector:
         have = self.host.secrets()
         settings = self.host.settings()
         keys = {}
-        for key in KEY_NAMES + list(wa_number_keys(settings)):
+        entries = catalog(settings, legacy_deepseek=bool(have.get("DEEPSEEK_API_KEY")))
+        for entry in entries:
+            key = entry["key"]
             value = have.get(key, "")
             keys[key] = {"set": bool(value), "last4": last4(value) if value else None}
         with self.lock:
@@ -1072,7 +1076,7 @@ class Connector:
         ext = self.extensions(more["connectors"])
         more = self.with_drive(more)
         return {
-            "keys": keys, "catalog": catalog(settings),
+            "keys": keys, "catalog": entries,
             "modules": csv(settings.get("MODULES", "")),
             "busy": busy, "switched": switched, "logins": logins,
             "imports": {k: dict(v) for k, v in self.imports.items()},
@@ -1390,6 +1394,8 @@ class Connector:
                    for k, v in changes.items()}    # the 64 characters as WhatsApp shows them: in groups, maybe on lines
         phones = wa_number_keys(self.host.settings()) if any(WA_NUMBER_KEY_RE.match(str(k)) for k in changes) else {}
         for key, value in changes.items():
+            if key == "DEEPSEEK_API_KEY" and not self.host.secrets().get(key):
+                raise Refused(400, "unknown_key", "no such key on this server")
             if key not in KEY_NAMES and key not in phones and not re.fullmatch(r"GOOGLE_REFRESH_TOKEN_[A-Z][A-Z0-9_]{0,15}", key):
                 raise Refused(400, "unknown_key", "no such key on this server")
             if key.startswith("GOOGLE_REFRESH_TOKEN_") and value is not None:

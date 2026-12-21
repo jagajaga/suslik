@@ -42,7 +42,7 @@ function runWasm(events, gate = newGate()) {
 const utf8 = new TextEncoder();
 const OPS = ['checkToken', 'catalogA', 'catalogB', 'create', 'getServer', 'findServer', 'delete',
   'status', 'linuxAnswers', 'signinCode', 'retry', 'keys', 'createBox', 'getBox', 'findBox', 'deleteBox',
-  'createSpacesKey', 'deleteSpacesKey', 'keyCheckAnthropic', 'keyCheckOpenai', 'keyCheckElevenlabs', 'keyCheckDeepseek',
+  'createSpacesKey', 'deleteSpacesKey', 'keyCheckAnthropic', 'keyCheckOpenai', 'keyCheckElevenlabs', undefined,
   'keyCheckFireflies', 'relay', 'keysLate'];
 const BOX_OPS = { create: 13, get: 14, find: 15, delete: 16 };
 const SPACES_OPS = { create: 17, delete: 18 };

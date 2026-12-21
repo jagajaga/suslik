@@ -588,10 +588,10 @@ def infixOf (a b : Bytes) : Bool := (List.range (b.length + 1)).any fun i => a.i
 #guard ((reqs (shown ++ [.sendKeys])).getLast?.bind body) = some []
 #guard ((reqs (shown ++ [.sendKeys])).getLast?.map (·.secrets)) = some [.setupCode]
 -- the late round: once more, every key given by then, the same request; once (again after a failure)
-#guard ((reqs (keysShown ++ [.sendKeys, .response 2 204 [], .secretSet (.feature .deepseek), .sendKeysLate,
+#guard ((reqs (keysShown ++ [.sendKeys, .response 2 204 [], .secretSet (.feature .googleClientId), .sendKeysLate,
     .sendKeysLate])).drop 1).map (fun r => (r.url, r.secrets))
   = [(b!"https://k7m2qx-203-0-113-7.sslip.io/setup/keys", [.setupCode, elKey, ffKey]),
-     (b!"https://k7m2qx-203-0-113-7.sslip.io/setup/keys", [.setupCode, elKey, .feature .deepseek, ffKey])]
+     (b!"https://k7m2qx-203-0-113-7.sslip.io/setup/keys", [.setupCode, elKey, .feature .googleClientId, ffKey])]
 #guard (notes (keysShown ++ [.sendKeysLate, .response 2 204 []])).getLast? matches some (.posted .keysLate 204)
 #guard (reqs (keysShown ++ [.sendKeysLate, .response 2 500 [], .sendKeysLate])).length = 3
 #guard (reqs (keysShown ++ [.sendKeysLate, .netError 2, .sendKeysLate])).length = 3
@@ -721,8 +721,6 @@ def Note.isKeyChecked : Note → Bool | .keyChecked _ _ => true | _ => false
   = some [(b!"Authorization", b!"Bearer sk-oa")]
 #guard (reqs [.secretSet elKey, .checkKey elKey]).map (fun r => (r.url, r.secrets))
   = [(b!"https://api.elevenlabs.io/v1/user", [elKey])]
-#guard (reqs [.secretSet (.feature .deepseek), .checkKey (.feature .deepseek)]).map (fun r => (r.url, r.secrets))
-  = [(b!"https://api.deepseek.com/user/balance", [.feature .deepseek])]
 #guard (reqs [.secretSet ffKey, .checkKey ffKey]).map (fun r => (r.method, r.url, r.secrets))
   = [(.post, b!"https://api.fireflies.ai/graphql", [ffKey])]
 -- in any mode, with a server or without

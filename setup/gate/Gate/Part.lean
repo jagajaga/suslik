@@ -24,7 +24,6 @@ then the kind (`s3` or `storagebox`) and a Storage Box's sftp host and user. `co
 secret: the services the person chose to connect in the app later (`telegram.whatsapp.google`). -/
 inductive FeatureKey
   | elevenlabs
-  | deepseek
   | googleClientId
   | googleClientSecret
   | whatsappKey
@@ -45,7 +44,7 @@ inductive FeatureKey
 
 /-- Every feature key, in the order the keys file lists them. -/
 def FeatureKey.all : List FeatureKey :=
-  [ .elevenlabs, .deepseek, .googleClientId, .googleClientSecret, .whatsappKey, .telegramApiId
+  [ .elevenlabs, .googleClientId, .googleClientSecret, .whatsappKey, .telegramApiId
   , .telegramApiHash, .fireflies, .serpapi, .travelpayouts
   , .backupEndpoint, .backupBucket, .backupAccessKey, .backupSecretKey
   , .backupKind, .backupSftpHost, .backupSftpUser, .connectInApp ]

@@ -185,11 +185,24 @@ def test_the_state_says_set_and_last_four_never_a_value(host, conn):
     st = conn.state()
     assert st["keys"]["SERPAPI_KEY"] == {"set": True, "last4": "1234"}
     assert st["keys"]["TG_API_ID"] == {"set": True, "last4": None}        # too short to show any of it
-    assert st["keys"]["DEEPSEEK_API_KEY"] == {"set": False, "last4": None}
+    assert "DEEPSEEK_API_KEY" not in st["keys"]
     assert "serp-secret-value" not in json.dumps(st)
-    assert [k["key"] for k in st["catalog"]] == C.KEY_NAMES
+    assert [k["key"] for k in st["catalog"]] == [name for name in C.KEY_NAMES if name != "DEEPSEEK_API_KEY"]
     google = next(k for k in st["catalog"] if k["key"] == "GOOGLE_OAUTH_CLIENT_ID")
     assert google["pattern"] and "apps.googleusercontent.com" in google["hint"]
+
+
+def test_retired_key_can_only_be_managed_on_existing_installs(host, conn):
+    key = "DEEPSEEK_API_KEY"
+    with pytest.raises(C.Refused):
+        conn.set_keys(RID, {key: "x" * 24 + "1234"})
+    host._secrets[key] = "x" * 24 + "1234"
+    st = conn.state()
+    assert st["keys"][key] == {"set": True, "last4": "1234"}
+    assert key in [k["key"] for k in st["catalog"]]
+    assert "x" * 24 not in json.dumps(st)
+    assert conn.set_keys(RID, {key: None})["ok"]
+    assert key not in conn.state()["keys"]
 
 
 def test_every_setup_page_key_can_be_set_here():
