@@ -490,9 +490,7 @@ export const BIND_SIGNER = "desk-core";
 export const AUTO_COSIGNER = "day-signer";
 const BIND_FIELDS = ["ask", "ask_sha256", "at", "body_sha256", "k", "to", "v"];
 
-/** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows, bind, cosig,
- *  draft?}. With `draft` (Suslik's written answer, the form desk-core sends now) its text is that draft's, which
- *  desk-llm-proxy signed for this ask and asker as a real answer, and it comes with no rows.
+/** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows, bind, cosig}
  *  for this page's own ask, checked only against what the page pinned itself: `askId`, `askSha256` and `ask` as it
  *  kept them when it asked, `asker` from its invite, and `credSha256` when it holds its key. Both bindings (desk-core's
  *  and the co-signer's) over one obj naming that ask, that asker and this text; the parse desk-llm-proxy signed for
@@ -524,13 +522,7 @@ export async function verifyAuto(ans, { chain, askId, askSha256, ask, asker, cre
   const flag = await verifyComponent(ans.flag, "day-signer", "flags", chain);
   if (!flag || flag.k !== "flags" || flag.flag !== false || flag.auto !== true || flag.person !== o.to.person)
     return "flag";
-  let draft = null;
-  if (ans.draft !== undefined) {
-    draft = await verifyComponent(ans.draft, "desk-llm-proxy", "draft", chain);
-    if (!draft || draft.k !== "draft" || draft.kind !== "answer" || draft.ask_sha256 !== askSha256 ||
-        draft.asker !== asker || draft.text !== ans.body.text) return "draft";
-  }
-  if (!Array.isArray(ans.rows) || (draft && ans.rows.length)) return "rows";   // a draft comes with no row at all
+  if (!Array.isArray(ans.rows)) return "rows";
   for (const r of ans.rows) {
     const row = await verifyComponent(r, "day-signer", "row", chain);
     if (!row || !ROW_KINDS.has(row.k) || row.person !== o.to.person) return "rows";

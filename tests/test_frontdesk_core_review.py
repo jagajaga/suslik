@@ -21,15 +21,11 @@ def kit(tmp_path):
     return Kit(tmp_path)
 
 
-def auto_on(kit, intent="availability", ready=True):
-    """The circle answers `intent` by itself; with `ready`, Suslik's draft of every open ask is written now and
-    draft-check has passed it (kit.auto_ready): what goes at the release moment is that draft."""
+def auto_on(kit, intent="availability"):
     s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", kit.signed([
         ("release", "auto_switch.set", f"auto:{kit.circle}:{intent}",
          {"circle": kit.circle, "intent": intent, "on": True})]))
     assert s == 200, out
-    for x in kit.desk.db.q("SELECT id FROM asks WHERE state='open'") if ready else []:
-        kit.auto_ready(x["id"])
 
 
 def first_then_another(kit, day_range=None):
@@ -475,14 +471,13 @@ def test_while_unavailable_automatic_answers_cannot_be_switched_on(kit, lang, sa
 
 
 def test_while_unavailable_a_signed_switch_releases_nothing(kit):
-    """A switch signed while it was available: the ask stays an ordinary card, and the summary says nothing of it."""
+    """A switch signed while it was available: the ask stays an ordinary card."""
     first, a = first_then_another(kit)
     auto_on(kit)
     kit.desk.auto_answers = False
     assert S.auto_release(kit.desk, NOW + 3600_000) == []
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and answers(kit, a) == []
     assert not kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a)
-    assert not (opened_summary(kit) or {}).get("fell_back")
 
 
 def test_an_answer_waiting_for_its_cosignature_is_a_card_again_once_unavailable(kit):
@@ -499,11 +494,10 @@ def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
     import proto as P
     a, got = _auto_waiting(kit)
     r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
-    text = kit.desk.read_open(a)["suggestion"]["signed"]["obj"]["text"]          # Suslik's draft, never the template
+    card, _ = kit.card(a)
     assert got["bind"]["obj"] == {"v": 1, "k": "auto", "ask": a, "ask_sha256": P.ask_sha256(kit.desk.read_open(a)["ask"]),
                                   "to": {"channel": "link", "asker": kit.asker, "person": kit.person},
-                                  "body_sha256": P.dhash({"text": text}), "at": kit.clock()}
-    assert text != kit.card(a)[0]["body"]["text"]
+                                  "body_sha256": P.dhash({"text": card["body"]["text"]}), "at": kit.clock()}
     assert r["received_at"] <= got["bind"]["obj"]["at"] <= got["item"]["slot_at"]
     assert set(got["bind"]["obj"]) == P.BIND_FIELDS
     pub = P.pub_of(kit.owner.comp_keys["desk-core"])
@@ -513,7 +507,7 @@ def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
     signed_card = kit.desk.load_card(a)
     assert not P.component_verify(pub, "desk-core", "bind", signed_card[0], signed_card[1])
     assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "slot_at",
-                                "approved", "draft", "verdict"}
+                                "approved"}
 
 
 def test_the_bind_hashes_the_body_the_asker_reads_not_the_owners_preview(kit):
@@ -523,16 +517,14 @@ def test_the_bind_hashes_the_body_the_asker_reads_not_the_owners_preview(kit):
     first = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(first))
     kit.parse = dict(kit.parse, lang="ru")
-    a = another_day(kit, lang="ru")
-    kit.drafting({"kind": "answer", "text": "Я занят в эти дни, по моему времени.",
-                  "preview": "I'm busy on those days, my time.", "used": ["d1"], "missing": []})
+    a = another_day(kit)
     auto_on(kit)
-    (sent,) = S.auto_release(kit.desk, NOW + 3600_000)
-    assert sent["ask"] == a and sent["body"] == "Я занят в эти дни, по моему времени." \
-        and sent["preview"] == "I'm busy on those days, my time."
+    assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [a]
+    card, _ = kit.card(a)
+    assert card["body"]["lang"] == "ru" and card["body"]["text"] != card["body"]["preview"]
     with open(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"), encoding="utf-8") as f:
         got = json.load(f)
-    assert got["bind"]["obj"]["body_sha256"] == P.dhash({"text": sent["body"]})
+    assert got["bind"]["obj"]["body_sha256"] == P.dhash({"text": card["body"]["text"]})
 
 
 def test_an_automatic_answer_goes_only_with_the_day_signers_cosignature(kit):
@@ -590,20 +582,20 @@ def test_desk_core_signs_no_bind_that_disagrees(kit, what):
     auto_on(kit)
     r = dict(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))
     card, _ = kit.card(a)
-    text = kit.desk.read_open(a)["suggestion"]["signed"]["obj"]["text"]
+    mat = D.material(kit.desk, None, kit.desk.read_open(a), card)
     slot = NOW + 3600_000
-    assert S.sign_bind(kit.desk, r, card, text, slot) is not None
+    assert S.sign_bind(kit.desk, r, card, mat, slot) is not None
     if what == "asker":
         card = dict(card, parse=dict(card["parse"], obj=dict(card["parse"]["obj"], asker="as_ZZZZZZZZ")))
     elif what == "ask_sha256":
         card = dict(card, parse=dict(card["parse"], obj=dict(card["parse"]["obj"], ask_sha256=P.dhash({"x": 1}))))
     elif what == "body":
-        text = ""
+        card = dict(card, body=dict(card["body"], text=card["body"]["text"] + " "))
     elif what == "late":
         slot = NOW - 1
     else:
         r["received_at"] = kit.clock() + 1
-    assert S.sign_bind(kit.desk, r, card, text, slot) is None
+    assert S.sign_bind(kit.desk, r, card, mat, slot) is None
 
 
 def _poll(kit, after):
@@ -2682,7 +2674,7 @@ def test_an_automatic_answer_carries_the_newest_send_the_owner_signed_to_that_pe
     (it,) = [i["item"] for i in ob["items"] if i["item"].get("ask") == b]
     assert it["approved"] == got["item"]["approved"]
     assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "slot_at", "approved",
-                       "bind", "cosig", "draft", "verdict"}
+                       "bind", "cosig"}
 
 
 def _send_owner_words(kit, a, canon):
@@ -2898,22 +2890,21 @@ def test_lines_under_a_card_title_do_not_repeat_the_name():
 
 
 def test_an_automatic_answers_summary_row_carries_the_owners_preview(kit):
-    """Each answer that went automatically is listed with its owner-language preview: the preview of the very draft
-    the bind was signed over, both where auto_release hands it on and in the sealed summary."""
+    """Each answer that went automatically is listed with its owner-language preview: the card's body.preview, from
+    the very card the bind was signed from, both where auto_release hands it on and in the sealed summary."""
     first, a = first_then_another(kit)
     s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
         ("release", "owner.name", "owner.name", {"name": "Alex", "lang": "ru"})]))
     assert s == 200, out
-    text, preview = "I'm busy on those days, my time.", "Я занят в эти дни, по моему времени."
-    kit.drafting({"kind": "answer", "text": text, "preview": preview, "used": ["d1"], "missing": []})
-    auto_on(kit)                                                     # an English asker, a Russian-speaking owner
-    d = kit.desk.read_open(a)["suggestion"]["signed"]["obj"]
-    assert (d["text"], d["preview"]) == (text, preview)
+    kit.desk.redraft()
+    card = kit.card(a)[0]
+    assert card["body"]["preview"] != card["body"]["text"]           # an English asker, a Russian-speaking owner
+    auto_on(kit)
     (sent,) = S.auto_release(kit.desk, NOW + 3600_000)
-    assert (sent["body"], sent["preview"]) == (text, preview)
+    assert (sent["body"], sent["preview"]) == (card["body"]["text"], card["body"]["preview"])
     kit.cosign()
     (row,) = opened_summary(kit)["sent"]
-    assert (row["ask"], row["body"], row["preview"]) == (a, text, preview)
+    assert (row["ask"], row["body"], row["preview"]) == (a, card["body"]["text"], card["body"]["preview"])
 
 
 # -- two changes of one object in one envelope: each names the version the one before it makes

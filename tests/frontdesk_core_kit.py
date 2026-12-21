@@ -87,23 +87,6 @@ def unfilled(x, where=None) -> list:
     return out
 
 
-DRAFT = {"kind": "answer", "text": "I'm busy on those days, my time.", "preview": "", "used": ["d1"], "missing": []}
-
-
-class DraftModel:
-    """The model's stand-in for the drafter: each of `answers` in turn, then `answer` (a dict), as structured output."""
-
-    def __init__(self, answer=None):
-        self.answer, self.answers, self.calls = answer or DRAFT, [], 0
-
-    def __call__(self, body, timeout=None):
-        self.calls += 1
-        a = self.answers.pop(0) if self.answers else self.answer
-        if isinstance(a, BaseException):
-            raise a
-        return {"stop_reason": "end_turn", "content": [{"type": "text", "text": json.dumps(a, ensure_ascii=False)}]}
-
-
 class Kit:
     def __init__(self, tmp, parse=None, genesis_ms=NOW - 86400_000):
         self.dir = str(tmp / "circles")
@@ -282,8 +265,8 @@ class Kit:
         return person
 
     def ask(self, text="Is Alex free on the 21st?", owner_only=False, ts=None, ask_id=None, tamper=None,
-            tz="Europe/Lisbon", lang="en"):
-        ask = {"text": text, "owner_only": owner_only, "lang": lang, "tz": tz}
+            tz="Europe/Lisbon"):
+        ask = {"text": text, "owner_only": owner_only, "lang": "en", "tz": tz}
         a = AS.make(self.cred, ask, HOST, P.b64u(os.urandom(16)), ts or self.clock(), cred=self.cred_id)
         sent = dict(ask)
         if tamper:
@@ -446,56 +429,6 @@ class Kit:
             CH.write_atomic(os.path.join(self.dir, "days", "auto", n), json.dumps(
                 compkey.sign_obj(self.owner.comp_keys["day-signer"], "day-signer", "bind", obj)).encode())
         S.collect_cosigns(self.desk, self.clock())
-
-    # -- Suslik's draft, and what lets it go by itself (an automatic circle)
-    def drafting(self, answer=None):
-        """The drafter through the real desk-llm-proxy, its model a stand-in that writes `answer` (DRAFT by default:
-        an answer citing the first fact given), or each of `self.model.answers` in turn."""
-        import llmproxy as LP
-        from core_desk import NoReading
-        _write_key(self.dir, "desk-llm-proxy", self.owner.comp_keys["desk-llm-proxy"])
-        self.model = DraftModel(answer)
-        proxy = LP.Proxy(self.dir, HOST, self.model, os.path.join(self.state, "proxy"), clock=self.clock)
-
-        def drafter(ask, sig, rows, manifest, hisdays):
-            try:
-                return proxy.draft({"text_obj": ask, "signature": sig, "rows": rows, "manifest": manifest,
-                                    "hisdays": hisdays})
-            except LP.Refused as e:
-                raise NoReading(e.code, final=e.code != "provider") from e
-        self.desk.drafter = drafter
-        return proxy
-
-    def auto_ready(self, ask_id, verdict="proceed"):
-        """Suslik's draft for the ask written now, and draft-check's verdict over its text as desk-core asks for it
-        for an automatic circle (check-in/<ask>.auto.json, core_sched.auto_checks). Returns the draft's text."""
-        import core_sched as S
-        if self.desk.drafter is None:
-            self.drafting()
-        self.desk.suggest(ask_id)
-        o = self.desk.read_open(ask_id)
-        sug = o.get("suggestion") or {}
-        if sug.get("state") != "ready":
-            return None                       # held, over budget, or the model wrote no answer: nothing to check
-        r = self.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id)
-        S._request_auto_check(self.desk, r, sug["signed"], "en")
-        text = sug["signed"]["obj"]["text"]
-        if verdict is not None:
-            self.auto_verdict(ask_id, text, verdict)
-        return text
-
-    def auto_verdict(self, ask_id, text, cls="proceed"):
-        """draft-check's verdict over a draft desk-core asked about (its own key, as the job writes it), and desk-core's
-        next look at the ask (core_sched.auto_now, as its tick takes): from now its card says whether it goes."""
-        import core_sched as S
-        obj = {"v": 1, "k": "verdict", "body_sha256": P.dhash({"text": text}), "class": cls, "detail": "",
-               "at": self.clock()}
-        CH.write_atomic(os.path.join(self.dir, "check-out", f"{ask_id}.auto.json"), json.dumps(
-            compkey.sign_obj(self.owner.comp_keys["draft-check"], "draft-check", "verdict", obj)).encode())
-        r, lc = self.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id), self.desk.load_card(ask_id)
-        o = self.desk.read_open(ask_id) if lc is not None else None
-        if r is not None and o is not None and r["state"] == "open":
-            S.auto_now(self.desk, r, lc[0], o)
 
     def flag(self, person, rng, at=None):
         """desk-core's flag request for a range, and the day signer's next run answering it (`flag`, `auto`)."""

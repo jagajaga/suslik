@@ -205,12 +205,11 @@ class World:
 
     def auto(self, ask_id, switches, slot_at, person="pe_dana", ask_sha256="0" * 64, flag=False, flag_auto=None,
              intents=("availability",), row_person=None, body="Free on Friday.", bind=None, parse_extra=None,
-             cosign=True, draft=None, **extra):
+             cosign=True, **extra):
         """desk-core's automatic answer as the senders' `check_auto` reads it (frontdesk/sender.py), with desk-core's
         `bind` and the day signer's `cosig` (PROTOCOL.md §12) over the ask as the gate stored it. Its parts are signed
         with the owner's enrolled component keys where he has them, and carry a placeholder otherwise. `bind` replaces
-        fields of the bound obj, `parse_extra` of the parse; `cosign=False` leaves the cosig out. `draft` (a dict of
-        fields to replace, {} for none) adds Suslik's written answer of `body`, signed by desk-llm-proxy."""
+        fields of the bound obj, `parse_extra` of the parse; `cosign=False` leaves the cosig out."""
         heads = dict(self.owner.state().heads)
 
         def signed(k, kind, obj, by):
@@ -230,11 +229,6 @@ class World:
         if cosign:
             bound["cosig"] = {"sig": P.component_sign(ds, "day-signer", "bind", obj) if ds else "s" * 86,
                               "by": "day-signer"}
-        if draft is not None:
-            extra["draft"] = signed("draft", "draft", {
-                "ask_sha256": ask_sha256, "asker": asker, "context_sha256": "0" * 64, "dropped": 0, "kind": "answer",
-                "why": None, "text": body, "preview": None, "lang": "en", "used": [], "missing": [], "model": "m",
-                "at": int(received * 1000), **draft}, "desk-llm-proxy")
         return {"type": "auto", "ask": ask_id, "switches": list(switches), **bound,
                 "rows": [signed("day", "row", {"id": f"d:{row_person or person}:2031-01-10",
                                                "person": row_person or person, "precision": "free_busy_day",

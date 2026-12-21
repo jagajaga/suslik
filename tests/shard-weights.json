@@ -36,8 +36,6 @@
 "tests/test_circles_asked_day.py::test_the_model_is_told_the_weekday_in_english_whatever_the_locale": 0.1,
 "tests/test_circles_asked_day.py::test_the_reading_of_the_same_words_on_another_day_is_refused": 1.4,
 "tests/test_circles_asked_day.py::test_when_desk_core_says_it_came_changes_no_day": 1.1,
-"tests/test_circles_auto_draft.py": 20.0,
-"tests/test_circles_auto_draft_mutants.py": 40.0,
 "tests/test_circles_e2e.py": 43.3,
 "tests/test_circles_e2e.py::test_a_day_signer_run_that_changes_nothing_never_loses_an_approved_answer": 6.7,
 "tests/test_circles_e2e.py::test_a_device_confirmed_from_one_envelope_shows_its_code_before_the_gate_reads_the_chain": 1.5,

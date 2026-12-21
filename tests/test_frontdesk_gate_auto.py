@@ -62,26 +62,6 @@ def test_an_automatic_answer_leaves_at_its_release_moment_exactly_with_its_envel
     assert e.value.why == "answered"
 
 
-def test_suslik_s_written_answer_reaches_the_page_as_text_without_a_row(w):
-    """The rows a draft was written from stay with the gate (the senders check them): the page gets the text, the
-    draft that says Suslik wrote it for this ask, and the bindings, as of an answer the owner signs himself."""
-    sw = w.switch()
-    sess, ask_id, ask = _asked(w)
-    at = w.moment()
-    item = w.auto(ask_id, [sw], at, draft={}, ask_sha256=P.ask_sha256(ask))
-    quote = "I swim at the Northside pool every Sunday at seven."
-    item["rows"].append({"obj": {"v": 1, "k": "quote", "id": "q:pe_dana:st_1", "person": "pe_dana", "text": quote},
-                         "sig": "s" * 86, "by": "desk-export"})
-    w.gate.accept_auto(item)
-    w.clock.t = at / 1000
-    w.gate.tick()
-    a = _state(w, sess, ask_id)
-    assert a["state"] == "answered", a
-    ans = a["answer"]
-    assert ans["rows"] == [] and ans["draft"] == item["draft"] and ans["body"] == {"text": "Free on Friday."}
-    assert quote not in json.dumps(a) and "2031-01-10" not in json.dumps(ans["rows"])
-
-
 def test_automatic_answers_of_one_digest_all_leave_at_the_same_moment(w):
     sw = w.switch()
     auth, sess, _ = w.register()

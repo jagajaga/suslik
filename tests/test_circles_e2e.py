@@ -514,7 +514,6 @@ def test_an_automatic_answer_leaves_at_the_release_moment_and_the_page_labels_it
     front.release_store()
     ask_id, ask = front.ask("Is Alex free on the 22nd?")
     front.gate_round()
-    assert front.kit.auto_ready(ask_id)                    # Suslik's draft, passed by draft-check: what goes
     moment = _next_release_moment(front)
     front.at(moment + 30_000)                              # desk-core's clock passes the release moment
     front.release_store()                                  # the day signer's rows, fresh at that hour
@@ -567,7 +566,6 @@ def test_switched_off_on_the_direct_path_the_automatic_answer_is_refused_and_loo
     auto_id, _ = front.ask("Is Alex free on the 22nd?")
     no_id, _ = front.ask("Is Alex free on the 21st?")
     front.gate_round()
-    assert front.kit.auto_ready(auto_id)
     # the owner says no to one (Deny: a close, nothing sent) ...
     s, out = front.kit.call("POST", "/v1/asks/dismiss", {"asks": [no_id]})
     assert s == 200, out
