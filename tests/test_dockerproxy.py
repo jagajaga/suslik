@@ -256,6 +256,43 @@ def test_proxy_relays_a_hijacked_stream(running):
 DIGEST = "sha256:" + "ab" * 32
 
 
+def test_stable_package_can_only_restore_the_locked_service_and_version(tmp_path):
+    p = proxy.Policy("bot", [str(tmp_path)])
+    repo = "ghcr.io/jagajaga/suslik/graph-tools"
+    stable = "ghcr.io/jagajaga/suslik-stable"
+    version = tmp_path / "VERSION"
+    lock = tmp_path / "images.lock"
+    pin = f"graph-tools {repo}@{DIGEST}\n"
+
+    def tag(src=stable, digest=DIGEST, destination=repo, target="v1.2.3"):
+        return p.decide("POST", f"/images/{src}@{digest}/tag", {"repo": destination, "tag": target}, None, labels)
+
+    assert tag() != ""
+    version.write_text("1.2.3\n")
+    assert tag() != ""
+    lock.write_text("# release images\n" + pin)
+    assert tag() == ""
+    assert tag(src=stable + "-dev") != ""
+    assert tag(src="ghcr.io/another/suslik-stable") != ""
+    assert tag(digest="sha256:" + "f" * 64) != ""
+    assert tag(destination="ghcr.io/jagajaga/suslik/scheduler") != ""
+    assert tag(target="latest") != ""
+    version.write_text("1.2.4\n")
+    assert tag() != "" and tag(target="v1.2.4") == ""
+    lock.write_text(pin + pin)
+    assert tag(target="v1.2.4") != ""
+    lock.write_text(pin.replace("jagajaga", "another"))
+    assert tag(destination=repo.replace("jagajaga", "another"), target="v1.2.4") != ""
+
+
+def test_tag_request_must_have_one_unambiguous_destination():
+    path = f"/images/ghcr.io/jagajaga/suslik-stable@{DIGEST}/tag"
+    target = path + "?repo=ghcr.io%2Fjagajaga%2Fsuslik%2Fgraph-tools&tag=v1"
+    assert proxy.split_target(target) == (path, {"repo": "ghcr.io/jagajaga/suslik/graph-tools", "tag": "v1"})
+    assert proxy.split_target(target + "&repo=another") is None
+    assert proxy.split_target(target + "&tag=") is None
+
+
 def test_an_image_pulled_by_digest_may_be_tagged_with_its_own_repository_only():
     src = f"/images/ghcr.io/jagajaga/suslik-scheduler@{DIGEST}/tag"
     assert decide("POST", src, None, {"repo": "ghcr.io/jagajaga/suslik-scheduler", "tag": "v1.2.3"}) == ""
@@ -716,3 +753,4 @@ def test_the_proxy_reads_the_kept_images_from_the_settings_file():
     with open(os.path.join(ROOT, "stack", "compose.yml")) as f:
         env = yaml.safe_load(f)["services"]["docker-proxy"]["environment"]
     assert env["PROXY_INSTANCE_ENV"] == "${PROJECT_ROOT}/config/instance.env"
+    assert env["PROXY_BIND_ROOTS"].split(":")[0] == "${PROJECT_ROOT}"

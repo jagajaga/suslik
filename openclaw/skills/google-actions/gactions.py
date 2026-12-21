@@ -6,6 +6,7 @@ LIMITED SURFACE — the verbs that exist are additive, and sending only ever dis
 draft that already exists (never a one-shot compose and send):
   * accounts                      — list linked account labels (from env)
   * can-send                      — whether `send` works here: {"canSend": true|false, "how": …}
+  * can-invite                    — whether Calendar can email invitations to guests here
   * event   --account … --title … --start … --end …   — CREATE a calendar event (with a Meet link
                                                         unless --no-meet)
   * draft   --account … --to … --subject … --body …   — CREATE a gmail draft (does not send);
@@ -45,11 +46,11 @@ subject in the last 30 days) is refused, so a stale tap or a repeated "send" nev
 sending, an open card is closed as done, so its buttons stop working.
 
 Two ways to run, chosen by the environment:
-  * GOOGLE_SIDECAR_URL set and no Google credentials here (the default on a new install):
+  * The built-in GOOGLE_SIDECAR_URL, or a custom endpoint without local credentials:
     the verbs are sent to the google-actions service (sidecar.py in this directory),
-    which holds the credentials. The assistant's container never sees them.
+    which holds the current credentials and enforces the owner’s settings.
   * GOOGLE_OAUTH_CLIENT_ID/SECRET + GOOGLE_REFRESH_TOKEN_<LABEL> in this process's environment
-    (GATEWAY_GOOGLE_ACTIONS=on, or inside the sidecar): Google is called directly.
+    without the built-in service (including inside the sidecar): Google is called directly.
 Soft-fails with a clear message on any error rather than crashing the agent turn.
 """
 import argparse
@@ -86,6 +87,10 @@ GATEWAY = os.environ.get("SUSLIK_CARDS_URL") or "http://suslik-gateway:8002"
 GATEWAY_TOKEN_FILE = os.environ.get("SUSLIK_NOTIFY_TOKEN_FILE") or "/home/node/.openclaw/credentials/suslik-notify.token"
 CARD_ID = re.compile(r"c_[a-z0-9]{6,24}")
 DUPLICATE_DAYS = 30
+INVITES_OFF = ("Calendar invitations are switched off (GOOGLE_ACTIONS_INVITES). Stop and tell the user no event "
+               "was created and no invitations were sent. Never retry without the requested guests. Show the app "
+               "link to Settings ▸ Connections ▸ Gmail and Calendar for the assistant ▸ Invite guests to events "
+               "(suslik://settings/ext-google-assistant).")
 SEND_OFF = ("sending is switched off here: the draft stays in Gmail for the owner to send. To let the "
             "assistant send drafts, the owner sets GOOGLE_ACTIONS_SEND=on in config/instance.env")
 
@@ -118,6 +123,17 @@ def can_send() -> dict:
         return {"canSend": True, "how": "gactions.py send --account <label> --draft-id <id of a draft> --card <id of the "
                                         "Suslik card that showed its exact text>"}
     return {"canSend": False, "how": SEND_OFF}
+
+
+def invites_allowed() -> bool:
+    return os.environ.get("GOOGLE_ACTIONS_INVITES", "off").strip().lower() in ON
+
+
+def can_invite() -> dict:
+    if invites_allowed():
+        return {"canInvite": True, "how": "Show every guest and the event details on a suslik_card "
+                                          "(kind confirm, sends: true). Wait for approval before event --attendees."}
+    return {"canInvite": False, "how": INVITES_OFF}
 
 
 def linked_accounts() -> dict[str, str]:
@@ -198,18 +214,31 @@ def build_draft_raw(to: str, subject: str, body: str, cc: str = "", in_reply_to:
 
 
 def create_event(args: argparse.Namespace) -> dict:
+    if args.attendees and not invites_allowed():
+        fail(INVITES_OFF)
+    body = build_event_body(args)
+    if args.attendees and not body.get("attendees"):
+        fail("No guest addresses supplied. Ask for the addresses before creating this event.")
     tok = access_token(args.account)
     query = (["sendUpdates=all"] if args.attendees else []) + \
         (["conferenceDataVersion=1"] if getattr(args, "meet", False) else [])
     ev = api_post(f"{CAL_API}/calendars/{urllib.parse.quote(args.calendar, safe='')}/events"
                   + ("?" + "&".join(query) if query else ""),
-                  build_event_body(args), tok)
+                  body, tok)
     video = [ep.get("uri", "") for ep in (ev.get("conferenceData") or {}).get("entryPoints") or []
              if ep.get("entryPointType") == "video"]
-    return {"created": "event", "id": ev.get("id"),
+    attendees = [a["email"] for a in ev.get("attendees") or [] if a.get("email")]
+    returned = {email.casefold() for email in attendees}
+    missing = [a["email"] for a in body.get("attendees", []) if a["email"].casefold() not in returned]
+    result = {"created": "event", "id": ev.get("id"), "attendees": attendees,
             "link": ev.get("htmlLink"), "summary": ev.get("summary"),
             "start": ev.get("start"), "end": ev.get("end"),
             "meetLink": (video[0] if video else "") or ev.get("hangoutLink", "")}
+    if missing:
+        result["unconfirmedGuests"] = missing
+        result["warning"] = ("Event created. Google did not confirm every guest. Check this event before "
+                             "taking further action. Do not create another event.")
+    return result
 
 
 def create_draft(args: argparse.Namespace) -> dict:
@@ -926,7 +955,9 @@ def sidecar_base() -> str:
 
 
 def use_sidecar() -> bool:
-    return bool(sidecar_base()) and not linked_accounts()
+    # A running gateway may still hold the account list from its last start.
+    base = sidecar_base()
+    return base == "http://google-actions:8000" or (bool(base) and not linked_accounts())
 
 
 def sidecar_call(path: str, payload: dict | None = None):
@@ -953,6 +984,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("accounts")
     sub.add_parser("can-send", help="whether sending a draft is switched on here")
+    sub.add_parser("can-invite", help="whether Calendar can email invitations to guests here")
     pe = sub.add_parser("event")
     pe.add_argument("--account", required=True)
     pe.add_argument("--calendar", default="primary")
@@ -961,7 +993,7 @@ def main() -> None:
     pe.add_argument("--end", required=True)
     pe.add_argument("--description", default="")
     pe.add_argument("--location", default="")
-    pe.add_argument("--attendees", default="", help="comma-separated emails")
+    pe.add_argument("--attendees", default="", help="all guest emails, comma-separated. Run can-invite and get approval first")
     pe.add_argument("--tz", default="", help="IANA tz; defaults to container TZ")
     pe.add_argument("--reminders", default="", help="comma-separated reminder minutes before event")
     pe.add_argument("--meet", dest="meet", action="store_true", default=True,
@@ -1014,12 +1046,14 @@ def main() -> None:
             fields["meet"] = "on" if args.meet else "off"
         path = {"drive-find": "/drive/find", "drive-export": "/drive/export", "draft-delete": "/draft/delete",
                 **{c: "/drive/write/" + c for c in DRIVE_WRITES}}.get(args.cmd, f"/{args.cmd}")
-        gets = {"accounts": "/accounts", "can-send": "/can-send"}
+        gets = {"accounts": "/accounts", "can-send": "/can-send", "can-invite": "/can-invite"}
         out = sidecar_call(gets[args.cmd]) if args.cmd in gets else sidecar_call(path, fields)
     elif args.cmd == "accounts":
         out = sorted(linked_accounts())
     elif args.cmd == "can-send":
         out = can_send()
+    elif args.cmd == "can-invite":
+        out = can_invite()
     elif args.cmd == "event":
         out = create_event(args)
     elif args.cmd == "draft":

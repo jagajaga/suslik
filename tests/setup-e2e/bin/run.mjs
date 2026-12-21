@@ -127,7 +127,7 @@ async function preflight({client, location, timeoutMin, capEur, linuxMinGb = 4, 
   // say where it can (an entry with a deprecation is going away). Run 45526495556 picked a type nbg1
   // priced but refused ("unsupported location for server type").
   const orderable = (t) => !Array.isArray(t.locations) || t.locations.some((l) => l.name === location && !l.deprecation && l.available !== false);
-  // 4 GB, the page's recommended (and preselected) size: two 2 GB VMs (cpx12) stopped answering
+  // The test VM keeps its 4 GB minimum. Two 2 GB VMs (cpx12) stopped answering
   // during the assistant step, ssh included (runs 45533359144 and 45540036931).
   const usable = types.filter((t) => current(t) && orderable(t) && t.architecture === 'x86' && t.memory >= linuxMinGb && Number.isFinite(gross(t))).sort((a, b) => gross(a) - gross(b));
   if (!usable.length) throw new Error(`no current x86 server type with ${linuxMinGb} GB or more is offered at ${location}`);
@@ -208,7 +208,7 @@ async function certificateDoneOrFinished(page, timeoutMs, pollMs) {
 // does Fireflies' since it asks for it, would be refused there): it went to the new server and nowhere else but its
 // own service's check, in any form (never to Hetzner inside the cloud-init), and the server has it: its result does
 // not list it as off. `serverHosts`: the server's names.
-export const KEY_CHECK_HOST = {ELEVENLABS_API_KEY: 'api.elevenlabs.io', DEEPSEEK_API_KEY: 'api.deepseek.com', FIREFLIES_API_KEY: 'api.fireflies.ai'};
+export const KEY_CHECK_HOST = {ELEVENLABS_API_KEY: 'api.elevenlabs.io', FIREFLIES_API_KEY: 'api.fireflies.ai'};
 export const EXTRA_KEY = 'SERPAPI_KEY';
 export function assertExtraKeys(X, carriers, result, serverHosts) {
   for (const [name, value] of Object.entries(X.extraKeys ?? {})) {
@@ -235,7 +235,7 @@ export async function assertExtraKeysOnVm(X, {ip, keyPath, sshFn = ssh}) {
 
 // Hosts the page contacts by design, besides the provider and the new server (the gate's connect-src): each key's own
 // service, which checks it before it is used, and, on the Linux path, the relay the machine reports its address on.
-export const KEY_CHECK_HOSTS = ['api.anthropic.com', 'api.openai.com', 'api.elevenlabs.io', 'api.deepseek.com', 'api.fireflies.ai'];
+export const KEY_CHECK_HOSTS = ['api.anthropic.com', 'api.openai.com', 'api.elevenlabs.io', 'api.fireflies.ai'];
 export const RELAY_HOST = 'ntfy.sh';
 
 function assertDestinations(destinations, allowed, check = 'destinations') {

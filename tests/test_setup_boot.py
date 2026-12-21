@@ -637,6 +637,56 @@ def test_a_refused_pasted_code_gives_a_new_link_and_says_why(tmp_path):
     assert w.setup.action()["url"] == again["url"] and "another sign-in" in w.setup.action()["error"]
 
 
+@pytest.mark.parametrize("early", [True, False])
+def test_blocked_claude_signin_can_change_provider_on_the_same_server(tmp_path, early):
+    w = claude_world(tmp_path, answer=(403, {"error": CLAUDE_TOKEN}))
+    w.boot.cloud_server = True
+    if early:
+        w.setup.save_early_signin(EARLY)
+        w.boot.signin_tick()  # watch thread, even before the certificate
+    failures = []
+
+    def sleep(s):
+        w.sleep(s)
+        st = w.setup.status(0)
+        if st["failed"] and not failures:
+            failures.append(st)
+            assert w.t[0] - 1_000_000 < 60
+            w.setup.request_retry()
+        elif st["action"] == {"kind": "answers"}:
+            w.setup.save_answers(ANSWERS)
+        elif not early and w.boot.step == "assistant" and not w.exchanges:
+            state = urllib.parse.parse_qs(urllib.parse.urlsplit(st["action"]["url"]).query)["state"][0]
+            w.setup.save_signin_code(f"secret-pasted-code#{state}")
+
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    failed, = failures
+    assert failed["action"] is None
+    assert failed["failed"]["step"] == ("install" if early else "assistant")
+    assert failed["failed"]["retry"] == "answers"
+    assert "HTTP 403" in failed["failed"]["message"]
+    assert failed["signin_early"] == ("failed" if early else None)
+    assert w.setup.status(0)["done"] and w.boot.given["AI_PROVIDER"] == "anthropic-key"
+    assert len(w.exchanges) == 1 and w.fake.index("poweroff") == -1
+    for secret in (CLAUDE_TOKEN, EARLY_VERIFIER, "page-auth-code", "secret-pasted-code"):
+        assert secret not in _logs(w) + str(failed)
+
+
+@pytest.mark.parametrize("http,why", [(0, "could not reach"), (429, "temporarily unavailable"),
+                                      (503, "temporarily unavailable")])
+def test_temporary_exchange_failure_explains_why_and_allows_a_fresh_code(tmp_path, http, why):
+    w = claude_world(tmp_path, answer=[(http, {"error": CLAUDE_TOKEN}), (200, {"access_token": CLAUDE_TOKEN})])
+    w.setup.save_early_signin(EARLY)
+    w.boot.claude.want()
+    a = w.setup.action()
+    assert why in a["error"] and CLAUDE_TOKEN not in str(a) + _logs(w)
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(a["url"]).query)["state"][0]
+    w.setup.save_signin_code(f"another-code#{state}")
+    assert w.boot.claude.wait(w.sleep) == CLAUDE_TOKEN
+    assert w.setup.action() is None
+
+
 def test_no_sign_in_at_all_fails_the_assistant_step_after_30_minutes(tmp_path):
     w = claude_world(tmp_path)
     w.boot.run_from("certificate")
@@ -1292,10 +1342,33 @@ def test_a_release_with_images_lock_pulls_its_images_by_digest_and_builds_nothin
     assert "FALLBACK" not in log
 
 
+def test_private_image_is_prefetched_and_installed_from_stable_by_digest(tmp_path):
+    w, root = _release_world(tmp_path)
+    lock = sb.read_lock(str(root))
+    primary = lock.ref("openclaw")
+    stable = "ghcr.io/jagajaga/suslik-stable@" + lock.images["openclaw"]
+    w.fake.rules.insert(0, (lambda a: a == ["docker", "pull", "-q", primary], (1, "denied")))
+    w.boot.prefetch()
+    assert ["docker", "pull", "-q", stable] in w.fake.calls
+    w.fake.calls.clear()
+    w.boot.install()
+    pulls = [c[-1] for c in w.fake.calls if c[:2] == ["docker", "pull"]]
+    assert pulls[pulls.index(primary) + 1] == stable
+    assert ["docker", "tag", stable, lock.local("openclaw")] in w.fake.calls
+    assert not [c for c in w.fake.calls if c[1:2] == ["build"]]
+    log = (w.private / "logs" / "install.log").read_text()
+    assert "images: pulled " + stable in log and "FALLBACK" not in log
+
+
+def _deny_image(w, name):
+    digest = sb.read_lock(w.boot.root).images[name]
+    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and a[-1].endswith("@" + digest),
+                            (1, "Error response from daemon: unauthorized")))
+
+
 def test_a_pull_that_fails_builds_that_image_and_the_install_log_says_so(tmp_path, capsys):
     w, root = _release_world(tmp_path)
-    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/graph-tools@" in a[-1],
-                            (1, "Error response from daemon: unauthorized")))
+    _deny_image(w, "graph-tools")
     w.boot.install()
     builds = [c for c in w.fake.calls if c[1:2] == ["build"]]
     assert builds == [[str(root / "scripts" / "stack"), "build", "graph-tools"]]
@@ -1308,7 +1381,7 @@ def test_a_pull_that_fails_builds_that_image_and_the_install_log_says_so(tmp_pat
 
 def test_a_build_after_a_failed_pull_that_fails_too_fails_the_step_with_the_fallback_in_its_tail(tmp_path):
     w, root = _release_world(tmp_path)
-    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/openclaw@" in a[-1], (1, "denied")))
+    _deny_image(w, "openclaw")
     w.fake.rules.insert(0, (lambda a: a[1:2] == ["build"], (1, "no space left on device")))
     w.boot.run_from("install")
     failed = w.setup.status(0)
@@ -1356,8 +1429,7 @@ def test_without_images_lock_the_page_is_told_before_the_build_that_it_takes_lon
 
 def test_a_pull_that_falls_back_to_building_tells_the_page_before_the_build(tmp_path):
     w, root = _release_world(tmp_path)
-    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/graph-tools@" in a[-1],
-                            (1, "Error response from daemon: unauthorized")))
+    _deny_image(w, "graph-tools")
     seen = _notice_at(w, lambda a: a[0].endswith("scripts/stack") and "build" in a)
     w.boot.install()
     assert seen == [sb.NOTICE_FALLBACK]

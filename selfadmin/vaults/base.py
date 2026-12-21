@@ -183,11 +183,11 @@ def mask_user(user: str) -> str:
 
 def logins_dir() -> str:
     from .. import store
-    return os.path.normpath(store.spath("..", "logins"))
+    return os.environ.get("SUSLIK_PROTON_HOME") or os.path.normpath(store.spath("..", "logins"))
 
 
 def private_dir(*parts: str) -> str:
-    """<state>/logins[/parts], created mode 700 (no container mounts it)."""
+    """Private login storage, mode 700. Compose mounts it only for selfadmin."""
     base = logins_dir()
     os.makedirs(base, mode=0o700, exist_ok=True)
     os.chmod(base, 0o700)

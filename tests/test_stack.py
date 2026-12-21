@@ -664,6 +664,22 @@ def test_every_service_the_proxy_may_recreate_mounts_only_what_it_allows(home):
     assert checked > 40
 
 
+def test_browser_helper_shares_only_the_gateway_network_and_the_filler_script():
+    helper = SERVICES["browser-helper"]
+    assert helper["profiles"] == ["selfadmin"]
+    assert helper["network_mode"] == "service:openclaw-gateway"
+    assert helper["depends_on"]["openclaw-gateway"]["restart"] is True
+    assert "browser-helper" in SERVICES["selfadmin"]["depends_on"]
+    assert helper["image"] == SERVICES["docker-proxy"]["image"]
+    assert helper["command"] == ["sleep", "infinity"]
+    assert helper["user"] == "65534:65534" and helper["read_only"]
+    assert helper["cap_drop"] == ["ALL"] and helper["logging"]["driver"] == "none"
+    assert helper["mem_limit"] == helper["memswap_limit"] == "256m" and helper["pids_limit"] == 32
+    assert helper["volumes"] == ["./selfadmin/cdpfill.py:/cdpfill.py:ro"]
+    assert not set(helper).intersection({"pid", "ipc", "networks", "ports", "secrets", "env_file",
+                                         "environment", "privileged", "cap_add", "devices"})
+
+
 def test_selfadmin_is_off_by_default_holds_no_secrets_file_and_reaches_docker_only_through_the_proxy():
     svc = SERVICES["selfadmin"]
     assert svc["profiles"] == ["selfadmin"] and "ports" not in svc and svc["cap_drop"] == ["ALL"]
@@ -1203,8 +1219,8 @@ FRONT_DOOR = {"suslik": {"suslik-gateway", "openclaw-gateway"}, "auth": {"graph-
 
 
 def test_each_optional_piece_is_its_settings_and_touches_only_its_modules_service():
-    assert set(OPTIONAL) == {"suslik", "meetings", "auth", "media"}
-    own = {"suslik": {"suslik-gateway"}, "meetings": {"meeting-sync"}}
+    assert set(OPTIONAL) == {"suslik", "meetings", "auth", "media", "selfadmin"}
+    own = {"suslik": {"suslik-gateway"}, "meetings": {"meeting-sync"}, "selfadmin": {"selfadmin"}}
     for profile, pieces in OPTIONAL.items():
         assert pieces, profile
         for key, piece in pieces.items():
@@ -3411,3 +3427,55 @@ def test_the_experimental_federation_edge_routes_exactly_as_public_edges_federat
                       if line.strip()]
     assert norm(block(site, "handle /federation/v1/*")) == norm(block(edge, "handle /federation/v1/*"))
     assert "respond 404" in block(edge, ":8080") and "auto_https off" in edge and "admin off" in edge
+
+
+def test_only_the_new_google_account_can_skip_gateway_recreation():
+    old = {"GOOGLE_REFRESH_TOKEN_WORK": "GOOGLE_REFRESH_TOKEN_WORK=w", "OPENAI_API_KEY": "OPENAI_API_KEY=fake"}
+    new = {**old, "GOOGLE_REFRESH_TOKEN_HOME": "GOOGLE_REFRESH_TOKEN_HOME=h"}
+    assert init.only_new_google_token(old, new, "home")
+    assert init.only_new_google_token(old, {**new, "GOOGLE_DRIVE_READ_HOME": "GOOGLE_DRIVE_READ_HOME=on"}, "home")
+    assert not init.only_new_google_token(old, {**new, "GOOGLE_DRIVE_READ_WORK": "GOOGLE_DRIVE_READ_WORK=on"}, "home")
+    assert not init.only_new_google_token(old, {**new, "GOOGLE_DRIVE_READ_HOME": "GOOGLE_DRIVE_READ_HOME=off"}, "home")
+    assert not init.only_new_google_token({}, new, "home")
+    assert not init.only_new_google_token(old, new, "other")
+    assert not init.only_new_google_token(old, {**new, "GOOGLE_REFRESH_TOKEN_WORK": "changed"}, "home")
+    assert not init.only_new_google_token(old, {**new, "OPENAI_API_KEY": "changed"}, "home")
+    assert not init.only_new_google_token(new, old, "home")
+
+
+def test_google_add_refreshes_the_sidecar_and_preserves_other_restart_requests(tmp_path, monkeypatch, capsys):
+    state = str(tmp_path / "state")
+    config = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "on", "STATE_DIR": state}
+    monkeypatch.setattr(init.settings, "get", config.get)
+    monkeypatch.setattr(init.settings, "get_list", lambda _: ["gmail", "calendar"])
+    monkeypatch.setattr(init, "ROOT", str(tmp_path))
+    write = init.write_secret_scopes
+    monkeypatch.setattr(init, "write_secret_scopes", lambda *a, **kw: write(*a, root=str(tmp_path), **kw))
+    source = tmp_path / "secrets.env"
+    source.write_text("GOOGLE_REFRESH_TOKEN_WORK=old\nOPENCLAW_GATEWAY_PASSWORD=fixture\n")
+    assert init.main(["--secrets"]) == 0
+    capsys.readouterr()
+    source.write_text(source.read_text() + "GOOGLE_REFRESH_TOKEN_HOME=fresh\nGOOGLE_DRIVE_READ_HOME=on\n")
+    assert init.main(["--secrets", "--google-add=home"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "restart: google-actions"
+    assert "GOOGLE_DRIVE_READ_HOME=on" in (tmp_path / "state/secrets/google.env").read_text()
+    source.write_text(source.read_text().replace("fresh", "rotated"))
+    assert init.main(["--secrets", "--google-add=home"]) == 0
+    assert set(capsys.readouterr().out.splitlines()[-1].split()[1:]) == {"google-actions", "openclaw-gateway"}
+
+
+def test_selfadmin_replies_only_get_the_selected_key_when_enabled(tmp_path):
+    (tmp_path / "secrets.env").write_text("ANTHROPIC_API_KEY=a\nOPENAI_API_KEY=b\nTELEGRAM_BOT_TOKEN=t\n")
+    for enabled, provider, extra in [(True, "anthropic", ["ANTHROPIC_API_KEY"]), (True, "openai", ["OPENAI_API_KEY"]),
+                                     (False, "openai", []), (True, "unknown", []), (True, "", [])]:
+        init.write_secret_scopes(str(tmp_path), False, root=str(tmp_path), reply_provider=provider,
+                                 modules=frozenset(["selfadmin"] if enabled else []))
+        assert _keys((tmp_path / "secrets/selfadmin.env").read_text().splitlines()) == ["TELEGRAM_BOT_TOKEN", *extra]
+    assert init.SCOPES["selfadmin"] == ["TELEGRAM_BOT_TOKEN"]
+
+
+def test_worker_reads_live_approval_database_with_wal_read_only():
+    svc = SERVICES["selfadmin"]
+    assert svc["environment"]["PAYMENTS_SUSLIK_DB"] == "/suslik-approvals/suslik.sqlite"
+    assert "${DATA_DIR}/suslik/data:/suslik-approvals:ro" in svc["volumes"]
+    assert "${DATA_DIR}/suslik/data:/data" in SERVICES["suslik-gateway"]["volumes"]

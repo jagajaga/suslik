@@ -1,6 +1,6 @@
 ---
 name: google-actions
-description: "Send Gmail (a reviewed draft, when sending is on: run `can-send`), write Gmail drafts, create Google Calendar events; full access to Google Drive: find, read, create, edit, move, share and delete Docs, Sheets, Slides and files: 'add to my calendar', 'поставь встречу', 'draft a reply to…', 'напиши черновик письма', 'read the shared spreadsheet', 'что в таблице'."
+description: "Send Gmail (a reviewed draft, when sending is on: run `can-send`), write Gmail drafts, create Google Calendar events and invite guests (run `can-invite` first); full access to Google Drive: find, read, create, edit, move, share and delete Docs, Sheets, Slides and files: 'add to my calendar', 'поставь встречу', 'draft a reply to…', 'напиши черновик письма', 'read the shared spreadsheet', 'что в таблице'."
 user-invocable: true
 metadata:
   {
@@ -22,6 +22,7 @@ at a file in their Google Drive ("read the spreadsheet Anna shared", "что в 
 ```bash
 python3 {baseDir}/gactions.py accounts
 python3 {baseDir}/gactions.py can-send      # {"canSend": true|false}: the ONE answer to "can I send mail?"
+python3 {baseDir}/gactions.py can-invite    # {"canInvite": true|false} for Calendar guests
 python3 {baseDir}/gactions.py event --account personal --title "Coffee with Misha" \
     --start 2026-06-12T15:00:00 --end 2026-06-12T16:00:00 \
     [--calendar primary] [--location "…"] [--attendees a@b.c,d@e.f] [--description "…"] \
@@ -117,6 +118,34 @@ cannot be only links: add a "Done" answer, so you hear back and try again):
 - Where cards can't be shown (not a Suslik chat), give the same place in words and the link.
 - To take Drive access away: the same Google Drive page, the account's Remove.
 
+## Calendar invitations
+
+If the user asks to invite anyone, keep every requested guest. Ask for missing addresses.
+Run `can-invite` before proposing the event. Gmail's `can-send` covers only drafts.
+
+- If `canInvite` is false or the write is refused because invitations are off, stop. Tell the
+  user no event was created and nobody was invited. Show the access card above with the link
+  `suslik://settings/ext-google-assistant`, label "Open Gmail and Calendar" and a "Done" answer.
+  Ask them to turn on "Invite guests to events". On Done, check `can-invite` again.
+  **Never retry without the requested guests**, even after an error. Only a new request from
+  the user can change the guest list.
+- If enabled, **before writing**, show a `suslik_card` like this with the actual account,
+  calendar, title, time and zone, Meet or location, full description and every guest address.
+  Make clear that Google will email them all. Read `suslik-cards-rules` first.
+
+```json
+{"kind": "confirm", "sends": true, "title": "Create this event and email invitations?",
+ "text": "Personal · Primary\nCoffee with Misha\n12 June 2027, 15:00–16:00 Europe/Berlin\nGoogle Meet\nGuests: misha@example.com, pat@example.org",
+ "submit": "Create and invite"}
+```
+
+Stop and wait for approval. A settings change or "Done" only grants access. If cards are
+unavailable, show the same details in chat and wait for explicit approval. On a change, show
+the revised event again. On approval, run `event` once with **all** approved addresses in
+`--attendees` (Google emails them via `sendUpdates=all`). Compare the returned `attendees`
+with the approved list. Report any missing guests. If the result is uncertain, check the
+calendar before taking further action. Never create a duplicate or claim unverified invitations.
+
 ## Rules
 
 1. **Drafts first.** After `draft`, show the user the exact text once. The output's
@@ -144,11 +173,11 @@ cannot be only links: add a "Done" answer, so you hear back and try again):
    another tool's output says so. If several drafts could match, show them (to, subject) and ask
    which. Say which draft you deleted.
 4. **Confirm before creating** when the request is ambiguous (missing time, unclear
-   recipient, which account). When details are explicit, create directly.
+   recipient, which account). An explicit event with no guests can be created directly.
 5. **Echo what you created**: title/time/link for events (and the `meetLink` when there is
    one); to/subject for drafts; after sending, the returned message and thread ids.
-6. If `--attendees` is set, Google emails invitations to them (sendUpdates=all) — mention
-   this to the user before creating events with attendees.
+6. Follow **Calendar invitations** above for any event with guests, even when all details
+   are explicit.
 7. **Which account writes** (a draft or an event goes to exactly one; reading always covers all
    of them, `gmail` skill). Pick it from context, and say which one you used:
    - a reply: the account that received the message (`gmail.py thread --id …` / `get --id …`

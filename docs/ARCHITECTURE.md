@@ -100,6 +100,7 @@ for containers the scheduler starts).
 | `day-signer` | `circles` | — |
 | `ts-openclaw` | `tailnet` | browser |
 | `google-actions` | `google` | mcp, egress, contacts, addonmail |
+| `browser-helper` | `selfadmin` | — |
 | `selfadmin` | `selfadmin` | egress, control |
 | `telegram-backup` | `jobs` | egress, contacts |
 | `whatsapp-importer` | `jobs` | egress |
@@ -182,7 +183,7 @@ on the same done screen:
 - **CSP.** The page carries a hash-pinned Content-Security-Policy whose `connect-src` is generated
   from the gate's allowlist: the Hetzner and DigitalOcean APIs, the new server's `<ip>.sslip.io` or
   `<ip>.nip.io` address, the services whose keys the page checks before use (Anthropic, OpenAI,
-  ElevenLabs, DeepSeek, Fireflies: each key only to its own) and ntfy.sh, through which the Linux
+  ElevenLabs, Fireflies: each key only to its own) and ntfy.sh, through which the Linux
   command reports the machine's address, signed with the setup code. The page says: "Your keys can go
   only to your cloud provider, your new server and, to be checked, the service each key is for: the one
   part of this page that sends anything is a gate whose rules are proven in Lean."
@@ -288,6 +289,7 @@ Every workflow, generated from its header comment and triggers:
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
 | `experimental.yml` | workflow_run, schedule, workflow_dispatch | The experimental channel (docs/CHANNELS.md): the branch `experimental` is main plus the features under trial. |
 | `federation.yml` | workflow_call, workflow_dispatch | Suslik-to-Suslik over MLS (federation/): its lints and tests, RFC 9420's vectors, two Susliks end to end. |
+| `full-ci.yml` | pull_request | Run the optional full suite when someone adds the full-ci label to a pull request. |
 | `images.yml` | push, schedule, workflow_dispatch, workflow_call | Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only for a full release — publish it. |
 | `install.yml` | workflow_call, push, workflow_dispatch | The from-scratch install test (scripts/e2e-install-test.sh): a nested Docker daemon with nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and the model, … |
 | `janitor.yml` | schedule, workflow_dispatch | The build server's janitor (scripts/ci-janitor.sh): what this repository's CI left on the box's shared Docker daemon, by its label suslik.ci, older than 6 hours; and a red run when the daemon's disk … |
@@ -298,7 +300,7 @@ Every workflow, generated from its header comment and triggers:
 | `setup-e2e.yml` | schedule, workflow_dispatch | The real end-to-end run of the setup page: creates servers in the dedicated test project, runs the whole flow headless, and deletes everything, however the run ends (the last step runs … |
 | `setup.yml` | workflow_call, workflow_dispatch | The setup page (setup/) and its gate (setup/gate/): the gate's Lean proofs are re-checked, its WebAssembly module is built, and the page is built and tested on every change under setup/. |
 | `suslik.yml` | workflow_call, workflow_dispatch | The Suslik server (suslik/): the gateway's tests and image build, and the meetings service's suite. |
-| `test.yml` | push, pull_request, workflow_dispatch, schedule | Every pull request and push to main: one run, one verdict (the job "CI verdict", the 3-minute gate, which is the only check a merge needs to wait for; the full tier's verdict is "full verdict"). |
+| `test.yml` | push, pull_request, workflow_call, workflow_dispatch, schedule | Every pull request and push to main: one run, one verdict (the job "CI verdict", the 3-minute gate, which is the only check a merge needs to wait for; the full tier's verdict is "full verdict"). |
 <!-- /generated:workflows -->
 
 Commands, pins and the jobs of each workflow: [DEVELOPMENT.md](DEVELOPMENT.md).

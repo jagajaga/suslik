@@ -55,6 +55,7 @@ def test_derived_values_survive_the_settings_loader():
 
 def test_sizing_tiers():
     assert ins.sizing(1500, 50)["errors"] and not ins.sizing(1500, 50)["settings"]
+    assert "16 GB recommended" in ins.sizing(1500, 50)["errors"][0]
     small = ins.sizing(2000, 50)
     assert small["settings"]["MEMGRAPH_MEMORY_LIMIT_MB"] == "512" and small["settings"]["GATEWAY_BROWSER"] == "0"
     assert small["settings"]["BROWSER_ENABLED"] == "off" and small["warnings"] and not small["errors"]
@@ -193,7 +194,7 @@ def test_module_requirements():
     assert ins.dependents("media", ["auth", "media", "telegram"]) == ["telegram"]
     assert ins.dependents("auth", ["auth", "media", "sync"]) == ["media", "sync"]
     assert ins.missing_secrets(["auth", "gmail"], {"OPENAI_API_KEY"}) == {
-        "gmail": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "DEEPSEEK_API_KEY"]}
+        "gmail": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"]}
 
 
 def test_every_manifest_module_is_known_to_the_installer_and_documented():

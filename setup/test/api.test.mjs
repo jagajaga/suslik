@@ -126,12 +126,12 @@ test('key checks, the relay poll and the late keys round, and their notes', () =
   const gate = fakeGate();
   const api = createApi(gate);
   api.checkKey('anthropicKey');
-  api.checkKey('DEEPSEEK_API_KEY');
+  api.checkKey('FIREFLIES_API_KEY');
   api.pollRelay('0123456789abcdef0123456789abcdef');
   api.sendKeysLate();
   assert.deepEqual(gate.sent, [
     { kind: 'checkKey', key: 'anthropicKey' },
-    { kind: 'checkKey', key: 'DEEPSEEK_API_KEY' },
+    { kind: 'checkKey', key: 'FIREFLIES_API_KEY' },
     { kind: 'pollRelay', topic: '0123456789abcdef0123456789abcdef' },
     { kind: 'sendKeysLate' },
   ]);

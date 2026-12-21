@@ -128,12 +128,6 @@ async function answered(page, next = 'step-next') {
   if (next === 'linux-continue') await page.getByTestId('linux-backups-continue').click();
 }
 
-// Claude's sign-in before Create or the command: paste what Claude would show for this page's own sign-in.
-async function signInEarly(page) {
-  const state = new URL(await page.getByTestId('signin-early-open').getAttribute('href')).searchParams.get('state');
-  await page.getByTestId('signin-early-code').fill(`Code_123#${state}`);
-}
-
 const BACKUP_KEY = 'K7M2 QX9P A1B2 C3D4 E5F6 G7H8 J9K2 L3M4';
 const GOOGLE_LINK = SERVER_URL + '/api/v1/connect/google/from-setup?t=' + 'A'.repeat(43);
 
@@ -167,6 +161,7 @@ const BACKUP_ON = { state: 'on', where: 'a Hetzner Storage Box', first: 'ok', me
 // (flow.spec.mjs and services.spec.mjs click them for real).
 async function decideService(page, testid) {
   const b = page.getByTestId(testid);
+  await b.evaluate((el) => { el.closest('details').open = true; });
   await b.evaluate((el) => el.click());
   await expect(b).toHaveAttribute('aria-pressed', 'true');
 }
@@ -305,7 +300,7 @@ const STATES = {
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
     await checkToken(page);
-    await signInEarly(page);
+    await expect(page.getByTestId('signin-early')).toHaveCount(0);
     await page.getByTestId('cloud-create').click();
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   },
@@ -329,11 +324,11 @@ const STATES = {
   // Connect your services, under the install: as it opens, and part way (a key checked, Google's client typed, a
   // WhatsApp key with a mistake, some skipped); then the server waiting on it.
   services: async (page) => {
-    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
     await expect(page.getByTestId('services-card')).toBeVisible();
   },
   'services-open': async (page) => {
-    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
     await decideService(page, 'service-gmail-connect');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
     await decideService(page, 'service-whatsapp-connect');
@@ -347,11 +342,11 @@ const STATES = {
   },
   'services-late': async (page) => {
     await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
-    await expect(page.getByText('Suslik is installed. Finish Connect your services below', { exact: false })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('services-continue')).toBeVisible({ timeout: 30_000 });
   },
   // a module the apps cannot add yet (its guide), and Fireflies with its key, connected
   'services-guide': async (page) => {
-    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
     await decideService(page, 'service-obsidian-connect');
     await decideService(page, 'service-fireflies-connect');
     await page.getByTestId('more-key-fireflies-api-key').fill('ff-' + 'a1b2'.repeat(8));
@@ -367,7 +362,7 @@ const STATES = {
   'done-off': async (page) => {
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL, {}, {
       features_off: ['ELEVENLABS_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'SERPAPI_KEY',
-        'TRAVELPAYOUTS_TOKEN', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'DEEPSEEK_API_KEY'] })] }));
+        'TRAVELPAYOUTS_TOKEN', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH'] })] }));
     await page.getByTestId('path-cloud').click();
     await answered(page);
     await page.getByTestId('provider-hetzner').click();
@@ -403,10 +398,11 @@ const STATES = {
     // the server finishes once Gmail is chosen and its client typed: a slow browser still at it when a fixed next poll
     // said done found the services step gone (CI, 13 Dec)
     let typed = false;
-    await created(page, () => (typed ? doneStatus(SERVER_URL, {}, { connect_links: { google: GOOGLE_LINK } }) : status(['done', 'done', 'done', 'running'])));
+    await created(page, () => (typed ? doneStatus(SERVER_URL, {}, { connect_links: { google: GOOGLE_LINK } }) : status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })));
     await decideService(page, 'service-gmail-connect');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
     await page.getByTestId('more-key-google-oauth-client-secret').fill('GOCSPX-' + 'x'.repeat(28));
+    await page.getByTestId('services-continue').click();
     typed = true;
     await expect(page.getByTestId('done-google-link')).toBeVisible({ timeout: 60_000 });
   },
@@ -454,7 +450,7 @@ const STATES = {
     await page.getByTestId('linux-paste').locator('summary').click();
     await expect(page.getByTestId('linux-command')).toContainText('--public-ip 203.0.113.50');
   },
-  // Claude's sign-in before the command (Linux) and before Create (cloud).
+  // A subscription goes straight to the Linux command or cloud Create.
   'linux-signin': async (page) => {
     await ready(page);
     await page.getByTestId('path-linux').click();
@@ -463,7 +459,8 @@ const STATES = {
     await page.getByTestId('owner-name').fill('Ada Example');
     await page.getByTestId('linux-continue').click();
     await page.getByTestId('linux-backups-continue').click();
-    await expect(page.getByTestId('signin-early-open')).toBeVisible();
+    await expect(page.getByTestId('linux-command')).toBeVisible();
+    await expect(page.getByTestId('signin-early')).toHaveCount(0);
   },
   'cloud-signin': async (page) => {
     await ready(page, await mockAll(page, { ip: IP }));
@@ -474,7 +471,7 @@ const STATES = {
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
     await checkToken(page);
-    await signInEarly(page);
+    await expect(page.getByTestId('signin-early')).toHaveCount(0);
     await expect(page.getByTestId('cloud-create')).toBeEnabled();
   },
   // The keyboard focus ring on a quiet button.
@@ -491,7 +488,7 @@ const STATES = {
     await expect(page.getByText('Run it on your Mac')).toBeVisible();
   },
   signin: async (page) => {
-    const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.ai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
+    const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=0123456789abcdef', user_code: null, needs_code: true, expires: 1795001800 };
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn })] }));
     await page.getByTestId('path-linux').click();
     await page.getByTestId('ai-choice-claude-subscription').click();
@@ -499,8 +496,7 @@ const STATES = {
     await page.getByTestId('owner-name').fill('Ada Example');
     await page.getByTestId('linux-continue').click();
     await page.getByTestId('linux-backups-continue').click();
-    await signInEarly(page);
-    await page.getByTestId('linux-signin-next').click();
+    await expect(page.getByTestId('linux-command')).toBeVisible();
     await page.getByTestId('linux-paste').locator('summary').click();
     await page.getByTestId('linux-server').fill(`https://k7m2qx-${IP.replaceAll('.', '-')}.sslip.io`);
     await expect(page.getByTestId('signin-url')).toBeVisible({ timeout: 60_000 });

@@ -13,6 +13,7 @@ import {
 import { AuthError, OWNER_ID } from './auth.js';
 import { PairError } from './pairing.js';
 import { pairPage, peerPage, assetLinks } from './pair-page.js';
+import { linkedDiagram, toolFields } from './agent-diagram.js';
 import { BridgeError } from './bridge.js';
 import { mergeDuplicateReplies } from './reply-dupes.js';
 import { FolderError } from './folders.js';
@@ -51,6 +52,8 @@ import { registerConditionalGet } from './conditional.js';
 import { previewChars, previewChats, previewInbox } from './previews.js';
 import { trustedProxies } from './trusted-proxies.js';
 import { registerMacMcp } from './mac-tools.js';
+import { registerAgentsContract } from './agents-contract.js';
+import { PersonalAgents, registerPersonalAgents, templates } from './personal-agents.js';
 
 /** The bot's MCP endpoint for the owner's Mac tools (mac-tools.js). */
 export const MAC_MCP_PATH = '/internal/mcp/mac';
@@ -519,7 +522,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   // The Telegram copy's link to a widget: no session, the token is the permission, and the CSP sandbox gives the page
   // an opaque origin (no cookies or storage of this site, no network, no way to frame or call anything here).
   app.get('/widget/:id/:token', async (req, reply) => {
-    const page = bridge.widgets?.linked(req.params.id, req.params.token);
+    const page = bridge.widgets?.linked(req.params.id, req.params.token) ??
+      linkedDiagram(bridge.personalAgents, req.params.id, req.params.token);
     reply.header('cache-control', 'private, no-store').header('referrer-policy', 'no-referrer').header('x-content-type-options', 'nosniff').header('x-robots-tag', 'noindex');
     if (!page) return reply.code(404).type('text/plain; charset=utf-8').send('This widget is gone.');
     return reply.header('content-security-policy', LINK_CSP).header('permissions-policy', LINK_PERMISSIONS).header('x-frame-options', 'DENY').header('cross-origin-resource-policy', 'same-origin')
@@ -914,6 +918,9 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       contours: theContours });
     registerTaskProfiles(api, taskProfiles);
     registerOwnerZone(api, zones);
+    // Personal agents (src/agents-contract.js): the agents/v1 contract the apps vendor.
+    registerAgentsContract(api);
+    if (store.db) registerPersonalAgents(api, bridge.personalAgents ?? new PersonalAgents({ db: store.db, bridge, cards: bridge.cards, zone: () => zones.json().zone }));
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };
@@ -1212,6 +1219,41 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
   // The assistant proposes connectors (never approves one: no such route here); the owner gets an Inbox item.
   registerBotConnectors(app, connectors, (body) => botNotify({ inbox, bridge, deliver, log }, 1, body));
   // suslik-cards plugin: the bot's suslik_card tool, and taps on a card's Telegram copy.
+  const agentChat = req => {
+    const chat = cards.chatForSession(req.body?.sessionKey);
+    if (chat.user_id !== 1 || chat.origin !== 'app') throw new BridgeError(403, 'Owner app chat required');
+    return chat;
+  };
+  app.post('/internal/agents/results', async req => {
+    const agents = bridge.personalAgents;
+    const scheduled = req.body?.runId != null || req.body?.agentId != null;
+    const snapshot = scheduled ? bridge.agentRunner.active(req.body) : null;
+    const chat = scheduled ? null : agentChat(req);
+    const agent = scheduled ? snapshot.bundle.agent : agents.list().find(a => a.chatId === chat.id);
+    if (!agent) throw new BridgeError(404, 'Open the agent’s own chat for results');
+    const { items, rules, runs } = (snapshot ?? agents.get(agent.id)).bundle;
+    const from = Math.max(0, Number(req.body.offset) || 0);
+    const results = { ok: true, agent, summary: runs[0]?.summary, total: items.length,
+      items: items.slice(from, from + 10).map(({ id, key, fields, status }) => ({ id, key, fields: toolFields(fields), status })),
+      rules: rules.filter(r => r.active) };
+    return JSON.parse(JSON.stringify(results, (_, v) => typeof v === 'string' && /\/widget\//i.test(v) ? '[private widget]' : v));
+  });
+  app.post('/internal/agents/draft', async req => {
+    const chat = agentChat(req);
+    if (!req.body.agent) return { ok: true, templates };
+    const { agent } = await bridge.personalAgents.draft(req.body.agent, chat.id);
+    return { ok: true, id: agent.id };
+  });
+  app.post('/internal/agents/tool-policy', async (req, reply) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try { return await bridge.agentRunner.toolPolicy(req.body, controller.signal); }
+    finally { reply.raw.off('close', cancel); }
+  });
+  app.post('/internal/agents/gallery', async req => bridge.agentRunner.gallery(req.body));
+  app.post('/internal/agents/media', async req => bridge.agentRunner.media(req.body));
+  app.post('/internal/agents/report', async req => bridge.agentRunner.report(req.body));
   app.post('/internal/cards', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');
     const b = req.body || {};

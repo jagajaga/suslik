@@ -47,14 +47,14 @@ export function button(label, onClick, opts) {
 }
 
 // A labelled input: type text, password or checkbox. The input carries data-testid.
-export function field(spec) {
+export function field(spec, doc = document) {
   const type = spec.type ?? (spec.secret ? 'password' : 'text');
   if (type !== 'text' && type !== 'password' && type !== 'checkbox') throw new Error('unsupported input type ' + type);
-  const wrap = document.createElement('label');
+  const wrap = doc.createElement('label');
   wrap.className = 'field';
-  const caption = document.createElement('span');
+  const caption = doc.createElement('span');
   caption.textContent = spec.label;
-  const input = document.createElement('input');
+  const input = doc.createElement('input');
   input.type = type;
   if (spec.testid) input.setAttribute('data-testid', spec.testid);
   if (spec.placeholder) input.placeholder = spec.placeholder;

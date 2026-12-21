@@ -69,7 +69,7 @@ function fakeEl(tag) {
     tag, attrs: {}, children: [], textContent: '',
     setAttribute(k, v) { this.attrs[k] = v; },
     appendChild(c) { this.children.push(c); return c; },
-    replaceChildren() { this.children = []; },
+    replaceChildren(...nodes) { this.children = nodes; },
     querySelector() { return null; },
     onClick: null,
   };
@@ -84,10 +84,13 @@ function harness() {
   };
   const listeners = new Set();
   const intervals = new Set();
+  const timers = new Map();
   let nextId = 1;
   let cleared = 0;
   const deps = {
     window: {
+      setTimeout: (callback, delay) => { const id = nextId++; timers.set(id, { callback, delay }); return id; },
+      clearTimeout: (id) => timers.delete(id),
       addEventListener: (_t, f) => listeners.add(f),
       removeEventListener: (_t, f) => listeners.delete(f),
     },
@@ -100,7 +103,7 @@ function harness() {
     clearResume: () => { cleared++; },
     disclosure: (title, note, body, opts) => ({ element: Object.assign(fakeEl('details'), { attrs: { 'data-testid': opts?.testid, open: Boolean(opts?.expanded) }, title, children: body }) }),
   };
-  return { deps, listeners, intervals, cleared: () => cleared };
+  return { deps, listeners, intervals, timers, cleared: () => cleared };
 }
 
 function findButton(node) {
@@ -173,8 +176,6 @@ test('the done screen offers the iPhone app, as the pair page does', () => {
   doneForgetSaved();
 });
 
-// Calm and in order: the phone first (the QR, with the apps under it for who has none yet), the backup key when there
-// is one, then the token; signing in without the QR is last, closed.
 function sectionsOf(element) {
   const out = [];
   const walk = (n) => {
@@ -185,24 +186,25 @@ function sectionsOf(element) {
   return out;
 }
 
-test('the done screen goes: connect your phone, save your backup key, the token; the sign-in is closed, last', () => {
+test('save the backup key before pairing and keep manual sign-in with the device instructions', () => {
   doneForgetSaved();
   const h = harness();
   const { element, dispose } = renderDone(doneModel(result({ backup_key: 'abcd efgh' }), 0, 'hetzner'), h.deps);
-  assert.deepEqual(sectionsOf(element), ['Connect your phone', 'Save your backup key', 'Delete the Hetzner token']);
+  assert.deepEqual(sectionsOf(element), ['Save your backup key', 'Connect your device', 'Delete the Hetzner token']);
   const flat = JSON.stringify(element);
   assert.ok(flat.indexOf('done-qr') < flat.indexOf('Suslik for iPhone'), 'the QR comes first, the apps under it');
   assert.ok(flat.includes(DONE_SCAN_TEXT) && flat.includes(DONE_WAITS_TEXT));
-  // the password and the authenticator: under one closed section, after everything else
+  // the password and the authenticator: under one closed section beside pairing
   const details = (function find(n) { if (n && n.tag === 'details') return n; for (const c of (n && n.children) || []) { const f = find(c); if (f) return f; } return null; })(element);
   assert.equal(details.title, DONE_SIGNIN_TITLE);
   assert.equal(details.attrs.open, false);
   assert.ok(JSON.stringify(details).includes('done-owner-password') && JSON.stringify(details).includes('done-totp-text'));
-  assert.ok(flat.indexOf('done-owner-password') > flat.indexOf('done-revoke'));
+  assert.ok(flat.indexOf('done-owner-password') < flat.indexOf('done-apps'));
+  assert.ok(flat.indexOf('done-apps') < flat.indexOf('done-revoke'));
   dispose();
   // no backups: no key section
   const none = renderDone(doneModel(result(), 0, 'digitalocean'), h.deps);
-  assert.deepEqual(sectionsOf(none.element), ['Connect your phone', 'Your DigitalOcean token expires by itself']);
+  assert.deepEqual(sectionsOf(none.element), ['Connect your device', 'Your DigitalOcean token expires by itself']);
   none.dispose();
   doneForgetSaved();
 });
@@ -213,8 +215,41 @@ test('an expired code opens the sign-in section in its place', () => {
   const { element, dispose } = renderDone(doneModel(result({ pair_expires: 1 }), 5000), h.deps);
   const flat = JSON.stringify(element);
   assert.ok(flat.includes('done-expired') && !flat.includes('done-qr'));
+  assert.ok(!flat.includes('done-pair-link'));
   assert.ok(flat.includes('"open":true'));
+  assert.equal(h.timers.size, 0);
   dispose();
+});
+
+test('an open setup page retires both pairing actions at expiry without exposing a password', () => {
+  const h = harness();
+  h.deps.now = () => 4550;
+  const view = renderDone(doneModel(result({ pair_expires: 5 }), h.deps.now()), h.deps);
+  const initial = JSON.stringify(view.element);
+  assert.ok(initial.includes('done-qr') && initial.includes('done-pair-link'));
+  assert.equal(h.timers.size, 1);
+  const [timer] = h.timers.values();
+  assert.equal(timer.delay, 450);
+  timer.callback();
+  const expired = JSON.stringify(view.element);
+  assert.ok(expired.includes('done-expired') && expired.includes('done-signin-section'));
+  assert.ok(!expired.includes('done-qr') && !expired.includes('done-pair-link'));
+  assert.ok(!expired.includes('"open":true'));
+  assert.ok(expired.includes('done-apps'));
+  view.dispose();
+  assert.equal(h.timers.size, 0);
+});
+
+test('optional setup tips are grouped separately from API key warnings', () => {
+  const h = harness();
+  const view = renderDone(doneModel(result({ features_off: ['ELEVENLABS_API_KEY'], key_unchecked: 'OpenAI' }), 0), h.deps);
+  const flat = JSON.stringify(view.element);
+  assert.ok(flat.includes('done-key-unchecked') && flat.includes('done-later'));
+  assert.ok(flat.indexOf('done-key-unchecked') < flat.indexOf('done-later'));
+  assert.ok(flat.indexOf('done-later') < flat.indexOf('done-add-later'));
+  assert.ok(flat.indexOf('done-later') < flat.indexOf('done-history'));
+  view.dispose();
+  assert.equal(h.timers.size, 0);
 });
 
 test('the Mac app is the disk image the landing page links, and every app link is one a link may go to', () => {
@@ -283,7 +318,7 @@ test('a key the server could not check is said to be unchecked, with what to do'
 });
 
 test('chat imports are never listed as off: their keys only add to the imports', () => {
-  const off = featuresOff(['ELEVENLABS_API_KEY', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'DEEPSEEK_API_KEY']);
+  const off = featuresOff(['ELEVENLABS_API_KEY', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH']);
   assert.deepEqual(off.map((g) => g.title), ['Voice']);
 });
 
@@ -310,7 +345,7 @@ test('the done screen says which services are not connected yet, after the phone
   doneForgetSaved();
   const h = harness();
   const { element, dispose } = renderDone(doneModel(result({ late_keys: 'missed' }), 0, null, [], ['flights', 'logins']), h.deps);
-  assert.deepEqual(sectionsOf(element), ['Connect your phone', DONE_SERVICES_TITLE]);
+  assert.deepEqual(sectionsOf(element), ['Connect your device', DONE_SERVICES_TITLE]);
   const flat = JSON.stringify(element);
   assert.ok(flat.includes(DONE_SERVICES_MISSED) && !flat.includes(DONE_SERVICES_UNDECIDED));
   assert.ok(flat.includes('done-service-flights') && flat.includes('SerpApi key or Travelpayouts API token'));

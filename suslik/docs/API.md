@@ -725,7 +725,13 @@ reader): `status`, `episodes`, `oldest`, `newest`, `memory.schedule`, `backup.sc
 
 Settings, written to `settings.json` for the host's jobs (only what the source offers; anything else 400):
 
+When the host supports per-account Gmail backups, `backup.accountChoices` lists each linked
+account with `label`, `email` and `enabled`. Each update sets one label. The main backup switch
+pauses all accounts without clearing their choices. Excluding an account skips future sync and
+backfill. It preserves saved mail, memory and Google access. Older hosts expose only `backup.accounts`.
+
 ```json
+PUT /api/v1/memory/sources/gmail {"backupAccount":{"label":"work","enabled":false}} → Source
 PUT /api/v1/memory/sources/:id {"memory": false} | {"since": "2018-01-01" | null} | {"priority": "low"} | {"backup": false} → Source | {"id"}
 ```
 `{"id"}` alone: the setting was written but the source could not be read back just then; read it again. It is a 200
@@ -2796,7 +2802,9 @@ GoogleSetup = {
   client_secret, redirect_uris}}`).
 - **Link account** with `via: "server"`: Google sends the browser to this server's callback, which hands `state` and
   `code` to the connector (the PKCE verifier never leaves it) and shows a page with a button back to the app; the app
-  polls `GET …/google/login` as before. `parts` (default all three) and `actions` / `triage` choose the scopes as
+  polls `GET …/google/login` as before. A new label with no permission fields requests all services,
+  including full Drive, drafts, events and mail management. Any explicit selection overrides that default.
+  `drive: true` requests full Drive and omission preserves existing Drive access. `parts` (default all three) and `actions` / `triage` choose the scopes as
   docs/modules/google.md says; Google's page may still let him untick some, and `accounts[].parts` says what was
   granted. `via: "server"` needs `via == "server"` in the setup (else 400 `no_callback`): this server has a public
   https name (`SUSLIK_PUBLIC_ORIGIN`). Otherwise link with the device's loopback address as in Connections.
@@ -2804,7 +2812,7 @@ GoogleSetup = {
   (`messagesTotal`), the calendar list, the contacts (`totalPeople`). A disabled API is `disabled` with `fixUrl`; a
   token Google ended (access removed, the 7-day Testing limit) is `token.ok: false`. Linking an account again asks exactly what is sent, so the
   Google page adds an access (Calendar, Contacts, Gmail read, drafts and events) by linking again with it ticked and
-  removes one by linking again without it. An account with full Drive keeps it unless `drive: false`; Drive itself is
+  removes one by linking again without it. An account with full Drive keeps it unless `drive: false`; Drive can also be
   added with the Google Drive row's Allow with Google and removed with its account's Remove
   (`DELETE /api/v1/connect/ext/google-drive/accounts/:label`).
 
@@ -3242,6 +3250,21 @@ Live check without the owner's inbox: `POST /internal/test-users/:id/notify` on 
 
 ## Interactive cards
 
+Every card, including a card delivered through the Inbox, and every personal agent result may include
+an ordered `media` array of up to 20 photos and videos. For example,
+
+```json
+{"media":[
+  {"type":"image","url":"https://media.example.com/view.jpg","caption":"View from the entrance"},
+  {"type":"video","url":"https://media.example.com/tour.mp4","preview":"https://media.example.com/poster.jpg"}
+]}
+```
+
+Use direct HTTPS links. The optional preview is a still image, the optional caption is at most 300
+characters. Clients display thumbnails in order and open the tapped item in the native viewer.
+Media is for viewing only. Opening it never answers the card or approves an action. Do not send
+device tokens or session cookies to media hosts. Older clients may ignore this field.
+
 The bot can attach one interactive card to a reply: buttons, a single choice, a checklist, a short form or a
 confirmation. It decides that itself, with the `suslik_card` tool of the `suslik-cards` OpenClaw plugin
 (`openclaw/extensions/suslik-cards` in this repository), which posts the card to the bot listener
@@ -3354,7 +3377,89 @@ approved, never a closed one, and closes an open one after sending.
 `sessionKey` (the bot's `suslik_card_close` tool) only a card of that session's chat (404 otherwise); a send tool
 closes by id. An answered or already closed card is left as it is (`closed: false`, its `state`).
 
+## Personal agents
+
+An agent is data, never code: a goal, a schedule, the fields it finds, the layouts that show them and the actions on
+them. The contract is `agents/v1`, a JSON Schema in `suslik/contracts/agents/v1/agents.schema.json` with golden
+fixtures beside it (`fixtures/*.json`, each a Bundle: one agent with its runs, items and rules). The apps vendor both
+and test their renderers against the fixtures; `src/agents-contract.js` checks them here (the schema, then the
+references a schema cannot see: every key a layout or item names is one of the agent's fields, every status is in its
+pipeline, every action is one its permissions allow).
+
+| | |
+|---|---|
+| `GET /api/v1/agents/schema` | the contract itself (`$defs`: Agent, Schedule, Budget, Layout, Value, ResultItem, Action, Rule, Run, Step, StreamEvent) |
+| `GET /api/v1/agents` | Owner only. Returns `{agents: Agent[]}` including drafts. |
+| `GET /api/v1/agents/templates` | Prefilled definitions for the draft tool. |
+| `POST /api/v1/agents` | Create an inert draft with its own chat. Supply a template id in `template` and overrides, or the complete editable definition. |
+| `GET /api/v1/agents/:id` | Bundle with results, rules and the last 100 runs, newest first. |
+| `GET /api/v1/agents/:id/items` | Filter by `status`, sort by `firstSeen` or `lastChanged`, page by `offset` and `limit` (maximum 100). |
+| `GET /api/v1/agents/:id/stream` | SSE with named events, JSON data, step ids and Last-Event-ID replay. Fetch the bundle after reconnecting. |
+| `POST /api/v1/agents/:id/:op` | Owner commands except deletion return a Bundle. Use `start`, `pause`, `resume`, `stop` or `run` with an empty object. Use `edit` with changed fields while draft or paused, `read` with optional item id, `action` with `{item,action,text?}`, or `undo` with `{rule}`. |
+| `POST /api/v1/agents/:id/edit` | Send `{goal,expectedGoal}` to edit the task in place, even during a run. Use the previous text as expectedGoal. A stale edit returns 409. The next run uses the new task (1–4000 characters). |
+| `POST /api/v1/agents/:id/delete` | Send `{"confirm":true}` to stop scheduling and remove an agent, its revisions, pending proposals, results and history. The chat remains. Returns `{"ok":true}` and closes the stream with a `deleted` event. |
+
+The list omits superseded versions. On the detail URL, `?revisions=1` returns `{currentId, revisions: Agent[]}`
+with earlier versions newest first. Their original IDs still open their read-only results. With
+`?includeRevisions=1` the response includes the regular bundle fields, `currentId`, `revisions` and
+`workers` from that version's own chat. Worker fields are id, parentId, title, status, stepCount, startedAt,
+endedAt and the current step label.
+
+The owner may reconcile earlier duplicates with `POST /api/v1/agents/:id/reconcile` on the approved version
+to keep. Supply `{"previousIds":["ag_earlier"]}` explicitly. All entries must come from the same chat and
+have no active job. This retires the selected schedules and carries their recorded spending forward.
+
+The personal-agents skill proposes a draft with a Start card in an owner chat. For revisions the draft tool
+takes `agent.reviseId` from that chat. Edit also binds the next proposal for 15 minutes. A draft can replace
+an earlier draft, but replacing an approved schedule requires a new owner approval. For independent agents
+with the same title, pass `agent.separate=true` explicitly. Scheduled work runs
+as an isolated one-shot OpenClaw job under the bot’s current tool policy. Each new job receives active rules.
+The cards plugin checks scheduled direct messages and asks for single-use approval in the
+agent’s Suslik chat for shell commands, browser interactions and MCP calls. Approval applies to
+one waiting call, expires after 90 seconds and can only be given from the owner’s app. Tool visibility still depends on the installation,
+connected accounts and host policies. This hook covers supported tool calls and is not a sandbox.
+Install the matching plugin before enabling these jobs.
+
+Drafts can set an optional server-side `agent.evidence` with `required` field keys, a separate
+`reason` text field key and `inspect: true` to require image checks. The job can call
+`suslik_agent_media` with a public HTTPS page and offset, or up to four image URLs per call.
+Only the active session can record image checks. Successful retrieval does not prove relevance.
+Use `item.diagram` with a secondary link field key, title, note and up to 20 non-overlapping
+blocks. Each block has integer x, y, w and h on a 100 × 100 grid, a label and detail.
+The owner sees a sandboxed page. Anyone holding its secret link can view it until the diagram
+changes or the chat is deleted. Set diagram to null to remove it.
+The first inactive date is evaluated in the schedule's zone. Daily spending resets at local midnight.
+Reported usage is checked between jobs, so the last job can overshoot a limit. Missing costs pause the agent.
+An action opens a preparation card in the agent chat. A separate approval is required for delivery.
+
+- Layouts are a closed set drawn natively: `cards`, `table`, `tracker`, `checklist`, `report`, `map`. Any other type
+  is drawn as a plain list of each item's title and fields, so an older app never breaks on a newer agent.
+- Field values are typed (`text`, `money`, `number`, `date`, `image`, `link`, `geo`, `status`); timestamps are Unix
+  seconds.
+- Actions: `look` runs in the app; `teach` goes to the agent's memory and applies from its next run; `act` is never
+  done directly: the agent prepares it and the owner approves a Send/Approve card in the Inbox first.
+
+### Updating an existing result
+
+`suslik_agent_report` merges each item's `fields` by stable key within the agent. A price update can
+send just the price. Omitted fields, layout and media stay in place. Pass `null` for a declared field
+to remove it, `layout: null` for the default layout or `media: []` to clear item media. An image field
+and item media are separate. A supplied gallery replaces the previous gallery in full. A change to
+the primary source URL starts with fresh fields, layout and media. Use a different key for a different
+entity. Each report must restate its match decision and item actions. The stored bundle always uses
+the regular typed values.
+
+An optional server setting on the stored agent snapshot, `evidence`, names `required` field keys and
+a declared text field in `reason`. The runner checks each submitted result after merging. If a
+required value is missing, the result must include a nonblank explanation and cannot claim a match.
+The next run receives the missing keys to revisit. This verifies completeness only. The runner
+cannot establish the truth of an explanation or certify the contents of a linked image.
+
 ## Widgets
+
+The optional `media` array uses the same gallery as interactive cards. It travels with the message
+metadata for the native app. The HTML document and the read-only Telegram page stay isolated
+from the gallery. The document cannot read the media links or load resources from the network.
 
 The bot can attach a mini-app to a reply: one self-contained HTML document that the app runs under the bubble (a game,
 calculator, chart, form that computes). It decides that itself, with the `suslik_widget` tool of the `suslik-cards`

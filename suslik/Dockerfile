@@ -14,6 +14,7 @@ COPY assets ./assets
 # connectors/schema.json, kept identical by test/connector-def.test.js, because this image is
 # built from suslik/ alone.
 COPY connectors ./connectors
+COPY contracts ./contracts
 RUN ln -s /app/src/cli.js /usr/local/bin/suslik-admin && chmod +x /app/src/cli.js
 USER node
 ENV SUSLIK_DATA_DIR=/data \

@@ -31,14 +31,14 @@ LOG=incremental.log
 log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 
 # Extraction model for NEW content: the graph's (GRAPH_LLM_PROVIDER / GRAPH_LLM_MODEL / GRAPH_LLM_BASE_URL in
-# config/instance.env), e.g. DeepSeek-V4-Flash via its OpenAI-compatible API, or claude-subscription (the owner's
+# config/instance.env), e.g. an OpenAI-compatible API, or claude-subscription (the owner's
 # Claude subscription, capped at the feeders' share of the week: graphiti-feeder/subscription_cap.py). Embeddings:
 # the stack's embedder. Override INC_LLM_* to switch for one run.
 INC_SERVICE="${INC_SERVICE:-graphiti-feeder}"
 INC_PROFILE="${INC_PROFILE:-feeder}"
-INC_LLM_PROVIDER="${INC_LLM_PROVIDER:-${GRAPH_LLM_PROVIDER:-openai}}"   # claude-subscription: capped (subscription_cap.py)
-INC_LLM_MODEL="${INC_LLM_MODEL:-${GRAPH_LLM_MODEL:-deepseek-v4-flash}}"
-INC_LLM_BASE_URL="${INC_LLM_BASE_URL:-${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}}"
+INC_LLM_PROVIDER="${INC_LLM_PROVIDER:-${GRAPH_LLM_PROVIDER:?set GRAPH_LLM_PROVIDER in config/instance.env}}"   # claude-subscription: capped (subscription_cap.py)
+INC_LLM_MODEL="${INC_LLM_MODEL:-${GRAPH_LLM_MODEL:-}}"
+INC_LLM_BASE_URL="${INC_LLM_BASE_URL:-${GRAPH_LLM_BASE_URL:-}}"
 LANES="${TG_LANES:-3}"
 PASS_S="${TG_PASS_S:-7200}"
 PASS_EPISODES="${TG_PASS_EPISODES:-100}"   # a pass's share of the memory-import cap (only when a dollar cap applies)      # a pass is capped at 2 h; it stops by itself between days 10 min before

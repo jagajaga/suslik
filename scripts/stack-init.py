@@ -231,10 +231,14 @@ def _catalogue(cat=None):
     return cat if cat is not None else connectors_registry.catalogue(connectors_registry.Roots())
 
 
-def scopes(cat=None) -> dict[str, list[str]]:
+def scopes(cat=None, reply_provider: str = "") -> dict[str, list[str]]:
     """{scope: keys}: SCOPES with the keys the descriptions declare (extension_gen.scopes) after each scope's own, then
     the ext-<id> scopes. A description's scope that no service reads (not in SCOPES, not ext-) is left out."""
     out = {scope: list(keys) for scope, keys in SCOPES.items()}
+    # Only the operator can opt in to interpreting owner replies in the host worker.
+    key = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}.get(reply_provider)
+    if key:
+        out["selfadmin"].append(key)
     for scope, keys in extension_gen.scopes(_catalogue(cat)).items():
         if scope in out or scope.startswith(extension_gen.EXT_SCOPE):
             mine = out.setdefault(scope, [])
@@ -383,9 +387,9 @@ def write_key_files(directory: str, values: dict[str, str]) -> bool:
     return changed
 
 
-def rendered_keys(lines: dict[str, str], google_in_gateway: bool, cat=None) -> dict[str, list[str]]:
+def rendered_keys(lines: dict[str, str], google_in_gateway: bool, cat=None, reply_provider: str = "") -> dict[str, list[str]]:
     """{scope: the keys it gets} for these secrets (names only): what write_secret_scopes writes."""
-    table = scopes(cat)
+    table = scopes(cat, reply_provider)
     return {scope: [line.split("=", 1)[0] for line in scoped(lines, scope, google_in_gateway, table)] for scope in table}
 
 
@@ -409,8 +413,24 @@ def _key_file(path: str) -> str:
         return ""
 
 
+def only_new_google_token(before: dict, after: dict, label: str) -> bool:
+    """A running gateway can let the built-in Google service pick up a new account.
+    A rotation, revocation or unrelated change must still refresh the gateway environment."""
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", label):
+        return False
+    key = "GOOGLE_REFRESH_TOKEN_" + label.upper()
+    gate = "GOOGLE_DRIVE_READ_" + label.upper()
+    if not before or key in before or key not in after or not _value(after[key]):
+        return False
+    expected = {**before, key: after[key]}
+    if gate not in before and gate in after and _value(after[gate]) == "on":
+        expected[gate] = after[gate]
+    return after == expected
+
+
 def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT, cat=None,
-                        modules: frozenset = frozenset(), keys_dir: str = "") -> tuple[list[str], list[str]]:
+                        modules: frozenset = frozenset(), keys_dir: str = "",
+                        reply_provider: str = "") -> tuple[list[str], list[str]]:
     """Rewrite the per-service files (and the ext-<id> key directories). Returns (report lines, scopes whose content
     changed); an unchanged file is left alone, so its service is not recreated. A key secrets.env lacks but the
     Suslik server's key file (`keys_dir`, GATEWAY_KEYS) holds is taken from that file. A scope missing a key
@@ -423,7 +443,7 @@ def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT, c
                 value = _key_file(os.path.join(keys_dir, GATEWAY_KEYS[name]))
                 if value and "\n" not in value:
                     lines[name] = f"{name}={value}"
-    table = scopes(cat)
+    table = scopes(cat, reply_provider if "selfadmin" in modules else "")
     report, changed, missing = [], [], []
     for scope in table:
         kept = scoped(lines, scope, google_in_gateway, table)
@@ -1223,9 +1243,13 @@ def main(argv: list[str]) -> int:
     for line in unknown_scopes(cat):
         print(f"descriptions: {line}: no service reads that scope; its keys reach nothing", file=sys.stderr)
     keys_dir = os.path.join(get("DATA_DIR"), "suslik", "keys") if get("DATA_DIR") else ""
+    addition = next((arg.partition("=")[2] for arg in argv if arg.startswith("--google-add=")), "")
+    gateway_file = os.path.join(state, "secrets", "gateway.env")
+    before = read_env_lines(gateway_file) if addition and google and "--secrets" in argv else {}
     lacking = ""
     try:
-        report, changed = write_secret_scopes(state, google, cat=cat, modules=frozenset(modules), keys_dir=keys_dir)
+        report, changed = write_secret_scopes(state, google, cat=cat, modules=frozenset(modules), keys_dir=keys_dir,
+                                              reply_provider=get("SELFADMIN_REPLY_PROVIDER", ""))
     except MissingKeys as e:
         lacking, report, changed = e.args
     for line in report:
@@ -1265,6 +1289,8 @@ def main(argv: list[str]) -> int:
         # the Suslik server's key files are not a scope (they are files, not an env file) but a change
         # to one needs the same restart
         services = scope_services(cat)
+        if before and "gateway" in changed and only_new_google_token(before, read_env_lines(gateway_file), addition):
+            changed.remove("gateway")
         print("restart:" + "".join(f" {svc}" for scope in changed for svc in services.get(scope, []))
               + (" suslik-gateway" if keys else ""))
         return 1 if lacking else 0

@@ -612,7 +612,7 @@ class Boot:
         return {r.get("Service", "?"): (r.get("State", ""), r.get("Health", "")) for r in rows}
 
     def signin_tick(self) -> None:
-        """Redeem a sign-in code that arrived (never fails setup: a problem is logged and the code asked again)."""
+        """Redeem a code. The install or assistant step handles a blocked sign-in."""
         try:
             self.claude.tick()
         except Exception as e:      # noqa: BLE001 - the assistant step says it if the sign-in never comes
@@ -737,7 +737,7 @@ class Boot:
             def pull(ref=ref, done=done) -> None:
                 try:
                     started = self.clock()
-                    rc, out = self.run(["docker", "pull", "-q", ref])
+                    ref, rc, out = images_lock.pull(ref, self.run)
                     self._log_to("prefetch", f"$ docker pull -q {ref}\n{(out or '').strip()}\nexit {rc} after {int(self.clock() - started)} s")
                 except Exception as e:      # a background pull never stops setup
                     self._log_to("prefetch", f"docker pull {ref}: {type(e).__name__}")
@@ -867,6 +867,8 @@ class Boot:
             given = {**self._answers()}
             given.update(self._keys(given))
             self._want_signin(given)            # the sign-in action shows during the install, not after it
+            if given.get("AI_PROVIDER") == "claude-subscription":
+                self.claude.check_allowed()
             self.backup_plan(given)
             if not self.public_name:
                 self.public_name = given.get("SUSLIK_PUBLIC_NAME") or self.server_name
@@ -1019,6 +1021,8 @@ class Boot:
         self.wait_service("memgraph", True)
 
     def assistant(self) -> None:
+        if (self.given or {}).get("AI_PROVIDER") == "claude-subscription":
+            self.claude.check_allowed()
         self.wait_service("openclaw-gateway", True)
         self.check_key()
         provider = {"claude-subscription": "claude", "chatgpt-subscription": "chatgpt"}.get(

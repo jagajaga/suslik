@@ -24,11 +24,11 @@
 import { CHECKED_KEYS, GOOGLE_SIGNIN_PARTS, SERVICE_GROUPS, googleRedirectUri, googleSigninLink, serviceChip, serviceWhere, servicesHint, servicesModel, servicesSummary } from './services.js';
 import { keySpec, keyTestId, keyValue } from './keys.js';
 import { anchor } from './links.js';
-import { block, button, codeBlock, field, message, para, serviceRow } from './ui.js';
+import { block, button, codeBlock, disclosure, field, message, para, serviceRow } from './ui.js';
 
 const CHECK_SETTLE_MS = 700;
 
-export const SERVICES_STEP_INTRO = 'Go through them one by one: connect each service you want, skip the rest. A key goes only '
+export const SERVICES_STEP_INTRO = 'Connect the services you want and skip the rest. A key goes only '
   + 'to your new server, never to your cloud provider; a sign-in that needs your phone is finished in the Suslik app, '
   + 'and its Inbox reminds you.';
 
@@ -157,7 +157,24 @@ export function renderServicesStep(deps = {}) {
     title.textContent = g.title;
     const shared = g.shared.length ? googleShared(g) : null;
     if (shared) groupParts.push(shared.draw);
-    const el = block('service-group', [title, para(g.blurb, 'service-group-blurb'), shared ? shared.element : null, ...g.services.map((s) => rowFor(s, g))]);
+    const all = g.id === 'google' ? button('Connect all Google services', () => {
+      for (const id of GOOGLE_SIGNIN_PARTS) decisions[id] = 'connect';
+      changed();
+    }, { testid: 'service-google-all' }) : null;
+    if (all) groupParts.push((m) => {
+      const selected = GOOGLE_SIGNIN_PARTS.every((id) => m.services.some((s) => s.id === id && s.decision === 'connect'));
+      all.hidden = selected;
+    });
+    const el = block('service-group', [title, para(g.blurb, 'service-group-blurb'), all ? block('actions google-actions', [all]) : null, shared ? shared.element : null, ...g.services.map((s) => rowFor(s, g))]);
+    if (deps.optional) {
+      title.remove();
+      const section = disclosure(g.title, '', [el], { testid: 'service-group-' + g.id });
+      groupParts.push((m) => {
+        const chosen = m.services.filter((s) => s.group === g.id && s.decision === 'connect');
+        section.setNote(chosen.some((s) => s.connecting) ? 'Needs details' : chosen.length ? chosen.length + ' selected' : '');
+      });
+      return section.element;
+    }
     el.setAttribute('data-testid', 'service-group-' + g.id);
     return el;
   });
@@ -168,12 +185,13 @@ export function renderServicesStep(deps = {}) {
   const hint = para('', 'step-hint');
   hint.setAttribute('data-testid', 'services-hint');
   hint.setAttribute('aria-live', 'polite');
+  const canContinue = (m) => deps.optional ? !m.services.some((s) => s.connecting) : m.ready;
   const next = deps.onContinue
-    ? button('Continue', () => { const m = current(); if (m.ready && !disposed) deps.onContinue(m); }, { testid: 'services-continue', disabled: true })
+    ? button('Continue', () => { const m = current(); if (canContinue(m) && !disposed) deps.onContinue(m); }, { testid: 'services-continue', disabled: true })
     : null;
 
   const element = block('services-step', [
-    para(SERVICES_STEP_INTRO, 'step-lede'),
+    para(deps.optional ? 'Optional. Choose what to connect now. You can add services later in the app.' : SERVICES_STEP_INTRO, 'step-lede'),
     summary,
     ...groups,
     next ? block('actions step-actions', [next]) : null,
@@ -204,10 +222,14 @@ export function renderServicesStep(deps = {}) {
       slotText(slot.note, s ? s.notes[name] : null, 'note');
     }
     for (const g of groupParts) g(m);
-    summary.textContent = servicesSummary(m);
+    const selected = m.services.filter((s) => s.decision === 'connect');
+    summary.textContent = deps.optional ? '' : servicesSummary(m);
+    summary.hidden = Boolean(deps.optional);
     if (next) {
-      next.disabled = !m.ready;
-      const why = servicesHint(m);
+      next.disabled = !canContinue(m);
+      if (deps.optional) next.textContent = selected.length ? 'Save and continue' : 'Continue without services';
+      const pending = selected.filter((s) => s.connecting).map((s) => s.title);
+      const why = !deps.optional ? servicesHint(m) : pending.length ? 'Finish or undo your selection for ' + pending.join(', ') + '.' : null;
       hint.textContent = why ?? '';
       hint.hidden = why === null;
     }

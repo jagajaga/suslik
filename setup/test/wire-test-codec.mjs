@@ -7,7 +7,7 @@ export const hexToBytes = (h) => Uint8Array.from(h.match(/../g) ?? [], (x) => pa
 export const bytesToHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
 export const SECRET_NAMES_FOR_TEST = ['cloudToken', 'anthropicKey', 'openaiKey', 'setupCode', 'fetchToken', 'signinCode',
-  'boxPassword', ...Array(8).fill(undefined), 'ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID',
+  'boxPassword', ...Array(8).fill(undefined), 'ELEVENLABS_API_KEY', undefined, 'GOOGLE_OAUTH_CLIENT_ID',
   'GOOGLE_OAUTH_CLIENT_SECRET', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'FIREFLIES_API_KEY',
   'SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN', 'BACKUP_S3_ENDPOINT', 'BACKUP_S3_BUCKET', 'BACKUP_S3_ACCESS_KEY',
   'BACKUP_S3_SECRET_KEY', 'BACKUP_KIND', 'BACKUP_SFTP_HOST', 'BACKUP_SFTP_USER', 'CONNECT_IN_APP'];

@@ -59,6 +59,7 @@ esac
           'echo "/dev/sda1 100000000 1 ${DF_FREE_KB:-52428800} 1% /"',
     # sshd -t checks the settings (SSHD_T_FAIL: refuses them); sshd -T prints them as sshd reads them
     "sshd": '''
+[ -d "$SUSLIK_SSHD_RUNTIME_DIR" ] || { echo "Missing privilege separation directory" >&2; exit 255; }
 case "$1" in
   -t) [ -n "${SSHD_T_FAIL:-}" ] && exit 1; exit 0 ;;
   -T) printf '%s\\n' "${SSHD_EFFECTIVE:-port 22}" ;;
@@ -88,6 +89,7 @@ def env(tmp_path):
          "SUSLIK_SETUP_STATE": str(tmp_path / "state"), "SUSLIK_CHECKOUT": str(tmp_path / "opt"),
          "SUSLIK_ANSWERS_FILE": str(tmp_path / "answers.env"), "SUSLIK_OS_RELEASE": str(osr),
          "HOME": str(tmp_path), "SUSLIK_MEMINFO": str(tmp_path / "meminfo"), "SUSLIK_FSTAB": str(tmp_path / "fstab"),
+         "SUSLIK_SSHD_RUNTIME_DIR": str(tmp_path / "run" / "sshd"),
          "SUSLIK_DOCKER_ETC": str(tmp_path / "docker-etc")}
     (tmp_path / "meminfo").write_text("MemTotal:        3905000 kB\nSwapTotal:       1048572 kB\n")
     return type("E", (), {"script": path, "env": e, "state": tmp_path / "state", "log": log, "tmp": tmp_path})
@@ -892,6 +894,7 @@ def test_a_cloud_server_takes_ssh_keys_only_and_lets_in_only_ssh_and_https(env):
     assert lines == ["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]
     assert "provider's console" in text
     assert oct(dropin.stat().st_mode & 0o777) == "0o644"
+    assert (env.tmp / "run" / "sshd").stat().st_mode & 0o777 == 0o755
     # checked, then checked as sshd reads it, then ssh reloaded
     assert stub_calls(env, "sshd") == ["sshd -t", "sshd -T"]
     assert "systemctl try-reload-or-restart ssh.service" in env.log.read_text()
@@ -899,6 +902,14 @@ def test_a_cloud_server_takes_ssh_keys_only_and_lets_in_only_ssh_and_https(env):
     assert stub_calls(env, "ufw") == UFW_ORDER
     assert "firewall: only ssh (22) and HTTPS (80, 443) come in" in r.stdout
     assert "ssh: keys only (password logins off)" in r.stdout
+
+
+def test_cloud_preserves_an_active_ssh_runtime_directory(env):
+    runtime = env.tmp / "run" / "sshd"
+    runtime.mkdir(parents=True, mode=0o700)
+    r, _ = cloud(env)
+    assert progress(env)[:2] == ["boot running", "boot done"], r.stdout + r.stderr
+    assert runtime.stat().st_mode & 0o777 == 0o700
 
 
 def test_a_dry_cloud_run_says_what_it_would_do(env):

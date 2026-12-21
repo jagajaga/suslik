@@ -1711,6 +1711,16 @@ features:
     ios: platform_specific
     platform_specific: "the Suslik server runs on a computer, not a phone"
     notes: "starts again at launch and login; the Mac stays awake while it runs (both can be turned off in Settings)"
+  - id: agents
+    title: "Personal agents: the Agents list, each agent's results in its layouts, its live stream, actions and settings"
+    android: partial
+    mac: partial
+    ios: partial
+    gateway: "GET /api/v1/agents/schema, GET /api/v1/agents/templates, GET /api/v1/agents, POST /api/v1/agents, GET /api/v1/agents/:id, POST /api/v1/agents/:id/:op, GET /api/v1/agents/:id/items, GET /api/v1/agents/:id/stream"
+    notes: "contract agents/v1: suslik/contracts/agents/v1 (schema + golden fixtures, vendored by the apps)"
+    android_deferred: "jagajaga/suslik-android#66 Android: Personal agents"
+    mac_deferred: "jagajaga/suslik-mac#100 Mac: Personal agents"
+    ios_deferred: "jagajaga/suslik-mac#101 iPhone: Personal agents"
 gateway_internal:
   - "POST /api/v1/meetings/v1/transcripts"  # the gateway posts a live transcript when the meeting ends (live.js)
   - "GET /api/v1/meetings/v1/app-config"  # the meetings service's settings for its own old app; no Suslik app reads it
@@ -1726,6 +1736,8 @@ gateway_internal:
   - "GET /api/v1/connect/google/callback"  # the browser's redirect after Google's consent
   - "GET /api/v1/connect/google/from-setup"  # the setup page's one-time "Sign in with Google" link, opened in a browser
   - "GET /api/v1/connect/oauth/callback"  # the browser's redirect after an add-on's OAuth consent
+  - "GET /api/v1/connect/proton/vault"  # empty browser shell for a vault selection
+  - "POST /api/v1/connect/proton/vault"  # one pending login, authorized by its short-lived ticket
   - "GET /api/v1/meetings/speedtest"  # the speed test page in the phone's browser (meetings.speedtest opens it)
   - "POST /api/v1/meetings/speedtest/up"  # the speed test page posts here
   - "GET /api/v1/meetings/healthz"  # the meetings service's health check

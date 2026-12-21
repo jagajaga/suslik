@@ -20,7 +20,7 @@ const all = (decision) => Object.fromEntries(SERVICES.map((s) => [s.id, decision
 test('every service Suslik connects to is listed once, grouped, and every key the page asks for belongs to one', () => {
   const ids = SERVICES.map((s) => s.id);
   assert.deepEqual(ids, ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin',
-    'elevenlabs', 'flights', 'deepseek', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet']);
+    'elevenlabs', 'flights', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet']);
   assert.equal(new Set(ids).size, ids.length);
   assert.deepEqual([...new Set(SERVICES.flatMap((s) => s.keys))].sort(), [...KEY_NAMES].sort(), 'keys.js KEY_NAMES, each in a service');
   for (const g of SERVICE_GROUPS) assert.ok(g.title && g.blurb && g.services.length, g.id);
@@ -117,7 +117,7 @@ test('Connect on a key service waits for its key; a key of the wrong shape is re
 
 test('a checked key is connected only once the provider took it; refused and unchecked say so', () => {
   const base = { decisions: { elevenlabs: 'connect' }, values: { ELEVENLABS_API_KEY: 'sk_abc' } };
-  assert.deepEqual(CHECKED_KEYS, ['ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'FIREFLIES_API_KEY']);
+  assert.deepEqual(CHECKED_KEYS, ['ELEVENLABS_API_KEY', 'FIREFLIES_API_KEY']);
   let s = servicesModel(base).services.find((x) => x.id === 'elevenlabs');
   assert.equal(s.state, 'todo');
   assert.equal(s.checking, true, 'not asked yet counts as checking');
@@ -170,6 +170,9 @@ test('the Google redirect address and the server\'s one-time link are made only 
   for (const bad of [null, '', 'x', 'https://a.b/c', 'a.b:8443', 'user@a.b', 'a..b']) assert.equal(googleRedirectUri(bad), null, String(bad));
   const link = 'https://k7m2qx-203-0-113-7.sslip.io/api/v1/connect/google/from-setup?t=' + 'A'.repeat(43);
   assert.equal(googleSigninLink(link, ['calendar', 'gmail', 'drive']), link + '&parts=gmail,calendar');
+  assert.equal(googleSigninLink(link, ['drive', 'calendar', 'contacts', 'gmail']), link);
+  assert.equal(googleSigninLink(link, ['gmail', 'calendar', 'contacts']), link + '&parts=gmail,calendar,contacts');
+  assert.equal(googleSigninLink(link, []), null);
   assert.equal(googleSigninLink(link, ['drive']), null, 'Drive is allowed in the app, after a link');
   for (const bad of [undefined, link + 'x', link.replace('https', 'http'), 'https://evil.example/?u=' + link, link.replace('from-setup', 'setup')]) {
     assert.equal(googleSigninLink(bad, ['gmail']), null, String(bad));

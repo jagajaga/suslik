@@ -2,7 +2,7 @@
 // The Cloud card: pick Hetzner, DigitalOcean or another provider, check a token, pick a region and
 // a size, create the server. Everything that touches the network goes through the injected gate api.
 import { newNamePrefix, newSetupCode } from './base32.js';
-import { defaultSize, doCatalog, hetznerCatalog, parseBody, regionForTimeZone, sizesIn } from './catalog.js';
+import { RECOMMENDED_GB, defaultSize, doCatalog, hetznerCatalog, parseBody, regionForTimeZone, sizesIn } from './catalog.js';
 import { clearResume, loadResume, saveResume } from './resume.js';
 import { anchor } from './links.js';
 import { menu } from './paths.js';
@@ -165,19 +165,22 @@ export function renderCloud(deps) {
   let parts = [null, null];
   let region = '';
   let size = '';
+  let chosenSize = '';
   let cloudInit = '';
   let server = known;
-  let wantDelete = false;
-  // "Try again" on a server that never came up (progress.js): delete it, then create a new one with the
-  // same token, region, size and answers. Its name, until it is deleted.
-  let againName = null;
+  let reviewDelete = false;
+  let deleteTarget = null;
+  // A replacement may start only after the provider confirms the deletion.
+  let replacing = false;
   let confirmingStartOver = false;
   let stopLookup = null;
   const answersReady = () => (deps.answersReady ? deps.answersReady() === true : false);
 
   const body = document.createElement('div');
   body.className = 'cloud-body';
-  const root = card(deps.title ?? 'Create a server for me', body);
+  const title = deps.title ?? 'Create a server for me';
+  const root = card(title, body);
+  const heading = root.children[0]; // Keep the heading before main.js prepends the step bar.
 
   function go(event) {
     if (event !== 'deleted') notice = '';
@@ -212,7 +215,8 @@ export function renderCloud(deps) {
     if (server !== null && server.namePrefix) api.setAnswer('namePrefix', server.namePrefix);
   }
 
-  function sendToken(next) {
+  function sendToken(next, forDeletion = false) {
+    reviewDelete = false;
     const t = token.trim();
     const bad = tokenProblem(t);
     if (bad !== null) {
@@ -229,6 +233,7 @@ export function renderCloud(deps) {
       fail(refusalCopy(refused));
       return;
     }
+    reviewDelete = forDeletion;
     checkedToken = t;
     phase = cloudNext(phase, 'check');
     draw();
@@ -244,8 +249,8 @@ export function renderCloud(deps) {
     return [
       para('Pick a company to rent the server from. You pay them directly; this page talks to them from your browser, and nothing goes through us.', 'step-lede'),
       block('option-list', [
-        optionButton({ label: 'Hetzner', tag: 'Recommended', hint: 'Low prices. Servers in Europe, the US and Singapore.', meta: 'A few euros a month', testid: 'provider-hetzner' }, pick('hetzner')),
-        optionButton({ label: 'DigitalOcean', hint: 'Servers in many countries. Pays by card or PayPal.', meta: 'Costs more for the same size', testid: 'provider-digitalocean' }, pick('digitalocean')),
+        optionButton({ label: 'Hetzner', tag: 'Recommended', hint: 'Servers in Europe, the US and Singapore.', testid: 'provider-hetzner' }, pick('hetzner')),
+        optionButton({ label: 'DigitalOcean', hint: 'Servers in many countries. Pay by card or PayPal.', testid: 'provider-digitalocean' }, pick('digitalocean')),
         optionButton({ label: 'Another provider', hint: 'Any company with Ubuntu 24.04 servers. You make the server; this page gives you what to paste.', testid: 'provider-other' }, () => {
           provider = null;
           resetGate();
@@ -297,7 +302,7 @@ export function renderCloud(deps) {
 
   function tokenStep() {
     return [
-      para('This page needs a token: a password that lets it make one server in your ' + providerName(provider) + ' account.', 'step-lede'),
+      para('Suslik uses this token to set up your server and any backup storage you choose at ' + providerName(provider) + '.', 'step-lede'),
       tokenHow(),
       tokenField(),
       block('actions', [
@@ -333,12 +338,30 @@ export function renderCloud(deps) {
       tokenField(),
       block('choices', [
         button('Resume', () => sendToken(() => api.resume(known.serverId ?? '', known.serverName)), { testid: 'cloud-resume' }),
-        button('Delete', () => {
-          wantDelete = true;
-          sendToken(() => api.resume(known.serverId ?? '', known.serverName));
-        }, { testid: 'cloud-delete', kind: 'quiet' }),
+        button('Delete…', () => sendToken(() => api.resume(known.serverId ?? '', known.serverName), true), { testid: 'cloud-delete', kind: 'quiet' }),
       ]),
       startOverChoice(),
+    ];
+  }
+
+  // The lookup only opens a review. Only this button can delete the server the provider found.
+  function reviewStep(target) {
+    return [
+      message('Deleting ' + target.name + ' at ' + providerName(provider) + ' permanently erases its disk. Backup storage may still be billed separately.', 'warn'),
+      block('actions', [
+        button('Keep and resume', () => {
+          if (phase !== 'known' || deleteTarget !== target) return;
+          deleteTarget = null;
+          draw();
+          deps.onCreated(target);
+        }, { testid: 'cloud-resume' }),
+        button('Delete ' + target.name, () => {
+          if (phase !== 'known' || deleteTarget !== target) return;
+          phase = 'deleting';
+          draw();
+          api.deleteServer();
+        }, { testid: 'cloud-delete-confirm', kind: 'danger' }),
+      ]),
     ];
   }
 
@@ -377,11 +400,15 @@ export function renderCloud(deps) {
     lookup();
   }
 
-  // Delete the server, then create a new one from the 'deleted' note on. False when there is no server
-  // to delete, or one is on its way already.
+  // A resumed tab may have the server's ID and token but no plan or answers to rebuild it.
+  function canReplace() {
+    return phase === 'known' && server !== null && !replacing && deleteTarget === null
+      && released && checkedToken !== '' && catalog !== null && region !== '' && size !== '' && answersReady();
+  }
+
   function again() {
-    if (server === null || phase !== 'known' || againName !== null) return false;
-    againName = server.serverName;
+    if (!canReplace()) return false;
+    replacing = true;
     error = '';
     api.deleteServer();
     return true;
@@ -394,9 +421,24 @@ export function renderCloud(deps) {
     server = null;
     known = null;
     confirmingStartOver = false;
-    wantDelete = false;
+    reviewDelete = false;
     error = '';
     go('deleted');
+  }
+
+  function billingText() {
+    const plan = sizesIn(catalog.sizes, region).find((s) => s.id === size);
+    if (!plan) return 'No server sizes available here. Choose another region.';
+    const place = catalog.regions.find((r) => r.id === region).label;
+    const cost = (value) => (plan.currency === 'EUR' ? '€' : '$') + value.toFixed(2);
+    const price = plan.priceMonthly;
+    const serverCost = cost(price);
+    const summary = providerName(provider) + ' · ' + place + ' · ' + plan.memGb + ' GB. ';
+    const choice = deps.backupChoice?.();
+    // The automatic backup estimates match the offers in backups.js (BACKUP_AUTO).
+    if (choice === 'storagebox') return summary + 'About ' + cost(price + 3.20) + '/month (' + serverCost + ' server + €3.20 Storage Box).';
+    if (choice === 'spaces') return summary + 'From ' + cost(price + 5) + '/month (' + serverCost + ' server + $5 Spaces).';
+    return summary + serverCost + '/month for the server.' + (choice === 'none' ? ' No backups.' : ' Storage billed separately.');
   }
 
   function readyStep() {
@@ -409,9 +451,14 @@ export function renderCloud(deps) {
       onChange: (v) => {
         region = v;
         if (deps.onRegion) deps.onRegion(region);
-        size = defaultSize(catalog.sizes, region) ?? '';
+        const options = sizesIn(catalog.sizes, region);
+        // A better-priced equivalent may replace the selected plan in another region.
+        const chosen = catalog.sizes.find((s) => s.id === chosenSize);
+        const sameSize = chosen && options.find((s) => s.memGb === chosen.memGb && s.vcpus >= chosen.vcpus);
+        size = options.some((s) => s.id === chosenSize) ? chosenSize : sameSize?.id ?? defaultSize(catalog.sizes, region) ?? '';
         const select = body.querySelector('select[data-testid="cloud-size"]');
-        setOptions(select, sizesIn(catalog.sizes, region), size);
+        setOptions(select, options, size);
+        answersChanged();
       },
     });
     const sizeSelect = selectField({
@@ -419,17 +466,21 @@ export function renderCloud(deps) {
       testid: 'cloud-size',
       options: here,
       value: size,
-      onChange: (v) => { size = v; },
+      onChange: (v) => { chosenSize = v; size = v; answersChanged(); },
     });
+    const backup = deps.backupStep ? deps.backupStep(provider, region) : null;
+    gated.billing = message(billingText(), 'info');
+    gated.billing.setAttribute('data-testid', 'cloud-billing');
     return [
-      message('Token accepted. Last choice: where the server stands and how big it is. The suggested ones are fine.', 'ok'),
+      message('Token accepted. Check the region, size and monthly price.', 'ok'),
       regionSelect,
       sizeSelect,
-      para('4 GB recommended: the memory graph runs a local model that needs about 2 GB. 2 GB is the minimum.', 'note'),
-      deps.backupStep ? deps.backupStep(provider, region) : null,
-      para('Create makes the server and installs Suslik on it. It is billed by ' + providerName(provider) + ' from now until you delete it.', 'note'),
+      para('We recommend ' + RECOMMENDED_GB + ' GB for the assistant, memory and backups. The minimum is 2 GB, or 4 GB with the memory graph.', 'note'),
+      backup,
       deps.aiStep ? deps.aiStep() : null,
-      gated.create = button('Create', create, { testid: 'cloud-create', disabled: !released || !answersReady() }),
+      gated.billing,
+      para('Create starts billing. Your provider charges for each item until you delete it.', 'note'),
+      gated.create = button('Create', create, { testid: 'cloud-create', disabled: !released || !answersReady() || size === '' }),
       released ? null : para('This development build cannot create servers.'),
       gated.hint = answersHint(),
     ];
@@ -469,7 +520,7 @@ export function renderCloud(deps) {
 
   function otherStep() {
     const parts2 = [
-      para('Create an Ubuntu 24.04 server with at least 2 GB of memory (4 GB recommended: the memory graph runs a local model that needs about 2 GB) at any provider. In its create-server form, paste this as cloud-init (also called user data):'),
+      para('Create an Ubuntu 24.04 server at any provider. We recommend ' + RECOMMENDED_GB + ' GB of memory. The minimum is 2 GB, or 4 GB with the memory graph. In its create-server form, paste this as cloud-init (also called user data):'),
     ];
     if (cloudInit === '') {
       if (deps.backupStep) parts2.push(deps.backupStep(null, ''));
@@ -510,7 +561,11 @@ export function renderCloud(deps) {
   }
   function answersChanged() {
     const ok = answersReady();
-    if (gated.create) gated.create.disabled = !released || !ok;
+    if (gated.create) gated.create.disabled = !released || !ok || size === '';
+    if (gated.billing) {
+      const text = billingText();
+      if (text !== gated.billing.textContent) gated.billing.textContent = text;
+    }
     if (gated.show) gated.show.disabled = !ok;
     if (gated.hint) {
       gated.hint.hidden = ok;
@@ -520,6 +575,7 @@ export function renderCloud(deps) {
 
   function draw() {
     gated = {};
+    heading.textContent = deleteTarget !== null ? 'Delete this server?' : known !== null ? 'Resume your setup' : title;
     let items = [];
     if (phase === 'provider') items = providerChoice();
     else if (phase === 'token') items = known === null ? tokenStep() : resumeStep();
@@ -528,10 +584,16 @@ export function renderCloud(deps) {
     else if (phase === 'ready') items = readyStep();
     else if (phase === 'creating') items = [message('Creating ' + server.serverName + '…', 'info')];
     else if (phase === 'lost') items = lostStep();
+    else if (phase === 'deleting') items = [message('Deleting ' + server.serverName + '…', 'info')];
+    else if (phase === 'known' && deleteTarget !== null) items = reviewStep(deleteTarget);
     else if (phase === 'known') items = [message('Server ' + server.serverName + ' is ready to set up.', 'info')];
     else if (phase === 'other') items = otherStep();
     if (error !== '') items.unshift(message(error, 'error'));
-    if (notice !== '') items.unshift(message(notice, 'info'));
+    if (notice !== '') {
+      if (phase === 'provider') items.unshift(anchor('Check storage at ' + providerName(provider),
+        provider === 'hetzner' ? CLOUD_TOKEN_HOW.hetzner.url : 'https://cloud.digitalocean.com/spaces'));
+      items.unshift(message(notice, 'info'));
+    }
     body.replaceChildren(...items.filter((i) => i !== null));
   }
 
@@ -557,36 +619,34 @@ export function renderCloud(deps) {
     }
     region = regionForTimeZone(catalog.regions, deps.timeZone ? deps.timeZone() : '');
     if (deps.onRegion) deps.onRegion(region);
+    chosenSize = '';
     size = defaultSize(catalog.sizes, region) ?? '';
     parts = [null, null];
     go('catalogReady');
   });
   api.on('serverKnown', (note) => {
-    if (phase === 'other') return; // another provider's server, typed in: main.js shows its progress
+    if (phase === 'other' || server === null) return; // another provider's server, typed in: main.js shows its progress
     stopLooking();
     error = '';
-    if (server !== null) {
-      server = { ...server, serverId: String(note.id), serverName: note.name ?? server.serverName };
-      store(server);
-    }
+    server = { ...server, serverId: String(note.id), serverName: note.name ?? server.serverName };
+    store(server);
+    const target = { provider, id: String(note.id), name: server.serverName, host: note.host };
+    if (reviewDelete || deleteTarget !== null) deleteTarget = target;
+    reviewDelete = false;
     go('serverKnown');
-    if (wantDelete) {
-      wantDelete = false;
-      api.deleteServer();
-      return;
-    }
-    deps.onCreated({ provider, id: String(note.id), name: note.name, host: note.host });
+    if (deleteTarget === null) deps.onCreated(target);
   });
   api.on('deleted', () => {
     stopLooking();
-    const recreate = againName !== null && catalog !== null && region !== '' && size !== '';
-    notice = againName !== null ? 'Deleted ' + againName + '. Nothing more is billed for it.' : 'Deleted. Nothing more is billed for it.';
-    againName = null;
+    const recreate = replacing;
+    notice = 'Server deleted. Backup storage may still be billed separately.';
+    deleteTarget = null;
+    replacing = false;
     forget();
     holds(false);
     server = null;
     known = null;
-    wantDelete = false;
+    reviewDelete = false;
     if (!recreate) {
       go('deleted');
       return;
@@ -630,8 +690,11 @@ export function renderCloud(deps) {
       return;
     }
     if (note.op === 'linuxAnswers') return; // the progress view's
-    if (note.op === 'delete') againName = null; // the progress view says the delete failed
-    wantDelete = false;
+    if (note.op === 'delete') {
+      replacing = false;
+      if (phase === 'deleting') phase = 'known';
+    }
+    reviewDelete = false;
     if (phase === 'checking' || phase === 'catalog') phase = 'token';
     fail(errorCopy(note.op, note.status, note.body));
   });
@@ -667,7 +730,7 @@ export function renderCloud(deps) {
     }
   }
   if (deps.onAnswersChange) deps.onAnswersChange(answersChanged);
-  if (deps.onControl) deps.onControl({ again });
+  if (deps.onControl) deps.onControl({ again, canReplace });
   draw();
   return root;
 }

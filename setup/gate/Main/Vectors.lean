@@ -132,7 +132,7 @@ def scenarios : List (List Bytes) :=
   , evs ([.checkKey .anthropicKey, .secretSet .anthropicKey, .checkKey .anthropicKey, .checkKey .anthropicKey,
       .secretSet .openaiKey, .checkKey .openaiKey, .response 1 200 b!"{\"data\":[]}", .netError 2,
       .checkKey .anthropicKey, .secretSet (.feature .elevenlabs), .checkKey (.feature .elevenlabs),
-      .secretSet (.feature .deepseek), .checkKey (.feature .deepseek), .secretSet (.feature .fireflies),
+      .secretSet (.feature .fireflies),
       .checkKey (.feature .fireflies), .response 5 500 b!"{\"errors\":[]}", .checkKey .cloudToken,
       .checkKey (.feature .serpapi)])
   , evs (shown ++ [.checkKey .anthropicKey, .response 3 401 b!"{}"])
@@ -146,7 +146,7 @@ def scenarios : List (List Bytes) :=
     -- the keys: SETUP_KEYS with none yet, an empty first round, a late round with what came since
   , evs (ready .hetzner ++ [.setAnswer .setupKeys b!"yes", create, .response 1 201 hetznerCreated,
       .serverShown ipH, .sendKeys, .response 2 204 [], .secretSet (.feature .connectInApp),
-      .secretSet (.feature .deepseek), .sendKeysLate, .sendKeysLate, .response 3 500 [], .sendKeysLate,
+      .secretSet (.feature .googleClientId), .sendKeysLate, .sendKeysLate, .response 3 500 [], .sendKeysLate,
       .response 4 204 [], .sendKeysLate])
     ++ [secret (.feature .connectInApp) b!"telegram.whatsapp.google", secret (.feature .connectInApp) b!"a b"]
     -- malformed events: unknown tags and codes, short, trailing bytes

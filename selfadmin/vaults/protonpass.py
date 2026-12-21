@@ -2,7 +2,7 @@
 """Proton Pass, read with Proton's official `pass-cli`, ONE vault (`LOGINS_VAULT`, default `Bot`).
 
 The CLI's session and its key live in `<state>/logins/pass-cli/` (mode 700, file key provider),
-a directory no container mounts. Two ways to sign the host in (docs/modules/logins.md):
+or a private mount in the packaged selfadmin worker. Two ways to sign the host in (docs/modules/logins.md):
   * a separate Proton account the owner's `Bot` vault is shared with (viewer);
   * a personal access token of the owner's own account, granted on the `Bot` vault only
     (`scripts/logins set-pat`; `<state>/logins/pat`, mode 600). Token sessions last two hours;
@@ -74,6 +74,44 @@ class ProtonPass(Provider):
         "scripts/logins enable",
     )
 
+    def primary_mode(self) -> bool:
+        return self.cfg("PROTON_PASS_PRIMARY", "off") == "on"
+
+    def vault(self) -> str:
+        # Keep the actual vault name and share ID out of the public app view.
+        return "selected" if self.primary_mode() else super().vault()
+
+    def vault_choices(self, env: dict | None, *, scoped: bool) -> list[tuple[str, str]]:
+        """Read only vault metadata. A saved token must see exactly one vault."""
+        rc, raw = self.cli("vault", "list", "--output", "json", extra_env=env)
+        if rc:
+            raise ProviderError("Proton could not list vaults.")
+        try:
+            data = json.loads(raw)
+            rows = data.get("vaults") if isinstance(data, dict) else data
+            if not isinstance(rows, list) or not all(isinstance(v, dict) for v in rows):
+                raise ValueError
+        except ValueError:
+            raise ProviderError("Unexpected Proton vault list.") from None
+        if not rows:
+            raise VaultNotFound("Proton returned no vaults.")
+        if scoped and len(rows) != 1:
+            raise VaultNotFound("The token must be restricted to one vault.")
+        choices = []
+        for row in rows:
+            if not scoped and (row.get("is_owner") is False or row.get("owner") is False):
+                continue
+            share = row.get("share_id")
+            if not isinstance(share, str) or not ID.fullmatch(share) or share.startswith("-"):
+                raise ProviderError("Proton returned an invalid vault ID.")
+            label = row.get("name")
+            if not isinstance(label, str) or not label.strip():
+                raise ProviderError("Proton did not return vault names.")
+            choices.append((share, label.strip()))
+        if not choices:
+            raise VaultNotFound("No owned vaults are available for this account.")
+        return choices
+
     # -- the tool
     def binary(self) -> str:
         """LOGINS_PASS_CLI, else pass-cli on PATH, else where `install-cli` puts it (the
@@ -110,6 +148,35 @@ class ProtonPass(Provider):
         return Availability(True, b, ".".join(map(str, v)))
 
     # -- the session
+    def replace_token(self, token: str | None) -> None:
+        """Check a replacement in an isolated session before touching the working one.
+        Called under the host's request lock. Never return the CLI's output to the phone.
+        """
+        with tempfile.TemporaryDirectory(dir=private_dir()) as tmp:
+            candidate = os.path.join(tmp, "pat")
+            if token is not None:
+                if not re.fullmatch(r"pst_[^\s:]+::[^\s:]+", token):
+                    raise ValueError("Paste the full Proton Pass token, including both parts separated by ::.")
+                session = {"PROTON_PASS_SESSION_DIR": tmp}
+                rc, _ = self.cli("login", extra_env={**session, "PROTON_PASS_PERSONAL_ACCESS_TOKEN": token})
+                if rc:
+                    raise ValueError("Proton Pass sign-in failed. Check the token and its expiry.")
+                try:
+                    self._list(self.vault(), extra_env=session)
+                finally:
+                    self.cli("logout", extra_env=session)
+                write_private(candidate, token)
+            # Detach the prior session before enabling a new credential. No old item
+            # IDs or cached CLI session may survive a change of account.
+            for path in (self.session_dir(), os.path.join(private_dir(), "index.json")):
+                if os.path.exists(path):
+                    os.rename(path, os.path.join(tmp, "old-" + os.path.basename(path)))
+            if token is None:
+                if os.path.exists(self.pat_path()):
+                    os.unlink(self.pat_path())
+            else:
+                os.replace(candidate, self.pat_path())
+
     def _login_with_pat(self) -> None:
         try:
             with open(self.pat_path(), encoding="utf-8") as f:
@@ -156,13 +223,17 @@ class ProtonPass(Provider):
         shutil.rmtree(self.session_dir(), ignore_errors=True)
 
     # -- the vault
-    def _list(self, vault: str) -> list:
-        rc, out = self.cli("item", "list", vault, "--filter-type", "login", "--filter-state", "active",
-                           "--output", "json")
+    def _list(self, vault: str, *, extra_env: dict | None = None) -> list:
+        target = ("--share-id", self.vault_choices(extra_env, scoped=True)[0][0]) if self.primary_mode() else (vault,)
+        rc, out = self.cli("item", "list", *target, "--filter-type", "login", "--filter-state", "active",
+                           "--output", "json", extra_env=extra_env)
         if rc != 0:
             raise VaultNotFound(f"the vault \"{vault}\" cannot be listed (not shared with this account, or renamed?)")
         try:
-            items = json.loads(out).get("items", [])
+            data = json.loads(out)
+            items = data.get("items") if isinstance(data, dict) else data
+            if not isinstance(items, list):
+                raise ValueError
         except (ValueError, AttributeError):
             raise ProviderError("pass-cli returned something that is not JSON") from None
         finally:
@@ -172,6 +243,8 @@ class ProtonPass(Provider):
             if not isinstance(it, dict) or it.get("item_type", "login") != "login" or it.get("state", "active") not in ("active", 1, "1"):
                 continue
             share, iid = str(it.get("share_id", "")), str(it.get("id", ""))
+            if len(target) == 2 and target[1] != share:
+                raise ProviderError("An item does not belong to the selected vault.")
             if ID.fullmatch(share) and ID.fullmatch(iid):
                 keep.append((share, iid, str(it.get("title", ""))[:200]))
         return keep

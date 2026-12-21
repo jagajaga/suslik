@@ -185,7 +185,6 @@ def linuxAnswersFile (pub : List (AnswerKey × Bytes)) (withOpenai : Bool) : Lis
 /-- The key's name in the keys file and on the server (`secrets.env`). -/
 def FeatureKey.envName : FeatureKey → Bytes
   | .elevenlabs => b!"ELEVENLABS_API_KEY"
-  | .deepseek => b!"DEEPSEEK_API_KEY"
   | .googleClientId => b!"GOOGLE_OAUTH_CLIENT_ID"
   | .googleClientSecret => b!"GOOGLE_OAUTH_CLIENT_SECRET"
   | .whatsappKey => b!"WHATSAPP_DECRYPTION_KEY"

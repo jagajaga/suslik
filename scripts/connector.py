@@ -240,6 +240,7 @@ GOOGLE_APIS = (
 # the installed apps draw (extensions[] and more.connectors[]), whose oauth2 sign-in asks Google for the full drive scope
 # on top of what the account allows (docs/modules/google.md "Google Drive"). GOOGLE_DRIVE_READ_<LABEL>=on in
 # secrets.env is the gate google-actions checks; removing the access clears it.
+PROTON_ID = "proton-pass"
 DRIVE_ID = "google-drive"
 DRIVE_GATE = "GOOGLE_DRIVE_READ_"
 DRIVE_APIS = "drive.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com"
@@ -312,12 +313,14 @@ def human(text: str) -> str:
     return text
 
 
-def catalog(settings: dict | None = None) -> list[dict]:
+def catalog(settings: dict | None = None, *, legacy_deepseek: bool = False) -> list[dict]:
     """Every key with its label, description, format and whether this installation needs it: its AI provider's
     key, and what a switched-on module needs (installer.required_secrets), never a fixed list."""
     needed = installer.required_secrets(settings or {})
     out = []
     for key, label, text in KEYS:
+        if key == "DEEPSEEK_API_KEY" and not legacy_deepseek:
+            continue
         fmt = secret_formats.hint(key)
         pattern, hint = APP_PATTERNS.get(key) or PATTERNS.get(key, (fmt.get("pattern", ""), fmt.get("hint", "")))
         out.append({"key": key, "label": label, "description": text, "pattern": pattern, "hint": hint,
@@ -1058,7 +1061,9 @@ class Connector:
         have = self.host.secrets()
         settings = self.host.settings()
         keys = {}
-        for key in KEY_NAMES + list(wa_number_keys(settings)):
+        entries = catalog(settings, legacy_deepseek=bool(have.get("DEEPSEEK_API_KEY")))
+        for entry in entries:
+            key = entry["key"]
             value = have.get(key, "")
             keys[key] = {"set": bool(value), "last4": last4(value) if value else None}
         with self.lock:
@@ -1072,7 +1077,7 @@ class Connector:
         ext = self.extensions(more["connectors"])
         more = self.with_drive(more)
         return {
-            "keys": keys, "catalog": catalog(settings),
+            "keys": keys, "catalog": entries,
             "modules": csv(settings.get("MODULES", "")),
             "busy": busy, "switched": switched, "logins": logins,
             "imports": {k: dict(v) for k, v in self.imports.items()},
@@ -1187,8 +1192,85 @@ class Connector:
                 "on": on, "needs": [], "signin": {"ways": [], "login": None}, "accounts": [], "stores": [], "runs": [],
                 "memory": None, "backup": None, "settings": [], "actions": []}
 
+    def proton(self, kind, action="status", device="", redirect=""):
+        """Both installed app protocols use the same private login worker."""
+        settings = self.host.settings()
+        if not settings.get("PROTON_PASS_ADDON_DIR"):
+            if action == "status":
+                return None
+            raise Refused(404, "unknown", "Proton Pass is not enabled")
+        try:
+            # Older workers have no link module during a rolling update.
+            from selfadmin import proton_link
+            result = proton_link.call(action, device)
+        except (ImportError, ValueError, OSError):
+            result = {}
+        if result.get("error"):
+            raise Refused(409, "proton_login", result["error"])
+        if not result and action != "status":
+            raise Refused(503, "unavailable", "The Proton Pass worker is unavailable. Try again.")
+        if kind == "picker":
+            return result
+        choosing = bool(result.get("choose") or result.get("ticket"))
+        if result.get("ticket"):
+            suffix = "/api/v1/connect/oauth/callback"
+            if (not isinstance(redirect, str) or not redirect.endswith(suffix)
+                    or not CALLBACK_RE.fullmatch(redirect[:-len(suffix)] + "/api/v1/connect/google/callback")):
+                raise Refused(400, "bad_request", "Open the vault picker from your signed-in device.")
+            result = {"url": redirect[:-len(suffix)] + "/api/v1/connect/proton/vault#" + result["ticket"]}
+        if kind == "oauth":
+            return {"url": result["url"]}
+        state = "connecting" if result.get("url") else result.get("state", "unavailable")
+        connected = state == "connected"
+        primary = settings.get("PROTON_PASS_PRIMARY") == "on"
+        vault = "selected" if primary else settings.get("LOGINS_VAULT") or "Bot"
+        way = {"kind": "oauth2", "label": "Sign in with Proton",
+               "steps": ["Use your main Proton account." if primary else
+                         f"Use a separate Proton account with Viewer access to the shared {vault} vault.",
+                         "Finish signing in at Proton, then return to Suslik. No code to copy."]}
+        if primary:
+            way["steps"] = ["Sign in at Proton, then return here and tap Choose a vault."]
+        if choosing:
+            way.update(label="Choose a vault", steps=["Select one vault and confirm read-only access."])
+        row = {"id": PROTON_ID, "title": "Proton Pass", "state": state, "on": connected,
+               "blurb": f"Use saved website logins from your {vault} vault.",
+               "reads": f"The server uses a temporary session to create 3 months of Viewer access to your {vault} vault. "
+                        "Disconnect removes the saved token here. You can revoke it in Proton.",
+               "detail": result.get("detail", "Finish signing in at Proton." if result else "Login service unavailable."),
+               "accounts": [{"label": "primary" if primary else "bot", "name": f"{vault} vault"}] if connected else [], "needsKeys": []}
+        if kind == "more":
+            return {**row, "kind": "form", "source": "catalog", "auth": [way], "fields": [],
+                    "state": {"connecting": "waiting", "needs_signin": "off"}.get(state, state),
+                    "steps": way["steps"], "multiple": False, "needsSignin": not connected,
+                    "addon": {"reads": [f"{vault} vault"], "writes": [], "schedule": "On request", "recipe": "proton-pass"}}
+        login = None
+        if result.get("url"):
+            login = {"kind": "oauth2", "state": "open_url", "url": result["url"], "fields": [], "detail": row["detail"]}
+        elif connected:
+            login = {"kind": "oauth2", "state": "done", "detail": row["detail"], "fields": []}
+        return {**row, "icon": {"sf": "key.fill", "material": "vpn_key"}, "source": "builtin",
+                "account": None, "order": 66, "facets": ["tools", "addon"], "actions": ["signin"],
+                "needs": [], "signin": {"ways": [{**way, "fields": []}], "login": login}, "stores": [], "runs": [],
+                "memory": None, "backup": None, "settings": []}
+
+    def proton_account(self):
+        return "primary" if self.host.settings().get("PROTON_PASS_PRIMARY") == "on" else "bot"
+
+    def proton_route(self, method, rest, body):
+        if method == "POST" and rest == ["signin"] and body.get("way") == "oauth2":
+            return self.proton("ext", "start", body.get("device"), body.get("redirect"))
+        if method == "DELETE" and rest == ["accounts", self.proton_account()]:
+            return self.proton("ext", "disconnect")
+        if (method == "GET" and rest in ([], ["signin"])) or (method == "DELETE" and rest == ["signin"]):
+            row = self.proton("ext", "cancel" if method == "DELETE" else "status")
+            if row:
+                return row["signin"] if rest else row
+        raise Refused(404, "unknown", "No such Proton Pass action")
+
     def with_drive(self, more: dict) -> dict:
         """`more` with the Google Drive row after its connectors, or as it was when the row cannot be made."""
+        if row := self.proton("more"):
+            more = {**more, "connectors": [*more.get("connectors", []), row]}
         try:
             if not self.drive_shown():
                 return more
@@ -1199,6 +1281,8 @@ class Connector:
 
     def with_shown(self, out: dict) -> dict:
         """The overview with these rows after its own, or exactly as it was when they cannot be added."""
+        if row := self.proton("ext"):
+            out = {**out, "extensions": [*out["extensions"], row]}
         try:
             if self.drive_shown():
                 out = {**out, "extensions": [*out["extensions"], self.drive_ext(), self.assistant_ext()]}
@@ -1390,6 +1474,8 @@ class Connector:
                    for k, v in changes.items()}    # the 64 characters as WhatsApp shows them: in groups, maybe on lines
         phones = wa_number_keys(self.host.settings()) if any(WA_NUMBER_KEY_RE.match(str(k)) for k in changes) else {}
         for key, value in changes.items():
+            if key == "DEEPSEEK_API_KEY" and not self.host.secrets().get(key):
+                raise Refused(400, "unknown_key", "no such key on this server")
             if key not in KEY_NAMES and key not in phones and not re.fullmatch(r"GOOGLE_REFRESH_TOKEN_[A-Z][A-Z0-9_]{0,15}", key):
                 raise Refused(400, "unknown_key", "no such key on this server")
             if key.startswith("GOOGLE_REFRESH_TOKEN_") and value is not None:
@@ -1422,16 +1508,26 @@ class Connector:
 
     def google_services(self) -> list[str]:
         """The services that hold the Google tokens and Drive gates in their environment (stack-init.py scoped()):
-        google-actions, and the gateway when GATEWAY_GOOGLE_ACTIONS=on (its skill calls Google itself)."""
+        google-actions, and the gateway when GATEWAY_GOOGLE_ACTIONS=on (a legacy copy)."""
         on = self.host.settings().get("GATEWAY_GOOGLE_ACTIONS", "off").strip().lower() in ("on", "1", "true", "yes")
         return ["google-actions", *(["openclaw-gateway"] if on else [])]
 
-    def restart_for_keys(self, also: list[str] | None = None) -> tuple[bool, str]:
+    def restart_for_keys(self, also: list[str] | None = None, *, google_add: str = "") -> tuple[bool, str]:
         """Writes the per-service key files and recreates (never restarts: a restart keeps the old environment) the
         running services whose file changed, and `also` these: the ones a change is known to reach, recreated even
         when stack-init.py's restart line misses them."""
-        rc, out = self.host.run([sys.executable, os.path.join(self.host.root, "scripts", "stack-init.py"), "--secrets"],
-                                timeout=300)
+        argv = [sys.executable, os.path.join(self.host.root, "scripts", "stack-init.py"), "--secrets"]
+        if google_add and "openclaw-gateway" in (also or []) and ASSISTANT_SERVICE in self.running():
+            # Only the built-in endpoint takes precedence over stale local credentials.
+            rc, result = self.host.run([
+                "docker", "inspect", "--type", "container", "--format",
+                '{{range .Config.Env}}{{if eq . "GOOGLE_SIDECAR_URL=http://google-actions:8000"}}configured{{end}}{{end}}',
+                f"{self._project()}-openclaw-gateway-1",
+            ], timeout=15)
+            if rc == 0 and result.strip() == "configured":
+                argv.append("--google-add=" + google_add)
+                also = [ASSISTANT_SERVICE]
+        rc, out = self.host.run(argv, timeout=300)
         if rc != 0:
             self.log(f"stack-init --secrets: exit {rc}")
             return False, "The server could not write the keys where its services read them"
@@ -1777,9 +1873,16 @@ class Connector:
             # linking an account again with fewer parts takes those away (the new token has only what is asked);
             # Drive is kept unless `drive` is false (the Google page's Remove on Drive clears its gate instead)
             had = next((a for a in self._google_accounts() if a["label"] == label), None)
-            ask = {"parts": [p for p in GOOGLE_SCOPES if p in parts], "actions": body.get("actions") is True,
-                   "triage": body.get("triage") is True and "gmail" in parts,
-                   "keep_drive": bool(had and had["drive"] == "full") and body.get("drive") is not False}
+            # A plain Add account asks once for all services. An explicit selection or an
+            # existing account must never silently gain extra permissions.
+            all_services = (not had and "parts" not in body and "actions" not in body
+                            and "triage" not in body and "drive" not in body)
+            drive = body.get("drive", all_services or bool(had and had["drive"] == "full"))
+            ask = {"parts": [p for p in GOOGLE_SCOPES if p in parts],
+                   "actions": body.get("actions", all_services) is True,
+                   "triage": body.get("triage", all_services) is True and "gmail" in parts,
+                   "keep_drive": drive is True,
+                   "keep_read": bool(had and had["drive"] == "read" and "drive" not in body)}
             handoff = ""
             if CALLBACK_RE.match(redirect):              # Google answers the server (not this device): see _google_answer_to
                 redirect, handoff = self._google_answer_to(have["GOOGLE_OAUTH_CLIENT_ID"], redirect)
@@ -1954,6 +2057,8 @@ class Connector:
                                    message="Choose your Google account, allow full access to your Drive, then come back")
         scopes = gl.scopes_for(ask["parts"], ask["actions"], ask["triage"]) + \
             (list(gl.DRIVE_SCOPES.values()) if ask.get("keep_drive") else [])
+        if ask.get("keep_read"):
+            scopes.extend(gl.DRIVE_READ_SCOPES)
         url = gl.consent_url(client_id, scopes, state, challenge, redirect=redirect)
         return self._set_login("google", state="open_url", url=url, message="Approve in your browser, then come back")
 
@@ -2023,13 +2128,17 @@ class Connector:
         except (TypeError, ValueError):
             lasts = 0
         meta = self._google_meta()
-        full = bool(granted) and set(gl.DRIVE_SCOPES.values()) <= granted
+        requested = pend.get("ask", {})
+        full = bool(requested.get("keep_drive")) and set(gl.DRIVE_SCOPES.values()) <= granted
+        read = bool(requested.get("keep_read") and set(gl.DRIVE_READ_SCOPES) & granted)
         meta["accounts"][label] = {
             "parts": parts, "actions": bool({G + "gmail.compose", G + "calendar.events"} & granted),
             "triage": G + "gmail.modify" in granted, "linkedAt": int(self.host.now()),
-            "expiresAt": int(self.host.now()) + lasts if lasts else 0, **({"drive": ["full"]} if full else {})}
+            "expiresAt": int(self.host.now()) + lasts if lasts else 0, **({"drive": ["full" if full else "read"]} if full or read else {})}
         self._save_google_meta(meta)
-        if granted and not full and self.host.secrets().get(DRIVE_GATE + label.upper()):
+        if full or read:
+            self.host.set_secrets({DRIVE_GATE + label.upper(): "on"})
+        elif self.host.secrets().get(DRIVE_GATE + label.upper()):
             self.host.set_secrets({DRIVE_GATE + label.upper(): None})       # its new token has no Drive scope
         testing = (" Google ends this link in 7 days because your Google app is still in Testing: publish it "
                    "(Audience ▸ Publish app), then link this account again.") if lasts else ""
@@ -2047,7 +2156,8 @@ class Connector:
             message=(f"Connected: {address or label}.{testing}" if ok and testing else
                      f"Connected: {address or label}" if ok else message))
         if set(MODULES["google"]) <= set(csv(self.host.settings().get("MODULES", ""))):
-            ok, message = self.restart_for_keys(also=self.google_services())
+            addition = label if not have.get(f"GOOGLE_REFRESH_TOKEN_{label.upper()}") else ""
+            ok, message = self.restart_for_keys(also=self.google_services(), google_add=addition)
             done(ok, message)
         else:
             self._set_login("google", state="waiting", message="Linked. Switching on Gmail and Calendar…")
@@ -2743,6 +2853,12 @@ def make_handler(conn: Connector, token: callable):
             reg = conn.more.registry
             if method == "GET" and not rest:
                 return conn.with_drive(conn.more.state())
+            if rest == [PROTON_ID, "oauth"] and method == "POST":
+                b = self._body()
+                return conn.proton("oauth", "start", b.get("device"), b.get("redirect"))
+            if rest == [PROTON_ID, "vault"] and method == "POST":
+                b = self._body()
+                return conn.proton("picker", "picker", {"ticket": b.get("ticket"), "choice": b.get("choice")})
             if rest[:1] == [DRIVE_ID] and rest[1:] == ["oauth"]:
                 return conn.drive_route(method, "oauth", [], self._body(), {})
             if rest[:1] == ["proposals"]:
@@ -2807,6 +2923,8 @@ def make_handler(conn: Connector, token: callable):
         def _ext(self, method: str, rest: list[str]) -> dict:
             """/v1/ext/...: the one extension standard's routes (scripts/extension_api.py checks the rest)."""
             ext = conn.ext
+            if rest[:1] == [PROTON_ID]:
+                return conn.proton_route(method, rest[1:], self._body() if method == "POST" else {})
             if rest[:1] == [DRIVE_ID]:
                 return conn.drive_route(method, "ext", rest[1:], self._body() if method in ("POST", "PUT") else {}, {})
             if rest[:1] == [ASSISTANT_ID]:
@@ -2904,6 +3022,11 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.login(c))
                     if len(parts) == 3 and method == "DELETE":
                         return self._send(200, conn.cancel_login(c))
+                if parts == ["v1", "more", PROTON_ID] and method == "DELETE":
+                    account = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("account", [""])[0]
+                    if account not in ("", conn.proton_account()):
+                        raise Refused(404, "unknown", "No such Proton Pass account")
+                    return self._send(200, conn.proton("more", "disconnect"))
                 if parts[:2] == ["v1", "more"] and len(parts) == 3 and parts[2] == DRIVE_ID:
                     query = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
                     return self._send(200, conn.drive_route(method, "more", [], {}, query))

@@ -115,7 +115,10 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
   vault and the data directory, the setup's `paired.d` (where the Suslik server leaves its
   first-pairing marker; not the setup state around it) or this project's volumes;
 - start, stop, restart, exec, remove for containers of this project;
-- image pulls; this project's plain volumes;
+- image pulls and tagging a digest within its repository. For a service enabled in the apps,
+  a digest from `ghcr.io/jagajaga/suslik-stable` can also take that service's official image
+  name when the digest and destination match the checkout's `images.lock` and `VERSION`.
+- this project's plain volumes
 - this project's networks, as plain local bridges inside the stack's own subnet (`STACK_NET`),
   so a module switched on from the apps can bring the network it is the first to use.
 - removing a gateway image this installation built (`mybot/openclaw-browser`, by tag or by an id

@@ -107,7 +107,8 @@ class FakeBrowser:
         if cmd["op"] == "pay_total":
             amount, cur = cdpfill.parse_amount(self.total, SYMBOLS)
             return {"ok": True, "url": ORIGIN + "/checkout", "total": self.total, "amount": amount, "currency": cur,
-                    "button": cmd.get("button") or self.button, "card_fields": self.card_fields, "unknown": []}
+                    "button": cmd.get("button") or self.button, "card_fields": self.card_fields, "unknown": [],
+                    "supports_exact_order": True}
         if cmd["op"] == "pay_fill":
             return dict(self.fill_answer)
         if cmd["op"] == "pay_saved":
@@ -930,3 +931,118 @@ def test_the_model_cannot_slip_in_an_amount_the_owner_did_not_write(monkeypatch)
     monkeypatch.setattr(understand, "ask", lambda *a, **k: {"instruction": True, "per_payment": "", "monthly": "5000",
                                                              "payments": "", "currency": ""})
     assert payments.owner_settings("лимит 700 в месяц", "EUR")[0] == {}
+
+
+def test_approval_reads_do_not_exhaust_the_change_budget(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    for _ in range(12):
+        assert "not answered" in fill(pay, ref)["message"]
+    pay.chats.owner_tg(MAIN, "pay")
+    assert fill(pay, ref)["data"]["state"] == "paid"
+    assert len(pay.fb.fills()) == 1
+    assert fill(pay, ref)["state"] == "failed"
+    assert len(pay.fb.fills()) == 1
+
+
+def test_repeated_approval_checks_cannot_lock_out_a_verified_owner(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    for _ in range(30):
+        assert "not answered" in fill(pay, ref)["message"]
+    assert not pay.fb.fills()
+    pay.chats.owner_tg(MAIN, "pay")
+    assert fill(pay, ref)["data"]["state"] == "paid"
+    assert len(pay.fb.fills()) == 1
+
+
+def test_new_pay_after_a_previous_tap_and_an_unclear_message(pay):
+    ref, cid = card_summary(pay)
+    pay.chats.tap(APP, cid)
+    pay.chats.owner_app(APP, "what now?")
+    assert fill(pay, ref)["state"] == "failed"
+    pay.chats.owner_app(APP, "Pay")
+    assert fill(pay, ref)["data"]["state"] == "paid"
+    assert len(pay.fb.fills()) == 1
+
+
+@pytest.mark.parametrize("later", ["pay 70", "pay 79 USD", "don't pay", "what now?"])
+def test_a_later_restriction_overrides_a_tap(pay, later):
+    ref, cid = card_summary(pay)
+    pay.chats.tap(APP, cid)
+    pay.chats.owner_app(APP, later)
+    assert fill(pay, ref)["state"] == "failed"
+    assert not pay.fb.fills()
+
+
+def quick_setup(o, monkeypatch, words="Pay €79 at shop.example.com", *, recorded=True):
+    monkeypatch.setenv("SELFADMIN_QUICK_PAY", "on")
+    payments.payrecords.enable(o.clock[0], "test")
+    o.chats.owner_app(APP, words, in_db=recorded)
+    o.clock[0] += 2
+
+
+@pytest.mark.parametrize("words", ["Pay €79 at shop.example.com", "Pay €79,00 at shop.example.com"])
+def test_one_exact_order_pays_once_without_a_second_message(pay, monkeypatch, words):
+    quick_setup(pay, monkeypatch, words)
+    ref, _ = summarise(pay)
+    assert payments.load_rec(ref)["quick"]["session_key"] == APP
+    assert fill(pay, ref)["data"]["state"] == "paid"
+    assert pay.fb.fills()[0]["exact_url"] == ORIGIN + "/checkout"
+    ref2, _ = summarise(pay)
+    assert fill(pay, ref2)["state"] == "failed"
+    assert len(pay.fb.fills()) == 1
+    no_card_anywhere(pay)
+
+
+@pytest.mark.parametrize("amount,currency,words,ok", [
+    ("99.99", "EUR", "Pay €99.99 at shop.example.com", True),
+    ("100.00", "EUR", "Pay €100 at shop.example.com", False),
+    ("79.00", "USD", "Pay €79 at shop.example.com", False),
+    ("79.00", "EUR", "Pay €79 at other.example.com", False),
+    ("79.00", "EUR", "Pay €70 at shop.example.com", False),
+    ("79.00", "EUR", "Pay €79 at shop.example.com?", False),
+    ("79.00", "EUR", "Pay", False),
+])
+def test_quick_order_is_exact_and_strictly_under_100(pay, monkeypatch, amount, currency, words, ok):
+    quick_setup(pay, monkeypatch, words)
+    pay.fb.total = ("€" if currency == "EUR" else "$") + amount
+    ref, _ = summarise(pay, amount, currency)
+    assert bool(payments.load_rec(ref).get("quick")) is ok
+    assert not pay.fb.fills()
+
+
+@pytest.mark.parametrize("change", ["off", "missing", "cancel", "stale", "unresolved", "no_journal", "saved"])
+def test_no_automatic_submission_on_stale_or_unverifiable_order(pay, monkeypatch, change):
+    quick_setup(pay, monkeypatch, recorded=change != "missing")
+    pay.fb.card_fields = change != "saved"
+    ref, _ = summarise(pay)
+    if change == "cancel":
+        pay.chats.owner_app(APP, "cancel")
+    elif change == "stale":
+        pay.clock[0] += 300
+    elif change == "off":
+        monkeypatch.setenv("SELFADMIN_QUICK_PAY", "off")
+    elif change == "no_journal":
+        payments.payrecords.disable()
+    elif change == "unresolved":
+        payments.payrecords.started(payments.load_rec(ref), pay.clock[0])
+    assert fill(pay, ref)["state"] == "failed"
+    assert not pay.fb.fills()
+
+
+def test_quick_checkout_rechecks_url_amount_and_currency():
+    cmd = {"origin": ORIGIN, "site": "example.com", "amount": "79.00", "currency": "EUR", "exact_url": ORIGIN}
+    assert cdpfill._total_check(PageBrowser(["€79.00"]), "s", cmd)["ok"]
+    for money in ("€78.00", "€80.00", "$79.00"):
+        assert not cdpfill._total_check(PageBrowser([money]), "s", cmd)["ok"]
+    assert not cdpfill._total_check(PageBrowser(["€79.00"]), "s", {**cmd, "exact_url": ORIGIN + "/else"})["ok"]
+
+
+def test_tap_on_a_different_order_at_the_same_price_is_rejected(pay):
+    ref, _ = card_summary(pay)
+    other = payments.pay_card({**payments.load_rec(ref), "ref": "PAY-2222" if ref != "PAY-2222" else "PAY-3333"})
+    cid = pay.chats.pay_card(APP, other)
+    pay.chats.tap(APP, cid)
+    assert fill(pay, ref)["state"] == "failed"
+    assert not pay.fb.fills()

@@ -35,9 +35,9 @@ PASS_EPISODES="${WA_GRAPH_PASS_EPISODES:-60}"        # ~30-60 min per pass at th
 DAILY_MAX_COST="${WA_GRAPH_DAILY_MAX_COST:-10}"      # USD per day; at ~$0.02/episode = 500 episodes
 STOP_AT="${WA_GRAPH_STOP_AT:-16:00}"
 RESUME_AT="${WA_GRAPH_RESUME_AT:-17:15}"           # the daily run after the import (config/jobs.toml)
-LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}"
-LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
-LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}"
+LLM_PROVIDER="${GRAPH_LLM_PROVIDER:?set GRAPH_LLM_PROVIDER in config/instance.env}"
+LLM_MODEL="${GRAPH_LLM_MODEL:-}"
+LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-}"
 LANES="${WA_LANES:-3}"
 PER_EP="${FEEDER_COST_PER_EPISODE:-0.02}"
 LEDGER=data/whatsapp-graph/spent.json

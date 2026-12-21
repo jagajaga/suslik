@@ -804,6 +804,17 @@ export class Connect {
     } else {
       if (typeof b.redirectUri !== 'string' || b.redirectUri.length > 300) throw new ConnectError(400, 'bad_request', 'redirectUri is text');
       out.redirectUri = b.redirectUri;
+      // Older Add account buttons always send the device address, even for
+      // web clients. The connector can hand off through the registered web
+      // callback. Keep desktop clients on the device.
+      const loop = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([0-9]{2,5})\/$/.exec(b.redirectUri);
+      if (this.callback && loop && Number(loop[1]) >= 1024 && Number(loop[1]) <= 65535) {
+        const { google } = await this.client.call('GET', '/v1/state');
+        const c = google?.client;
+        if (c?.type === 'web' || (!c?.type && c?.redirects?.[TERMINAL_REDIRECT] === 'missing')) {
+          out.redirectUri = this.callback;
+        }
+      }
     }
     if (b.parts !== undefined) {
       if (!Array.isArray(b.parts) || !b.parts.length || b.parts.some((p) => !GOOGLE_PARTS.includes(p))) {
@@ -816,7 +827,7 @@ export class Connect {
       if (typeof b[k] !== 'boolean') throw new ConnectError(400, 'bad_request', `${k} is true or false`);
       out[k] = b[k];
     }
-    this.log(`connect: google sign-in started (${b.via === 'server' ? 'server' : 'device'})`);
+    this.log(`connect: google sign-in started (${out.redirectUri === this.callback ? 'server' : 'device'})`);
     return shapeLogin(await this.client.call('POST', '/v1/logins/google', out));
   }
 

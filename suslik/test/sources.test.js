@@ -673,3 +673,28 @@ test('WhatsApp behind (2026-12-10): a paused feed says so; a failure ends with o
   assert.match(s.behind.text, /^Feeding into memory is paused: .* The last backup: Imported 2 of 3 phones; \+0303's backup is still uploading from the phone\.$/);
   for (const x of [s]) assert.doesNotMatch(x.behind.text, /\.\./);
 });
+
+test('Gmail account backup switches require a capable host and preserve other choices', async () => {
+  const d = dir();
+  const s = new Sources({ dir: d, graphs: fakeGraphs(), clock: () => NOW });
+  const put = (label, enabled) => s.update('gmail', { backupAccount: { label, enabled } });
+  assert.equal((await s.one('gmail')).backup.accountChoices, undefined);
+  await assert.rejects(put('a', false), /linked Gmail/);
+  const file = s.file('status.json');
+  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  st.sources.gmail.backup.accountSelection = true;
+  st.sources.gmail.backup.accounts.push({ label: 'b', email: 'b@x.org' });
+  s.write(file, st);
+  await assert.rejects(put('unknown', false), /linked Gmail/);
+  await assert.rejects(put('a', 'false'), /linked Gmail/);
+  await assert.rejects(s.update('calendar', { backupAccount: { label: 'a', enabled: false } }), /linked Gmail/);
+  await put('b', false);
+  await put('a', false);
+  await s.update('gmail', { backup: false });
+  await s.update('gmail', { backup: true });
+  const r = await put('a', true);
+  assert.deepEqual(r.backup.accountChoices, [{ label: 'a', email: 'a@x.org', enabled: true },
+    { label: 'b', email: 'b@x.org', enabled: false }]);
+  assert.deepEqual(r.backup.accounts, ['a@x.org', 'b@x.org']);
+  assert.equal(r.memory.on, true);
+});

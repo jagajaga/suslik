@@ -28,7 +28,7 @@ import os
 import re
 import time
 
-from . import approval, browser, domains, passvault, payrecords, store, verbs
+from . import approval, browser, domains, passvault, payrecords, store, vaults, verbs
 from .execute import PAYMENT_UNCERTAIN, Refused, layout
 
 WHY = {
@@ -85,12 +85,55 @@ def origin_site(origin: str) -> tuple[str, str]:
         raise Refused(f"not a page I may log in to or pay on: {e}") from None
 
 
-def _gate() -> None:
+PROTON_KEY = "PROTON_PASS_TOKEN"
+
+
+def proton_addon() -> bool:
+    return (enabled() and bool(os.environ.get("SUSLIK_PROTON_HOME"))
+            and vaults.selected_name() == "protonpass")
+
+
+def proton_field() -> dict | None:
+    if not proton_addon():
+        return None
+    provider = passvault.provider()
+    return {"key": PROTON_KEY, "label": "Proton Pass", "kind": "secret", "required": False,
+            "description": f"Use a personal access token with Viewer access only to the {provider.vault()} vault. "
+                           "Remove it here to disconnect.",
+            "format": {"hint": "pst_…::…", "pattern": ""}, "restartsAssistant": False,
+            "last4": None, "changed": None, "set": os.path.isfile(provider.pat_path())}
+
+
+def change_proton(ops, token: str | None, *, from_link: bool = False) -> str:
+    if not proton_addon():
+        raise ValueError("Proton Pass is not enabled on this install.")
+    if not from_link:
+        from . import proton_link
+        proton_link.login.cancel()
+    try:
+        passvault.provider().replace_token(token)
+    except (vaults.ProviderError, OSError):
+        raise ValueError("Could not check or update Proton Pass. Check the vault name and Viewer access.") from None
+    for grant in approval.grants():
+        if grant["kind"].startswith("login:"):
+            approval.revoke_grant(grant["id"])
+    for rec in store.records():
+        if rec.get("verb") == "login" and rec.get("state") == "pending":
+            ops.finish(rec, "denied", False, "Proton Pass access changed. Request this login again.")
+    return "Proton Pass connected." if token else "Proton Pass disconnected."
+
+
+def _gate(*, purchase: bool = False) -> None:
     if not enabled():
         raise Refused("Logins and payments are switched off on this installation. Only the owner can switch "
                       "them on, on the host (docs/modules/logins.md). Tell them plainly; do not look for another way.")
-    if layout() != "legacy":
+    if purchase and proton_addon():
+        raise Refused("The Proton Pass add-on only handles logins.")
+    if layout() != "legacy" and not (proton_addon() and os.environ.get("DOCKER_HOST") == "tcp://docker-proxy:2375"):
         raise Refused("logins are not available on this layout yet (docs/modules/logins.md)")
+    if proton_addon() and not os.path.isfile(passvault.provider().pat_path()):
+        raise Refused("Connect Proton Pass in Suslik under API keys & secrets → Proton Pass. "
+                      "Never send the token or a password in chat.")
 
 
 def _vault(fn, *a):
@@ -175,7 +218,7 @@ def shot_path(rid: str) -> str:
 def precheck_purchase(rid: str, args: dict) -> dict:
     """Look at the page before the owner is asked. Stores what the host saw (not the assistant's
     words) and the screenshot; returns that evidence."""
-    _gate()
+    _gate(purchase=True)
     origin, site = origin_site(args["origin"])
     r = browser.run({"op": "inspect", "origin": origin, "site": site, "selector": args["selector"],
                      "text": args["button_text"]}, timeout=90)
@@ -271,7 +314,7 @@ def v_login(ops, args):
 
 
 def v_purchase(ops, args):
-    _gate()
+    _gate(purchase=True)
     rid = ops.current["id"]
     ev = store.load_json(evidence_path(rid), None)
     if not ev:

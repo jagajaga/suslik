@@ -185,11 +185,24 @@ def test_the_state_says_set_and_last_four_never_a_value(host, conn):
     st = conn.state()
     assert st["keys"]["SERPAPI_KEY"] == {"set": True, "last4": "1234"}
     assert st["keys"]["TG_API_ID"] == {"set": True, "last4": None}        # too short to show any of it
-    assert st["keys"]["DEEPSEEK_API_KEY"] == {"set": False, "last4": None}
+    assert "DEEPSEEK_API_KEY" not in st["keys"]
     assert "serp-secret-value" not in json.dumps(st)
-    assert [k["key"] for k in st["catalog"]] == C.KEY_NAMES
+    assert [k["key"] for k in st["catalog"]] == [name for name in C.KEY_NAMES if name != "DEEPSEEK_API_KEY"]
     google = next(k for k in st["catalog"] if k["key"] == "GOOGLE_OAUTH_CLIENT_ID")
     assert google["pattern"] and "apps.googleusercontent.com" in google["hint"]
+
+
+def test_retired_key_can_only_be_managed_on_existing_installs(host, conn):
+    key = "DEEPSEEK_API_KEY"
+    with pytest.raises(C.Refused):
+        conn.set_keys(RID, {key: "x" * 24 + "1234"})
+    host._secrets[key] = "x" * 24 + "1234"
+    st = conn.state()
+    assert st["keys"][key] == {"set": True, "last4": "1234"}
+    assert key in [k["key"] for k in st["catalog"]]
+    assert "x" * 24 not in json.dumps(st)
+    assert conn.set_keys(RID, {key: None})["ok"]
+    assert key not in conn.state()["keys"]
 
 
 def test_every_setup_page_key_can_be_set_here():
@@ -2001,3 +2014,42 @@ def test_a_repository_that_cannot_be_made_is_recorded_as_a_failed_backup(tmp_pat
     st = json.load(open(os.path.join(conn.more.base, "backup-status.json")))
     assert st["last_backup_result"] == "failed" and "could not create the repository" in st["last_backup_error"]
     assert not any("--once" in a for a in host.ran)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_google_add_all_then_limit(host, conn, allowed):
+    linked(host)
+    conn._gl = drive_google(G + "drive" if allowed else "", email="new@example.org")
+    login = conn.start_login("google", {"label": "new", "redirectUri": CALLBACK})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    assert {G + s for s in ("drive", "contacts.readonly", "gmail.readonly", "calendar.readonly",
+                            "calendar.events", "gmail.modify", "gmail.compose")} <= set(q["scope"][0].split())
+    conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] == "done", 10)
+    assert (host._secrets.get(C.DRIVE_GATE + "NEW") == "on") == allowed
+    login = conn.start_login("google", {"label": "new", "redirectUri": CALLBACK, "parts": ["gmail"], "drive": False})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    assert set(q["scope"][0].split()) == {"openid", "email", G + "gmail.readonly"}
+
+
+@pytest.mark.parametrize("existing,endpoint,changes,recreate", [
+    (False, True, "", ["google-actions"]),
+    (False, True, "openclaw-gateway", ["openclaw-gateway", "google-actions"]),
+    (False, False, "", ["google-actions", "openclaw-gateway"]),
+    (True, True, "", ["google-actions", "openclaw-gateway"]),
+])
+def test_new_google_account_uses_running_sidecar_without_stopping_bot(host, conn, existing, endpoint, changes, recreate):
+    host._settings.update(MODULES="suslik,gmail,calendar", GATEWAY_GOOGLE_ACTIONS="on")
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": CID, "GOOGLE_OAUTH_CLIENT_SECRET": "client"}
+    if existing:
+        host._secrets["GOOGLE_REFRESH_TOKEN_WORK"] = "old"
+    host.running_extra = ["google-actions"]
+    host.answers["stack-init.py"] = (0, "restart: " + changes)
+    host.answers["inspect"] = (0, "configured" if endpoint else "")
+    conn._gl = FakeGoogle({"refresh_token": "fixture", "id_token": id_token("ann@example.com")})
+    conn._google_finish({"label": "work", "redirect": CALLBACK, "verifier": "sample"}, "fake")
+    assert conn.login("google")["state"] == "done"
+    init = next(a for a in host.ran if "--secrets" in a)
+    assert ("--google-add=work" in init) == (not existing and endpoint)
+    up = next(a for a in host.ran if "--force-recreate" in a)
+    assert up[up.index("--no-deps") + 1:] == recreate

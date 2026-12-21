@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Signing in with a Claude subscription before Create (cloud) or before the command (Linux), so setup never stops
-// halfway to wait for it. The page makes the PKCE pair itself, the person signs in at Claude in a new tab and pastes
-// back the code Claude shows; the page keeps that code with its verifier (`<code>#<state>#<verifier>`) and sends it
-// to the new server the moment the server first answers (the gate's sendSigninCode: only ever to the server). The
-// server trades it for the token at once (scripts/subscription_signin.py, `signin_early` in its status).
-//
-// An authorization code lives only minutes. When the server could not redeem it (`signin_early: "failed"`), the
-// server asks again the usual way (status action `sign-in`) as soon as it answers, and the page says so with a
-// browser notification, so nobody finds setup waiting after walking away.
+// New installations use the server's own sign-in request. Only an old tab that
+// already holds an unused code needs the earlier format while resuming.
+export function resumeSignin(vault, sameServer, now = Date.now()) {
+  const saved = vault.signin();
+  if (!saved) return null;
+  vault.setSignin(null);
+  const age = now - saved.pastedAt;
+  if (!sameServer || !(age >= 0 && age < 8 * 60 * 1000)) return null;
+  const signin = cleanSignin(saved);
+  return signin?.code ? signinPayload(signin.code, signin) : null;
+}
 
 // A copy of scripts/subscription_signin.py CLAUDE (test/signin.test.mjs keeps them equal).
 export const CLAUDE_SIGNIN = {

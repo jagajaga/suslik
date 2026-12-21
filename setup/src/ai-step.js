@@ -92,7 +92,7 @@ export function renderAiStep(deps = {}) {
     const order = AI_CHOICE_ORDER.filter((id) => offered.some((c) => c.id === id));
     choices.replaceChildren(choiceList({
       label: 'Your AI',
-      options: order.map((id) => ({ id, label: AI_CHOICE_TITLES[id] ?? offered.find((c) => c.id === id).label, hint: AI_CHOICE_HINTS[id], tag: id === 'claude-subscription' ? 'Recommended' : null, testid: 'ai-choice-' + id })),
+      options: order.map((id) => ({ id, label: AI_CHOICE_TITLES[id] ?? offered.find((c) => c.id === id).label, hint: AI_CHOICE_HINTS[id], testid: 'ai-choice-' + id })),
       value: form.choice,
       onPick: choose,
     }));
@@ -130,7 +130,6 @@ export function renderAiStep(deps = {}) {
     if (form.choice === 'openai-key') items.push(...input({ label: 'OpenAI API key', testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'));
     if (aiKeyChecker(form.choice)) items.push(keyChecked(aiKeyChecker(form.choice)));
     if (m.asksOpenaiOptional) {
-      items.push(para('Nothing to paste now. Just before your server is made, you sign in with your Claude account, so setup then runs to the end without you.'));
       items.push(disclosure('Optional: an OpenAI key', AI_OPENAI_OPTIONAL_SUMMARY, [
         ...input({ label: AI_OPENAI_OPTIONAL_LABEL, testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'),
         para(AI_OPENAI_OPTIONAL_NOTE, 'note'),

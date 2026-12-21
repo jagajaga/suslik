@@ -772,3 +772,15 @@ test('each WhatsApp phone: its account, sign-in, Business switch and key, docume
   await call('POST', '/api/v1/connect/whatsapp/login', { number: '15550100143', email: 'other@example.org' });
   assert.deepEqual(fake.calls.at(-1).body, { email: 'other@example.org', number: '15550100143' });
 });
+
+test('older Add account uses a server handoff for a web client and preserves desktop sign-in', async () => {
+  const { call, fake } = await setup({ callback: CALLBACK });
+  const redirects = { [CALLBACK]: 'missing', 'http://localhost:8765/': 'missing' };
+  const redirectUri = 'http://127.0.0.1:33311/';
+  for (const [type, expected] of [['', CALLBACK], ['web', CALLBACK], ['desktop', redirectUri]]) {
+    fake.st.google.client = { type, redirects };
+    const r = await call('POST', '/api/v1/connect/google/login', { label: 'extra', redirectUri });
+    assert.equal(r.statusCode, 200);
+    assert.deepEqual(fake.calls.at(-1).body, { label: 'extra', redirectUri: expected });
+  }
+});

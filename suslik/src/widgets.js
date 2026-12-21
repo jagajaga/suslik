@@ -12,6 +12,7 @@
 //   anything else on the gateway's host, and no network.
 import crypto from 'node:crypto';
 import vm from 'node:vm';
+import { mediaError } from './interactive-media.js';
 import { BridgeError } from './bridge.js';
 
 export class WidgetError extends BridgeError {}
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS widgets (
   tool_call_id TEXT,
   title TEXT NOT NULL,
   html TEXT NOT NULL,
+  media TEXT,
   height INTEGER,                          -- preferred inline height in dp (NULL: the app's default)
   sha256 TEXT NOT NULL,
   link_token TEXT NOT NULL,
@@ -85,7 +87,11 @@ export function normalizeWidget (input) {
     if (!Number.isFinite(h)) throw bad('height must be a number of dp');
     height = Math.min(LIMITS.maxHeight, Math.max(LIMITS.minHeight, Math.round(h)));
   }
-  return { title, html, height };
+  if (input.media !== undefined) {
+    const error = mediaError(input.media);
+    if (error) throw bad(error);
+  }
+  return { title, html, height, ...(input.media?.length ? { media: input.media } : {}) };
 }
 
 /** The sandbox of the link's page: an opaque origin, inline code only, nothing leaves. */
@@ -122,7 +128,7 @@ export function withHead (html, head) {
   return m ? m[0] + head + html.slice(m[0].length) : `<!doctype html>${head}${html}`;
 }
 
-export const widgetView = (w) => ({ id: w.id, title: w.title, height: w.height ?? null, size: Buffer.byteLength(w.html), sha256: w.sha256 });
+export const widgetView = (w) => ({ id: w.id, title: w.title, height: w.height ?? null, size: Buffer.byteLength(w.html), sha256: w.sha256, ...(w.media ? { media: JSON.parse(w.media) } : {}) });
 
 export class Widgets {
   constructor ({ store, bridge, config, log = () => {}, fallbackMs = 90_000 }) {
@@ -134,6 +140,9 @@ export class Widgets {
     this.fallbackMs = fallbackMs;
     this.timers = new Map();
     this.db.exec(WIDGETS_SCHEMA);
+    if (!this.db.prepare('PRAGMA table_info(widgets)').all().some(c => c.name === 'media')) {
+      this.db.exec('ALTER TABLE widgets ADD COLUMN media TEXT');
+    }
     bridge.widgets = this;
     if (bridge.mirror) bridge.mirror.widgets = this;
   }
@@ -162,8 +171,8 @@ export class Widgets {
     const id = `w_${crypto.randomBytes(8).toString('hex').slice(0, 12)}`;
     const token = crypto.randomBytes(24).toString('base64url');
     const sha256 = crypto.createHash('sha256').update(w.html).digest('hex');
-    this.db.prepare('INSERT INTO widgets (id, chat_id, user_id, run_id, tool_call_id, title, html, height, sha256, link_token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, chat.id, chat.user_id, runId, tc, w.title, w.html, w.height, sha256, token, nowSec());
+    this.db.prepare('INSERT INTO widgets (id, chat_id, user_id, run_id, tool_call_id, title, html, height, sha256, link_token, created_at, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, chat.id, chat.user_id, runId, tc, w.title, w.html, w.height, sha256, token, nowSec(), w.media ? JSON.stringify(w.media) : null);
     // No run seen (or it never ends): attached on its own after a while.
     const t = setTimeout(() => { this.timers.delete(id); this.attachPending(chat.id, null, { force: true }); }, runId ? this.fallbackMs : 3000);
     t.unref?.();

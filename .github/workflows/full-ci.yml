@@ -1,0 +1,26 @@
+# Run the optional full suite when someone adds the full-ci label to a pull request.
+# GitHub evaluates the newest suite per workflow on a commit. Even a skipped
+# label event in test.yml would hide the required CI verdict from the push.
+name: Optional full CI
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    if: github.repository_owner == 'jagajaga' && github.event.pull_request.head.repo.full_name == github.repository && github.event.label.name == 'full-ci'
+    # GitHub validates every job in test.yml, including skipped jobs, against
+    # this ceiling. The caller has no steps. test.yml defaults to contents: read
+    # and scopes its own jobs. Publishing and the nightly alarm skip PR events.
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: write
+      issues: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/test.yml

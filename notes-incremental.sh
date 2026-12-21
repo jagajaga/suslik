@@ -21,7 +21,7 @@ log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 source_on memory notes || { log "notes-incremental skipping: $SOURCE_OFF_WHY"; exit 0; }
 exec 9>./.notes-incremental.lock
 flock -n 9 || { log "previous notes-incremental still running; skipping"; exit 0; }
-LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}"
+LLM_PROVIDER="${GRAPH_LLM_PROVIDER:?set GRAPH_LLM_PROVIDER in config/instance.env}"
 PASS_EPISODES="${NOTES_PASS_EPISODES:-100}"
 if feeder_cap_paused "$LLM_PROVIDER"; then log "notes-incremental paused: $FEEDER_CAP_WHY"; exit 0; fi
 others=$(python3 scripts/sources.py other-folders notes 2>>"$LOG") \
@@ -43,7 +43,7 @@ fi
 log "notes-incremental START"
 pass_out=$(mktemp "${TMPDIR:-/tmp}/notes-pass.XXXXXX")
 timeout 10800 docker-compose --profile feeder run --rm --no-deps \
-  -e FEEDER_LLM_PROVIDER="$LLM_PROVIDER" -e FEEDER_LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}" -e FEEDER_LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}" \
+  -e FEEDER_LLM_PROVIDER="$LLM_PROVIDER" -e FEEDER_LLM_MODEL="${GRAPH_LLM_MODEL:-}" -e FEEDER_LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-}" \
   -e NOTES_OTHER_FOLDERS="$others" \
   notes-feeder --max-episodes "$eps" "$@" > "$pass_out" 2>&1 </dev/null \
   || echo "[$(date '+%F %T')] notes-feeder exited non-zero (resumes next run)" >> "$pass_out"

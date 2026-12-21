@@ -77,7 +77,7 @@ test('the card shows the command and the build checksum, and offers the pasted a
   const card = renderLinux(model, deps);
   assert.equal(shownCommand(card).code, model.command);
   assert.ok(model.command.includes(`echo '${'f'.repeat(64)}  suslik-setup.sh' | sha256sum -c -`));
-  assert.ok(card.body.some((b) => b?.code === 'f'.repeat(64) && b.id === 'linux-checksum'));
+  assert.ok(card.body.find((el) => el?.testid === 'linux-verify').body.some((b) => b?.code === 'f'.repeat(64) && b.id === 'linux-checksum'));
   // the machine reports back by itself; pasting is a closed fallback
   const paste = card.body.find((b) => b?.testid === 'linux-paste');
   assert.equal(paste.open, false);

@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jagajaga/suslik/suslik/contracts/agents/v1/agents.schema.json",
+  "title": "Suslik personal agents, contract agents/v1",
+  "description": "An agent is data: a goal, a schedule, the fields it finds, the layouts that show them and the actions on them. Nothing here names a domain. Timestamps are Unix seconds; money is in the budget's currency. Readers ignore fields they do not know and draw a layout type they do not know as a plain list (UnknownLayout). The top level is a Bundle: one agent with its runs, items and rules, as the golden fixtures are.",
+  "$ref": "#/$defs/Bundle",
+  "$defs": {
+    "Id": { "type": "string", "pattern": "^[A-Za-z0-9._:@-]{1,64}$" },
+    "Key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "A field key or pipeline status id." },
+    "Ts": { "type": "integer", "minimum": 0, "description": "Unix seconds." },
+    "Hhmm": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+    "Day": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "Url": { "type": "string", "pattern": "^(https?|suslik)://", "maxLength": 2000 },
+    "Icon": {
+      "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$",
+      "description": "A name from the closed icon set: open, link, star, thumbs_up, thumbs_down, hide, check, bell, calendar, send, reply, call, map, compare, trash, more. An unknown name draws no icon."
+    },
+
+    "Bundle": {
+      "type": "object",
+      "required": ["schema", "agent"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "agents/v1" },
+        "agent": { "$ref": "#/$defs/Agent" },
+        "runs": { "type": "array", "items": { "$ref": "#/$defs/Run" } },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/ResultItem" } },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/Rule" } }
+      }
+    },
+
+    "Agent": {
+      "type": "object",
+      "required": ["id", "title", "emoji", "goal", "state", "pauseReason", "schedule", "budget", "notify", "permissions", "fields", "layouts", "createdAt", "updatedAt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "emoji": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "goal": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "What the owner asked for, in their words." },
+        "state": { "enum": ["draft", "running", "paused", "finished", "stopped"] },
+        "pauseReason": { "enum": [null, "user", "budget", "error", "ended"], "description": "Why it is paused or finished; null while draft or running." },
+        "schedule": { "$ref": "#/$defs/Schedule" },
+        "ends": { "$ref": "#/$defs/Ends" },
+        "budget": { "$ref": "#/$defs/Budget" },
+        "sources": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/Source" } },
+        "notify": { "$ref": "#/$defs/Notify" },
+        "permissions": {
+          "type": "array", "uniqueItems": true, "minItems": 1,
+          "items": { "enum": ["look", "teach", "act"] },
+          "description": "What its actions may do. act is never done directly: it becomes a Send/Approve card."
+        },
+        "fields": { "type": "array", "minItems": 1, "maxItems": 40, "items": { "$ref": "#/$defs/FieldDef" } },
+        "pipeline": {
+          "type": "array", "maxItems": 12, "items": { "$ref": "#/$defs/PipelineStatus" },
+          "description": "The statuses an item moves through, in order; the first is where new items start."
+        },
+        "actions": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/Action" }, "description": "Actions every item offers (an item may add its own)." },
+        "layouts": { "type": "array", "minItems": 1, "maxItems": 6, "items": { "$ref": "#/$defs/Layout" } },
+        "chatId": { "type": ["integer", "null"], "description": "Its own chat, where it reports and is asked." },
+        "createdFrom": { "type": ["integer", "null"], "description": "The chat it was drafted in." },
+        "template": { "type": ["string", "null"], "maxLength": 64 },
+        "createdAt": { "$ref": "#/$defs/Ts" },
+        "updatedAt": { "$ref": "#/$defs/Ts" },
+        "lastRunAt": { "type": ["integer", "null"] },
+        "nextRunAt": { "type": ["integer", "null"] },
+        "counts": {
+          "type": "object", "additionalProperties": false,
+          "properties": { "items": { "type": "integer", "minimum": 0 }, "new": { "type": "integer", "minimum": 0 }, "runs": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    },
+
+    "Schedule": {
+      "type": "object",
+      "required": ["everyMinutes"],
+      "additionalProperties": false,
+      "properties": {
+        "everyMinutes": { "type": "integer", "minimum": 15, "maximum": 10080 },
+        "activeHours": {
+          "type": "object", "required": ["from", "to"], "additionalProperties": false,
+          "properties": { "from": { "$ref": "#/$defs/Hhmm" }, "to": { "$ref": "#/$defs/Hhmm" } },
+          "description": "Runs only between these local times; to < from spans midnight."
+        },
+        "days": { "type": "array", "uniqueItems": true, "items": { "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] } },
+        "timeZone": { "type": ["string", "null"], "maxLength": 64, "description": "IANA zone; null follows the owner's current zone (Settings ▸ Time zone)." }
+      }
+    },
+    "Ends": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "date": { "$ref": "#/$defs/Day" },
+        "condition": { "type": "string", "maxLength": 500, "description": "In words; the agent reports when it is met." }
+      }
+    },
+    "Budget": {
+      "type": "object",
+      "required": ["currency", "perDay", "total", "spentToday", "spentTotal"],
+      "additionalProperties": false,
+      "properties": {
+        "currency": { "const": "USD" },
+        "perDay": { "type": "number", "minimum": 0 },
+        "total": { "type": "number", "minimum": 0 },
+        "spentToday": { "type": "number", "minimum": 0 },
+        "spentTotal": { "type": "number", "minimum": 0 },
+        "warned": { "type": "boolean", "description": "The 80% warning has been posted for the current limit." },
+        "resumesAt": { "type": ["integer", "null"], "description": "Paused by the daily limit: when it resumes by itself (the next local midnight). null when the total is spent: the owner raises it." }
+      }
+    },
+    "Source": {
+      "type": "object", "required": ["label"], "additionalProperties": false,
+      "properties": { "label": { "type": "string", "minLength": 1, "maxLength": 120 }, "url": { "$ref": "#/$defs/Url" } }
+    },
+    "Notify": {
+      "type": "object", "required": ["mode", "push"], "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["new-only", "every-run", "summary-daily"] },
+        "push": { "enum": ["matches", "none"], "description": "matches: a push for each new or changed item the agent marks as a match." }
+      }
+    },
+    "FieldDef": {
+      "type": "object", "required": ["key", "label", "type"], "additionalProperties": false,
+      "properties": {
+        "key": { "$ref": "#/$defs/Key" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "type": { "$ref": "#/$defs/FieldType" },
+        "unit": { "type": "string", "maxLength": 12 }
+      }
+    },
+    "FieldType": { "enum": ["text", "money", "number", "date", "image", "link", "geo", "status"] },
+    "PipelineStatus": {
+      "type": "object", "required": ["id", "label"], "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/Key" }, "label": { "type": "string", "minLength": 1, "maxLength": 32 }, "final": { "type": "boolean" } }
+    },
+
+    "Layout": {
+      "type": "object",
+      "required": ["id", "type"],
+      "additionalProperties": false,
+      "description": "How items are drawn. Roles name field keys. Known types: cards, table, tracker, checklist, report, map; any other type is drawn as a plain list of each item's title and fields.",
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "type": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "title": { "type": "string", "maxLength": 40 },
+        "titleField": { "$ref": "#/$defs/Key" },
+        "subtitleField": { "$ref": "#/$defs/Key" },
+        "imageField": { "$ref": "#/$defs/Key" },
+        "primaryField": { "$ref": "#/$defs/Key", "description": "The one value shown large (a price, a score)." },
+        "metaFields": { "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/Key" } },
+        "columns": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/Key" } },
+        "sort": {
+          "type": "object", "required": ["field", "dir"], "additionalProperties": false,
+          "properties": { "field": { "$ref": "#/$defs/Key" }, "dir": { "enum": ["asc", "desc"] } }
+        },
+        "series": {
+          "type": "array", "minItems": 1, "maxItems": 4,
+          "items": {
+            "type": "object", "required": ["field"], "additionalProperties": false,
+            "properties": { "field": { "$ref": "#/$defs/Key" }, "label": { "type": "string", "maxLength": 40 } }
+          },
+          "description": "tracker: numeric or money fields plotted over time from each item's points."
+        },
+        "threshold": {
+          "type": "object", "required": ["value", "direction"], "additionalProperties": false,
+          "properties": {
+            "value": { "type": "number" },
+            "direction": { "enum": ["below", "above"], "description": "A point on this side of the value is a match." },
+            "label": { "type": "string", "maxLength": 40 }
+          }
+        },
+        "doneStatus": { "$ref": "#/$defs/Key", "description": "checklist: the pipeline status that means ticked." },
+        "bodyField": { "$ref": "#/$defs/Key", "description": "report: the text field holding each section's markdown." },
+        "geoField": { "$ref": "#/$defs/Key" },
+        "statuses": { "type": "array", "items": { "$ref": "#/$defs/Key" }, "description": "Only items in these statuses (default: all)." }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "cards" } } }, "then": { "required": ["titleField"] } },
+        { "if": { "properties": { "type": { "const": "table" } } }, "then": { "required": ["columns"] } },
+        { "if": { "properties": { "type": { "const": "tracker" } } }, "then": { "required": ["series", "titleField"] } },
+        { "if": { "properties": { "type": { "const": "checklist" } } }, "then": { "required": ["titleField", "doneStatus"] } },
+        { "if": { "properties": { "type": { "const": "report" } } }, "then": { "required": ["titleField", "bodyField"] } },
+        { "if": { "properties": { "type": { "const": "map" } } }, "then": { "required": ["titleField", "geoField"] } }
+      ]
+    },
+
+    "Value": {
+      "description": "A typed field value; type says how to draw it.",
+      "oneOf": [
+        { "type": "object", "required": ["type", "value"], "additionalProperties": false,
+          "properties": { "type": { "const": "text" }, "value": { "type": "string", "maxLength": 20000 } } },
+        { "type": "object", "required": ["type", "amount", "currency"], "additionalProperties": false,
+          "properties": { "type": { "const": "money" }, "amount": { "type": "number" }, "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }, "period": { "enum": ["once", "day", "week", "month", "year"] } } },
+        { "type": "object", "required": ["type", "value"], "additionalProperties": false,
+          "properties": { "type": { "const": "number" }, "value": { "type": "number" }, "unit": { "type": "string", "maxLength": 12 } } },
+        { "type": "object", "required": ["type", "value"], "additionalProperties": false,
+          "properties": { "type": { "const": "date" }, "value": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|[+-][0-9]{2}:[0-9]{2})?)?$" } } },
+        { "type": "object", "required": ["type", "urls"], "additionalProperties": false,
+          "properties": { "type": { "const": "image" }, "urls": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/Url" } } } },
+        { "type": "object", "required": ["type", "url"], "additionalProperties": false,
+          "properties": { "type": { "const": "link" }, "url": { "$ref": "#/$defs/Url" }, "label": { "type": "string", "maxLength": 120 } } },
+        { "type": "object", "required": ["type", "lat", "lon"], "additionalProperties": false,
+          "properties": { "type": { "const": "geo" }, "lat": { "type": "number", "minimum": -90, "maximum": 90 }, "lon": { "type": "number", "minimum": -180, "maximum": 180 }, "label": { "type": "string", "maxLength": 120 } } },
+        { "type": "object", "required": ["type", "value"], "additionalProperties": false,
+          "properties": { "type": { "const": "status" }, "value": { "type": "string", "maxLength": 40 }, "tone": { "enum": ["neutral", "good", "warn", "bad"] } } }
+      ]
+    },
+
+    "Media": {
+      "type": "array", "maxItems": 20,
+      "items": {
+        "type": "object", "required": ["type", "url"], "additionalProperties": false,
+        "properties": {
+          "type": { "enum": ["image", "video"] },
+          "url": { "type": "string", "pattern": "^https://", "maxLength": 2000 },
+          "preview": { "type": "string", "pattern": "^https://", "maxLength": 2000 },
+          "caption": { "type": "string", "maxLength": 300 }
+        }
+      }
+    },
+    "ResultItem": {
+      "type": "object",
+      "required": ["id", "agentId", "key", "fields", "status", "firstSeen", "lastChanged", "history", "actions"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "agentId": { "$ref": "#/$defs/Id" },
+        "key": { "type": "string", "minLength": 1, "maxLength": 300, "description": "The agent's stable key for the thing (its id or URL): the same key is the same item." },
+        "media": { "$ref": "#/$defs/Media" },
+        "layout": { "type": ["string", "null"], "description": "The layout id it belongs to; null: every layout." },
+        "fields": { "type": "object", "propertyNames": { "$ref": "#/$defs/Key" }, "additionalProperties": { "$ref": "#/$defs/Value" } },
+        "status": { "$ref": "#/$defs/Key" },
+        "match": { "type": "boolean", "description": "The agent says this is what the owner is looking for (push when notify.push is matches)." },
+        "unread": { "type": "boolean", "description": "New or changed since the owner last opened the agent." },
+        "firstSeen": { "$ref": "#/$defs/Ts" },
+        "lastChanged": { "$ref": "#/$defs/Ts" },
+        "points": {
+          "type": "object", "propertyNames": { "$ref": "#/$defs/Key" },
+          "additionalProperties": {
+            "type": "array", "maxItems": 1000,
+            "items": { "type": "object", "required": ["ts", "value"], "additionalProperties": false,
+              "properties": { "ts": { "$ref": "#/$defs/Ts" }, "value": { "type": "number" } } }
+          },
+          "description": "tracker: past values of numeric and money fields, oldest first."
+        },
+        "history": { "type": "array", "items": { "$ref": "#/$defs/HistoryEntry" } },
+        "actions": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/Action" } }
+      }
+    },
+    "HistoryEntry": {
+      "type": "object", "required": ["ts", "kind", "text"], "additionalProperties": false,
+      "properties": {
+        "ts": { "$ref": "#/$defs/Ts" },
+        "kind": { "enum": ["seen", "changed", "status", "action", "note"] },
+        "text": { "type": "string", "maxLength": 500 },
+        "changes": {
+          "type": "object", "propertyNames": { "$ref": "#/$defs/Key" },
+          "additionalProperties": { "type": "object", "additionalProperties": false, "properties": { "from": {}, "to": {} } }
+        },
+        "actionId": { "$ref": "#/$defs/Id" },
+        "cardId": { "type": "string", "maxLength": 64, "description": "The approval card an act action went through." },
+        "runId": { "$ref": "#/$defs/Id" }
+      }
+    },
+
+    "Action": {
+      "type": "object", "required": ["id", "label", "kind"], "additionalProperties": false,
+      "description": "look: the app does it (open a link, show a field, compare). teach: sent to the agent's memory and applied from its next run. act: the agent prepares it and the owner approves a Send/Approve card; only then is it done. No exception.",
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "icon": { "$ref": "#/$defs/Icon" },
+        "kind": { "enum": ["look", "teach", "act"] },
+        "payload": { "$ref": "#/$defs/ActionPayload" }
+      }
+    },
+    "ActionPayload": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "open": { "$ref": "#/$defs/Key", "description": "look: the link field to open." },
+        "compare": { "type": "boolean", "description": "look: add to the compare tray." },
+        "feedback": { "enum": ["up", "down"], "description": "teach: more like this / fewer like this." },
+        "setStatus": { "$ref": "#/$defs/Key", "description": "teach or look: move the item to this pipeline status." },
+        "rule": { "type": "string", "maxLength": 500, "description": "teach: a rule in words for the next runs." },
+        "ask": { "type": "boolean", "description": "teach: the app asks the owner for a short note sent with it." },
+        "intent": { "type": "string", "maxLength": 500, "description": "act: what the agent should prepare, in words." }
+      }
+    },
+
+    "Rule": {
+      "type": "object", "required": ["id", "agentId", "text", "kind", "createdAt", "active"], "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "agentId": { "$ref": "#/$defs/Id" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "kind": { "enum": ["rule", "feedback"] },
+        "itemId": { "type": ["string", "null"] },
+        "createdAt": { "$ref": "#/$defs/Ts" },
+        "active": { "type": "boolean", "description": "false once undone." }
+      }
+    },
+
+    "Run": {
+      "type": "object", "required": ["id", "agentId", "startedAt", "endedAt", "status", "cost", "summary"], "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "agentId": { "$ref": "#/$defs/Id" },
+        "startedAt": { "$ref": "#/$defs/Ts" },
+        "endedAt": { "type": ["integer", "null"] },
+        "status": { "enum": ["running", "ok", "error", "budget", "skipped"] },
+        "cost": { "type": "number", "minimum": 0 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "counts": {
+          "type": "object", "additionalProperties": false,
+          "properties": { "found": { "type": "integer", "minimum": 0 }, "new": { "type": "integer", "minimum": 0 }, "changed": { "type": "integer", "minimum": 0 } }
+        },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/Step" } }
+      }
+    },
+    "Step": {
+      "type": "object", "required": ["ts", "kind", "text"], "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1, "description": "Increasing per agent; SSE resumes after it (Last-Event-ID)." },
+        "runId": { "$ref": "#/$defs/Id" },
+        "ts": { "$ref": "#/$defs/Ts" },
+        "kind": { "enum": ["info", "find", "skip", "action", "error"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "screenshot": { "$ref": "#/$defs/Url" },
+        "link": { "$ref": "#/$defs/Url" },
+        "itemId": { "$ref": "#/$defs/Id" },
+        "ruleId": { "$ref": "#/$defs/Id", "description": "The rule this step applied (Undo this rule)." }
+      }
+    },
+
+    "StreamEvent": {
+      "description": "One SSE message of GET /api/v1/agents/:id/stream: `event:` is the type, `data:` this object's data as JSON.",
+      "type": "object", "required": ["type", "data"], "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["step", "run", "item", "agent"] },
+        "data": { "type": "object" }
+      }
+    }
+  }
+}

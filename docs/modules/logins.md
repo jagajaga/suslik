@@ -36,7 +36,7 @@ assistant  ◀── "logged in as j***@e***.com"  ─────────�
 **Where the secrets live.** In your password manager, in one vault (default `Bot`, a Proton
 Pass vault). `LOGINS_PROVIDER` says which manager. The
 host reads it with the manager's official CLI; its session lives under
-`~/.local/state/suslik/logins/` (mode 700), a directory no container mounts. Each secret
+`~/.local/state/suslik/logins/` (mode 700) or in the worker’s private Proton Pass mount. Each secret
 is read only when a login runs, held in the service's memory in an object that cannot be
 printed or serialised, handed to the filler on its standard input, and dropped. The
 non-secret index (item ids, sites, a masked user name) is cached for ten minutes in
@@ -49,10 +49,12 @@ and do not change with the manager. Every manager passes the same conformance su
 (`tests/test_vault_providers.py`) against a fake of its CLI.
 
 **How filling works.** The browser runs inside the gateway container and listens for the
-DevTools protocol on that container's loopback only. The host starts a throw-away container
-that joins the gateway's network namespace and nothing else of it: own process namespace (the
-gateway cannot see its memory or input), no mounts but the script, read-only, no capabilities,
-an unprivileged user, removed when done. It attaches to the one tab on the requested origin
+DevTools protocol on that container's loopback only. Compose starts a separate
+`browser-helper` with the selfadmin profile. It shares only the gateway's network namespace.
+Its only mount is the read-only script. It runs unprivileged with no capabilities or open
+listener. Each request starts a fresh process over stdin through the project's Docker proxy.
+The process exits after one reply. The standalone host still uses a temporary container.
+The helper attaches to the one tab on the requested origin
 and runs its checks and actions in an **isolated JavaScript world** (the page's scripts cannot
 replace the functions it uses), each check in the same synchronous call as the action it
 guards:
@@ -195,7 +197,7 @@ Settings (`config/instance.env`, none writable by the assistant):
 | `LOGINS_VAULT` | `Bot` | the only vault read |
 | `LOGINS_NOTIFY_ALWAYS` | `on` | FYI message when a login runs on an "always" grant |
 | `LOGINS_LOGOUT_AFTER_PURCHASE` | `on` | clear the site's cookies after the host pressed Pay |
-| `LOGINS_FILLER_IMAGE` | `python:3.11-slim` | the image of the filler container (needs Python 3.9+) |
+| `LOGINS_FILLER_IMAGE` | `python:3.11-slim` | standalone host only. Compose uses the stack's pinned Python image |
 | `LOGINS_PASS_CLI` | `pass-cli` on PATH, else `~/.local/bin/pass-cli` | Proton Pass: the CLI binary |
 
 ## What the assistant can and cannot do
@@ -253,8 +255,46 @@ result=…`, approvals, grants).
   names (`urls`, `username`, `email`, `totp_uri`). `scripts/logins check` shows whether it
   reads your vault.
 - Proton token sessions expire every two hours. Log the host out when you stop using logins.
-- The packaged ("hardened") layout is not supported yet: the filler is started with the host's
-  Docker.
+- The packaged layout supports the personal Proton Pass add-on through the isolated browser helper.
+  The add-on only handles logins. Existing payment settings are independent.
+
+## Connect from Suslik on a packaged server
+
+The owner prepares a private directory outside the checkout and shared data tree. Put the official
+executable at `pass-cli` inside it and create `state/` there with mode 700, owned by the worker user.
+Set `PROTON_PASS_ADDON_DIR` to that absolute directory and `LOGINS=on`, with the Proton Pass provider.
+Recreate selfadmin with the browser helper and updated secrets panel. Only selfadmin mounts this directory.
+
+In **Settings → Connections → Add a service → Proton Pass**, choose **Sign in with Proton**.
+By default use a separate Proton account with Viewer access to the shared Bot vault.
+
+For a personal installation, set `PROTON_PASS_PRIMARY=on` and use your main account.
+Complete the [browser login](https://developer.proton.me/pass-cli/reference/login) on
+Proton's site, then return to the same device in Suslik. Tap **Choose a vault**,
+select one vault, and tap **Connect vault** within five minutes. To change vaults,
+disconnect and sign in again. Sign out of the add-on before changing modes.
+
+The temporary session has account access during setup. Suslik reads vault metadata
+and waits for the owner's choice before requesting Viewer access by share ID.
+The picker uses a short-lived link issued to the device that started sign-in.
+Keep that link private. The browser sends the ticket in a POST body and removes
+it from the address bar. Normal connection status never contains vault names or
+selection links. Cancelling or letting the selection expire ends the session.
+The worker rejects tokens that can see multiple vaults in this mode.
+
+The owner starts sign-in through the authenticated Connections API. Only that start response
+contains the Proton URL. The temporary account session runs inside selfadmin in memory-backed
+storage. It creates a three-month Viewer token for the configured vault. The worker verifies
+that token before saving it and drops the temporary session. Suslik does not renew the token
+on its own. Disconnect and sign in again when it expires.
+
+If the account cannot grant Viewer access or needs a separate Pass password, use the signed
+**Secrets → API keys & secrets → Proton Pass** field to save a
+[personal access token](https://developer.proton.me/pass-cli/reference/pat) with Viewer access
+only to Bot. Never send the token, password or browser sign-in URL in chat.
+
+Disconnect clears local access, the site index and login grants. Revoke the token in Proton to
+invalidate it elsewhere. Existing website sessions need their own logout.
 
 ## Tests
 

@@ -3,7 +3,7 @@ import Gate.Csp
 
 deriving instance DecidableEq for SourceExpr
 
-#guard renderDirective connectSrc = b!"connect-src https://api.hetzner.cloud https://api.hetzner.com https://api.digitalocean.com https://api.anthropic.com https://api.openai.com https://api.elevenlabs.io https://api.deepseek.com https://api.fireflies.ai https://ntfy.sh https://*.sslip.io https://*.nip.io"
+#guard renderDirective connectSrc = b!"connect-src https://api.hetzner.cloud https://api.hetzner.com https://api.digitalocean.com https://api.anthropic.com https://api.openai.com https://api.elevenlabs.io https://api.fireflies.ai https://ntfy.sh https://*.sslip.io https://*.nip.io"
 -- the key services and the relay, by exact name only
 #guard cspAllows connectSrc b!"https" b!"api.anthropic.com"
 #guard cspAllows connectSrc b!"https" b!"ntfy.sh"

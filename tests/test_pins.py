@@ -83,7 +83,7 @@ def test_the_build_matrix_covers_every_dockerfile_of_the_public_tree():
     assert "graphiti/memgraph/Dockerfile" in built
     # the Suslik server's two images are built by suslik/deploy/deploy.sh, and their bases are pinned
     assert {d for d in pins.dockerfiles() if d.startswith(pins.OWN_PROJECTS)} == {
-        "suslik/Dockerfile", "suslik/meetings/server/Dockerfile"}
+        "suslik/Dockerfile", "suslik/meetings/server/Dockerfile", "suslik/photo-plan/Dockerfile"}
     assert len({m["name"] for m in pins.build_matrix()}) == len(pins.build_matrix())
 
 
@@ -235,3 +235,16 @@ def test_a_registry_that_never_answers_is_unanswered_after_every_attempt():
     with pytest.raises(pins.TagGone):
         pins.resolve("caddy:2.11.7", opener=reg, sleep=slept.append)
     assert len(reg.seen) == 1                                  # "no such tag" is an answer: no retry
+
+
+def test_photo_geometry_is_a_separate_offline_build():
+    from pathlib import Path
+    import yaml
+
+    root = Path(pins.ROOT, "suslik/photo-plan")
+    service = yaml.safe_load((root / "compose.yml").read_text())["services"]["geometry"]
+    assert (root / service["build"] / "Dockerfile").is_file()
+    assert service["network_mode"] == "none"
+    assert service["read_only"] and service["cap_drop"] == ["ALL"]
+    assert not service.get("ports")
+    assert [v["target"] for v in service["volumes"]] == ["/run/vision"]

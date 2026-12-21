@@ -211,6 +211,7 @@ export function cleanSettings (id, raw, spec = LEGACY_SPEC[id]) {
   const out = { memory: !isConnector(id, spec), since: null, priority: 'normal', backup: true };
   if (typeof r.memory === 'boolean') out.memory = r.memory;
   if (typeof r.backup === 'boolean') out.backup = r.backup;
+  if (id === 'gmail' && Array.isArray(r.backupDisabled)) out.backupDisabled = r.backupDisabled;
   if (mem.priority && PRIORITIES.includes(r.priority)) out.priority = r.priority;
   if (mem.since && isDay(r.since)) out.since = r.since;
   return out;
@@ -452,6 +453,9 @@ export class Sources {
         lastRun: b.last || null,
         newest: day(b.newest || ''), canRunNow: set.backup,
         ...(Array.isArray(b.phones) ? { phones: b.phones } : {}),
+        ...(id === 'gmail' && b.accountSelection === true && Array.isArray(b.accounts)
+          ? { accountChoices: b.accounts.map(({ label, email }) => ({ label, email, enabled: !set.backupDisabled?.includes(label) })) }
+          : {}),
         ...(Array.isArray(b.accounts) ? { accounts: b.accounts.map((a) => String(a.email || a.label || '')) } : {}),
       };
     }
@@ -530,6 +534,17 @@ export class Sources {
         if (!spec.backup) throw new SourcesError(400, 'This source has no backup or sync');
         if (typeof v !== 'boolean') throw new SourcesError(400, 'backup is true or false');
         cur.backup = v;
+      } else if (k === 'backupAccount') {
+        const backup = readJson(this.file('status.json'), null)?.sources?.[id]?.backup;
+        if (id !== 'gmail' || !spec.backup || backup?.accountSelection !== true ||
+            typeof v?.enabled !== 'boolean' || typeof v.label !== 'string' || !v.label ||
+            !Array.isArray(backup.accounts) || !backup.accounts.some((a) => a.label === v.label)) {
+          throw new SourcesError(400, 'Choose a linked Gmail account and set enabled to true or false');
+        }
+        const disabled = new Set(cur.backupDisabled || []);
+        if (v.enabled) disabled.delete(v.label);
+        else disabled.add(v.label);
+        cur.backupDisabled = [...disabled];
       } else if (k === 'since') {
         if (!spec.memory?.since) throw new SourcesError(400, 'This source has no start date');
         if (v !== null && !isDay(v)) throw new SourcesError(400, 'since is a date (YYYY-MM-DD) or null');

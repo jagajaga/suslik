@@ -31,15 +31,16 @@ export function hetznerCatalog(locationsJson, serverTypesJson) {
   const regions = locations.map((l) => ({ id: l.name, label: l.city + ', ' + l.country }));
   const sizes = [];
   for (const t of parseBody(serverTypesJson).server_types ?? []) {
-    if (t.deprecated === true || !(t.memory >= 2)) continue;
-    const blocked = new Set();
-    for (const l of t.locations ?? []) if (l.deprecation) blocked.add(l.name);
+    if (t.deprecated === true || t.deprecation || !(t.memory >= 2)) continue;
+    // A quoted price can outlive availability at that location.
+    const offered = Array.isArray(t.locations)
+      ? new Set(t.locations.filter((l) => !l.deprecation && l.available !== false).map((l) => l.name)) : null;
     const where = [];
     const perRegion = {};
     let price = null;
     for (const p of t.prices ?? []) {
       const loc = p[PRICE_PLACE];
-      if (blocked.has(loc) || !regions.some((r) => r.id === loc)) continue;
+      if ((offered && !offered.has(loc)) || !regions.some((r) => r.id === loc)) continue;
       where.push(loc);
       perRegion[loc] = Number(p.price_monthly.gross);
       price ??= perRegion[loc];
@@ -84,12 +85,17 @@ export function doCatalog(regionsJson, sizesJson) {
   return { regions, sizes };
 }
 
-// The size to preselect in a region: the cheapest with at least 4 GB; failing that the cheapest there.
+// Prefer the cheapest 16 GB plan. If none is sold, use the closest smaller
+// size instead of silently upsizing to a more expensive server.
+export const RECOMMENDED_GB = 16;
+
 export function defaultSize(sizes, region) {
   const here = sizesIn(sizes, region);
-  const big = here.filter((s) => s.memGb >= 4);
-  const pool = big.length > 0 ? big : here;
-  return pool.length > 0 ? pool[0].id : null;
+  let best = null;
+  for (const s of here) {
+    if (s.memGb <= RECOMMENDED_GB && (!best || s.memGb > best.memGb)) best = s;
+  }
+  return (best ?? here[0])?.id ?? null;
 }
 
 // The sizes a region offers, with the label priced for that region.

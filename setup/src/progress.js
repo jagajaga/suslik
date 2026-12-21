@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Live progress of a setup (contract §3): a pure model fed by status answers, and its view.
 import { backupProgress } from './backups.js';
+import { signinProblem } from './signin.js';
+import { field } from './ui.js';
 
 const PROGRESS_MIN = 60000;
 const PROGRESS_UNANSWERED_MS = 20 * PROGRESS_MIN;
@@ -49,7 +51,7 @@ export const PROGRESS_TEXT = {
   finished: 'This setup is finished and its result was already collected (an app connected, or a day passed). Sign in with the owner credentials instead.',
   unanswered: 'The server has not answered for 20 minutes.',
   slow: 'This is taking longer than usual.',
-  deleted: 'Deleted. Nothing more is billed for it.',
+  deleted: 'Server deleted. Backup storage may still be billed separately.',
   startAgain: 'Start again',
   waiting: 'Waiting for the server to answer',
   // the failure panel's chip for the same wait: short enough to stay one line on a phone
@@ -71,15 +73,15 @@ export const PROGRESS_TEXT = {
   answersAgain: 'Your server asks for your answers again. Check them and send them.',
   sendingKeys: 'Sending your extra keys to your server…',
   // The late round (status action keys, late): everything else is done, and the services step below still has open rows.
-  servicesOpen: 'Suslik is installed. Finish Connect your services below, Connect or Skip on each, and setup completes.',
+  servicesOpen: 'Choose services or continue without them.',
   sendingServices: 'Sending what you connected to your server…',
   // The provider says the new server is off: its cloud-init switches it off when setup stops before the
   // server can answer this page (the download, Docker, fetching Suslik, the certificate).
   switchedOff: 'Switched off',
   stoppedEarly: 'Setup stopped on your new server before it could report back, so the server switched itself off.',
-  stoppedEarlyHint: 'It could not download Suslik, install Docker or get its secure address. That is usually a passing problem at the provider or at GitHub.',
-  tryAgain: 'Try again',
-  tryAgainHint: 'Try again deletes this server and creates a new one with the same answers.',
+  stoppedEarlyHint: 'It could not download Suslik, install Docker or get its secure address.',
+  tryAgain: 'Replace server',
+  tryAgainHint: 'Replacing deletes this server and creates a new one with the same settings.',
   late: 'This is taking longer than usual. Likely causes:',
 };
 
@@ -110,11 +112,11 @@ export const PROGRESS_LATE_CAUSES = {
 // the person types a code shown here into the provider's page instead (user_code).
 export const PROGRESS_SIGNIN = {
   title: 'Sign in with your Claude account',
-  waits: 'Setup waits here until you do. It takes about a minute.',
+  waits: 'Use the link below so the code matches this server.',
   pasteSteps: [
-    'Click Open the sign-in page. A Claude page opens in a new tab: sign in with the account you pay for, and click Authorize.',
-    'Claude then shows a code. Copy all of it: it has a # in the middle.',
-    'Come back to this tab, paste the code in the box below and click Send.',
+    'Open Claude in a new tab and click Authorize.',
+    'Claude shows a code. Copy all of it, including the #.',
+    'Come back to this tab, paste the code and click Send.',
   ],
   codeSteps: [
     'Click Open the sign-in page. A page opens in a new tab: sign in with the account you pay for.',
@@ -136,6 +138,10 @@ export function progressInputFromNote(note) {
       try { body = JSON.parse(new TextDecoder().decode(note.body)); } catch (e) { body = null; }
     }
     return { type: 'status', http: note.status, body };
+  }
+  if (note.kind === 'posted' && (note.op === 'signinCode' || note.op === 10)) return { type: 'signinPost', http: note.status };
+  if ((note.kind === 'invalid' && note.what === 'sign-in code') || (note.kind === 'ignored' && note.why === 'server not shown')) {
+    return { type: 'signinPost', http: 0 };
   }
   if (note.kind === 'serverKnown') return { type: 'server', id: note.id, name: note.name, host: note.host };
   if (note.kind === 'deleted') return { type: 'deleted' };
@@ -264,7 +270,7 @@ function progressStepFailure(m, failed) {
     message: progressSentence(String(failed.message || '')),
     logTail: String(failed.log_tail || ''),
     answers,
-    actions: answers ? (cloud ? ['answers', 'delete'] : ['answers']) : cloud ? ['retry', 'delete', 'keep'] : ['retry'],
+    actions: answers ? (cloud ? ['answers', 'delete'] : ['answers']) : cloud ? ['retry', 'delete'] : ['retry'],
     hint: answers ? (cloud ? PROGRESS_CLOUD_ANSWERS_HINT : null) : cloud ? null : 'Or fix the machine and run the command again.',
   };
 }
@@ -385,7 +391,12 @@ function progressRows(m, now) {
       : m.failure && m.failure.answers && m.failure.step === id ? PROGRESS_TEXT.stoppedForAnswers : PROGRESS_TEXT.stopped;
     // Backups the owner chose not to have are skipped, not done: no tick beside "First backup".
     const shown = id === 'backups' && state === 'done' && m.backup && m.backup.state === 'off' ? 'skipped' : state;
-    rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state: shown, elapsed: note ? null : elapsed, note });
+    const waiting = id === 'assistant' && state === 'running' && m.action?.kind === 'sign-in';
+    const label = waiting ? (m.action.provider === 'claude-subscription' ? 'Waiting for Claude sign-in' : 'Waiting for sign-in')
+      : id === 'assistant' && state === 'running' ? 'Starting the assistant'
+        : id === 'suslik' && state === 'running' ? 'Preparing your account'
+          : PROGRESS_LABELS[id] || String(id);
+    rows.push({ id: s.id, label, state: shown, elapsed: note ? null : elapsed, note });
   }
   return rows;
 }
@@ -507,7 +518,6 @@ function progressTag(doc, tag) {
     case 'ul': return doc.createElement('ul');
     case 'li': return doc.createElement('li');
     case 'label': return doc.createElement('label');
-    case 'textarea': return doc.createElement('textarea');
     case 'ol': return doc.createElement('ol');
     case 'details': return doc.createElement('details');
     case 'summary': return doc.createElement('summary');
@@ -545,8 +555,8 @@ export function renderProgress(model, deps) {
   let m = model || progressModel(null, { type: 'start', mode: deps.mode, provider: deps.provider }, now());
   const root = progressEl(doc, 'div', null, null, 'progress');
   const slots = {};
-  for (const name of ['address', 'rows', 'notice', 'action', 'failure', 'confirm']) {
-    slots[name] = { el: progressEl(doc, 'div', null, null, 'progress-slot'), sig: null };
+  for (const name of ['address', 'confirm', 'failure', 'action', 'notice', 'rows']) {
+    slots[name] = { el: progressEl(doc, 'div', null, null, 'progress-slot progress-' + name + '-slot'), sig: null };
     root.append(slots[name].el);
   }
   let timer = null;
@@ -568,13 +578,37 @@ export function renderProgress(model, deps) {
   let answersRetryAt = 0;
   let answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
   let keysNextAt = 0;
-  let earlySent = false;
+  let resumed = false;
+  let checkingUntil = 0;
+  let signinPost = null;
+  let signinTimer = null;
 
   // Whether a server's `answers` action is the page's to answer.
   const asksPage = () => m.mode === 'linux' || cloudResend;
 
   function feed(input) {
     if (disposed || !input) return;
+    if (input.type === 'signinPost') {
+      if (signinPost) signinPost(input.http);
+      return;
+    }
+    // A resumed setup may have one unsubmitted authorization from the old wizard.
+    // Wait for the exchange before showing any new request or notification.
+    if (input.type === 'status' && input.http === 200 && input.body?.action?.kind === 'sign-in'
+        && input.body.action.provider === 'claude-subscription' && !input.body.failed && !input.body.done) {
+      const body = input.body;
+      if (!resumed) {
+        resumed = true;
+        const code = deps.resumeSignin?.();
+        if (code && !body.signin_early && !body.action.error) {
+          checkingUntil = now() + 35000;
+          deps.api.sendSigninCode(code);
+        }
+      }
+      if (body.signin_early === 'ok' || (!body.signin_early && !body.action.error && now() < checkingUntil)) {
+        input = { ...input, body: { ...body, action: null, notice: 'Checking your Claude sign-in…' } };
+      }
+    }
     m = progressModel(m, input, now());
     // A failed upload is sent again: a refused one only once the answers change (main.js then
     // starts a fresh gate, which announces the server again), any other after a backoff.
@@ -624,18 +658,13 @@ export function renderProgress(model, deps) {
       answersRetryAt = 0;
       answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
     }
-    // The server's first answer: the Claude sign-in made before Create goes to it at once (signin.js).
-    if (input.type === 'status' && m.answered && !earlySent && typeof deps.earlySignin === 'function') {
-      earlySent = true;
-      deps.earlySignin();
-    }
-    const late = Boolean(m.action && m.action.kind === 'keys' && m.action.late);
-    if (m.action && m.action.kind === 'keys' && !late && input.type === 'status' && now() >= keysNextAt
+    const late = Boolean(!m.failure && !m.done && !m.deleted && m.action && m.action.kind === 'keys' && m.action.late);
+    if (!m.failure && !m.done && !m.deleted && m.action?.kind === 'keys' && !m.action.late && input.type === 'status' && now() >= keysNextAt
         && typeof deps.sendKeys === 'function') {
       keysNextAt = now() + PROGRESS_KEYS_RETRY_MS;
       deps.sendKeys();
     }
-    // The late round waits for the services step: every row connected or skipped (main.js servicesReady).
+    // The late round waits for the services step: explicit confirmation (main.js servicesReady).
     if (late && input.type === 'status' && now() >= keysNextAt && typeof deps.sendKeysLate === 'function'
         && (typeof deps.servicesReady !== 'function' || deps.servicesReady())) {
       keysNextAt = now() + PROGRESS_KEYS_RETRY_MS;
@@ -744,6 +773,8 @@ export function renderProgress(model, deps) {
     const sig = a ? JSON.stringify(a) : '';
     if (slots.action.sig === sig) return;
     slots.action.sig = sig;
+    signinPost = null;
+    clearTimeout(signinTimer);
     const kids = [];
     if (a && a.kind === 'sign-in') {
       // Its own box with a heading, and what happens in plain words, step by step: the setup waits here.
@@ -765,12 +796,47 @@ export function renderProgress(model, deps) {
         box.append(deps.ui.button('Copy code', () => { if (globalThis.navigator && navigator.clipboard) navigator.clipboard.writeText(a.user_code); }));
       }
       if (a.needs_code) {
-        const label = progressEl(doc, 'label', 'Paste the code Claude shows', null, 'field');
-        const field = progressEl(doc, 'textarea', null, 'signin-paste');
-        label.append(field);
-        const send = deps.ui.button('Send', () => { const v = field.value.trim(); if (v) deps.api.sendSigninCode(v); });
+        const label = field({ label: 'Paste the code Claude shows', testid: 'signin-paste', secret: true }, doc);
+        const codeInput = label.lastElementChild;
+        const feedback = progressEl(doc, 'div', null, 'signin-feedback');
+        feedback.setAttribute('role', 'status');
+        const state = safe && new URL(safe).searchParams.get('state');
+        const send = deps.ui.button('Send', () => {
+          if (send.disabled) return;
+          const code = codeInput.value.trim();
+          const problem = signinProblem(code, { state });
+          if (problem) { show(problem); return; }
+          codeInput.value = '';
+          show('Sending your code…', true);
+          deps.api.sendSigninCode(code);
+        });
         send.setAttribute('data-testid', 'signin-send');
-        box.append(label, send);
+        function show(text, pending = false) {
+          clearTimeout(signinTimer);
+          if (pending) signinTimer = setTimeout(() => {
+            show('Sign-in is still unconfirmed. Open the link above for a fresh code and try again.');
+          }, 30000);
+          codeInput.disabled = send.disabled = pending;
+          feedback.hidden = false;
+          feedback.replaceChildren(progressEl(doc, 'p', text, null, pending ? 'message info' : 'message error'));
+        }
+        // A 204 acknowledges delivery only. The server removes the action once Claude accepts.
+        // Never repeat a pasted code or arbitrary server text in feedback.
+        feedback.hidden = true;
+        if (a.error) {
+          const reason = String(a.error);
+          if (reason.includes('another sign-in')) show('That code is from another sign-in. Use the tab opened from this page.');
+          else if (reason.includes('could not reach Claude')) show('Your server could not reach Claude. Check the connection before trying again.');
+          else if (reason.includes('temporarily unavailable')) show('Claude sign-in is temporarily unavailable. Try again later.');
+          else show('Claude refused that code. Use the sign-in link above to try again.');
+        }
+        signinPost = (http) => {
+          if (!send.disabled) return; // the earlier automatic submission has its own status
+          if (http === 204) show('Your server received the code. Checking with Claude…', true);
+          else if (http === 409) show('The sign-in request changed. Wait for the page to update, then use the current link.');
+          else show('Delivery wasn’t confirmed. Check your connection and send the code again.');
+        };
+        box.append(label, send, feedback);
       }
       kids.push(box);
     }
@@ -824,8 +890,8 @@ export function renderProgress(model, deps) {
       }
       if (hint && !hintFirst) box.append(progressEl(doc, 'p', hint));
       const buttons = [];
-      if (again) {
-        const b = deps.ui.button(PROGRESS_TEXT.tryAgain, () => { confirming = false; if (deps.onTryAgain()) feed({ type: 'deleting' }); });
+      if (again && !confirming) {
+        const b = deps.ui.button(PROGRESS_TEXT.tryAgain, () => { confirming = 'replace'; draw(); });
         b.setAttribute('data-testid', 'failure-again');
         buttons.push(b);
       }
@@ -849,7 +915,7 @@ export function renderProgress(model, deps) {
       if (f.actions.includes('keep')) {
         buttons.push(deps.ui.button('Keep it', () => { confirming = false; feed({ type: 'keep' }); }, { kind: 'quiet' }));
       }
-      if (buttons.length) box.append(progressActions(doc, buttons));
+      if (buttons.length && !confirming && !m.deleting) box.append(progressActions(doc, buttons));
       if (details) box.append(details);           // last: what to do comes first
       kids.push(box);
     }
@@ -873,13 +939,27 @@ export function renderProgress(model, deps) {
 
   function drawConfirm() {
     const name = m.server ? m.server.name : 'this server';
-    const sig = confirming && !m.deleted ? name : '';
+    if (!m.failure || m.deleted || m.deleting) confirming = false;
+    const replace = confirming === 'replace';
+    const sig = confirming ? String(confirming) + name : '';
     progressSwap(slots.confirm, sig, () => {
       if (!sig) return [];
       const box = progressEl(doc, 'div', null, null, 'failure');
-      box.append(progressEl(doc, 'p', 'Delete ' + name + '? It is removed from your provider and nothing more is billed for it.'));
+      box.append(progressEl(doc, 'p', (replace ? 'Delete and replace ' : 'Delete ') + name + '? This permanently removes its data. Backup storage may still be billed separately.'));
+      const confirm = deps.ui.button((replace ? 'Delete and replace ' : 'Delete ') + name, () => {
+        if (!confirming || m.deleting || m.deleted || !m.failure) return;
+        confirming = false;
+        if (replace) {
+          if (deps.onTryAgain()) feed({ type: 'deleting' });
+          else draw();
+        } else {
+          feed({ type: 'deleting' });
+          deps.api.deleteServer();
+        }
+      }, { kind: 'danger' });
+      confirm.setAttribute('data-testid', replace ? 'confirm-replace' : 'confirm-delete');
       box.append(progressActions(doc, [
-        deps.ui.button('Delete ' + name, () => { confirming = false; feed({ type: 'deleting' }); deps.api.deleteServer(); }, { kind: 'danger' }),
+        confirm,
         deps.ui.button('Cancel', () => { confirming = false; draw(); }, { kind: 'quiet' }),
       ]));
       return [box];
@@ -920,6 +1000,7 @@ export function renderProgress(model, deps) {
     },
     dispose() {
       disposed = true;
+      clearTimeout(signinTimer);
       if (timer !== null) clearTimeout(timer);
       if (typeof unsubscribe === 'function') unsubscribe();
     },

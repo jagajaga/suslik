@@ -90,14 +90,6 @@ async function hetznerCreated(page, mocks, opts = {}) {
   return m;
 }
 
-// The Claude sign-in made before Create or the command: the code Claude would show for this page's own sign-in.
-async function signInEarly(page) {
-  const state = new URL(await page.getByTestId('signin-early-open').getAttribute('href')).searchParams.get('state');
-  const pasted = `Code_123#${state}`;
-  await page.getByTestId('signin-early-code').fill(pasted);
-  return pasted;
-}
-
 const lines = (text) => text.split('\n').filter((l) => l !== '').sort();
 const codeOf = (runcmd) => setupCodeOf(runcmd);
 
@@ -167,7 +159,7 @@ test('digitalocean droplet gets its ip on a later poll', async ({ page, mocks })
   for (const p of polls) expect(p.addressShown).toBe(true);
 });
 
-test('failure shows log tail, delete sends DELETE and says nothing more is billed', async ({ page, mocks }) => {
+test('failure shows log tail, delete sends DELETE and warns about backup charges', async ({ page, mocks }) => {
   const failed = status(['done', 'done', 'done', 'done', 'failed'], {
     failed: { step: 'install', message: 'The installer stopped.', log_tail: 'line 1\nE: example failure [hidden]' },
   });
@@ -178,7 +170,7 @@ test('failure shows log tail, delete sends DELETE and says nothing more is bille
   await page.getByTestId('failure-delete-server').click();
   const name = m.created().name;
   await page.getByRole('button', { name: 'Delete ' + name }).click();
-  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await expect(page.getByText('Server deleted. Backup storage may still be billed separately.')).toBeVisible();
   expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
   expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
   await expect(page.getByRole('heading', { name: 'Setup stopped' })).toBeVisible();
@@ -234,7 +226,7 @@ test('after Delete server nothing spins and Start again opens the first step', a
   await expect(page.getByTestId('failure')).toHaveAttribute('data-kind', 'unanswered', { timeout: 30_000 });
   await page.getByTestId('failure-delete-server').click();
   await page.getByRole('button', { name: 'Delete ' + m.created().name }).click();
-  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await expect(page.getByText('Server deleted. Backup storage may still be billed separately.')).toBeVisible();
   await expect(page.locator('.progress-steps li[data-state="running"]')).toHaveCount(0);
   await expect(page.getByTestId('progress-step-waiting')).not.toHaveAttribute('data-state', 'running');
   const spinning = await page.locator('.progress-steps li').evaluateAll((lis) => lis.filter((li) => getComputedStyle(li, '::before').animationName !== 'none').length);
@@ -292,12 +284,15 @@ test('closing the tab after create and opening the page again offers resume and 
   expect(JSON.stringify(record)).not.toContain(KEY_A);
 });
 
-test('a new tab after create, then delete, sends DELETE and says nothing more is billed', async ({ page, mocks }) => {
+test('deletion after opening a new tab waits for confirmation and warns about separate storage billing', async ({ page, mocks }) => {
   const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
   await inNewTab(page);
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await page.getByTestId('cloud-delete').click();
-  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await expect(page.getByTestId('cloud-delete-confirm')).toBeVisible();
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(0);
+  await page.getByTestId('cloud-delete-confirm').click();
+  await expect(page.getByText('Server deleted. Backup storage may still be billed separately.')).toBeVisible();
   expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
   expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
   expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
@@ -448,7 +443,10 @@ test('delete in a new tab, then a new server can be created', async ({ page, moc
   await inNewTab(page);
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await page.getByTestId('cloud-delete').click();
-  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await expect(page.getByTestId('cloud-delete-confirm')).toBeVisible();
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(0);
+  await page.getByTestId('cloud-delete-confirm').click();
+  await expect(page.getByText('Server deleted. Backup storage may still be billed separately.')).toBeVisible();
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await checkToken(page);
@@ -490,9 +488,8 @@ test('a key or limit cleared after a refused create is not in the next one', asy
   await page.getByTestId('ai-openai-key').fill('');
   await page.getByTestId('step-next').click();
   await page.getByTestId('step-next').click();
-  // the subscription is signed in before Create: Create waits for it
-  await expect(page.getByTestId('cloud-create')).toBeDisabled();
-  await signInEarly(page);
+  await expect(page.getByTestId('cloud-create')).toBeEnabled();
+  await expect(page.getByTestId('signin-early')).toHaveCount(0);
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('server-address')).toHaveText(m.ip);
   const posts = m.requests('POST', '/v1/servers');
@@ -558,9 +555,14 @@ test('a server that switches itself off: the page says so at once, and Try again
   // the provider was asked by id while no status answered
   expect(m.requests('GET', '/v1/servers/' + m.serverId).length).toBeGreaterThanOrEqual(2);
   await page.getByTestId('failure-again').click();
+  await expect(page.getByTestId('confirm-replace')).toBeVisible();
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(0);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByTestId('failure-again').click();
+  await page.getByTestId('confirm-replace').click();
   // the new server's progress promises its minutes again
   await expect(page.getByRole('heading', { name: 'Setting up your server' })).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator('.step-count')).toHaveText('Step 4 of 5 · about 10 minutes, keep this tab open');
+  await expect(page.locator('.step-count')).toHaveText('Step 4 of 5 · keep this tab open');
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
   const posts = m.requests('POST', '/v1/servers');
@@ -770,8 +772,11 @@ test('the address is reported shown without an animation frame', async ({ page, 
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
 });
 
-// The subscription is signed in before the command, so setup on the machine runs to the end alone: the page makes the
-// sign-in (its own PKCE pair), takes the pasted code, and sends code#state#verifier to the server at its first answer.
+// The server owns this sign-in and requests it while setup runs.
+const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=0123456789abcdef', user_code: null, needs_code: true, expires: 1795001800 };
+const needsClaude = () => status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn });
+const sentClaude = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/signin'));
+
 async function subscriptionToCommand(page) {
   await page.getByTestId('ai-choice-claude-subscription').click();
   await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.")).toBeVisible();
@@ -784,68 +789,65 @@ async function subscriptionToCommand(page) {
   await page.getByTestId('owner-name').fill(NAME);
   await page.getByTestId('linux-continue').click();
   await page.getByTestId('linux-backups-continue').click();
-  // no command before the sign-in
-  await expect(page.getByTestId('signin-early')).toBeVisible();
-  await expect(page.getByTestId('linux-command')).toHaveCount(0);
-  await expect(page.getByTestId('linux-signin-next')).toBeDisabled();
-  const href = await page.getByTestId('signin-early-open').getAttribute('href');
-  const url = new URL(href);
-  expect(url.origin + url.pathname).toBe('https://claude.com/cai/oauth/authorize');
-  expect(url.searchParams.get('code_challenge_method')).toBe('S256');
-  const state = url.searchParams.get('state');
-  // a code from another sign-in is refused on the page, before anything is sent
-  await page.getByTestId('signin-early-code').fill('Code_123#not-this-sign-in');
-  await expect(page.getByText('That code is from another sign-in.', { exact: false })).toBeVisible();
-  await expect(page.getByTestId('linux-signin-next')).toBeDisabled();
-  const pasted = `Code_123#${state}`;
-  await page.getByTestId('signin-early-code').fill(pasted);
-  await page.getByTestId('linux-signin-next').click();
   await expect(page.getByTestId('linux-command')).toBeVisible();
-  return pasted;
+  await expect(page.getByTestId('signin-early')).toHaveCount(0);
+  await expect(page.getByTestId('signin-url')).toHaveCount(0);
 }
 
-test('claude sign-in happens before the command, and goes to the server at its first answer', async ({ page, mocks }) => {
-  const signed = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/signin'));
+test('cloud requests Claude sign-in once during install and resumes after acceptance', async ({ page, mocks }) => {
+  let finish = false;
   const m = await mocks({
-    ip: '203.0.113.10',
-    statuses: (log) => (signed(log) ? doneStatus('https://203-0-113-10.sslip.io', { result: { ...doneStatus('x').result, server_url: 'https://203-0-113-10.sslip.io', graph: 'off-no-openai-key' } })
-      : status(['done', 'done', 'done', 'running'])),
+    statuses: (log) => !sentClaude(log) ? needsClaude()
+      : finish ? doneStatus('https://203-0-113-7.sslip.io')
+        : status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'running']),
   });
-  await linuxCommandShown(page, m);
-  const pasted = await subscriptionToCommand(page);
-  await pasteAddress(page, 'https://k7m2qx-203-0-113-10.sslip.io');
-  await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
-  // never asked again on the progress card
-  await expect(page.getByTestId('signin-url')).toHaveCount(0);
-  await expect(page.getByTestId('done-graph-off')).toBeVisible();
+  const id = (name) => page.getByTestId(name);
+  await cloudSubscription(page, m);
+  await id('cloud-create').click();
+  await expect(id('signin-url')).toHaveAttribute('href', signIn.url, { timeout: 30_000 });
+  await expect(id('progress-step-assistant')).toContainText('Waiting for Claude sign-in');
+  await id('signin-paste').fill('Code_123#0123456789abcdef');
+  expect(m.requests('POST', '/setup/signin')).toHaveLength(0);
+  await id('signin-send').click();
+  await expect(id('progress-step-backups')).toHaveAttribute('data-state', 'running');
+  await expect(id('signin-url')).toHaveCount(0);
+  page.on('dialog', (d) => d.accept());
+  await page.reload();
+  await expect(id('progress-step-backups')).toHaveAttribute('data-state', 'running', { timeout: 30_000 });
+  await expect(id('signin-url')).toHaveCount(0);
+  await expect(id('signin-early')).toHaveCount(0);
+  finish = true;
+  await expect(id('done')).toBeVisible({ timeout: 30_000 });
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
   const signin = m.requests('POST', '/setup/signin');
   expect(signin).toHaveLength(1);
-  expect(signin[0].host).toMatch(/^k7m2qx-203-0-113-10\.(sslip|nip)\.io$/);
-  const sent = JSON.parse(signin[0].body).code;
-  expect(sent.startsWith(pasted + '#')).toBe(true);
-  expect(sent.split('#').at(-1)).toMatch(/^[A-Za-z0-9_-]{43,128}$/);
+  expect(JSON.parse(signin[0].body)).toEqual({ code: 'Code_123#0123456789abcdef' });
   for (const r of m.log) if (r !== signin[0]) expect(r.body).not.toContain('Code_123');
 });
 
-test('claude sign-in the server could not use: asked again on the progress card', async ({ page, mocks }) => {
-  const count = (log) => log.filter((r) => r.method === 'POST' && r.url.endsWith('/setup/signin')).length;
-  const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
+for (const width of [390, 1440]) test(`linux requests Claude sign-in only during install at ${width}px`, async ({ page, mocks }) => {
+  await page.setViewportSize({ width, height: 900 });
   const m = await mocks({
     ip: '203.0.113.10',
-    statuses: (log) => (count(log) === 0 ? status(['done', 'done', 'done', 'running'])
-      : count(log) === 1 ? status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn, signin_early: 'failed' })
-        : doneStatus('https://203-0-113-10.sslip.io')),
+    statuses: (log) => sentClaude(log) ? doneStatus('https://203-0-113-10.sslip.io', {}, { graph: 'off-no-openai-key' })
+      : needsClaude(),
   });
   await linuxCommandShown(page, m);
   await subscriptionToCommand(page);
   await pasteAddress(page, 'https://k7m2qx-203-0-113-10.sslip.io');
   await expect(page.getByTestId('signin-url')).toHaveAttribute('href', signIn.url, { timeout: 30_000 });
-  await page.getByTestId('signin-paste').fill('example#Code_456');
+  await page.getByTestId('signin-paste').fill('Code_456#fedcba9876543210');
+  await page.getByTestId('signin-send').click();
+  await expect(page.getByTestId('signin-feedback')).toContainText('another sign-in');
+  expect(m.requests('POST', '/setup/signin')).toHaveLength(0);
+  await page.getByTestId('signin-paste').fill('Code_456#0123456789abcdef');
   await page.getByTestId('signin-send').click();
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
   const signin = m.requests('POST', '/setup/signin');
-  expect(signin).toHaveLength(2);
-  expect(JSON.parse(signin[1].body)).toEqual({ code: 'example#Code_456' });
+  await expect(page.getByTestId('done-graph-off')).toBeVisible();
+  expect(signin).toHaveLength(1);
+  expect(signin[0].host).toMatch(/^k7m2qx-203-0-113-10\.(sslip|nip)\.io$/);
+  expect(JSON.parse(signin[0].body)).toEqual({ code: 'Code_456#0123456789abcdef' });
 });
 
 test('other provider shows a cloud-init text with the answers', async ({ page, mocks }) => {
@@ -932,14 +934,43 @@ test('a reload keeps the step, the answers and the key, in this tab only', async
   for (const r of m.log) expect(r.host).toBe('api.anthropic.com');
 });
 
-// Connect your services, under the install: every service has its own Connect and Skip, and there is no way to skip
-// them all at once. The server's late keys round waits until every row is decided; then the keys go, with the
-// services to finish in the app (CONNECT_IN_APP), and setup completes.
-const SERVICE_IDS = ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin', 'elevenlabs', 'flights', 'deepseek', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet'];
+// The server requests optional connections after installation.
+async function openService(page, id) {
+  const section = page.locator('details[data-testid^="service-group-"]').filter({ has: page.getByTestId('service-' + id) });
+  if (!await section.evaluate((el) => el.open)) await section.locator('summary').first().click();
+}
+
+for (const width of [390, 1440]) test('optional services are a separate step at ' + width, async ({ page, mocks }) => {
+  await page.setViewportSize({ width, height: 880 });
+  let ready = false;
+  const m = await hetznerCreated(page, mocks, {
+    statuses: (log) => !ready ? status(['done', 'done', 'done', 'running'])
+      : log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/keys')) ? doneStatus('https://203-0-113-7.sslip.io')
+        : status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } }),
+  });
+  const next = page.getByTestId('services-continue');
+  await expect(next).toBeHidden();
+  ready = true;
+  await expect(next).toBeVisible({ timeout: 30000 });
+  await expect(page.getByTestId('server-address')).toBeVisible();
+  await expect(page.locator('.progress-steps')).toBeHidden();
+  await expect(page.locator('main .card:visible')).toHaveCount(1);
+  await next.scrollIntoViewIfNeeded();
+  await expect.poll(() => next.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+      && document.documentElement.scrollWidth <= innerWidth;
+  })).toBe(true);
+  await next.click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 30000 });
+  expect(m.requests('POST', '/setup/keys')).toHaveLength(1);
+});
+
+const SERVICE_IDS = ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin', 'elevenlabs', 'flights', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet'];
 const EL_KEY = 'sk_' + 'e1e7'.repeat(10);
 
-test('connect your services: one by one, Connect or Skip each; the server gets them once all are decided', async ({ page, mocks }) => {
-  test.slow(); // a click on each of the 19 rows: WebKit on the shared box took over 2 minutes
+test('connect your services: send only explicit choices after confirmation', async ({ page, mocks }) => {
+  test.slow(); // a click on each of the 18 rows: WebKit on the shared box took over 2 minutes
   const keyPosts = (log) => log.filter((r) => r.method === 'POST' && r.url.endsWith('/setup/keys')).length;
   const m = await hetznerCreated(page, mocks, {
     statuses: (log) => (keyPosts(log) === 0 ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys' } })
@@ -947,26 +978,22 @@ test('connect your services: one by one, Connect or Skip each; the server gets t
         : doneStatus('https://203-0-113-7.sslip.io')),
   });
   const services = page.getByTestId('services');
-  await expect(services).toBeVisible();
+  await expect(services).toBeVisible({ timeout: 30000 });
   await expect(services.getByRole('button', { name: /skip all|skip everything/i })).toHaveCount(0);
   for (const id of SERVICE_IDS) {
     const row = page.getByTestId('service-' + id);
     await expect(row.getByTestId(`service-${id}-connect`)).toHaveCount(1);
     await expect(row.getByTestId(`service-${id}-skip`)).toHaveCount(1);
   }
-  // the server is installed and waits for the services: the progress says so
-  await expect(page.getByText('Suslik is installed. Finish Connect your services below', { exact: false })).toBeVisible({ timeout: 30_000 });
+  await openService(page, 'elevenlabs');
   await page.getByTestId('service-elevenlabs-connect').click();
+  await expect(page.getByTestId('services-continue')).toBeDisabled();
   await page.getByTestId('more-key-elevenlabs-api-key').fill(EL_KEY);
   await expect(page.getByTestId('service-elevenlabs-state')).toHaveText(/connected/i, { timeout: 15_000 });
+  await openService(page, 'oura');
   await page.getByTestId('service-oura-connect').click();
-  const rest = SERVICE_IDS.filter((id) => id !== 'elevenlabs' && id !== 'oura');
-  for (const id of rest.slice(0, -1)) await page.getByTestId(`service-${id}-skip`).click();
-  // one row left: nothing has gone to the server yet, and the page does not go on
-  await page.waitForTimeout(3000);
   expect(keyPosts(m.log)).toBe(1);
-  await expect(page.getByTestId('done')).toHaveCount(0);
-  await page.getByTestId(`service-${rest.at(-1)}-skip`).click();
+  await page.getByTestId('services-continue').click();
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
   const late = m.requests('POST', '/setup/keys')[1];
   expect(late.body).toContain(`ELEVENLABS_API_KEY="${EL_KEY}"`);
@@ -980,16 +1007,18 @@ test('connect your services: one by one, Connect or Skip each; the server gets t
 // The server waits 20 minutes for the services step, then finishes without it (result.late_keys "missed"): the done
 // screen says what did not reach it, each with its way to finish after setup; a skipped service is not on that list.
 test('connect your services: when the server stops waiting, the done screen lists what did not reach it and how to finish', async ({ page, mocks }) => {
-  test.slow(); // a click on each of the 19 rows: WebKit on the shared box took over 2 minutes
+  test.slow(); // a click on each of the 18 rows: WebKit on the shared box took over 2 minutes
   let gaveUp = false;
   const m = await hetznerCreated(page, mocks, {
     statuses: () => (gaveUp ? doneStatus('https://203-0-113-7.sslip.io', {}, { late_keys: 'missed' })
       : status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })),
   });
-  await expect(page.getByTestId('services')).toBeVisible();
+  await expect(page.getByTestId('services')).toBeVisible({ timeout: 30000 });
+  await openService(page, 'elevenlabs');
   await page.getByTestId('service-elevenlabs-connect').click();
   await page.getByTestId('more-key-elevenlabs-api-key').fill(EL_KEY);
   await expect(page.getByTestId('service-elevenlabs-state')).toHaveText(/connected/i, { timeout: 15_000 });
+  await openService(page, 'gmail');
   await page.getByTestId('service-gmail-skip').click();
   gaveUp = true;
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
@@ -998,6 +1027,8 @@ test('connect your services: when the server stops waiting, the done screen list
   await expect(left).toBeVisible();
   await expect(left.getByRole('heading')).toHaveText('Services not connected yet');
   await expect(left).toContainText('Your server stopped waiting for Connect your services');
+  await expect(left.getByTestId('done-service-elevenlabs')).toBeHidden();
+  await left.getByTestId('done-services-more').locator('summary').click();
   await expect(left.getByTestId('done-service-elevenlabs')).toContainText('In the app: Settings ▸ Secrets, ElevenLabs API key.');
   await expect(left.getByTestId('done-service-telegram')).toContainText('In the app: Settings ▸ Connections ▸ Telegram account.');
   await expect(left.getByTestId('done-service-obsidian').getByRole('link', { name: 'Open its guide' }))
@@ -1121,4 +1152,37 @@ test('linux: no backups is a choice the person makes, with a warning, and the do
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 40_000 });
   await expect(page.getByTestId('done-backup')).toHaveText('Backups: off. You chose no backups. Set them up any time in the Suslik app: Settings ▸ Backups.');
   expect(m.requests('POST', '/setup/keys')).toHaveLength(0);
+});
+
+async function cloudSubscription(page, m) {
+  await m.open();
+  const id = (name) => page.getByTestId(name);
+  await id('path-cloud').click();
+  await id('ai-choice-claude-subscription').click();
+  await id('step-next').click();
+  await id('owner-name').fill(NAME);
+  await id('step-next').click();
+  await id('provider-hetzner').click();
+  await id('cloud-token').fill(HZ_TOKEN);
+  await checkToken(page);
+  await id('backup-choice-none').click();
+  await expect(id('cloud-create')).toBeEnabled();
+  await expect(id('signin-early')).toHaveCount(0);
+  await expect(id('signin-url')).toHaveCount(0);
+}
+
+test('cloud retries a stopped server without requiring a Claude code before Create', async ({ page, mocks }) => {
+  await page.clock.install();
+  const m = await mocks({ offAfter: 1, statuses: ['abort'] });
+  const id = (name) => page.getByTestId(name);
+  await cloudSubscription(page, m);
+  await id('cloud-create').click();
+  await expect(id('failure-again')).toBeVisible({ timeout: 30000 });
+  await page.clock.fastForward('09:00');
+  await id('failure-again').click();
+  await id('confirm-replace').click();
+  await expect(id('signin-early')).toHaveCount(0);
+  expect(m.requests('POST', '/setup/signin')).toHaveLength(0);
+  await expect.poll(() => m.requests('POST', '/v1/servers').length).toBe(2);
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
 });

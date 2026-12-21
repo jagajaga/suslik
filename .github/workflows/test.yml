@@ -42,7 +42,9 @@ on:
   # full-ci, and on a manual run; it never decides a merge. A push to the pull request
   # takes the label off again.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
+  # full-ci.yml calls this only for the optional full run, under its own workflow ID.
+  workflow_call:
   workflow_dispatch:
     inputs:
       # Plans the run like a pull request against this base (scripts/ci-changes.py) and runs its gate ("CI verdict"):
@@ -162,8 +164,9 @@ jobs:
             esac
           fi
           if [ "$ACTION" = synchronize ]; then
-            gh run list -R "$GITHUB_REPOSITORY" --workflow test.yml --event pull_request --branch "$HEAD_REF" \
-              --json databaseId,headSha,status --jq '.[] | "\(.databaseId) \(.headSha) \(.status)"' |
+            gh run list -R "$GITHUB_REPOSITORY" --event pull_request --branch "$HEAD_REF" --limit 100 \
+              --json databaseId,headSha,status,workflowName \
+              --jq '.[] | select(.workflowName == "test" or .workflowName == "Optional full CI") | "\(.databaseId) \(.headSha) \(.status)"' |
               while read -r id sha status; do
                 if [ "$sha" != "$HEAD_SHA" ] && [ "$status" != completed ]; then
                   gh run cancel -R "$GITHUB_REPOSITORY" "$id" >/dev/null || true
@@ -1107,12 +1110,8 @@ jobs:
         run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
 
   # The one check a merge waits for: every job that ran passed, and the ones every change needs ran.
-  # One verdict job, named for its tier: "fast verdict" on a fast-tier run, "CI verdict" on a full one. A fast run
-  # has no job named "CI verdict" at all, not even a skipped one: a skipped required check counts as passed, and
-  # "CI verdict" is the one a merge needs. (Nor has a run started by another label, whose verdict is skipped, nor
-  # a cancelled run: a newer push replaced it, or a job ran out of time. Its verdict is skipped, named "no verdict
-  # (cancelled)", never a red "CI verdict" or "fast verdict" on a head nobody broke; and with no "CI verdict" of the
-  # head, the merge waits.)
+  # Only the fast tier produces CI verdict. The optional full run and cancelled
+  # runs must never produce a skipped required check, which would count as passed.
   verdict:
     name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (contains(needs.*.result, 'cancelled') && 'no verdict (cancelled)') || (needs.changes.outputs.tier == 'fast' && 'CI verdict') || (needs.changes.outputs.tier == 'full' && 'full verdict') || 'no verdict (stopped before the plan)' }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && !contains(needs.*.result, 'cancelled')
