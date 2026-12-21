@@ -1538,8 +1538,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777,noexec
-    mem_limit: 512m
-    memswap_limit: 512m
+    mem_limit: 2g
+    memswap_limit: 2g
     cpus: 1
     pids_limit: 64
     cap_drop:
