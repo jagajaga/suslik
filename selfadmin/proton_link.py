@@ -73,14 +73,16 @@ class Login:
         field = logins.proton_field()
         if not field:
             return {}
+        primary = store.cfg("PROTON_PASS_PRIMARY") == "on"
         with self.lock:
             if field["set"]:
-                return {"state": "connected", "detail": "Connected to the shared vault."}
+                return {"state": "connected", "detail": "Connected to your primary vault." if primary else "Connected to the shared vault."}
             if self.current:
                 return {"state": "connecting", "detail": "Finish signing in at Proton, then return to Suslik."}
             if self.error:
                 return {"state": "failed", "detail": self.error}
-            return {"state": "needs_signin", "detail": "Sign in with the account that can read the shared vault."}
+            return {"state": "needs_signin", "detail": "Sign in with your main Proton account." if primary
+                    else "Sign in with the account that can read the shared vault."}
 
     def cancel(self):
         with self.lock:
@@ -135,10 +137,19 @@ class Login:
             with self.lock:
                 if self.current is not job:
                     return
-            error = "Check that the vault is shared with this account. You can also use a token in Secrets."
-            provider._list(provider.vault(), extra_env=env)
+            if provider.primary_mode():
+                error = "Proton could not identify your primary vault. No access was saved."
+                try:
+                    target = ("--share-id", provider.primary_share(env, scoped=False))
+                except vaults.VaultNotFound as exc:
+                    error = str(exc)
+                    return
+            else:
+                error = "Check that the vault is shared with this account. You can also use a token in Secrets."
+                provider._list(provider.vault(), extra_env=env)
+                target = ("--vault-name", provider.vault())
             name = "suslik-" + secrets.token_hex(6)
-            error = "Proton could not grant Viewer access. Use a vault token in Secrets."
+            error = "Proton could not create the access token. Check your Pass subscription and token limit."
             rc, output = provider.cli("pat", "create", "--name", name, "--expiration", "3m", extra_env=env)
             token = re.search(r"pst_[a-zA-Z0-9_+/=-]+::[a-zA-Z0-9_+/=-]+", output)
             if rc or not token:
@@ -146,8 +157,9 @@ class Login:
             with self.lock:
                 if self.current is not job:
                     return
+            error = "Proton could not grant Viewer access to this vault."
             rc, _ = provider.cli("pat", "access", "grant", "--personal-access-token-name", name,
-                                 "--vault-name", provider.vault(), "--role", "viewer", extra_env=env)
+                                 *target, "--role", "viewer", extra_env=env)
             if rc:
                 return
             # The signed Secrets path takes the same lock. Never let a late browser
@@ -156,6 +168,7 @@ class Login:
                 if self.current is not job or execute.locked() or self.status().get("state") != "connecting":
                     return
                 host = ops.Ops()
+                error = "Suslik could not verify the new token against the selected vault."
                 logins.change_proton(host, token.group(), from_link=True)
                 host.audit("-", "owner:app", "app_proton_pass", "", "connected by link")
                 error = ""
