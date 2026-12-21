@@ -460,20 +460,6 @@
     "policy.set2"
    ],
    "of_path": true
-  },
-  {
-   "method": "POST",
-   "path": "/api/v1/trust-circles/proposals/:id/accept",
-   "env_op": [
-    "circle.members",
-    "circle.name",
-    "policy.set2"
-   ],
-   "ops": [
-    "circle.members",
-    "circle.name",
-    "policy.set2"
-   ]
   }
  ],
  "ops": {

@@ -1,5 +1,5 @@
 {
- "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (answers drafted from that part, each sent only with his approval; such a level is worded by its `facts` tier, level.marked for 0 and level.facts1-3 above, never as a detail the server does not check). A part level's `facts` is the finest tier of his facts in that part (1 general, 2 specific, 3 detailed, of `fact_tiers`; 0 none) the drafter may read for a circle signed with policy.set2: desk-export signs a part row only for such a fact and the drafter's proxy checks it again; facts he marked \"may be quoted\" go at any level, as before; a circle signed with policy.set gets none of them, only what he marked. A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind (`kind` on its contours.set entry); a part of no kind gets no unmarked facts and no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter, `by` what finds it: the labeller's categories, a part he marked never shared, or the people check. `proposals`: the circles Suslik proposes when he first opens Circles, one for each of his parts of a kind listed here (each job, each hobby, each family group): that part on at `own`, every other part off, and these `levels`; their words name the part and say why (`proposal.<kind>`, `proposal.<kind>.why`), from nothing but the part's own name and the kind he gave it. Circles are independent sets: none contains another, and a person in several gets the union of what each allows.",
+ "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (answers drafted from that part, each sent only with his approval; such a level is worded by its `facts` tier, level.marked for 0 and level.facts1-3 above, never as a detail the server does not check). A part level's `facts` is the finest tier of his facts in that part (1 general, 2 specific, 3 detailed, of `fact_tiers`; 0 none) the drafter may read for a circle signed with policy.set2: desk-export signs a part row only for such a fact and the drafter's proxy checks it again; facts he marked \"may be quoted\" go at any level, as before; a circle signed with policy.set gets none of them, only what he marked. A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind (`kind` on its contours.set entry); a part of no kind gets no unmarked facts and no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter, `by` what finds it: the labeller's categories, a part he marked never shared, or the people check.",
  "version": 3,
  "kinds": [
   {
@@ -424,19 +424,7 @@
    "level.marked": "What you marked in this part; you approve each answer",
    "level.facts1": "What you marked, and general facts from this part; you approve each answer",
    "level.facts2": "What you marked, and general or specific facts from this part; you approve each answer",
-   "level.facts3": "What you marked, and every fact from this part, details too; you approve each answer",
-   "proposal.work": "{part}",
-   "proposal.work.why": "{part} is a job in your parts of data. This circle shares {part}, and when you're free or busy (morning, afternoon, evening) across your whole calendar, with no details; a day you travel shows as busy. Nothing from your other parts; for where you are and your contacts, it asks you first.",
-   "proposal.interests": "{part}",
-   "proposal.interests.why": "{part} is a hobby in your parts of data. This circle shares {part}, and whether you're free or busy each day across your whole calendar, with no details. Nothing from your other parts; for where you are and your contacts, it asks you first.",
-   "proposal.personal_life": "{part}",
-   "proposal.personal_life.why": "{part} is part of your personal life in your parts of data. This circle shares {part}, and when you're free or busy (morning, afternoon, evening, with their clock times) across your whole calendar, with no details; your country on days you're home; and your trips with their city, except trips of your other parts, whose days show as busy. Nothing else from your other parts; for your contacts, it asks you first.",
-   "proposal.people.why": "Named in your facts in {part}",
-   "proposal.none": "Suslik found no jobs, hobbies or family in your data yet. Make a circle yourself.",
-   "proposal.title": "Circles Suslik found in your data",
-   "proposal.accept": "Add this circle",
-   "proposal.rename": "Rename",
-   "proposal.delete": "Delete"
+   "level.facts3": "What you marked, and every fact from this part, details too; you approve each answer"
   },
   "ru": {
    "circle.inner": "Самые близкие",
@@ -501,46 +489,8 @@
    "level.marked": "То, что вы отметили в этой части; вы одобряете каждый ответ",
    "level.facts1": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
    "level.facts2": "То, что вы отметили, и общие или конкретные факты из этой части; вы одобряете каждый ответ",
-   "level.facts3": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ",
-   "proposal.work": "{part}",
-   "proposal.work.why": "«{part}» — работа в ваших частях данных. Этот круг видит «{part}» и то, когда вы свободны или заняты (утро, день, вечер), по всему календарю, без подробностей; день в поездке виден как занятый. Ничего из других частей; где вы и ваши контакты — сначала спросит вас.",
-   "proposal.interests": "{part}",
-   "proposal.interests.why": "«{part}» — увлечение в ваших частях данных. Этот круг видит «{part}» и то, свободны вы или заняты в каждый день, по всему календарю, без подробностей. Ничего из других частей; где вы и ваши контакты — сначала спросит вас.",
-   "proposal.personal_life": "{part}",
-   "proposal.personal_life.why": "«{part}» — личная жизнь в ваших частях данных. Этот круг видит «{part}» и то, когда вы свободны или заняты (утро, день, вечер, с точным временем), по всему календарю, без подробностей; вашу страну в дни, когда вы дома; и ваши поездки с городом, кроме поездок других частей: их дни видны как занятые. Больше ничего из других частей; ваши контакты — сначала спросит вас.",
-   "proposal.people.why": "Упоминаются в ваших фактах из «{part}»",
-   "proposal.none": "Suslik пока не нашёл в ваших данных ни работ, ни увлечений, ни семьи. Создайте круг сами.",
-   "proposal.title": "Круги, которые Suslik нашёл в ваших данных",
-   "proposal.accept": "Добавить круг",
-   "proposal.rename": "Переименовать",
-   "proposal.delete": "Удалить"
+   "level.facts3": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ"
   }
  },
- "fact_tiers": 3,
- "proposals": {
-  "work": {
-   "levels": {
-    "availability": 2,
-    "whereabouts": "ask",
-    "contact": "ask"
-   },
-   "own": 2
-  },
-  "interests": {
-   "levels": {
-    "availability": 1,
-    "whereabouts": "ask",
-    "contact": "ask"
-   },
-   "own": 2
-  },
-  "personal_life": {
-   "levels": {
-    "availability": 2,
-    "whereabouts": 1,
-    "contact": "ask"
-   },
-   "own": 2
-  }
- }
+ "fact_tiers": 3
 }

@@ -22,7 +22,6 @@ that could change it could make a level mean more than the owner saw.
     template(circle, preset, parts_by_kind) -> [(name, choice)]: a ready-made circle (one per job for `per_part`)
     members_of(body, obj) -> (circle, people | None): a circle.members record as every reader takes it
     shares_nothing(op, body) -> whether a circle's policy record turns nothing on: its list blocks (sender.blocked_by)
-    proposals(contours, taken, dismissed) -> the circles Suslik proposes from his parts: one per job, hobby, family
 """
 from __future__ import annotations
 
@@ -95,22 +94,13 @@ def _check(t: dict) -> dict:
             assert rule in rules
             cells_ok({"per_part": c.get("per_part"), **sub})
     assert len(set(ids)) == len(ids)
-    # a proposed circle per part of each listed kind: its kind's levels, its own part at `own`, the other parts off
-    assert t["proposals"] and set(t["proposals"]) <= {k for k, x in kinds.items() if x["per"] == "part"}
-    for kid, pr in t["proposals"].items():
-        assert set(pr) == {"levels", "own"}, kid
-        cells_ok({"levels": pr["levels"], "parts": {k: "off" for k, x in kinds.items() if x["per"] == "part"}})
-        assert isinstance(pr["own"], int) and 1 <= pr["own"] <= len(kinds[kid]["levels"]), kid
     assert [p["id"] for p in t["presets"] if p.get("default")] == ["balanced"]
     assert all(set(p["circles"]) <= set(ids) - {t["blocked"]["id"]} for p in t["presets"])
     assert all(n["enforced"] in (True, False) and n.get("by") in ("labeller", "contour", "people") for n in t["never"])
     keys = [*(f"circle.{i}" for i in ids), *(f"type.{k}" for k in kinds),
             *(f"type.{k}.{lv['n']}" for k in kinds for lv in kinds[k]["levels"]),
             *(f"cell.{c}" for c in ("ask", "off", "never")), *(f"preset.{p['id']}" for p in t["presets"]),
-            *(f"never.{n['id']}" for n in t["never"]), *(f"rule.{r}" for r in rules), "level.notYet", "never.title",
-            *(f"proposal.{k}" for k in t["proposals"]), *(f"proposal.{k}.why" for k in t["proposals"]),
-            "proposal.people.why", "proposal.none", "proposal.title", "proposal.accept", "proposal.rename",
-            "proposal.delete"]
+            *(f"never.{n['id']}" for n in t["never"]), *(f"rule.{r}" for r in rules), "level.notYet", "never.title"]
     assert set(t["words"]["en"]) == set(t["words"]["ru"]) and set(keys) <= set(t["words"]["en"]), \
         set(keys) - set(t["words"]["en"])
     # a level his approval holds is worded by the tier of facts the drafter may read for it (desk-export and the proxy
@@ -453,39 +443,6 @@ def template(circle_id: str, preset: str = "balanced", parts_by_kind: dict | Non
     return [(None, choice(None))]
 
 
-PROPOSAL_PREFIX = "pp_"
-
-
-def proposals(contours: dict, taken=(), dismissed=()) -> list[dict]:
-    """The circles Suslik proposes from his own parts (circles are independent sets: one per job, per hobby, per
-    family group), sorted by kind as the registry lists them, then by part id. Only from what the server knows: a
-    part's kind, signed by his app in contours.set (a part of no kind is never guessed into one), each part shareable
-    (not deleted, not never shared). One proposal per part, never for a part some circle already has on (`taken`) or
-    one he deleted (`dismissed`: proposal ids). Each is
-
-        {id: "pp_<part>", part, kind, ticks: {levels, parts: {part: own}, automatic: false},
-         name: {key, part}, why: {key, part}}
-
-    `ticks` is a choice the app turns into the policy.set2 body (set2_body) for him to sign; `name` and `why` are the
-    registry's words with the part's own name put in by the app. Nothing is signed or shared until he accepts it."""
-    t = table()
-    out = []
-    order = list(t["proposals"])
-    for cid in sorted(contours or {}):
-        kind = part_kind(cid, contours)
-        pid = PROPOSAL_PREFIX + cid
-        if kind not in t["proposals"] or not cid.startswith(PART_PREFIX) or not _shareable(cid, contours) \
-                or cid in set(taken) or pid in set(dismissed):
-            continue
-        pr = t["proposals"][kind]
-        choice = effective({"levels": pr["levels"], "parts": {cid: pr["own"]}}, contours)
-        out.append({"id": pid, "part": cid, "kind": kind,
-                    "ticks": {"levels": choice["levels"], "parts": choice["parts"], "automatic": False},
-                    "name": {"key": f"proposal.{kind}", "part": cid},
-                    "why": {"key": f"proposal.{kind}.why", "part": cid}})
-    return sorted(out, key=lambda p: (order.index(p["kind"]), p["part"]))
-
-
 def words(lang: str) -> dict:
     w = table()["words"]
     return w.get(lang) or w["en"]
@@ -572,16 +529,6 @@ def vectors() -> dict:
                    "why": "not of its shape: no block (it releases nothing anyway)"})
     for b in blocks:
         b["nothing"] = shares_nothing(b["op"], b["body"])
-    job, hobby, family = table()["proposals"]           # the kinds proposed, in the registry's order
-    pc = {"ct_job1": {"kind": job}, "ct_job2": {"kind": job}, "ct_rowing": {"kind": hobby},
-          "ct_family": {"kind": family}, "ct_nokind": {}, "ct_health": {"kind": family, "never_out": True},
-          "ct_gone": {"kind": job, "deleted": True}}
-    proposed = [{"contours": pc, "taken": [], "dismissed": [], "proposals": proposals(pc)},
-                {"contours": pc, "taken": ["ct_job2"], "dismissed": ["pp_ct_rowing"],
-                 "proposals": proposals(pc, ["ct_job2"], ["pp_ct_rowing"])}]
-    for x in proposed:
-        for pr in x["proposals"]:
-            pr["set2"] = set2_body("tc_x", pr["ticks"], pc)
     return {"ticks.json": {
         "about": "frontdesk/ticks.py over frontdesk/circle_parts.json (`table`, copied whole): `makes` are choices, "
                  "each capped to what the server enforces (`effective`), and the bodies they sign (policy.set, then "
@@ -593,9 +540,6 @@ def vectors() -> dict:
                  "(null: a body built by hand), the body it signs and what every reader derives from it with "
                  "the contours (each with its `kind`) as they are now. `blocks`: whether a circle's policy record "
                  "shares nothing (`nothing`, ticks.shares_nothing): its list then blocks, and anyone on it gets "
-                 "nothing from any circle. `proposals` are the circles Suslik proposes "
-                 "from invented parts (ticks.proposals: one per part of a kind the registry's `proposals` lists, "
-                 "never for a part of no kind, never shared, deleted, already on in a circle (`taken`) or "
-                 "deleted as a proposal (`dismissed`)), each with the policy.set2 body its ticks sign.",
+                 "nothing from any circle.",
         "table": table(), "makes": makes, "refusals": refusals, "readback": readback, "templates": templates,
-        "set2": set2, "blocks": blocks, "proposals": proposed}}
+        "set2": set2, "blocks": blocks}}

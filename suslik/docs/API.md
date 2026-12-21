@@ -1621,38 +1621,7 @@ PUT    /api/v1/trust-circles/:id/policy   signed: policy.set or policy.set2 (rel
                                           (a policy.set2 body no reader reads as signed, `ticks.readable`, on any
                                           of these routes: 422 bad_policy, nothing appended)
 GET    /api/v1/trust-circles/suggestions  (graph-tools) unnamed suggested groups, never applied by themselves
-GET    /api/v1/trust-circles/proposals    → {"title", "empty", "words": Words, "people_known": true,
-                                             "proposals": [Proposal]}
-POST   /api/v1/trust-circles/proposals/:id/accept  signed: circle.name (changes) + policy.set2 (release), exactly the
-                                          proposal's ticks for a new circle [+ circle.members (release)] → {"applied",
-                                          "circle"}
-POST   /api/v1/trust-circles/proposals/:id/rename  {"name"} → {"renamed": id}   (unsigned: nothing is shared)
-POST   /api/v1/trust-circles/proposals/:id/delete  {} → {"deleted": id}          (unsigned: nothing is shared)
-Proposal = {"id": "pp_ct_…", "part": "ct_…", "kind": "work" | "interests" | "personal_life",
-            "ticks": {"levels": {…}, "parts": {"ct_…": 2, …}, "automatic": false},
-            "name": {"key": "proposal.work", "part": "ct_…", "text": "<his rename>" | null},
-            "why": {"key": "proposal.work.why", "part": "ct_…"},
-            "people": [{"id": "pe_…", "facts": 4, "why": {"key": "proposal.people.why", "part": "ct_…"}}]}
 ```
-
-**Proposed circles.** Circles are independent sets: none contains another, and a person in several gets the union of
-what each allows. When he first opens Circles, Suslik proposes circles from his own parts, one per job, per hobby and
-per family group: one per part whose kind (signed by his app in `contours.set`) the registry's `proposals` lists, with
-that part alone on at the kind's `own` level, every other part off, the kind levels the registry sets for it, and
-Answers: I approve each (`ticks.proposals`; the apps' copy is `frontdesk/vectors/ticks.json`). A part of no kind, never
-shared or deleted, a part some circle already has on alone, and a proposal he accepted or deleted are never proposed; a
-circle of several parts (a Work circle of both jobs) does not stop a part from getting its own. The app shows `name`
-and `why` as the registry's words with the part's own name in `{part}`, or his rename (`name.text`). `people` are the
-people the facts surely sorted into that part name: graph-tools gives the registry people the linker tied to those
-facts (never a name read from a text; the owner and records that are not people left out), and each one desk-core
-already has as a person with that registry id is suggested, most facts first, with `proposal.people.why`. Without
-graph-tools `people` is empty and `people_known` false. Nothing is signed or shared until he accepts: Accept signs a
-new circle with his name for it, exactly the `ticks` offered (`ticks.set2_body`; ticks that differ, for example
-because his parts changed since, are refused as 409 `proposal_changed`, and the app reloads) and the people he keeps,
-all in one envelope; to change the ticks he edits the circle afterwards. Rename and Delete are kept by desk-core and
-sign nothing; a proposal accepted or deleted is never offered again, even when that circle is deleted later. A
-name is 1 to 80 characters, NFC, with no control or hidden characters (422 `bad_name`); an id not offered now is 404
-`no_proposal`.
 
 An intent missing from `intents` is not allowed; `"none"` is the same as leaving it out. `contours`
 lists the contours (his parts) that quotes may come from: a quote is released only where **all** of its contours are

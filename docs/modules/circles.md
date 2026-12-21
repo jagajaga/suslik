@@ -3,9 +3,7 @@
 People you invite ask your Suslik through a web page, signed in with a passkey on their own phone or laptop. Your
 Suslik drafts an answer from what you allowed for that person's circles, and an answer leaves only after the rules
 you signed in the app allow it. A circle is some of your data and some people, and circles are independent: someone in
-two circles gets what each allows, and someone in none gets nothing until you place them. The first time you open
-Circles, Suslik proposes one circle per job, hobby and family group it finds in your parts of data, each with only that
-part on and the people your facts in it name; you accept, rename or delete each. The wire format, the chains and what each side checks:
+two circles gets what each allows, and someone in none gets nothing until you place them. The wire format, the chains and what each side checks:
 [frontdesk/PROTOCOL.md](../../frontdesk/PROTOCOL.md).
 
 Needs module `suslik`, and refuses to start without these:
