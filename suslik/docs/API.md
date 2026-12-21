@@ -1609,8 +1609,7 @@ Circle = {"id": "tc_…", "members": ["pe_…"], "blocked": [{"person": "pe_…"
           "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
           "ticks": {"levels": {"availability": 2, "whereabouts": 1, "contact": "ask"}, "parts": {"ct_…": 1},
                     "automatic": false}, "form": "ticks" | "old"}
-          // ticks also has "blocked": true for a policy.set2 with the Blocked marker or an old-form block (no key
-          // otherwise)
+          // ticks also has "blocked": true for a policy.set2 with the Blocked marker (no key otherwise)
 Policy = {"contours": ["ct_…"], "intents": {"availability": "free_busy_day", "whereabouts": "country"},
           "trip_lead_days": 3, "quotes_auto": false}
 POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set or policy.set2 (release)
@@ -1685,10 +1684,8 @@ The registry also holds the ready-made circles (Inner circle, Friends and family
 I know, and a Blocked list, whose choice carries `blocked: true` and signs the marker; there is no "Anyone else": a person in no circle gets nothing), the presets Private, Balanced (the default) and Open, and the data never
 shared without asking. `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records
 are not exactly what their read-back signs (a circle saved before the registry, or a part since marked never shared,
-or an old-form circle that shares nothing, which blocks until he saves it: its `ticks` carry `blocked: true` with
-nothing ticked, so saving them as they are keeps the block, and the app asks him whether it blocks, signing
-`blocked: true` with nothing ticked, or simply shares nothing, signing no `blocked`; a policy.set carrying `blocked` is
-422 `bad_policy`):
+or an old-form circle that shares nothing, which blocks until he saves it: the app asks him whether it blocks, signing
+`blocked: true` with nothing ticked, or simply shares nothing, signing no `blocked`):
 the app shows `circle.oldForm` with the choice pre-filled, and nothing changes until he saves. The app reads the
 choice back from the verified chain itself; `ticks` and `form` only spare it the work. **Circles are independent sets.** A
 circle is a set of his parts and a set of people; none contains another. A person may be on several circles' lists

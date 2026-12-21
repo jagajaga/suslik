@@ -367,14 +367,9 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   when every kind and part is `ask`, `off` or `never`. Such a circle simply shares nothing, and its people get what
   their other circles allow, so a new or emptied circle cuts nobody off. A `blocked` key of any value blocks (desk-core
   takes only `true`; fail closed). The old form has no marker: one that shares nothing keeps blocking until the owner
-  saves that circle again, and desk-core reads it back as `form: "old"` (`ticks.form_of`) with `blocked: true` and
-  nothing ticked (`ticks.ticks_of`), so the app asks him whether it blocks (he signs `policy.set2` with
-  `blocked: true`) or simply shares nothing (with no `blocked`), and a choice signed back as it reads keeps the block.
-  A `policy.set` never carries `blocked`: desk-core refuses one that does (422 `bad_policy`), and one signed anyway
-  blocks, whatever else it turns on (fail closed). The marker is signed, so a server can neither add nor remove it.
-  Before deploying the marker, `scripts/circles-blocked-audit.py` lists (read-only, counts and circle ids only) every
-  circle whose newest policy record is a `policy.set2` that shares nothing with no marker: it blocked before, not
-  since.
+  saves that circle again, and desk-core reads it back as `form: "old"` (`ticks.form_of`) so the app asks him whether
+  it blocks (he signs `policy.set2` with `blocked: true`) or simply shares nothing (with no `blocked`). The marker is
+  signed, so a server can neither add nor remove it.
   Anyone on it gets nothing from any circle, however many others they are in: `policy_for` gives them
   nothing (no widening counts either) and `auto_circle` no circle, in the senders, the day signer (no rows) and
   desk-core alike; only the polite no goes. What he signed decides, never what it releases today, so a circle

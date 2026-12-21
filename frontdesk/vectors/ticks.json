@@ -2161,7 +2161,6 @@
    },
    "ticks": {
     "automatic": true,
-    "blocked": true,
     "levels": {
      "availability": "ask",
      "contact": "ask",
@@ -2229,7 +2228,6 @@
    },
    "ticks": {
     "automatic": false,
-    "blocked": true,
     "levels": {
      "availability": "ask",
      "contact": "ask",

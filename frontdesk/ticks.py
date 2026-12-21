@@ -338,12 +338,11 @@ def blocks(op: str, body) -> bool:
       with nothing ticked; any other value, signed anyway, still blocks: fail closed). One without it never blocks,
       even when it shares nothing: a new or emptied circle cuts nobody off from their other circles.
     - policy.set (the old form, before the marker): one that shares nothing (`shares_nothing`) keeps blocking until
-      he saves that circle again (form_of says "old"). The old form never carries `blocked` (desk-core refuses it,
-      422); one signed with it anyway blocks, whatever else it turns on (fail closed)."""
+      he saves that circle again (form_of says "old")."""
     if op == "policy.set2":
         return isinstance(body, dict) and "blocked" in body
     if op == "policy.set":
-        return shares_nothing(op, body) or isinstance(body, dict) and "blocked" in body     # a marker anyway: a block
+        return shares_nothing(op, body)
     return False
 
 
@@ -396,15 +395,12 @@ def ticks_of(policy: dict | None, auto: dict) -> dict:
     """A circle's records read back: each kind at the coarsest enforced level that covers what the policy lets go,
     each part the policy names at the part level that covers it; Automatic when any switch of the registry's is
     on; `blocked: true` for a policy.set2 that carries the marker (`policy` as desk-core folds it, with `set2`: the
-    body as signed), and for an old-form record that blocks (form_of says "old"), so a choice signed back as it reads
-    keeps the block; no `blocked` key otherwise. A block reads back with nothing ticked: it releases nothing."""
+    body as signed), and no `blocked` key otherwise."""
     pol = policy or {}
-    automatic = any(bool(auto.get(i)) for i in table()["automatic"])
     if pol.get("form") == 2:                  # policy.set2: the levels as signed, and the marker of a block
-        out = {"levels": dict(pol.get("kinds") or {}), "parts": dict(pol.get("parts") or {}), "automatic": automatic}
+        out = {"levels": dict(pol.get("kinds") or {}), "parts": dict(pol.get("parts") or {}),
+               "automatic": any(bool(auto.get(i)) for i in table()["automatic"])}
         return {**out, "blocked": True} if blocks("policy.set2", pol.get("set2")) else out
-    if policy is not None and blocks("policy.set", pol):        # the old form's block, never "shares nothing"
-        return {"levels": {k: "ask" for k in kinds("kind")}, "parts": {}, "automatic": automatic, "blocked": True}
     intents = pol.get("intents") or {}
     levels = {k: _covering(_kind(k)["levels"], intents) for k in kinds("kind")}
     held = _covering(_part_levels(), intents)
@@ -412,7 +408,7 @@ def ticks_of(policy: dict | None, auto: dict) -> dict:
     if held == "ask" and where in R.LADDER["whereabouts"] and R.rank("whereabouts", where) > 0:
         held = min(lv["n"] for lv in _part_levels() if lv["enforced"])     # its trips go: at least on
     parts = {c: ("off" if held == "ask" else held) for c in sorted(pol.get("contours") or []) if isinstance(c, str)}
-    return {"levels": levels, "parts": parts, "automatic": automatic}
+    return {"levels": levels, "parts": parts, "automatic": any(bool(auto.get(i)) for i in table()["automatic"])}
 
 
 def form_of(policy: dict | None, auto: dict, contours: dict) -> str:
