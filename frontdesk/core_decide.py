@@ -912,10 +912,18 @@ def legacy_verdict(desk: Desk, sha: str, now: int) -> dict | None:
 
 
 def check_get(desk: Desk, ask_id: str) -> dict:
-    """GET /v1/asks/:id/check (deprecated, check_post): the last answer given for this ask."""
+    """GET /v1/asks/:id/check (deprecated, check_post): the last answer given for this ask. A request left
+    "checking" by the draft-check job this server no longer runs is answered here with a `proceed`, so an old build
+    still polling it moves on instead of waiting for ever."""
     c = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
     if c is None:
         return {"state": "none", "body_sha256": None, "verdict": None}
+    if c["state"] != "done" and c["body_sha256"]:
+        now = desk.clock()
+        verdict = legacy_verdict(desk, c["body_sha256"], now)
+        if verdict is not None:
+            desk.db.x("UPDATE checks SET verdict=?, state='done', at=? WHERE ask=?", json.dumps(verdict), now, ask_id)
+            c = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
     return {"state": c["state"], "body_sha256": c["body_sha256"],
             "verdict": json.loads(c["verdict"]) if c["verdict"] else None}
 

@@ -766,7 +766,8 @@ def test_every_mutant_file_names_its_sources_for_the_planner():
                        or (t.endswith("/") and os.path.exists(os.path.join(cc.ROOT, t, src))) for t in prefixes), (rel, src)
 
 
-def test_a_change_to_what_a_mutant_file_breaks_takes_that_file(tmp_path):
+def test_a_change_to_what_a_mutant_file_breaks_takes_that_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("SHARD_WEIGHTS", raising=False)      # the run's measured snapshot would override these weights
     (tmp_path / "tests").mkdir()
     (tmp_path / "frontdesk").mkdir()
     for name in ("test_frontdesk_mutants.py", "test_frontdesk_release_mutants_sender.py", "test_keyring_mutants.py",
