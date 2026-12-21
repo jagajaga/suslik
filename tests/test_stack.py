@@ -1186,8 +1186,8 @@ FRONT_DOOR = {"suslik": {"suslik-gateway", "openclaw-gateway"}, "auth": {"graph-
 
 
 def test_each_optional_piece_is_its_settings_and_touches_only_its_modules_service():
-    assert set(OPTIONAL) == {"suslik", "meetings", "auth", "media"}
-    own = {"suslik": {"suslik-gateway"}, "meetings": {"meeting-sync"}}
+    assert set(OPTIONAL) == {"suslik", "meetings", "auth", "media", "selfadmin"}
+    own = {"suslik": {"suslik-gateway"}, "meetings": {"meeting-sync"}, "selfadmin": {"selfadmin"}}
     for profile, pieces in OPTIONAL.items():
         assert pieces, profile
         for key, piece in pieces.items():

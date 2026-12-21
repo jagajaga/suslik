@@ -1147,6 +1147,11 @@ def api_secrets() -> dict:
             "format": {"hint": str(fmt.get("hint") or ""), "pattern": str(fmt.get("pattern") or "")},
             "changed": changes.get(k) if isinstance(changes.get(k), dict) else None,
         })
+    # A host-only credential, changed directly by an enrolled device. Never add it
+    # to the web form schema or the general environment file.
+    field = sa_view().get("proton_pass")
+    if isinstance(field, dict) and field.get("key") == "PROTON_PASS_TOKEN":
+        secrets.append(field)
     cfg = _load(OAUTH_CONFIG_FILE, {})
     configured = bool(cfg.get("client_id") and cfg.get("redirect_uri") and root)
     accounts = []
