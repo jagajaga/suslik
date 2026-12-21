@@ -494,36 +494,35 @@ def test_a_record_desk_core_did_not_get_signed_stops_everything(kit):
 
 # ------------------------------------------------------------------------------------------------ budgets, probes
 
-def test_over_budget_asks_are_held_and_collapse(kit):
+def test_no_ask_budget_holds_a_question_back(kit):
+    """No count of questions a day, a month or in the first week stops one (the owner, 2026-12-21: "no per-day
+    question limits"), whatever budget was signed: each is read and drafted. An old build's collapsed ask is read too."""
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
+    kit.budget(kit.person, first_week_day=1, asks_day=1, first_week_total=1, asks_month=1)
     ids = []
     for i in range(7):
         kit.clock.t += 60_000 * 20
         ids.append(kit.ask(text=f"Free on day {i}?")[0])
         kit.desk.process_pending()
     cards = [kit.card(a)[0] for a in ids]
-    # first week: five a day
-    assert [c["ready_reason"] for c in cards[5:]] == ["over_budget", "over_budget"]
-    assert [c["parts"] for c in cards[5:]] == [[], []]                 # never parsed
-    assert [P.ask_sha256(ask) for ask, _ in kit.llm_calls] == \
-        [kit.desk.db.one("SELECT ask_sha256 FROM asks WHERE id=?", a)["ask_sha256"] for a in ids[:5]]
+    assert "over_budget" not in [c["ready_reason"] for c in cards] and all(c["parts"] for c in cards)
+    assert len(kit.llm_calls) == 7
+    kit.desk.db.x("UPDATE asks SET collapsed=1 WHERE id=?", ids[0])          # held over budget by an old build
+    assert kit.desk.held_now(kit.desk.db.one("SELECT * FROM asks WHERE id=?", ids[0])) is None
     s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
-    assert out["collapsed"] and out["collapsed"][0]["count"] == 2
-    assert out["collapsed"][0]["line"] == "{person} sent 1 more"
+    assert not out["collapsed"]
 
 
-def test_asks_arriving_together_count_against_the_budget_in_turn(kit):
-    """A burst is counted as it is processed: the first ask of two that arrive together is within a budget of one a
-    day, the second is over it."""
+def test_asks_arriving_together_count_toward_a_burst_in_turn(kit):
+    """A burst is counted as it is processed: of five that arrive together, the first four are read and the fifth
+    raises the abuse probe's hold (five in an hour, far above the person's own rate)."""
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
-    kit.budget(kit.person, first_week_day=1, asks_day=1)
-    a1 = kit.ask(text="Free on the 20th?")[0]
-    a2 = kit.ask(text="And the 21st?")[0]
+    ids = [kit.ask(text=f"Free on the {20 + i}th?")[0] for i in range(5)]
     kit.desk.process_pending()
-    assert [kit.card(a)[0]["ready_reason"] == "over_budget" for a in (a1, a2)] == [False, True]
-    assert len(kit.llm_calls) == 1
+    assert len(kit.llm_calls) == 4
+    assert kit.card(ids[4])[0]["ready_reason"] == "hold"
 
 
 def test_a_held_ask_reaches_the_parser_only_once_the_hold_is_lifted(kit):

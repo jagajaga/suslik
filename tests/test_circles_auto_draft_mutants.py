@@ -21,7 +21,7 @@ KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "test_frontdesk_core.py", "
 WHAT = "test_what_goes_by_itself_is_suslik_s_draft_and_every_checker_takes_it"
 HOLDING = "test_a_holding_reply_or_a_polite_no_never_goes_by_itself"
 OWN = "test_his_own_words_from_an_old_build_block_it"
-HOLD = "test_a_hold_a_suspension_or_being_over_budget_blocks_it"
+HOLD = "test_a_hold_or_a_suspension_blocks_it"
 FACT = "test_a_fact_that_changed_since_the_draft_keeps_it_waiting"
 LATER = "test_only_what_he_had_in_front_of_him_at_the_digest_goes"
 APP = "test_the_app_is_told_whether_and_when_it_goes"
@@ -61,7 +61,7 @@ MUTANTS = [
     ("a draft ready after the digest goes at it", "core_sched.py", 'or sug["ready_at"] > moment):', "or False):",
      TESTS, LATER),
     ("desk-core never notes when a draft was ready", "core_desk.py",
-     'given=dict(ctx["checked"]), ready_at=self.clock())', 'given=dict(ctx["checked"]))', TESTS, WHAT),
+     'given=dict(ctx["checked"]), ready_at=self.clock(),', 'given=dict(ctx["checked"]),', TESTS, WHAT),
     ("an automatic answer reads the card's copy of the phone, not the log now", "core_sched.py",
      '    if v.device_state(r["asker"], r["cred_sha"]) != "confirmed":\n        return "unconfirmed", None',
      '    if False:\n        return "unconfirmed", None', TESTS,

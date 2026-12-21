@@ -747,7 +747,8 @@ release objects:
   risk: [ { code, dates: [YYYY-MM-DD], blocking: bool } ],
   ready: bool, ready_reason, state: "open" | "sent" | "closed" | "changed",
   received_at, expires_at,
-  suggestion: { state: "drafting" | "ready" | "failed", why, signed: {obj, sig, by} | null } | null,
+  suggestion: { state: "drafting" | "ready" | "failed", why, signed: {obj, sig, by} | null,
+                quotes?: [ { id, text } ] } | null,
   heads, export_seq }
 ```
 
@@ -761,7 +762,11 @@ release objects:
   (the person is on a list that blocks: no model reads their question, and only the polite no goes), `changed`
   (a ready draft withdrawn: a fact it was written from is no longer among the person's current rows as it was, and no
   new draft replaced it; or those rows cannot be read now), `model` or `unsafe_text` (`signed` then carries the
-  proxy's draft with no text). desk-core drafts only while the person's signed rows are there and fresh (not between
+  proxy's draft with no text), `no_facts` (a question no template answers from his calendar, one about someone else
+  or of any other kind, that no fact of the parts the person's circles share touches, or that the writer could only
+  give a "holding" reply to: the card comes with no draft, and nothing goes to the model when no shared fact touches
+  it). `quotes`, on a ready draft: the facts of his own (part rows, quotes) it tells, by row id and text, for the owner
+  to see under it. desk-core drafts only while the person's signed rows are there and fresh (not between
   the owner's midnight and the day signer's next run), and again only when the facts say something new: a row it had
   says something else, a trip or the owner's own words came or went, the his-days statement or the parts shared
   changed. His days moving on at midnight are not new. At most 3 drafts per ask; a ready draft stays when a later one
@@ -777,7 +782,9 @@ release objects:
 
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `beyond_calendar` (a day past the last the day signer has rows for), `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
-  `about_other`, `other`, `owner_only`, `suspended`; for a part that tells days, also the his-days statement's
+  `about_other` (old cards only), `other` (also a question about someone else: the drafter answers it from the parts
+  his circles share), `owner_only`, `suspended`; `over_budget` only on cards of old builds (there are no ask budgets:
+  only a burst far above the person's own rate, or a sweep across his days, holds questions, `hold`); for a part that tells days, also the his-days statement's
   `night`, `two_days`, `other_day` and `away` (§9), `no_dates` (the part names no day) and `no_statement` (a
   reading the owner substituted: there is no statement for it).
 - `hisdays` is the day signer's his-days statement a card that tells days was drafted from (§9), and
