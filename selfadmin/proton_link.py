@@ -20,7 +20,6 @@ import time
 
 from . import store
 
-ID = "proton-pass"
 LOGIN_URL = re.compile(rb"https://account\.proton\.me/desktop/login\?app=[a-zA-Z0-9_-]+#[^\s\x00-\x1f<>\x7f]{12,2048}")
 TIMEOUT = 300
 

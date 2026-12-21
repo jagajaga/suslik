@@ -152,7 +152,7 @@ def local_change(pid: str, action: str) -> tuple[int, dict]:
     (patches_mod.drop if action == "drop" else patches_mod.rework)(pid)
     # the waiting update as it is now: with the rework he just asked for (rework.state "asked", since when)
     return 200, {"ok": True, "change": change, "waiting": patches_mod.view(ROOT)["waiting"] if action == "rework" else view["waiting"]}
-from selfadmin import proton_link, secret_formats  # noqa: E402  (what each key looks like; the panel's rules)
+from selfadmin import secret_formats  # noqa: E402  (what each key looks like; the panel's rules)
 
 # -- what can be set and connected ------------------------------------------------------------
 
@@ -240,6 +240,7 @@ GOOGLE_APIS = (
 # the installed apps draw (extensions[] and more.connectors[]), whose oauth2 sign-in asks Google for the full drive scope
 # on top of what the account allows (docs/modules/google.md "Google Drive"). GOOGLE_DRIVE_READ_<LABEL>=on in
 # secrets.env is the gate google-actions checks; removing the access clears it.
+PROTON_ID = "proton-pass"
 DRIVE_ID = "google-drive"
 DRIVE_GATE = "GOOGLE_DRIVE_READ_"
 DRIVE_APIS = "drive.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com"
@@ -1199,8 +1200,10 @@ class Connector:
                 return None
             raise Refused(404, "unknown", "Proton Pass is not enabled")
         try:
+            # Older workers have no link module during a rolling update.
+            from selfadmin import proton_link
             result = proton_link.call(action, device)
-        except (ValueError, OSError):
+        except (ImportError, ValueError, OSError):
             result = {}
         if result.get("error"):
             raise Refused(409, "proton_login", result["error"])
@@ -1214,7 +1217,7 @@ class Connector:
         way = {"kind": "oauth2", "label": "Sign in with Proton",
                "steps": [f"Use a separate Proton account with Viewer access to the shared {vault} vault.",
                          "Finish signing in at Proton, then return to Suslik. No code to copy."]}
-        row = {"id": proton_link.ID, "title": "Proton Pass", "state": state, "on": connected,
+        row = {"id": PROTON_ID, "title": "Proton Pass", "state": state, "on": connected,
                "blurb": f"Use saved website logins from your {vault} vault.",
                "reads": f"The server uses a temporary account session to create 3 months of Viewer access to {vault}. "
                         "Disconnect removes the saved token here. You can revoke it in Proton.",
@@ -2804,7 +2807,7 @@ def make_handler(conn: Connector, token: callable):
             reg = conn.more.registry
             if method == "GET" and not rest:
                 return conn.with_drive(conn.more.state())
-            if rest == [proton_link.ID, "oauth"] and method == "POST":
+            if rest == [PROTON_ID, "oauth"] and method == "POST":
                 return conn.proton("oauth", "start", self._body().get("device"))
             if rest[:1] == [DRIVE_ID] and rest[1:] == ["oauth"]:
                 return conn.drive_route(method, "oauth", [], self._body(), {})
@@ -2870,7 +2873,7 @@ def make_handler(conn: Connector, token: callable):
         def _ext(self, method: str, rest: list[str]) -> dict:
             """/v1/ext/...: the one extension standard's routes (scripts/extension_api.py checks the rest)."""
             ext = conn.ext
-            if rest[:1] == [proton_link.ID]:
+            if rest[:1] == [PROTON_ID]:
                 return conn.proton_route(method, rest[1:], self._body() if method == "POST" else {})
             if rest[:1] == [DRIVE_ID]:
                 return conn.drive_route(method, "ext", rest[1:], self._body() if method in ("POST", "PUT") else {}, {})
@@ -2967,7 +2970,7 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.login(c))
                     if len(parts) == 3 and method == "DELETE":
                         return self._send(200, conn.cancel_login(c))
-                if parts == ["v1", "more", proton_link.ID] and method == "DELETE":
+                if parts == ["v1", "more", PROTON_ID] and method == "DELETE":
                     account = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("account", [""])[0]
                     if account not in ("", "bot"):
                         raise Refused(404, "unknown", "No such Proton Pass account")
