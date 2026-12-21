@@ -332,7 +332,7 @@ MUTANTS = [
     ("an open card keeps the answer about a day that is over", "core_desk.py",
      "            renew = read or lc is not None and self._outlived(r, lc[0])", "            renew = read", DAY, OVER),
     ("a draft is made from hours the senders refuse", "core_desk.py",
-     '        if not SND.hours_allowed(policy) and any(', "        if False and any(", DAY,
+     '        if not R.hours_ok(policy["where"]) and any(', "        if False and any(", DAY,
      "test_days_signed_with_hours_this_person_may_not_hear_wait_for_the_next_run"),
     ("desk-gate does not tell the senders when the question was signed", "gate.py",
      '"asked_at": json.loads(assertion)["ts"] if assertion else None,', '"asked_at": None,', DAY,

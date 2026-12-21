@@ -3115,7 +3115,7 @@ def _gets(kit) -> dict:
     import sender as SND
     v, rel = kit.desk.view(), SND.release_state(kit.desk.state())
     intents = rel.policy_for(kit.person)["intents"]
-    return {"circle": (v.circles_of(kit.person), rel.circles_of(kit.person)),
+    return {"circle": (v.circle_of(kit.person), rel.circle_of(kit.person)),
             "remembered": len(v.widenings.get(kit.person, [])),
             "desk": {i: v.allowed(kit.person, i) for i in ("availability", "whereabouts")},
             "sender": {i: intents.get(i, "none") for i in ("availability", "whereabouts")}}
@@ -3142,7 +3142,7 @@ def test_a_move_to_a_circle_that_tells_more_voids_what_was_remembered(kit, how):
     else:
         s, out = kit.call("POST", "/v1/circles/changes", kit.signed(move[::-1] if how == "joined_first" else move))
         assert s == 200 and len(out["applied"]["records"]) == 2, out
-    assert _gets(kit) == {"circle": ([WIDE], [WIDE]), "remembered": 0,
+    assert _gets(kit) == {"circle": (WIDE, WIDE), "remembered": 0,
                           "desk": {"availability": "segments", "whereabouts": "none"},
                           "sender": {"availability": "segments", "whereabouts": "none"}}
     assert kit.card(ask)[1] != before
@@ -3171,153 +3171,6 @@ def test_half_a_move_does_what_a_plain_members_change_does(kit, half, tmp_path):
         assert s == 200, out
         got.append(_gets(k))
     assert got[0] == got[1] and got[0]["remembered"] == 0, got
-
-
-def test_someone_added_to_a_second_circle_is_in_both_and_gets_the_union(kit):
-    """Circles are independent sets: adding a person to another circle keeps them in the first. desk-core and the
-    senders read both, each intent at the finer circle's precision; adding them voids what was remembered, as a
-    move does; the card and the people list name both circles. Taking them off one list leaves the other."""
-    _two_circles(kit)
-    ask, s, out = kit.ask()
-    assert s == 200, out
-    kit.desk.process_pending()
-    s, out = kit.call("PUT", f"/v1/trust-circles/{WIDE}/members", kit.signed([_members(WIDE, kit.person)]))
-    assert s == 200, out
-    both = sorted([kit.circle, WIDE])
-    assert _gets(kit) == {"circle": (both, both), "remembered": 0,
-                          "desk": {"availability": "segments", "whereabouts": "none"},
-                          "sender": {"availability": "segments", "whereabouts": "none"}}
-    card = kit.card(ask)[0]
-    assert (card["circles"], card["circle"]) == (both, None)
-    s, out = kit.call("GET", "/v1/askers")
-    [me] = [p for p in out["people"] if p["id"] == kit.person]
-    assert (me["circles"], me["circle"]) == (both, None)
-    s, out = kit.call("GET", "/v1/trust-circles")                # the owner is shown who is in several circles
-    assert out["several"] == [{"person": kit.person, "circles": both, "blocked": []}] and out["words"]["circle.several"]
-    s, out = kit.call("PUT", f"/v1/trust-circles/{WIDE}/members", kit.signed([_members(WIDE)]))
-    assert s == 200, out
-    assert _gets(kit)["circle"] == ([kit.circle], [kit.circle])
-    assert kit.card(ask)[0]["circle"] == kit.circle
-    assert kit.call("GET", "/v1/trust-circles")[1]["several"] == []
-
-
-BLOCKED = "tc_CCCCCCCC"
-
-
-def _blocked_circle(kit) -> None:
-    """Blocked as the registry makes it (its template's policy.set2, named "Blocked"), with nobody on it yet."""
-    import chains as CH
-    import ticks as TK
-    h, row = CH.content_row("Blocked")
-    [(_, choice)] = TK.template("blocked")
-    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([
-        ("changes", "circle.name", f"circle:{BLOCKED}", {"circle": BLOCKED, "name_sha": h, "urgent": False}),
-        ("release", "policy.set2", f"policy:{BLOCKED}", TK.set2_body(BLOCKED, choice, {}))],
-        content={h: P.dcbor_decode(row)}))
-    assert s == 200, out
-
-
-def test_someone_on_blocked_and_in_another_circle_gets_nothing_from_desk_core_either(kit):
-    """The review's high, as desk-core reads it (sender.blocked_by, the check the senders and the day signer run): her
-    automatic answer was ready in Friends, then an old move put her on Blocked's list without re-signing Friends'. No
-    automatic answer is handed on, nor counted as fallen back (no circle answers for her); her card drafts nothing and
-    offers no widening, and one riding on a decision counts for her nowhere; the owner's list shows her once, with the
-    circle that blocks, so he can fix it."""
-    import sender as SND
-    first, a = first_then_another(kit)
-    auto_on(kit)
-    assert kit.card(a)[0]["ready"], kit.card(a)[0]["ready_reason"]
-    _blocked_circle(kit)
-    kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [kit.person]})
-    assert S.auto_release(kit.desk, NOW + 3600_000) == []                 # the card was drafted before: still ready
-    assert not (opened_summary(kit) or {}).get("fell_back")
-    s, out = kit.call("GET", "/v1/trust-circles")
-    assert out["several"] == [{"person": kit.person, "circles": sorted([kit.circle, BLOCKED]), "blocked": [BLOCKED]}]
-    assert "{circles}" in out["words"]["circle.several.blocked"] and "{blocked}" in out["words"]["circle.several.blocked"]
-    kit.desk.redraft(kit.person)
-    card = kit.card(a)[0]
-    assert [p["status"] for p in card["parts"]] == ["no_draft"] and card["widen"] is None, card
-    rel = SND.release_state(kit.desk.state())
-    widen = {"op": "policy.widen", "body": {"person": kit.person, "intent": "availability", "contour": None,
-                                            "precision": "segments", "from_ask": a, "once": True, "void": False}}
-    pol, _ = kit.desk.with_pending(rel, rel.policy_for(kit.person, a), None, [widen], kit.person, a)
-    assert pol["intents"] == {} and pol["each"] == []
-    kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": []})
-    s, out = kit.call("GET", "/v1/trust-circles")
-    assert out["several"] == []
-
-
-def test_an_automatic_answer_whose_rows_tell_more_than_its_circle_falls_back_at_once(kit):
-    """The review's medium: she is in Friends, which answers automatically with her segments and tells nothing of where
-    he is, and in a circle that tells his city too, so the day signer's rows carry clock hours (that circle alone allows
-    both). The answer goes through Friends alone, whose senders refuse those rows: desk-core runs the senders' own
-    check against that circle (sender.auto_draft) and falls back to a card at once, never handing on one to wait 30
-    minutes for a co-signature that will not come."""
-    first, a = first_then_another(kit)
-    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
-        "circle": kit.circle, "contours": [], "intents": {"availability": "segments"}, "trip_lead_days": 3,
-        "quotes_auto": False})
-    auto_on(kit)
-    kit.owner.commit("release", "policy.set", f"policy:{WIDE}", {
-        "circle": WIDE, "contours": [], "intents": {"availability": "segments", "whereabouts": "city"},
-        "trip_lead_days": 3, "quotes_auto": False})
-    kit.owner.commit("release", "circle.members", f"members:{WIDE}", {"circle": WIDE, "people": [kit.person]})
-    kit.release_run()
-    kit.desk.refresh_flags()
-    kit.desk.redraft(kit.person)
-    card = kit.card(a)[0]
-    assert card["ready"], card["ready_reason"]
-    assert S.auto_release(kit.desk, NOW + 3600_000) == []
-    assert [x["reason"] for x in opened_summary(kit)["fell_back"]] == ["row_precision"]      # the senders' own
-    assert kit.desk.db.one("SELECT 1 FROM decisions WHERE ask=?", a) is None
-    # with the city in Friends too, hours come from one circle, and it goes
-    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
-        "circle": kit.circle, "contours": [], "intents": {"availability": "segments", "whereabouts": "city"},
-        "trip_lead_days": 3, "quotes_auto": False})
-    kit.desk.redraft(kit.person)
-    kit.auto_ready(a)                                       # Suslik's draft, written again from the rows as they are
-    assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [a]
-
-
-def test_desk_core_takes_clock_hours_only_where_one_circle_tells_both(kit):
-    """Rows signed with clock hours while her circle told the city; now it tells only the country, and the city comes
-    from another circle that tells only free or busy. The union has segments and the city, but no one circle does:
-    desk-core reads hours as the senders do (sender.hours_allowed) and drafts nothing from those rows ("stale": the
-    next rows are near), rather than a card the senders refuse."""
-    kit.setup_person(intents={"availability": "segments", "whereabouts": "city"})
-    kit.days(kit.person, "2027-01-20", 3)
-    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
-    a, s, out = kit.ask()
-    assert s == 200, out
-    kit.desk.process_pending()
-    [part] = kit.card(a)[0]["parts"]
-    assert part["status"] == "draft", part                        # rows with hours, which her circle allowed
-    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
-        "circle": kit.circle, "contours": [], "intents": {"availability": "segments", "whereabouts": "country"},
-        "trip_lead_days": 3, "quotes_auto": False})
-    kit.owner.commit("release", "policy.set", f"policy:{WIDE}", {
-        "circle": WIDE, "contours": [], "intents": {"availability": "free_busy_day", "whereabouts": "city"},
-        "trip_lead_days": 3, "quotes_auto": False})
-    kit.owner.commit("release", "circle.members", f"members:{WIDE}", {"circle": WIDE, "people": [kit.person]})
-    kit.desk.redraft(kit.person)                                  # before the day signer signs her rows again
-    [part] = kit.card(a)[0]["parts"]
-    assert (part["status"], part["reason"]) == ("no_draft", "stale"), part
-
-
-@pytest.mark.parametrize("people", [["pe_CCCCCCCC", "pe_CCCCCCCC"], ["pe_CCCCCCCC", 3], "pe_CCCCCCCC", [""]])
-def test_a_members_list_not_of_its_shape_is_never_appended(kit, people):
-    """Every reader would read such a list as an empty circle (ticks.members_of): desk-core refuses it first, on
-    every route that takes circle.members."""
-    _two_circles(kit)
-    files = _files(kit)
-    leaf = ("release", "circle.members", f"members:{WIDE}", {"circle": WIDE, "people": people})
-    for method, path in (("PUT", f"/v1/trust-circles/{WIDE}/members"), ("POST", "/v1/circles/changes"),
-                         ("PATCH", f"/v1/trust-circles/{WIDE}")):
-        s, out = kit.call(method, path, kit.signed([leaf]))
-        assert (s, out["code"]) == (422, "bad_members") and _files(kit) == files, (path, out)
-    s, out = kit.call("PUT", f"/v1/trust-circles/{WIDE}/members", kit.signed([
-        ("release", "circle.members", f"members:{WIDE}", {"circle": WIDE, "people": [], "also": 1})]))
-    assert (s, out["code"]) == (422, "bad_members"), out
 
 
 def test_a_circles_save_takes_its_name_policy_and_members_and_no_other_circles(kit):

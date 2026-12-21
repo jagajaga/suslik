@@ -76,7 +76,7 @@ class Desk:
         return 0
 
     def view(self):
-        return types.SimpleNamespace(owner_lang="en", askers={}, people={}, person_circles={}, contours={})
+        return types.SimpleNamespace(owner_lang="en", askers={}, people={}, person_circle={}, contours={})
 
     def state(self):
         return types.SimpleNamespace(fingerprint=ID, records={c: [] for c in P.CHAINS})

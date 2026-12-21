@@ -166,7 +166,6 @@ def keyring_unwrap(sock_path: str, token: str, items: list[dict]) -> dict:
 # ------------------------------------------------------------------------------------------------ the rows
 
 def quote_people(rel: S.ReleaseState) -> dict:
-    """Everyone in a circle that allows a quote intent: person -> policy (the union of their circles, with `each`)."""
     out = {}
     for circle, ppl in rel.members.items():
         for p in ppl:
@@ -210,34 +209,21 @@ def compute(st: CH.State, circles_dir: str, check: PE.PersonCheck, facts: dict, 
     for person, pol in quote_people(rel).items():
         rows = []
         for h, (kind, sid, text, salt, sha, m) in sorted(texts.items(), key=lambda kv: kv[1][1]):
-            if not m["contours"] or not rel.marks_hold(m["contours"], m["seq"]):
+            if not m["contours"] or any(c not in pol["contours"] or not rel.contour_ok(c, kind == "fact")
+                                        for c in m["contours"]):
+                continue
+            if not rel.marks_hold(m["contours"], m["seq"]):
                 continue                                   # a contour merged, split or deleted since the mark
             if any(c in separate for c in m["contours"]) and keyring is None:
                 continue
-            if not any(quote_ok(rel, person, one, m, kind == "fact") for one in S.each(pol)):
-                continue                                   # no circle of theirs allows it alone
+            if not rel.receives(person, m["receivers"], m["seq"], m["contours"]):
+                continue
             if not CN.is_canonical(text, (owner_lang,)) or check.names_someone(text):
                 continue
             rows.append({"v": 1, "k": "quote", "id": f"q:{person}:{sid}", "person": person, "kind": kind,
                          "text": text, "sha256": sha, "salt": salt, "mark": h})
         out[person] = rows
     return {"people": out, "lapsed": lapsed}
-
-
-def quote_ok(rel: S.ReleaseState, person: str, one: dict, m: dict, for_fact: bool) -> bool:
-    """A marked quote through ONE circle (an item of policy_for's `each`), as the senders check it: a quote intent,
-    every contour of the mark allowed, and the mark's receivers, all in that circle."""
-    return any(R.rank(i, one["intents"].get(i, "none")) > 0 for i in R.QUOTE_INTENTS) \
-        and all(c in one["contours"] and rel.contour_ok(c, for_fact) for c in m["contours"]) \
-        and rel.receives(person, m["receivers"], m["seq"], m["contours"], one.get("circle"))
-
-
-def part_ok(rel: S.ReleaseState, one: dict, cs: list, tier: int) -> bool:
-    """A fact of these parts at this tier through ONE circle: every part on in that circle, at a level whose facts
-    tier reaches it (sender.check_part_row checks the same)."""
-    parts = one.get("parts") or {}
-    return all(c in parts and rel.contour_ok(c) and TK.facts_of(rel.contours[c].get("kind"), parts[c]) >= tier
-               for c in cs)
 
 
 def part_people(rel: S.ReleaseState) -> dict:
@@ -272,9 +258,10 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
     ok.sort()
     out = {}
     for person, pol in part_people(rel).items():
-        mine = []
+        parts, mine = pol["parts"], []
         for _, key, text, cs, tier in ok:
-            if any(part_ok(rel, one, cs, tier) for one in S.each(pol)):
+            if all(c in parts and rel.contour_ok(c) and TK.facts_of(rel.contours[c].get("kind"), parts[c]) >= tier
+                   for c in cs):
                 mine.append({"v": 1, "k": "part", "id": f"p:{person}:edge:{key}", "person": person,
                              "key": f"edge:{key}", "contours": cs, "tier": tier, "never": [], "text": text,
                              "sha256": C.sha256(text)})

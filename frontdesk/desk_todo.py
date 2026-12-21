@@ -53,8 +53,7 @@ def to_confirm(desk: Desk, v, w: dict) -> list:
             here = desk.db.one("SELECT COUNT(*) AS n FROM asks WHERE asker=? AND cred_sha=? AND state IN ('new', "
                                "'open')", a.id, x["cred_sha"])
             n = (gate["n"] if gate else 0) + here["n"]
-            cs = v.circles_of(a.person)     # `circle`: the one, for apps that show one (null in none or several)
-            out.append({"asker": a.id, "person": a.person, "circle": cs[0] if len(cs) == 1 else None, "circles": cs,
+            out.append({"asker": a.id, "person": a.person, "circle": v.circle_of(a.person),
                         "cred_sha256": x["cred_sha"], "cred_pub": x["cred_pub"], "state": state,
                         "opened_at": x["at"], "held": n,
                         "line": PL.counted(w, "confirm.line", n) if n else w["confirm.line.none"]})

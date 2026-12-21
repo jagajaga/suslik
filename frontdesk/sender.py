@@ -62,8 +62,8 @@ class ReleaseState:
     contours_seq: int = 0
     policies: dict = field(default_factory=dict)        # circle -> {intents, contours, trip_lead_days, seq}; from a
     #                                                     policy.set2 also {parts, kinds, form: 2, set2: its body}
-    members: dict = field(default_factory=dict)         # circle -> set(person): its newest circle.members
-    joined: dict = field(default_factory=dict)          # (person, circle) -> seq of the record that put them there
+    members: dict = field(default_factory=dict)         # circle -> set(person)
+    person_circle: dict = field(default_factory=dict)   # person -> (circle, seq of the record that put them there)
     widenings: dict = field(default_factory=dict)       # person -> {obj: {intents, contours, seq}}
     once: dict = field(default_factory=dict)            # ask -> {obj: {person, intents, contours, seq}}
     undone: dict = field(default_factory=dict)          # ask the owner took back -> its newest asks.undo's seq
@@ -97,25 +97,27 @@ class ReleaseState:
         (merge, split, description) or was deleted after the owner signed it (§5.5, §16.1 "Edits")."""
         return all(self.contours.get(c, {}).get("seq_changed", 1 << 60) < mark_seq for c in contours)
 
-    def circles_of(self, person: str) -> list:
-        """Every circle whose newest list names this person, sorted. Circles are independent sets: a person may be in
-        several, and gets what each of them allows (`policy_for`)."""
-        return sorted(c for c, ppl in self.members.items() if person in ppl)
+    def circle_of(self, person: str):
+        cs = [c for c, ppl in self.members.items() if person in ppl]
+        return cs[0] if len(cs) == 1 else None        # v1: one circle per person; two is a fault, so none
 
-    def blocked_by(self, person: str) -> list:
-        """The person's circles whose policy, as signed, shares nothing (ticks.shares_nothing: Blocked as the registry
-        makes it, or any circle set to share nothing). Such a list is a block, not a circle that adds nothing: anyone
-        on it gets nothing from ANY circle, however many others they are in. No data, no automatic answer and no
-        widening; only the polite no. The day signer, the senders and desk-core all ask this through `policy_for` and
-        `auto_circle`, and desk-core shows the owner each such person in several circles (`several`)."""
-        return [c for c in self.circles_of(person) if (self.policies.get(c) or {}).get("nothing")]
-
-    def _one(self, person: str, circle: str, extra: list, joined: int) -> dict:
-        """What one circle allows this person: its policy and the person's widenings, as policy_for had it when a
-        person had one circle."""
+    def policy_for(self, person: str, ask: str | None = None) -> dict:
+        """{intents: {intent: precision}, contours: set, where, trip_lead_days, circle, parts: {contour: level}}.
+        `parts` only from a policy.set2: a circle signed in the old form lets the drafter read no unmarked fact. A
+        person in no circle gets nothing. Widenings made before the person's last move are void, as is one naming a contour that is gone,
+        merged, split or never_out. Monotonic: every contour must still be allowed by the newest contours.set."""
+        circle = self.circle_of(person)
+        out = {"intents": {}, "contours": set(), "where": "none", "trip_lead_days": None, "circle": circle,
+               "registry": None, "parts": {}}
+        if circle is None or circle not in self.policies:
+            return out
         pol = self.policies[circle]
         intents = dict(pol["intents"])
         contours = {c for c in pol["contours"] if self.contour_ok(c)}
+        joined = self.person_circle.get(person, (None, 0))[1]
+        extra = list(self.widenings.get(person, {}).values())
+        if ask is not None:
+            extra += [w for w in self.once.get(ask, {}).values() if w["person"] == person]
         for w in extra:
             if not w or w["seq"] < joined or w.get("person", person) != person:
                 continue
@@ -125,85 +127,39 @@ class ReleaseState:
                 if i in R.LADDER and p in R.LADDER[i] and (i not in intents or R.rank(i, p) > R.rank(i, intents[i])):
                     intents[i] = p
             contours |= set(w["contours"])
-        intents = {i: p for i, p in intents.items() if i in R.LADDER and p in R.LADDER[i]}
-        return {"intents": intents, "contours": contours, "where": intents.get("whereabouts", "none"),
-                "trip_lead_days": pol.get("trip_lead_days", 3), "circle": circle, "registry": pol.get("registry"),
-                "parts": {c: n for c, n in (pol.get("parts") or {}).items() if self.contour_ok(c)}}   # never widened
-
-    def policy_for(self, person: str, ask: str | None = None) -> dict:
-        """{intents: {intent: precision}, contours: set, where, trip_lead_days, circles, parts: {contour: level},
-        each: [one circle's policy]}. A person in no circle gets nothing; one in several gets the union of what each
-        allows, and no more:
-
-        - `each`: one policy per circle the person is in (sorted, those with a policy), each with the person's
-          widenings. Anything of his parts (a trip, a quote, a part row, a mark's receivers) goes only where ONE
-          circle allows all of it alone (`any_circle`): a part never reaches someone through a circle that has it
-          off because another circle of theirs tells something else (its whereabouts, say).
-        - the rest is the union, for what has no part: each intent at the finest any circle allows (a part of an
-          answer is one intent), `where`, every contour any circle allows and each part at its highest level (for
-          what the drafter is told is not ticked), the shortest lead.
-
-        `parts` only from a policy.set2: a circle signed in the old form lets the drafter read no unmarked fact.
-        Widenings made before the person's newest join into a circle they are in now are void, as is one naming a
-        contour that is gone, merged, split or never_out. Monotonic: every contour must still be allowed by the newest
-        contours.set. Someone on a list that shares nothing (`blocked`, blocked_by) gets nothing at all, as someone in
-        no circle does, whatever their other circles allow."""
-        circles = self.circles_of(person)
-        blocked = self.blocked_by(person)
-        out = {"intents": {}, "contours": set(), "where": "none", "trip_lead_days": None, "circles": circles,
-               "registry": None, "parts": {}, "each": [], "blocked": blocked}
-        if blocked:
-            return out              # on a list that shares nothing: nothing from any circle, widenings included
-        joined = max((self.joined.get((person, c), 0) for c in circles), default=0)
-        extra = list(self.widenings.get(person, {}).values())
-        if ask is not None:
-            extra += [w for w in self.once.get(ask, {}).values() if w["person"] == person]
-        out["each"] = [self._one(person, c, extra, joined) for c in circles if c in self.policies]
-        for one in out["each"]:
-            for i, p in one["intents"].items():
-                if i not in out["intents"] or R.rank(i, p) > R.rank(i, out["intents"][i]):
-                    out["intents"][i] = p
-            out["contours"] |= one["contours"]
-            for c, n in one["parts"].items():
-                out["parts"][c] = n if c not in out["parts"] else max(out["parts"][c], n)
-            lead = one["trip_lead_days"]
-            out["trip_lead_days"] = lead if out["trip_lead_days"] is None else min(out["trip_lead_days"], lead)
-            if one["registry"] is not None:
-                out["registry"] = max(out["registry"] or 0, one["registry"])
+        out["intents"] = {i: p for i, p in intents.items() if i in R.LADDER and p in R.LADDER[i]}
+        out["contours"] = contours
         out["where"] = out["intents"].get("whereabouts", "none")
+        out["trip_lead_days"] = pol.get("trip_lead_days", 3)
+        out["registry"] = pol.get("registry")
+        out["parts"] = {c: n for c, n in (pol.get("parts") or {}).items() if self.contour_ok(c)}   # never widened
         return out
 
-    def receives(self, person: str, receivers, mark_seq: int, contours=(), circle: str | None = None) -> bool:
-        """A mark names this person, or `circle`, one they are in; a circle counts only for members who joined it
-        before the owner signed the mark (adding a member is a widening, §5.6). `"by_part"`: `circle`'s policy ticks
-        all of the mark's `contours` (at least one), whoever is in it now, as its ticks say today. A trip carries no
-        receivers (`None`): the person's whereabouts precision decides. Always asked of one circle (`circle`, from
-        policy_for's `each`): a mark goes through the circle that allows its parts, never through another one the
-        person is also in. No circle: only a mark that names the person, or none."""
+    def receives(self, person: str, receivers, mark_seq: int, contours=()) -> bool:
+        """A mark names this person, or their circle; a circle counts only for members who joined before the owner
+        signed the mark (adding a member is a widening, §5.6). `"by_part"`: every circle whose policy ticks all of the
+        mark's `contours` (at least one), whoever is in it now, as the circle's ticks say today. A trip carries no
+        receivers (`None`): the person's whereabouts precision decides."""
         if receivers is None:
             return True
-        inside = circle is not None and person in self.members.get(circle, ())
         if receivers == BY_PART:
-            pol = self.policies.get(circle) if inside else None
+            circle = self.circle_of(person)
+            pol = self.policies.get(circle) if circle is not None else None
             return pol is not None and bool(contours) and all(c in pol["contours"] for c in contours)
         if not isinstance(receivers, dict):
             return False
         if person in (receivers.get("people") or []):
             return True
-        return inside and circle in (receivers.get("circles") or []) \
-            and self.joined.get((person, circle), 1 << 60) < mark_seq
+        circle = self.circle_of(person)
+        return circle is not None and circle in (receivers.get("circles") or []) \
+            and self.person_circle.get(person, (None, 1 << 60))[1] < mark_seq
 
     def budget(self, person: str) -> dict:
-        """Each budget the largest any of the person's circles has (the default where a circle sets none), then the
-        person's own."""
-        base = dict(DEFAULT_BUDGET)
-        base.update({k: v for k, v in self.budgets.get("default", {}).items() if k in DEFAULT_BUDGET})
-        circles = self.circles_of(person)
-        b = dict(base)
-        for i, c in enumerate(circles):
-            mine = {**base, **{k: v for k, v in self.budgets.get(c, {}).items() if k in DEFAULT_BUDGET}}
-            b = mine if i == 0 else {k: max(b[k], mine[k]) for k in DEFAULT_BUDGET}
-        b.update({k: v for k, v in self.budgets.get(person, {}).items() if k in DEFAULT_BUDGET})
+        b = dict(DEFAULT_BUDGET)
+        circle = self.circle_of(person)
+        for scope in ("default", circle, person):
+            if scope and scope in self.budgets:
+                b.update({k: v for k, v in self.budgets[scope].items() if k in DEFAULT_BUDGET})
         return b
 
     def stopped(self) -> bool:
@@ -212,44 +168,6 @@ class ReleaseState:
     def auto_on(self, circle: str, intent: str) -> dict | None:
         a = self.auto.get((circle, intent))
         return a if a and a["on"] else None
-
-
-def each(policy: dict) -> list:
-    """The policies to check something of his parts against, one at a time: policy_for's `each` (one per circle the
-    person is in), or the policy itself where it is one circle's (auto_policy) or the person is in none (it allows
-    nothing, so the check refuses with the code it always had)."""
-    return policy.get("each") or [policy]
-
-
-# refusals that say only that a circle does not share this at all (the kind of thing, or a part of it, is off there):
-# where another circle shares it and refuses for something else, that refusal says what really holds it back
-NOT_SHARED_HERE = frozenset({"policy_intent", "policy_contour", "policy_part"})
-
-
-def any_circle(policy: dict, check):
-    """check(one circle's policy) for each circle in turn: the first that passes is what goes. A part is checked
-    against one circle at a time, never against the union, so it never reaches someone through a circle that has it
-    off. When none passes, the most specific refusal: the first circle's (by id) that shares the thing and refuses
-    it for something else (its whereabouts, say), else the first circle's."""
-    refused = []
-    for one in each(policy):
-        try:
-            return check(one)
-        except Refusal as e:
-            refused.append(e)
-    raise next((e for e in refused if e.code not in NOT_SHARED_HERE), refused[0])
-
-
-def day_precision(policy: dict) -> str:
-    """The finest a day row may say of his availability: the finest of the day intents."""
-    return max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS), key=lambda p: R.rank("availability", p))
-
-
-def hours_allowed(policy: dict) -> bool:
-    """Clock hours on a day row (its `times`, `local`) only where ONE circle tells both his segments and enough of
-    where he is (R.hours_ok): never from one circle's segments and another's whereabouts. The day signer and the
-    senders read it the same way."""
-    return any(day_precision(one) == "segments" and R.hours_ok(one["where"]) for one in each(policy))
 
 
 def _ids(x) -> list:
@@ -291,7 +209,6 @@ def release_state(st: CH.State) -> ReleaseState:
             elif op == "policy.set":
                 intents = {i: p for i, p in (b.get("intents") or {}).items() if i in R.LADDER and p in R.LADDER[i]}
                 rs.policies[b["circle"]] = {"intents": intents, "contours": _ids(b.get("contours")), "seq": seq,
-                                            "nothing": TK.shares_nothing(op, b),
                                             "trip_lead_days": int(b.get("trip_lead_days", 3)),
                                             "quotes_auto": bool(b.get("quotes_auto")),
                                             # saved in the registry's form (ticks.policy_body): its version
@@ -300,13 +217,11 @@ def release_state(st: CH.State) -> ReleaseState:
             elif op == "policy.set2":      # read by the registry once every contours.set is in (below)
                 rs.policies[b["circle"]] = {**TK.derive(None, {}), "seq": seq, "set2": b}
             elif op == "circle.members":
-                # the whole list; one not of the documented shape empties the circle, never keeps the older list
-                circle, people = TK.members_of(b, obj)
-                if circle is None:
-                    continue
-                for p in (people or set()) - rs.members.get(circle, set()):
-                    member_since[(p, circle)] = seq
-                rs.members[circle] = people or set()
+                circle = b["circle"]
+                people = set(_ids(b.get("people")))
+                for p in people - rs.members.get(circle, set()):
+                    member_since[p] = (circle, seq)
+                rs.members[circle] = people
             elif op == "circle.delete":
                 rs.members.pop(b["circle"], None)
                 rs.policies.pop(b["circle"], None)
@@ -377,11 +292,10 @@ def release_state(st: CH.State) -> ReleaseState:
             continue
     for circle, pol in rs.policies.items():  # a policy.set2's levels mean what the registry says, by today's parts
         if "set2" in pol:
-            rs.policies[circle] = {**TK.derive(pol["set2"], rs.contours), "seq": pol["seq"], "set2": pol["set2"],
-                                   "nothing": TK.shares_nothing("policy.set2", pol["set2"])}
-    for (p, circle), seq in member_since.items():
+            rs.policies[circle] = {**TK.derive(pol["set2"], rs.contours), "seq": pol["seq"], "set2": pol["set2"]}
+    for p, (circle, seq) in member_since.items():
         if p in rs.members.get(circle, set()):
-            rs.joined[(p, circle)] = seq
+            rs.person_circle[p] = (circle, seq)
     named: dict = {}                     # cred_sha256 -> every asker the chain names it under
     for rec in st.records["askers"]:
         if not rec.in_batch:
@@ -1050,46 +964,39 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
         _need(obj.get("id") not in out, "duplicate_row")
         if k == "day":
             _need(obj["id"] == f"d:{person}:{obj.get('date')}", "wrong_row")
-            avail = day_precision(policy)
+            avail = max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS), key=lambda p: R.rank("availability", p))
             _need(R.rank("availability", obj.get("precision", "segments")) <= R.rank("availability", avail),
                   "row_precision")
-            if obj.get("times") is not None or obj.get("local") is not None:
-                _need(hours_allowed(policy), "row_precision")
+            if obj.get("times") is not None:
+                _need(R.hours_ok(policy["where"]), "row_precision")
             place = obj.get("place")      # his country, never finer: no city, and none where none may be told
             _need(place is None or (isinstance(place, dict) and set(place) == {"country"}
                                     and R.rank("whereabouts", policy["where"]) >= R.rank("whereabouts", "country")),
                   "row_precision")
         elif k == "trip" and obj.get("detected") is not None:
             _need(obj["id"] == f"t:{person}:{obj.get('trip')}", "wrong_row")
-            any_circle(policy, lambda one: _check_found_trip(obj, one, manifest, rel))
+            _check_found_trip(obj, policy, manifest, rel)
         elif k == "trip":
             _need(obj["id"] == f"t:{person}:{obj.get('trip')}", "wrong_row")
             t = rel.trips.get(obj.get("record"))
             _need(t is not None and t["trip"] == obj["trip"], "trip_not_confirmed")
-            any_circle(policy, lambda one: _check_trip(obj, t, person, one, rel))
+            _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])
+                  and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
+            _need(obj.get("city") is None or obj.get("precision") == "city", "row_precision")
+            # whereabouts releases a confirmed trip of no part; a trip of his parts goes only where every one of them
+            # is on (another job's trip shows only as busy); policy_for has already dropped a part gone or never shared
+            _need(all(c in policy["contours"] for c in t["contours"]), "policy_contour")
+            _need(t["contours"] or policy.get("registry") is not None, "policy_contour")   # no part: the new form only
+            _need(rel.marks_hold(t["contours"], t["seq"]), "contour_changed")
+            _need(rel.receives(person, t["receivers"], t["seq"], t["contours"]), "not_a_receiver")
         elif k == "quote":
-            any_circle(policy, lambda one: _check_quote(obj, person, one, rel))
+            _check_quote(obj, person, policy, rel)
         else:
             raise Refusal("wrong_row")
         out[obj["id"]] = obj
     for tid in manifest.get("trips") or []:          # a left-out trip shows: every listed trip must come along
         _need(tid in out, "left_out_row")
     return out
-
-
-def _check_trip(obj: dict, t: dict, person: str, policy: dict, rel: ReleaseState) -> None:
-    """A confirmed trip's row against ONE circle's policy (any_circle): its whereabouts, every part of the trip on in
-    that same circle, and the mark's receivers through that circle. Its parts first: a circle that has a part of it
-    off does not share the trip at all (policy_contour, any_circle's least specific), whatever it tells of where he is."""
-    # whereabouts releases a confirmed trip of no part; a trip of his parts goes only where every one of them is on
-    # (another job's trip shows only as busy); policy_for has already dropped a part gone or never shared
-    _need(all(c in policy["contours"] for c in t["contours"]), "policy_contour")
-    _need(t["contours"] or policy.get("registry") is not None, "policy_contour")   # no part: the new form only
-    _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])
-          and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
-    _need(obj.get("city") is None or obj.get("precision") == "city", "row_precision")
-    _need(rel.marks_hold(t["contours"], t["seq"]), "contour_changed")
-    _need(rel.receives(person, t["receivers"], t["seq"], t["contours"], policy.get("circle")), "not_a_receiver")
 
 
 def _check_found_trip(obj: dict, policy: dict, manifest: dict, rel: ReleaseState) -> None:
@@ -1104,12 +1011,12 @@ def _check_found_trip(obj: dict, policy: dict, manifest: dict, rel: ReleaseState
           and obj.get("record") is None and _iso(a) and _iso(b) and a <= b, "wrong_row")
     _need(tid not in rel.trips_owned, "trip_overridden")
     _need(not any(lo <= b and hi >= a for lo, hi in rel.trip_spans), "trip_overridden")
-    cs = obj.get("contours")          # its parts before where he is: a circle with one of them off shares none of it
-    _need(isinstance(cs, list) and cs and all(isinstance(c, str) and c in policy["contours"] and rel.contour_ok(c)
-                                              for c in cs), "policy_contour")
     _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])
           and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
     _need(obj.get("precision") == "city" or obj.get("city") is None, "row_precision")
+    cs = obj.get("contours")
+    _need(isinstance(cs, list) and cs and all(isinstance(c, str) and c in policy["contours"] and rel.contour_ok(c)
+                                              for c in cs), "policy_contour")
     lead = policy.get("trip_lead_days")
     lead = 3 if lead is None else int(lead)
     _need(_iso(manifest.get("from"))
@@ -1140,7 +1047,7 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
     _need(m["contours"] and all(c in policy["contours"] and rel.contour_ok(c, for_fact) for c in m["contours"]),
           "policy_contour")
     _need(rel.marks_hold(m["contours"], m["seq"]), "contour_changed")
-    _need(rel.receives(person, m["receivers"], m["seq"], m["contours"], policy.get("circle")), "not_a_receiver")
+    _need(rel.receives(person, m["receivers"], m["seq"], m["contours"]), "not_a_receiver")
 
 
 def check_part_row(s, person: str, policy: dict, rel: ReleaseState, head_rel, now: int, chains=P.CHAINS) -> dict:
@@ -1159,17 +1066,11 @@ def check_part_row(s, person: str, policy: dict, rel: ReleaseState, head_rel, no
     _need(obj.get("never") == [], "never_list")
     _need(isinstance(tier, int) and not isinstance(tier, bool) and 1 <= tier <= TK.table()["fact_tiers"], "wrong_row")
     _need(isinstance(cs, list) and cs and len(set(cs)) == len(cs) and all(isinstance(c, str) for c in cs), "wrong_row")
-    any_circle(policy, lambda one: _part_tier(cs, tier, one, rel))
-    return obj
-
-
-def _part_tier(cs: list, tier: int, policy: dict, rel: ReleaseState) -> None:
-    """Every part of a fact on, at a level whose facts tier reaches the fact's, in ONE circle's policy (any_circle):
-    a fact of two parts goes to someone in two circles only where one circle has both."""
     parts = policy.get("parts") or {}
     for c in cs:
         _need(c in parts and rel.contour_ok(c), "policy_contour")
         _need(TK.facts_of(rel.contours[c].get("kind"), parts[c]) >= tier, "policy_part")
+    return obj
 
 
 def check_draft_row(s, person: str, policy: dict, rel: ReleaseState, head_days, head_rel, now: int,
@@ -1284,19 +1185,24 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
 def _auto_policy(item: dict, rel: ReleaseState, person: str, parse: dict) -> tuple[dict, dict, list]:
     """(owner, parse, policy) of an automatic answer: every part's intent a template intent with a verified switch on
     for the person's circle, named by the item; the circle's own policy, never a widening (an automatic answer is at
-    the circle's own level), with the parts of a policy.set2 the drafter reads from. The circle is auto_circle's, one
-    of the person's with every switch the item names on, never the union of their circles, and none for someone on a
-    list that shares nothing."""
-    _need(any(c in rel.policies for c in rel.circles_of(person)), "policy_intent")
+    the circle's own level), with the parts of a policy.set2 the drafter reads from."""
+    circle = rel.circle_of(person)
+    _need(circle is not None and circle in rel.policies, "policy_intent")
+    own = rel.policies[circle]
     owner = rel.owner
     _need(owner.get("name") and owner.get("lang"), "no_owner_name")
     p = check_parse(parse.get("parse"))
     switches = set(item.get("switches") or [])
     for part in p["asks"]:
         _need(part["intent"] in AUTO_INTENTS, "auto_intent")
-    circle = auto_circle(rel, person, [part["intent"] for part in p["asks"]], switches)
-    _need(circle is not None, "auto_off")
-    return owner, p, auto_policy(rel, circle)
+        sw = rel.auto_on(circle, part["intent"])
+        _need(sw is not None and sw["hash"] in switches, "auto_off")
+    pol = {"intents": {i: x for i, x in own["intents"].items()}, "contours": {c for c in own["contours"]
+                                                                            if rel.contour_ok(c)},
+           "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days"),
+           "registry": own.get("registry"),
+           "parts": {c: n for c, n in (own.get("parts") or {}).items() if rel.contour_ok(c)}}
+    return owner, p, pol
 
 
 def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang: str, ask_hash: str, asker: str,
@@ -1328,7 +1234,7 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
     owner, p, pol = _auto_policy(item, rel, person, parse)
     for a in p["asks"]:                              # nothing granted, nothing goes: before the parts are made
         _need(R.granted(pol["intents"], a["intent"]), "auto_ungranted")
-    quotes_auto = rel.policies[pol["circle"]].get("quotes_auto") is True
+    quotes_auto = rel.policies[rel.circle_of(person)].get("quotes_auto") is True
     manifest = _day_manifest(item, rel, person, head_days, now, chains)
     parts = resolve_parts(p, None, pol, {}, manifest["from"])
     for part in parts:
@@ -1382,34 +1288,6 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
             shown.update((a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1))
     days = _within_budget(len(shown), person, rel, ledger, now)
     return text, days, parts
-
-
-def auto_policy(rel: ReleaseState, circle: str) -> dict:
-    """What an automatic answer through `circle` may tell: that circle's own policy alone (no widening, never the
-    union of the person's circles), and the parts of a policy.set2 the drafter reads from. Every row of the answer is
-    checked against it (auto_draft): a day row carrying another circle's whereabouts (its country) or clock hours is
-    refused, and desk-core runs auto_draft itself before it hands the answer on."""
-    own = rel.policies[circle]
-    return {"intents": {i: x for i, x in own["intents"].items()}, "contours": {c for c in own["contours"]
-                                                                              if rel.contour_ok(c)},
-            "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days"),
-            "registry": own.get("registry"), "circle": circle,
-            "parts": {c: n for c, n in (own.get("parts") or {}).items() if rel.contour_ok(c)}}
-
-
-def auto_circle(rel: ReleaseState, person: str, intents: list, switches=None) -> str | None:
-    """The circle an automatic answer goes through: the first of the person's circles (sorted) with a policy and a
-    switch on for every intent, each switch named in `switches` when given (an item's switches are all of one
-    circle). The answer is that circle's own: its policy alone, never the union of the person's circles. None for
-    someone on a list that shares nothing (blocked_by), whatever switch another circle of theirs has on."""
-    if rel.blocked_by(person):
-        return None
-    for c in rel.circles_of(person):
-        sw = [rel.auto_on(c, i) for i in intents]
-        if c in rel.policies and intents and all(x is not None and (switches is None or x["hash"] in switches)
-                                                 for x in sw):
-            return c
-    return None
 
 
 def check_approved(ap, rel: ReleaseState, person: str) -> str:

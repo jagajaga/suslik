@@ -529,10 +529,9 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
         mat = material(desk, r, None, card)
         if mat is None or (mat["flag"] or {}).get("obj", {}).get("auto") is not True:
             return None
-        circle = SND.auto_circle(mat["rel"], card["person"], [p["intent"] for p in card["parts"]],
-                                 set(item.get("switches") or []))
+        circle = desk.view().circle_of(card["person"])
         switches = sorted({(mat["rel"].auto_on(circle, p["intent"]) or {}).get("hash") for p in card["parts"]}
-                          - {None}) if circle else None
+                          - {None})
         b = desk.render_body(mat["parse"], None, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
                              mat["rel"], r, mat["his"])
         if switches != item["switches"] or b is None or b["text"] != (card.get("body") or {}).get("text"):
@@ -963,7 +962,7 @@ def preview(desk: Desk, person: str, signed: dict, ask) -> dict:
     if signed["env"]["op"] != "preview" or len(checked["texts"]) != 1 or checked["texts"][0]["leaf"]["sha256"] != ah:
         raise HttpError(400, "bad_envelope", "the preview signature does not cover this ask")
     v = desk.view()
-    if person not in v.people and person not in v.person_circles:
+    if person not in v.people and person not in v.person_circle:
         raise HttpError(404, "unknown_person")
     asker = next((a.id for a in v.askers.values() if a.person == person and not a.revoked), None)
     cred = None

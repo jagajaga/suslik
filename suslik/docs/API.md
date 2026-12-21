@@ -1031,7 +1031,7 @@ reads come from the cache).
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
   `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
-  `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them on a list that shares nothing), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
+  `circle`, `noCircle`, `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
   `answers.approve` and `answers.auto` and its `answers.auto.line`, and `circle.oldForm`, the banner over a circle
   saved in the old form; the circles answer adds the registry's own words for circles, kinds, levels, presets and the
   never list, from frontdesk/circle_parts.json),
@@ -1352,7 +1352,7 @@ GET /api/v1/asks?state=open|closed&cursor= → {
   "cards": [CardItem], "collapsed": [Collapsed], "cursor": null | "<opaque>", "updated": 1795620000,
   "to_confirm": [ToConfirm], "first_asks": [FirstAsk],          // the open list's to-dos above the cards; [] when closed
   "registry_circles": {"family_friends": "tc_…"} }              // ready-made circle id → his circle of that name
-ToConfirm = {"asker": "as_…", "person": "pe_…", "circle": "tc_…" | null, "circles": ["tc_…"], "cred_sha256": "<hex>",
+ToConfirm = {"asker": "as_…", "person": "pe_…", "circle": "tc_…" | null, "cred_sha256": "<hex>",
              "cred_pub": "<base64url SEC1>", "state": "registered" | "pending" | "nonce_sent",
              "opened_at": 1795620000000,                        // when the phone opened the invite (its passkey came)
              "held": 1,                                         // its questions that wait for the confirm
@@ -1602,7 +1602,6 @@ GET /api/v1/trust-circles → {
   "circles": [Circle],
   "intents": [{"id": "availability", "precisions": ["none", "free_busy_day", "free_busy_travel_day", "segments"]}, …],
   "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true, "kind": "work" | "interests" | "personal_life" | null}],
-  "several": [{"person": "pe_…", "circles": ["tc_…", "tc_…"], "blocked": []}],
   "versions": {"<chain>:<obj>": n} }
 Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": false,
           "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"},
@@ -1644,31 +1643,16 @@ not, and show `level.notYet` beside it. A circle's choice (`ticks`: `levels` per
 Answers: I approve each or Automatic) is turned by that table into the `policy.set2` body (the levels themselves,
 `ticks.set2_body`; apps that predate it sign the `policy.set` body) and one `auto_switch.set` per automatic intent, signed with the name and the people in one envelope to `PATCH` (or `POST` for a new circle).
 The registry also holds the ready-made circles (Inner circle, Friends and family, one Work circle per job part, People
-I know, and a Blocked list; there is no "Anyone else": a person in no circle gets nothing), the presets Private, Balanced (the default) and Open, and the data never
+I know, Anyone else, and a Blocked list), the presets Private, Balanced (the default) and Open, and the data never
 shared without asking. `ticks` is desk-core's read-back of each circle's records; `form` is `"old"` when those records
 are not exactly what their read-back signs (a circle saved before the registry, or a part since marked never shared):
 the app shows `circle.oldForm` with the choice pre-filled, and nothing changes until he saves. The app reads the
-choice back from the verified chain itself; `ticks` and `form` only spare it the work. **Circles are independent sets.** A
-circle is a set of his parts and a set of people; none contains another. A person may be on several circles' lists
-and gets the union of what each circle allows, and no more: anything of his parts (a trip, a quote, a fact for the
-drafter) goes only where one circle allows all of it alone, so a part never reaches someone through a circle that
-has it off because another circle of theirs tells something else (PROTOCOL.md §4). `circle.members` is a circle's whole
-list, `{circle, people}`, each person once; any other body is refused (422 `bad_members`). Adding a person to a circle
-voids their widenings (the app lists them first) and redrafts their open asks; so does a move, which is the
-`circle.members` of the circle left and of the circle joined in one envelope to `POST /api/v1/circles/changes`, taken
-together or not at all. Deleting a circle takes its members out of it. A person in no circle gets nothing released:
-their question waits, and nothing is shared until the owner places them. Clock hours on day rows go only where one
-circle tells both the segments and the city, never from one circle's segments and another's city. A list that
-shares nothing blocks: a circle whose policy, as signed, turns nothing on (Blocked as the registry makes it, or any
-circle set to share nothing) gives anyone on it nothing from any circle, however many others they are in: no data,
-no automatic answer, no widening, only the polite no (PROTOCOL.md §4). `several` lists
-everyone in more than one circle: records signed before circles were sets may have put someone on two lists (a move
-whose old list was never re-signed), and such a person now gets what both circles allow, so the app shows the list
-under `circle.several` for the owner to check. `blocked` names those of their circles that share nothing: such a
-person gets nothing at all, and the app shows them once with `circle.several.blocked` (`{circles}` their other
-circles, `{blocked}` the ones that block) so he can take them off one list. When no circle lets a thing go, the
-reason given is that of a circle that shares it and refuses it for something else (its whereabouts, say), before one
-that has it off.
+choice back from the verified chain itself; `ticks` and `form` only spare it the work. **One circle per person.** The senders count a person who is on two circles'
+lists in none, so nothing leaves for them until one list drops them (PROTOCOL.md §4). desk-core shows them in the circle
+whose list was signed last, so an app never signs the new list without the old one. Moving a person to another circle voids their widenings (the app
+lists them first) and redrafts their open asks. A move is one signature: the `circle.members` of the circle left and of
+the circle joined in one envelope to `POST /api/v1/circles/changes`, taken together or not at all. Deleting a circle
+moves its members to no circle. A person in no circle gets nothing released.
 
 ### People who can ask (askers)
 
@@ -1680,12 +1664,11 @@ POST /api/v1/circles/people/:id/place   signed: circle.members (release), one fo
      "words"}
 GET  /api/v1/askers → {"title", "text", "empty", "words": Words, "host": "<asker host>" | null,
                        "can_invite": true, "invite_refused": null | "<why>", "people": [Person]}
-Person = {"id": "pe_…", "circles": ["tc_…"], "circle": "tc_…" | null, "registry_id": null | "<id>", "names": {"person": "<hint>"},
+Person = {"id": "pe_…", "circle": "tc_…" | null, "registry_id": null | "<id>", "names": {"person": "<hint>"},
   "widenings": [{"intent" | "contour", "precision", "made_from_ask": "ak_…" | null, "seq": 12}],
   "invites": [{"asker": "as_…", "state": "not_opened" | "used" | "awaiting_confirmation" | "expired" | "revoked",
                "expires_at": 1795620000000, "opened_at": 1795620000000 | null, "line": "<one sentence>"}],
   // opened_at: when the first device registered from the link; a line's {date} is filled from it
-  // circles: every circle they are in, sorted; circle: that one when there is exactly one, else null (older apps)
   "devices": [{"asker": "as_…", "cred_sha256": "<hex>", "cred_pub": "<base64url SEC1>" | null,
                "state": "registered" | "pending" | "nonce_sent" | "confirmed" | "revoked" | "cannot_confirm",
                "registered_at": 1795620000000, "copied_at": 1795620000000 | null, "line": "<one sentence>"}],
