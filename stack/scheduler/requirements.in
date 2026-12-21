@@ -7,4 +7,4 @@
 anyascii==0.3.3
 babel==2.19.0
 cryptography==51.0.1
-garminconnect==0.3.21 ; python_version >= "3.12"
+garminconnect==0.3.22 ; python_version >= "3.12"
