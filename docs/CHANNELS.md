@@ -156,8 +156,7 @@ What it costs when on:
 - **Disk:** a few MB in this instance's own `DATA_DIR/circles`. Nothing lives in its Memgraph.
 - **Money:** one model call per question that allows it: on the Claude subscription of the main instance's
   assistant (its token, read-only) when this instance's settings say it runs on one (`AI_PROVIDER=claude-subscription`),
-  and on `DESK_LLM_API_KEY` when that is set, for each request the subscription refuses (or alone, off the
-  subscription).
+  or on `DESK_LLM_API_KEY` when that is set.
 
 **The scheduled jobs.** There is no scheduler here, so this machine's cron starts them, with the four lines that
 `scripts/experimental.py cron-block` prints for this checkout. They are appended by hand, between their two marker

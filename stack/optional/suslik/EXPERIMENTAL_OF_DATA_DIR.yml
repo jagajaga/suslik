@@ -17,8 +17,8 @@ x-off: &off
 # What it costs when on (docs/CHANNELS.md "Circles"): memory caps of about 2 GB in all with no swap (desk-gate 256m,
 # desk-core 512m, desk-llm 192m, desk-llm-proxy 256m, desk-egress 128m, the day signer 512m, desk-edge 64m), CPU caps
 # of 3.75 cores, a few MB of disk in this instance's own DATA_DIR/circles, and model calls on the Claude subscription
-# of the main instance's assistant (its token, read-only) when AI_PROVIDER=claude-subscription here, then on
-# DESK_LLM_API_KEY when set, for what the subscription refuses (one parse per question that allows it). Nothing lives in this instance's Memgraph. The
+# of the main instance's assistant (its token, read-only) when AI_PROVIDER=claude-subscription here, or on
+# DESK_LLM_API_KEY when set (one parse per question that allows it). Nothing lives in this instance's Memgraph. The
 # run-on-demand jobs (desk-export, draft-check, desk-inputs) have the `jobs` profile: no `up` starts them here either,
 # cron does (the lines of `scripts/experimental.py cron-block`).
 x-circles: &circles

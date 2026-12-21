@@ -4,10 +4,8 @@
 Its key is the owner's Claude subscription when the installation runs on it (AI_PROVIDER or GRAPH_LLM_PROVIDER is
 claude-subscription, the setting every other Claude caller of the stack keys on): the token OpenClaw keeps, read
 read-only from its state and again whenever it changes (suslik/meetings/server/app/claude_subscription.py), under the
-cap every caller of the subscription shares (graphiti-feeder/subscription_cap.py). DESK_LLM_API_KEY, when set, is its
-fallback: the same request goes to the key whenever the subscription refuses it (its cap holds, a 429, a rejected
-status, no token), once (Providers); on an installation not on the subscription, the key alone. No other desk
-container gets either.
+cap every caller of the subscription shares (graphiti-feeder/subscription_cap.py). DESK_LLM_API_KEY, when set, is used
+instead. No other desk container gets either.
 
 It accepts only desk-llm's bearer and builds every provider request itself:
   - one of four system prompts pinned by hash in the image (frontdesk/prompts/: the parse, two independent
@@ -34,11 +32,10 @@ people may ask the same question, and one person twice. Drafts: one per signed a
 DRAFTS_PER_ASK per signed ask. The record on disk holds one hash per signed ask (served_name), and for drafts one per
 ask and facts and a count per ask, also under hashes; each is pruned once its signature is too old to be taken; an
 ask the provider gave no answer to was not served, and may be asked again. So is one the subscription's cap held back
-(its 429 back-off, its hard stop, a rejected status): it is not sent, never tried again in a loop, unless the
-fallback key answers it then and there, once. A draft sent and not answered in time counts against its ask's
-DRAFTS_PER_ASK (the model may have written it). The same ask and facts again within DRAFT_KEEP_MS get the draft
-already signed for them, kept in memory only, never on disk. It schema-checks the parse and signs it bound to the
-ask's hash and to who asked. It checks the draft (draft_schema.check: the text
+(its 429 back-off, its hard stop, a rejected status): it is not sent, never tried again in a loop. A draft sent and not
+answered in time counts against its ask's DRAFTS_PER_ASK (the model may have written it). The same ask and facts
+again within DRAFT_KEEP_MS get the draft already signed for them, kept in memory only, never on disk. It schema-checks
+the parse and signs it bound to the ask's hash and to who asked. It checks the draft (draft_schema.check: the text
 and its preview in canonical form, so no link, contact URI, control or hidden character; at most 1200 characters;
 only references to facts it gave; "not shared" only where the policy really does not share) and signs it as kind
 `draft`, bound to the ask's hash, the asker and the facts' hash; a draft that fails is signed with no text. A draft is
@@ -191,15 +188,6 @@ class Refused(Exception):
         self.code = code
 
 
-class Unavailable(Refused):
-    """The subscription refusing a request it did not read: its cap holds (a 429's back-off, the hard stop, a
-    rejected status), it answered 429 or with a rejected status, or there is no token. The provider's refusal like any
-    other, and the one a fallback key is asked after (Providers)."""
-
-    def __init__(self):
-        super().__init__("provider")
-
-
 def load_prompts() -> dict:
     """The pinned prompts, or nothing starts: a prompt that differs from its hash is refused (§16.2)."""
     out = {}
@@ -273,9 +261,8 @@ class SubscriptionProvider(Provider):
     changes it), the oauth beta, the identity block, and the cap every caller of the subscription shares. Before each
     call: none while the cap holds (a 429's back-off, the hard stop, a rejected status; the graph's own share of the
     week is not the desk's to keep), nor before a 429's time is up. After it: the answer's rate-limit headers go to
-    the cap, a 429 holds every caller. A hold, a 429, a rejected status or no token is the provider's refusal
-    (Unavailable): the ask is not served and may be asked again, unless DESK_LLM_API_KEY, its fallback, answers this
-    same request (Providers); nothing is tried again here."""
+    the cap, a 429 holds every caller. A hold, a 429 or no token is the provider's refusal: the ask is not served and
+    may be asked again; nothing is tried again here."""
 
     def __init__(self, tokens, cap, identity: str, egress: str | None, egress_bearer: str | None, clock=None):
         super().__init__(None, egress, egress_bearer)
@@ -283,13 +270,12 @@ class SubscriptionProvider(Provider):
         self.clock = clock or time.time
         self.held_until = 0.0                   # this process's own 429 hold, should the shared state not keep it
         self.waiting, self.unwritable = "", False
-        self.then = "the question waits"        # what happens next: Providers names the fallback here
 
     def _refuse(self, why: str):
         if why != self.waiting:                 # said once until it changes: an ask a minute must not fill the log
             self.waiting = why
-            H._log(f"desk-llm-proxy: {why}; {self.then}")
-        raise Unavailable()
+            H._log(f"desk-llm-proxy: {why}; the question waits")
+        raise Refused("provider")
 
     def hold(self) -> str | None:
         """Why no call may go out now, or None."""
@@ -308,11 +294,7 @@ class SubscriptionProvider(Provider):
         self.waiting = ""
         r, raw = self._post(subscription_body(body, self.identity),
                             {"authorization": f"Bearer {token}", "anthropic-beta": OAUTH_BETA}, timeout)
-        headers = getattr(r, "headers", None) or {}
-        self.account(r.status, headers)
-        if r.status == 429 or (r.status != 200 and limited(headers.get(H_STATUS))):
-            H._log(f"desk-llm-proxy: the subscription answered {r.status} {error_kind(raw)}; {self.then}")
-            raise Unavailable()
+        self.account(r.status, getattr(r, "headers", None) or {})
         return self._answer(r, raw)
 
     def account(self, status: int, headers) -> None:
@@ -331,38 +313,6 @@ class SubscriptionProvider(Provider):
                        "are still read")
             if status == 429:
                 self.held_until = max(self.held_until, self.clock() + retry_after(headers))
-
-
-class Providers:
-    """What reads the questions, in order, each (its name, the provider): the owner's subscription, then
-    DESK_LLM_API_KEY when both are set. The next is asked for the same request only when the one before refused it as
-    the subscription refuses what it did not read (Unavailable: its cap holds, a 429, a rejected status, no token), and
-    each at most once: the first answer is the one served. Any other refusal (an authentication error, a fault, a
-    timeout, a connection that failed) is the answer, never a switch: the request may have been read, or the key would
-    fail the same way. The last one's refusal is the provider's: nothing is served, and nothing is tried again. Each
-    answer is said with the name of who gave it, never a key or a token."""
-
-    def __init__(self, chain: list):
-        self.chain = list(chain)
-        for (_, p), (after, _) in zip(self.chain, self.chain[1:]):
-            if isinstance(p, SubscriptionProvider):
-                p.then = f"{after} is asked instead"
-
-    def __call__(self, body: dict, timeout: float = PROVIDER_TIMEOUT_S) -> dict:
-        for name, p in self.chain:
-            try:
-                answer = p(body, timeout=timeout)
-            except Unavailable:
-                continue
-            H._log(f"desk-llm-proxy: {body.get('model')} answered on {name}")
-            return answer
-        raise Refused("provider")               # each refused: not served, and not asked again
-
-
-def limited(status) -> bool:
-    """subscription_cap.is_rejected: a unified status that refuses calls now (`rejected`, or another limited one)."""
-    s = str(status or "").strip().lower()
-    return s not in ("", "allowed", "allowed_warning") and (s.startswith("rejected") or "limit" in s)
 
 
 def retry_after(headers) -> float:
@@ -852,8 +802,7 @@ SETTINGS = {
     "env": {
         "CIRCLES_DIR": {"required": False, "default": "/circles", "about": "the circles directory (read-only)"},
         "DESK_LLM_API_KEY": {"required": False, "default": None,
-                             "about": "a model provider's key of its own: the subscription's fallback, for each request "
-                                      "it refuses (its cap, a 429, no token); alone when not on the subscription"},
+                             "about": "a model provider's key of its own: when set, used instead of the subscription"},
         "AI_PROVIDER": {"required": False, "default": "",
                         "about": "the installation's AI provider: claude-subscription reads on the owner's subscription"},
         "GRAPH_LLM_PROVIDER": {"required": False, "default": "",
@@ -882,15 +831,15 @@ SETTINGS = {
 }
 
 
-def model_access(key: str | None, ai_provider: str | None, graph_provider: str | None) -> tuple[str, ...]:
-    """What reads the questions, in the order asked: 'subscription' when the installation runs on the owner's Claude
-    subscription, by the settings ./install writes for it (AI_PROVIDER; GRAPH_LLM_PROVIDER, which every other caller
-    of the subscription keys on, in an installation from before AI_PROVIDER), then 'key' when DESK_LLM_API_KEY is set
-    (the subscription's fallback, or the key alone). Neither: nothing starts, and it says what would do."""
-    on = SUBSCRIPTION in ((ai_provider or "").strip().lower(), (graph_provider or "").strip().lower())
-    access = (("subscription",) if on else ()) + (("key",) if key else ())
-    if access:
-        return access
+def model_access(key: str | None, ai_provider: str | None, graph_provider: str | None) -> str:
+    """What reads the questions: 'key' when DESK_LLM_API_KEY is set (the owner's override), else 'subscription' when
+    the installation runs on the owner's Claude subscription, by the settings ./install writes for it (AI_PROVIDER;
+    GRAPH_LLM_PROVIDER, which every other caller of the subscription keys on, in an installation from before
+    AI_PROVIDER). Neither: nothing starts, and it says what would do."""
+    if key:
+        return "key"
+    if SUBSCRIPTION in ((ai_provider or "").strip().lower(), (graph_provider or "").strip().lower()):
+        return "subscription"
     raise SystemExit("desk-llm-proxy: nothing to read questions with: this installation does not run on a Claude "
                      "subscription (AI_PROVIDER) and DESK_LLM_API_KEY is not set (./install secret DESK_LLM_API_KEY)")
 
@@ -924,19 +873,6 @@ def subscription_provider(s, egress: str | None, egress_bearer: str | None) -> S
     return SubscriptionProvider(sub.TokenStore(s("OPENCLAW_DB")), cap, sub.IDENTITY, egress, egress_bearer)
 
 
-NAMES = {"subscription": "the owner's Claude subscription", "key": "DESK_LLM_API_KEY"}     # said, never a key
-
-
-def providers(s, egress: str | None, egress_bearer: str | None) -> Providers:
-    """model_access's providers, in its order, by name."""
-    chain = []
-    for which in model_access(s("DESK_LLM_API_KEY"), s("AI_PROVIDER"), s("GRAPH_LLM_PROVIDER")):
-        p = subscription_provider(s, egress, egress_bearer) if which == "subscription" else \
-            Provider(s("DESK_LLM_API_KEY"), egress, egress_bearer)
-        chain.append((NAMES[which], p))
-    return Providers(chain)
-
-
 def check() -> int:
     """`--check`: the listener answers, or 1. Starts no server and reads no key."""
     return H.check_listener(*H.own_listen(SETTINGS, "PROXY_LISTEN"))
@@ -947,8 +883,11 @@ def main() -> None:
     s = lambda n: H.setting(SETTINGS, n)               # noqa: E731
     egress = s("DESK_EGRESS")
     eb = H.read_bearer(H.setting_file(SETTINGS, "egress_bearer")) if egress else None
-    provider = providers(s, egress, eb)
-    H._log(f"desk-llm-proxy: questions are read on {', then where it refuses, on '.join(n for n, _ in provider.chain)}")
+    if model_access(s("DESK_LLM_API_KEY"), s("AI_PROVIDER"), s("GRAPH_LLM_PROVIDER")) == "key":
+        provider, on = Provider(s("DESK_LLM_API_KEY"), egress, eb), "DESK_LLM_API_KEY"
+    else:
+        provider, on = subscription_provider(s, egress, eb), "the owner's Claude subscription"
+    H._log(f"desk-llm-proxy: questions are read on {on}")
     proxy = Proxy(s("CIRCLES_DIR"), s("ASKER_HOST"), provider, s("PROXY_STATE"),
                   ttl_ms=int(s("ASK_TTL_DAYS")) * 86400_000, draft_model=s("DRAFT_MODEL") or DRAFT_MODEL)
     H.serve(router(proxy), host, port, H.read_bearer(H.setting_file(SETTINGS, "llm_bearer")), "desk-llm-proxy")
