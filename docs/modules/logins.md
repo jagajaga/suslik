@@ -49,10 +49,12 @@ and do not change with the manager. Every manager passes the same conformance su
 (`tests/test_vault_providers.py`) against a fake of its CLI.
 
 **How filling works.** The browser runs inside the gateway container and listens for the
-DevTools protocol on that container's loopback only. The host starts a throw-away container
-that joins the gateway's network namespace and nothing else of it: own process namespace (the
-gateway cannot see its memory or input), no mounts but the script, read-only, no capabilities,
-an unprivileged user, removed when done. It attaches to the one tab on the requested origin
+DevTools protocol on that container's loopback only. Compose starts a separate
+`browser-helper` with the selfadmin profile. It shares only the gateway's network namespace.
+Its only mount is the read-only script. It runs unprivileged with no capabilities or open
+listener. Each request starts a fresh process over stdin through the project's Docker proxy.
+The process exits after one reply. The standalone host still uses a temporary container.
+The helper attaches to the one tab on the requested origin
 and runs its checks and actions in an **isolated JavaScript world** (the page's scripts cannot
 replace the functions it uses), each check in the same synchronous call as the action it
 guards:
@@ -195,7 +197,7 @@ Settings (`config/instance.env`, none writable by the assistant):
 | `LOGINS_VAULT` | `Bot` | the only vault read |
 | `LOGINS_NOTIFY_ALWAYS` | `on` | FYI message when a login runs on an "always" grant |
 | `LOGINS_LOGOUT_AFTER_PURCHASE` | `on` | clear the site's cookies after the host pressed Pay |
-| `LOGINS_FILLER_IMAGE` | `python:3.11-slim` | the image of the filler container (needs Python 3.9+) |
+| `LOGINS_FILLER_IMAGE` | `python:3.11-slim` | standalone host only. Compose uses the stack's pinned Python image |
 | `LOGINS_PASS_CLI` | `pass-cli` on PATH, else `~/.local/bin/pass-cli` | Proton Pass: the CLI binary |
 
 ## What the assistant can and cannot do

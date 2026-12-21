@@ -5,6 +5,9 @@ The owner's rule: "paying could be approved by my words". So, unlike `purchase.c
 (a code every time), a payment here needs no code and no tap. It needs, checked by this host
 service and not by the model (selfadmin/payments.py):
 
+  For an opted-in one-time order under €100, quick_order checks an exact host and price
+  in the owner's app before the summary and again before spending. Otherwise it requires:
+
   (a) a summary first. `pay.summary` looks at the checkout tab itself, reads the total, checks
       the limits and returns a summary text with a reference (`PAY-7Q3K`): shop, items, total
       and currency, delivery, card brand and last 4. The assistant posts it to the owner.
@@ -400,17 +403,17 @@ def read_reply(text: str, amount: str, currency: str) -> dict:
 def takes_back(text: str, amount: str, currency: str) -> bool:
     """A message after an approval that may take it back: a question, or anything not read as a yes or as
     about something else (unreadable counts as taking it back)."""
-    t = " ".join(own_text(text).split())
-    if "?" in t:
-        return True
-    try:
-        return read_reply(text, amount, currency)["decision"] not in ("approve", "unrelated")
-    except understand.Unavailable:
-        return True
+    return _reply_verdict(text, amount, currency)[0] is False
 
 
 def approves(text: str, amount: str, currency: str) -> tuple[bool, str]:
-    """Does this message, alone, approve paying `amount currency`? (ok, why-not)."""
+    """Does this message, alone, approve paying the exact summary?"""
+    ok, why = _reply_verdict(text, amount, currency)
+    return bool(ok), why
+
+
+def _reply_verdict(text: str, amount: str, currency: str) -> tuple[bool | None, str]:
+    """True approves, False stops, None means unrelated to this checkout."""
     t = " ".join(own_text(text).split())
     if not t:
         return False, "the owner's next message has no words"
@@ -423,10 +426,12 @@ def approves(text: str, amount: str, currency: str) -> tuple[bool, str]:
     except understand.Unavailable as e:
         return False, (f"the host could not read the owner's answer ({e}); ask him to tap Pay on the card, "
                        "or to answer again")
+    if r["decision"] == "unrelated":
+        return None, "the owner did not say yes yet"
     if r["decision"] != "approve":
-        return False, {"decline": "the owner's next message does not approve (it says no, wait, or asks something)",
-                       "unrelated": "the owner did not say yes yet"}.get(r["decision"],
-                                                                         "the owner's answer is not a clear yes; ask him again")
+        if r["decision"] == "decline":
+            return False, "the owner's next message does not approve (it says no, wait, or asks something)"
+        return False, "the owner's answer is not a clear yes; ask him again"
     stated = [parse_amount(m.group(0)) for m in NUM.finditer(t)] + ([parse_amount(r["amount"])] if r["amount"] else [])
     stated = [s for s in stated if s]
     if stated:
@@ -548,7 +553,8 @@ def card_tap(session_key: str, text: str, rec: dict) -> tuple[bool, str]:
         spec, answer = json.loads(row["spec"] or "{}"), json.loads(row["answer"] or "{}")
     except ValueError:
         return False, "the host cannot read the owner's Pay card" + again
-    if spec.get("kind") != "confirm" or spec.get("title") != card_title(rec["amount"], rec["currency"]):
+    if spec.get("kind") != "confirm" or spec.get("title") != card_title(rec["amount"], rec["currency"]) or \
+            spec.get("text") != pay_card(rec)["text"]:
         return False, "the tapped card is not the Pay card of this summary" + again
     if int(row["created_at"] or 0) * 1000 < rec["created_ms"] - 5000:
         return False, "the tapped Pay card is older than this summary" + again
@@ -614,20 +620,18 @@ def check_approval(rec: dict, sessions: dict[str, list[dict]] | None = None) -> 
     mine = [e for e in evs[first + 1:] if is_owner_message(e, key)]
     if not mine:
         raise Refused("the owner has not answered the summary yet; wait for his reply (do not ask again)")
-    # Any clearly positive reply after the summary approves (owner), not only the very first one;
-    # a no / wait / question written after it still takes it back.
-    why = ""
-    for n, e in enumerate(mine):
-        ok, why = approves(e["text"], rec["amount"], rec["currency"])
-        if ok and card_answer(e["text"]) is not None:
-            ok, why = card_tap(key, e["text"], rec)
-        if not ok:
-            continue
-        for later in mine[n + 1:]:
-            if takes_back(later["text"], rec["amount"], rec["currency"]):
-                raise Refused("the owner wrote again after approving and it may take the approval back; ask him again")
-        return {"session_key": key, "source": owner_chat(key), "approval_at": e["at"]}
-    raise Refused(why)
+    # Resolve the most recent decision first. A fresh Pay after a question
+    # supersedes it, while a later cancellation or lower amount still wins.
+    for e in reversed(mine):
+        text = e["text"]
+        ok, why = _reply_verdict(text, rec["amount"], rec["currency"])
+        if ok and card_answer(text) is not None:
+            ok, why = card_tap(key, text, rec)
+        if ok:
+            return {"session_key": key, "source": owner_chat(key), "approval_at": e["at"]}
+        if ok is False:
+            raise Refused(why)
+    raise Refused("the owner did not say yes yet")
 
 
 # ============================================================================ requests
@@ -713,6 +717,7 @@ def summary_text(rec: dict) -> str:
 
 WHY = {
     "no_total": "the total could not be read on the page",
+    "total_changed": "the total changed after the order",
     "total_over": "the total on the page is higher than the approved amount",
     "currency_differs": "the page's currency is not the approved one",
     "no_card_fields": "no card fields were found on the page (open the payment step first)",
@@ -738,7 +743,7 @@ WHY = {
 # A failed fill with exactly one of these codes is answered in the words above; any other with PAYMENT_UNCERTAIN.
 # The code alone doesn't show whether anything was typed, clicked or paid. docker_unavailable and bad_command: the
 # browser never started.
-FILL_WORDS = frozenset({"total_over", "currency_differs", "no_total", "no_pay_button", "several_pay_buttons",
+FILL_WORDS = frozenset({"total_changed", "total_over", "currency_differs", "no_total", "no_pay_button", "several_pay_buttons",
                         "no_card_fields", "not_https", "origin_changed", "no_tab_on_origin",
                         "several_tabs_on_origin", "browser_not_running", "docker_unavailable", "bad_command"})
 
@@ -844,6 +849,46 @@ def _open_text() -> str:
             + "; ".join(payrecords.describe(r) for r in rs) + ".")
 
 
+def quick_order(rec: dict, now: float) -> dict | None:
+    """One explicit, recent owner order for this HTTPS host and exact EUR total.
+
+    Only the app's original message counts. The assistant cannot invent a
+    price, substitute another origin or recycle an order after a crash.
+    """
+    if (store.cfg("SELFADMIN_QUICK_PAY") != "on" or not payrecords.is_on()
+            or rec["currency"] != "EUR" or not 0 < int(rec["amount"].replace(".", "")) < 10000
+            or rec["mode"] != "card" or not rec["button_text"] or not rec.get("url")
+            or rec["warning"] or payrecords.warning_for(rec["site"])):
+        return None
+    try:
+        ev, key = latest_owner_message(now)
+        if not ev or not 0 <= now * 1000 - ev["at"] <= 300000:
+            return None
+        chat = suslik_owner_chat(key)
+        if chat is None:
+            return None
+        with _ro(suslik_db()) as db:
+            row = db.execute("SELECT id, text, date FROM messages WHERE chat_id=? AND role='user' "
+                             "ORDER BY id DESC LIMIT 1", (chat,)).fetchone()
+        if not row or row["text"] != ev["text"] or not 0 <= now - row["date"] <= 300:
+            return None
+        order = re.fullmatch(r"(?:pay|оплати) (?:€([0-9]{1,2}(?:[.,][0-9]{1,2})?)|"
+                             r"([0-9]{1,2}(?:[.,][0-9]{1,2})?) ?(?:eur|€)) (?:at|на) ([a-z0-9.-]+)",
+                             row["text"].strip().lower(), re.ASCII)
+        if not order or "https://" + order[3] != rec["origin"]:
+            return None
+        if norm_amount((order[1] or order[2]).replace(",", ".")) != rec["amount"]:
+            return None
+        mark = f"{chat}:{row['id']}:{row['date']}"
+        # Also exclude an instruction already used as a standard summary reply.
+        if any(e.get("order") == mark or (e.get("event") == "started" and e.get("at", 0) >= row["date"])
+               for e in payrecords.journal()):
+            return None
+        return {"source": "suslik", "session_key": key, "approval_at": ev["at"], "order": mark}
+    except (Refused, sqlite3.Error, OSError):
+        return None
+
+
 def v_summary(ops, args):
     s = _gate()
     origin, site = _site(args["origin"])
@@ -883,10 +928,18 @@ def v_summary(ops, args):
            "mode": mode, "state": "awaiting"}
     if payrecords.is_on():
         rec["warning"] = payrecords.warning_for(site)
+        if (seen[1] == "EUR" and page.get("card_fields") and page.get("button")
+                and page.get("url", "").startswith(origin + "/") and page.get("supports_exact_order")):
+            order = quick_order(rec, ops.now())
+            if order:
+                rec["quick"] = order
     save_rec(rec)
     log_attempt({"ref": ref, "event": "summary", "site": site, "amount": amount, "currency": currency, "mode": mode},
                 ops.now())
     text = summary_text(rec)
+    if rec.get("quick"):
+        return (f"The owner's one-time order matches. Call pay.fill {ref} now. Do not ask again.",
+                {"ref": ref, "quick": True, "mode": mode, "summary": text}, None)
     return (pay_card_instruction(rec) + " Then send the owner this summary as your reply in this chat, word for word "
             "(data.summary), and stop. Any positive answer from him (his tap on Pay, \"yes\", \"ok\", \"да\", \"давай\", "
             f"\"pay\", 👍) approves: call `pay.fill {ref}` at once, never ask again. A no, wait, Cancel or question is not approval. "
@@ -926,11 +979,18 @@ def v_fill(ops, args):
         save_rec(rec)
         raise Refused("the summary expired (30 minutes); look at the checkout again and send a new pay.summary")
     try:
-        approved = check_approval(rec)
+        if rec.get("quick"):
+            approved = quick_order(rec, ops.now())
+            if not approved or approved != rec["quick"]:
+                raise Refused("the one-time order is no longer current; prepare a new summary")
+        else:
+            approved = check_approval(rec)
     except Refused as e:
         log_attempt({"ref": rec["ref"], "event": "refused", "site": rec["site"], "amount": rec["amount"],
                      "currency": rec["currency"], "why": str(e)[:160]}, ops.now())
         raise
+    if rec.get("mode") == "card" and rec.get("last4") != (card_public() or {}).get("last4"):
+        raise Refused("the saved card changed; prepare a new summary")
     _within_limits(rec["amount"], rec["currency"], s, ops.now())
     records = payrecords.is_on()
     rec["state"] = "filling"
@@ -966,6 +1026,8 @@ def pay_with_card(ops, rec: dict) -> tuple[dict, str]:
         cmd = {"op": "pay_fill", "origin": rec["origin"], "site": rec["site"], "amount": rec["amount"],
                "currency": rec["currency"], "button": rec.get("button_text", ""),
                "card": card.fill()}
+        if rec.get("quick"):
+            cmd["exact_url"] = rec["url"]
         r = browser.run(cmd, timeout=150)
         if not r.get("ok") and r.get("why") == "no_card_fields" and r.get("unknown"):
             hints = field_hints(r["unknown"])           # fields with no autofill tokens: the host reads them

@@ -647,6 +647,22 @@ def test_every_service_the_proxy_may_recreate_mounts_only_what_it_allows(home):
     assert checked > 40
 
 
+def test_browser_helper_shares_only_the_gateway_network_and_the_filler_script():
+    helper = SERVICES["browser-helper"]
+    assert helper["profiles"] == ["selfadmin"]
+    assert helper["network_mode"] == "service:openclaw-gateway"
+    assert helper["depends_on"]["openclaw-gateway"]["restart"] is True
+    assert "browser-helper" in SERVICES["selfadmin"]["depends_on"]
+    assert helper["image"] == SERVICES["docker-proxy"]["image"]
+    assert helper["command"] == ["sleep", "infinity"]
+    assert helper["user"] == "65534:65534" and helper["read_only"]
+    assert helper["cap_drop"] == ["ALL"] and helper["logging"]["driver"] == "none"
+    assert helper["mem_limit"] == helper["memswap_limit"] == "256m" and helper["pids_limit"] == 32
+    assert helper["volumes"] == ["./selfadmin/cdpfill.py:/cdpfill.py:ro"]
+    assert not set(helper).intersection({"pid", "ipc", "networks", "ports", "secrets", "env_file",
+                                         "environment", "privileged", "cap_add", "devices"})
+
+
 def test_selfadmin_is_off_by_default_holds_no_secrets_file_and_reaches_docker_only_through_the_proxy():
     svc = SERVICES["selfadmin"]
     assert svc["profiles"] == ["selfadmin"] and "ports" not in svc and svc["cap_drop"] == ["ALL"]
@@ -1699,3 +1715,20 @@ def test_google_add_refreshes_the_sidecar_and_preserves_other_restart_requests(t
     source.write_text(source.read_text().replace("fresh", "rotated"))
     assert init.main(["--secrets", "--google-add=home"]) == 0
     assert set(capsys.readouterr().out.splitlines()[-1].split()[1:]) == {"google-actions", "openclaw-gateway"}
+
+
+def test_selfadmin_replies_only_get_the_selected_key_when_enabled(tmp_path):
+    (tmp_path / "secrets.env").write_text("ANTHROPIC_API_KEY=a\nOPENAI_API_KEY=b\nTELEGRAM_BOT_TOKEN=t\n")
+    for enabled, provider, extra in [(True, "anthropic", ["ANTHROPIC_API_KEY"]), (True, "openai", ["OPENAI_API_KEY"]),
+                                     (False, "openai", []), (True, "unknown", []), (True, "", [])]:
+        init.write_secret_scopes(str(tmp_path), False, root=str(tmp_path), reply_provider=provider,
+                                 modules=frozenset(["selfadmin"] if enabled else []))
+        assert _keys((tmp_path / "secrets/selfadmin.env").read_text().splitlines()) == ["TELEGRAM_BOT_TOKEN", *extra]
+    assert init.SCOPES["selfadmin"] == ["TELEGRAM_BOT_TOKEN"]
+
+
+def test_worker_reads_live_approval_database_with_wal_read_only():
+    svc = SERVICES["selfadmin"]
+    assert svc["environment"]["PAYMENTS_SUSLIK_DB"] == "/suslik-approvals/suslik.sqlite"
+    assert "${DATA_DIR}/suslik/data:/suslik-approvals:ro" in svc["volumes"]
+    assert "${DATA_DIR}/suslik/data:/data" in SERVICES["suslik-gateway"]["volumes"]
