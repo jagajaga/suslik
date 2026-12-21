@@ -1304,9 +1304,9 @@ services:
       start_period: 10s
 
   # The only holder of the front desk's model key: the owner's Claude subscription when the installation runs on it
-  # (AI_PROVIDER, or GRAPH_LLM_PROVIDER from before it, is claude-subscription), else DESK_LLM_API_KEY, its own scope
-  # (desk-llm.env), which wins when set. Pinned prompts, one signed text, out only through desk-egress to the provider's
-  # host. Drafts are written by DESK_DRAFT_MODEL (default claude-sonnet-5-5); the questions are read by its pinned
+  # (AI_PROVIDER, or GRAPH_LLM_PROVIDER from before it, is claude-subscription), then DESK_LLM_API_KEY, its own scope
+  # (desk-llm.env), for each request the subscription refuses (its cap, a 429, no token); the key alone otherwise.
+  # Pinned prompts, one signed text, out only through desk-egress to the provider's host. Drafts are written by DESK_DRAFT_MODEL (default claude-sonnet-5-5); the questions are read by its pinned
   # model. For the subscription: the module that reads OpenClaw's token and the cap every caller of the subscription
   # shares, read-only at their checkout paths; OpenClaw's state read-only (an experimental instance, which has no
   # assistant of its own, reads the main instance's); the cap's state, this checkout's (stack-init makes it).

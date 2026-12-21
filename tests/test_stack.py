@@ -2330,8 +2330,9 @@ def test_the_frontdesk_image_ships_every_file_its_modules_read():
 # (desk-core imports llmproxy for check_peer_proof): the owner's Claude subscription, desk-llm-proxy's alone.
 FRONTDESK_ENTRY_ONLY = {"suslik/meetings/server/app/claude_subscription.py": "llmproxy",
                         "graphiti-feeder/subscription_cap.py": "llmproxy"}
-# what reaches it, each name used only inside the next: the paths, the loader, the provider, then main()
-SUBSCRIPTION_CHAIN = ("SUBSCRIPTION_CODE", "subscription_code", "subscription_provider", "main")
+# what reaches it, each name used only inside the next: the paths, the loader, the provider, the providers in their
+# order (the subscription, then its fallback key), then main()
+SUBSCRIPTION_CHAIN = ("SUBSCRIPTION_CODE", "subscription_code", "subscription_provider", "providers", "main")
 
 
 def subscription_chain_breaks() -> list:
