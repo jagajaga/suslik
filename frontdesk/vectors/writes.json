@@ -176,6 +176,7 @@
     "calendar.classify",
     "calendar.seen",
     "circle.members",
+    "contour.name",
     "contours.set",
     "heads.accept",
     "heads.min",
@@ -197,6 +198,7 @@
     "calendar.classify",
     "calendar.seen",
     "circle.members",
+    "contour.name",
     "contours.set",
     "heads.accept",
     "heads.min",
@@ -568,6 +570,11 @@
   "circle.name": {
    "chain": "changes",
    "obj": "circle:<circle>",
+   "appended": true
+  },
+  "contour.name": {
+   "chain": "changes",
+   "obj": "contour:<contour>",
    "appended": true
   },
   "contours.set": {

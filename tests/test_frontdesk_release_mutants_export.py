@@ -9,6 +9,18 @@ KEPT_OUT = "test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separa
 
 # (what breaks, file, text, replacement, the test nodes that must fail)
 MUTANTS = [
+    # an automatic part shares with no floor step (the owner: "no-one will label anything"), and only it
+    ("a ticked automatic part waits for a floor step", "export.py",
+     "        eff = C.effective(row, auto_defs if row.by == AUTO else defs, episodes, C.sha256(text))",
+     "        eff = C.effective(row, defs, episodes, C.sha256(text))",
+     ["test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_still_hold"]),
+    ("a model label skips the floor step too", "export.py",
+     "        eff = C.effective(row, auto_defs if row.by == AUTO else defs, episodes, C.sha256(text))",
+     "        eff = C.effective(row, auto_defs, episodes, C.sha256(text))",
+     ["test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_still_hold"]),
+    ("a floor he set is dropped for an automatic part", "export.py",
+     "floors={**{s: [] for s in srcs}, **defs.floors})", "floors={s: [] for s in srcs})",
+     ["test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_still_hold"]),
     # circles are independent sets: a row goes only through one circle of the person's that allows all of it
     ("desk-export signs a part row by the union of the person's circles", "export.py",
      "            if any(part_ok(rel, one, cs, tier) for one in S.each(pol)):",

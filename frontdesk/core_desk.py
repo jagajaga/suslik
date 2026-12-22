@@ -19,6 +19,7 @@ import time
 import unicodedata
 
 import assertion as AS
+import canonical as CN
 import chains as CH
 import compkey
 import core_fold as F
@@ -130,6 +131,13 @@ class NoReading(Exception):
     def __init__(self, what: str, final: bool = False):
         super().__init__(what)
         self.final = final
+
+
+def _shows(text) -> bool:
+    """A name with at least one character that shows: not a space, a control, a hidden (default-ignorable, such as
+    U+200B or U+3164) or a blank braille character."""
+    return any(not ch.isspace() and unicodedata.category(ch)[0] not in "ZC"
+               and not CN._is("default_ignorable", ord(ch)) and ch != "\u2800" for ch in str(text or ""))
 
 
 class Desk:
@@ -351,6 +359,7 @@ class Desk:
                                   for c in P.CHAINS for r in st.records[c]):
             raise HttpError(409, "replay", "this counter was used")      # as the chains refuse it, before any write
         out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
+        self._contour_names_ok(out["changes"], out["content"])
         out["items"] = leaves
         out["verified_as"] = (frozenset(ops), frozenset(text_ops), decision)   # apply() checks it again, as it was
         return out
@@ -388,6 +397,32 @@ class Desk:
                 raise HttpError(400, "bad_content", "a content row does not match its hash")
             pending.append((path, raw))
         return pending
+
+    def _contour_names_ok(self, changes: list, content: list) -> None:
+        """Each contour.name ({contour, name_sha}) names one live part, of the newest contours.set or of the one signed
+        in the same envelope (his one Confirm signs the names of the parts Suslik found with the list that adds them,
+        and their kinds), and a text that shows something: an app signs no grant under a blank name."""
+        names = [it["leaf"]["body"] for it in changes if it["leaf"]["op"] == "contour.name"]
+        if not names:
+            return
+        known = [{"id": k, **c} for k, c in self.view().contours.items()]
+        for it in changes:
+            if it["leaf"]["op"] == "contours.set":
+                known = [c for c in it["leaf"]["body"].get("contours") or [] if isinstance(c, dict)]
+        live = {c.get("id") for c in known if not c.get("deleted")}
+        sent = {P.hx(raw): P.dcbor_decode(raw)["text"] for _, raw in content}
+        for b in names:
+            h = b.get("name_sha")
+            if set(b) != {"contour", "name_sha"} or not isinstance(h, str):
+                raise HttpError(400, "bad_leaf", "a contour.name is {contour, name_sha}")
+            if b["contour"] not in live:
+                from core_routes import _lang, words
+                raise HttpError(422, "unknown_contour", words(_lang(self))["contour.name.unknown"])
+            text = sent.get(h)
+            if text is None:
+                text = CH.load_content(self.dir, h)
+            if not _shows(text):
+                raise HttpError(400, "bad_content", "a name needs at least one character that shows")
 
     def _replay_check(self, env: dict, until: int) -> None:
         with self.db.tx() as db:

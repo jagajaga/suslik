@@ -22,7 +22,9 @@ For every person with a quote intent allowed, and every statement or quotable fa
 the labeller sorted (labels/labels.db, the owner's definitions defs/defs.json, by graph-tools/contours.py's own rule:
 sorted, no never_out part; it may name other people), whose every part is on in that circle at a level whose `facts` tier
 (frontdesk/circle_parts.json, ticks.facts_of) is at least the fact's tier, and that touches no category of the
-never-without-asking list. Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a draft
+never-without-asking list. A fact of an automatic part (graph-tools/contour_parts.py) whose source has no floor he
+confirmed is read as having none: the part he ticked, its signed name and kind, and the tier and never checks decide.
+Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a draft
 from it goes only with the owner's approval of that answer. At most PART_ROWS a person, the newest first. A part in
 separate storage gives none.
 
@@ -32,6 +34,7 @@ release/<person>/parts/<sha256(id)>.json, release/<person>/manifest.json, releas
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import http.client
 import importlib.util
@@ -54,6 +57,7 @@ import sender as S
 import ticks as TK
 
 NAME = "desk-export"
+AUTO = "auto"                           # the label rows graph-tools/contour_parts.py makes (its AUTO)
 PART_ROWS = 400                         # a person's part rows at most, the newest facts first
 NOT_AFTER_MS = 2 * 3600 * 1000
 EVERY_MS = 15 * 60 * 1000
@@ -256,13 +260,20 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
     defs, rows, at = labels
     owner_lang = (rel.owner or {}).get("lang") or "en"
     episodes = {k: r for (kind, k), r in rows.items() if kind == "episode"}
+    # A fact of an automatic part (graph-tools/contour_parts.py, by "auto") is not held back for a source whose floor he
+    # never confirmed: it is read as no floor. It still goes only through a part he ticked in a circle, under the name
+    # and kind he signed, at a tier that part's level allows, and never with a never category (money, health, beliefs,
+    # credentials). A floor he did set, or one a deleted part unconfirmed again, stays as the labeller reads it. The
+    # owner: "no-one will label anything, do that automatically".
+    srcs = {s for r in rows.values() for s in (r.source or "").split("+") if s}
+    auto_defs = dataclasses.replace(defs, floors={**{s: [] for s in srcs}, **defs.floors})
     ok = []                                       # (when, key, text, contours, tier): what any circle could take
     for (kind, key), row in rows.items():
         f = facts.get(key)
         if kind != "edge" or f is None or row.tier is None or row.never is None:
             continue
         text = f["text"]
-        eff = C.effective(row, defs, episodes, C.sha256(text))
+        eff = C.effective(row, auto_defs if row.by == AUTO else defs, episodes, C.sha256(text))
         # a fact that names someone else is kept: "Where do you know Dana from?" is answered from the parts his
         # circles share (the owner, 2026-12-21). A part row goes only to the drafter, and its draft only with his
         # approval; the labeller's never categories (money, health, beliefs, credentials) still keep a fact out
