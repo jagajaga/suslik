@@ -209,6 +209,8 @@ def run_copy(tmp_path, tests):
                                    "test_circles_api.py", "test_contour_parts.py"])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     """The harness itself: the same copy without a mutant passes, so a failing mutant run means the mutant."""
+    if tests == "test_contour_parts.py":
+        pytest.importorskip("numpy")   # the Python 3.11 run has none (requirements-dev.in), and skips that file
     for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py", "contour_parts.py"):
         shutil.copy(GT / f, tmp_path / f)
     r = run_copy(tmp_path, tests)
@@ -217,6 +219,8 @@ def test_the_unbroken_copy_passes(tmp_path, tests):
 
 @pytest.mark.parametrize("what, file, text, repl, tests", MUTANTS, ids=[m[0] for m in MUTANTS])
 def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
+    if tests == "test_contour_parts.py":
+        pytest.importorskip("numpy")   # the Python 3.11 run has none (requirements-dev.in), and skips that file
     for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py", "contour_parts.py"):
         shutil.copy(GT / f, tmp_path / f)
     src = (tmp_path / file).read_text(encoding="utf-8")

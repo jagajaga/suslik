@@ -8,8 +8,10 @@ import re
 import sqlite3
 from pathlib import Path
 
-import numpy as np
 import pytest
+
+# graph-tools runs on Python 3.12, the only one numpy 2.5 is built for: the 3.11 run has no numpy and skips this file
+np = pytest.importorskip("numpy")
 
 import export as EX
 import frontdesk_core_kit as K
@@ -23,7 +25,7 @@ def test_the_image_and_the_tests_install_numpy_at_one_version():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     pins = []
     for f in ("graph-tools/requirements.txt", "requirements-dev.txt"):
-        pins += re.findall(r"^numpy==(\S+) \\$", open(os.path.join(root, f), encoding="utf-8").read(), re.M)
+        pins += re.findall(r"^numpy==(\S+?)(?: ;[^\\\n]*)? \\$", open(os.path.join(root, f), encoding="utf-8").read(), re.M)
     assert len(pins) == 2 and pins[0] == pins[1] == np.__version__
     df = open(os.path.join(root, "graph-tools", "Dockerfile"), encoding="utf-8").read()
     assert " contour_parts.py " in df
