@@ -230,6 +230,9 @@
           "browser": {
             "enabled": true
           },
+          "document-extract": {
+            "enabled": true
+          },
           "duckduckgo": {
             "enabled": true
           },
@@ -241,6 +244,7 @@
           "parallel",
           "anthropic",
           "browser",
+          "document-extract",
           "duckduckgo",
           "memory-core",
           "telegram"
@@ -532,6 +536,9 @@
           "browser": {
             "enabled": true
           },
+          "document-extract": {
+            "enabled": true
+          },
           "duckduckgo": {
             "enabled": true
           },
@@ -543,6 +550,7 @@
           "parallel",
           "anthropic",
           "browser",
+          "document-extract",
           "duckduckgo",
           "memory-core",
           "telegram"
@@ -839,6 +847,9 @@
           "browser": {
             "enabled": true
           },
+          "document-extract": {
+            "enabled": true
+          },
           "duckduckgo": {
             "enabled": true
           },
@@ -850,6 +861,7 @@
           "parallel",
           "anthropic",
           "browser",
+          "document-extract",
           "duckduckgo",
           "memory-core",
           "telegram"

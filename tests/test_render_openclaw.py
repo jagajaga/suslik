@@ -229,3 +229,16 @@ def test_update_allows_a_plugin_just_installed(tmp_path, monkeypatch):
     assert after["plugins"]["allow"].count("example-cards") == 1
     assert after["plugins"]["entries"]["example-cards"] == {"enabled": True}
     assert after["tools"]["deny"] == before["tools"]["deny"]
+
+
+def test_pdf_extractor_is_available_on_new_and_upgraded_installs():
+    get, get_list = _settings({})
+    cfg = oc.render(get, get_list, ext=EMPTY)
+    assert "document-extract" in cfg["plugins"]["allow"]
+    assert cfg["plugins"]["entries"]["document-extract"]["enabled"]
+    old = _template()
+    old["plugins"]["allow"].remove("document-extract")
+    del old["plugins"]["entries"]["document-extract"]
+    oc.update(old, cfg, get_list, ext=EMPTY)
+    assert "document-extract" in old["plugins"]["allow"]
+    assert old["plugins"]["entries"]["document-extract"]["enabled"]
