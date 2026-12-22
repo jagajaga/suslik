@@ -1896,6 +1896,10 @@ services:
   # embeddings in two levels, one model call a new part for its name and the labeller's questions (tier, never) a
   # hundred facts a call; labels/parts.json, which the gateway adds to his parts, and the same labels.db. About 0.8 GB
   # for 400k facts: the memory limit is its. On an experimental instance: scripts/experimental.py parts (nightly).
+  # Its calls go to the owner's subscription first; with CONTOUR_PARTS_KEY_FALLBACK=1 (off by default: the key is
+  # paid), each the subscription refuses (its cap, a 429, no token) goes to the front desk's DESK_LLM_API_KEY, under
+  # CONTOUR_PARTS_RUN_USD and CONTOUR_PARTS_DAY_USD. That key reaches it only through desk-llm.env, its second
+  # reader after desk-llm-proxy; the job reads it only with the setting on, and says which account answered, never it.
   contour-label:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
@@ -1913,6 +1917,8 @@ services:
       - ALL
     env_file:
       - path: ${STATE_DIR:-./state}/secrets/graph.env
+        required: false
+      - path: ${STATE_DIR:-./state}/secrets/desk-llm.env
         required: false
     volumes:
       - *config
@@ -1940,6 +1946,7 @@ services:
       CONTOUR_PARTS_RUN_USD: ${CONTOUR_PARTS_RUN_USD:-6}
       CONTOUR_PARTS_DAY_USD: ${CONTOUR_PARTS_DAY_USD:-8}
       CONTOUR_PARTS_MAX: ${CONTOUR_PARTS_MAX:-24}
+      CONTOUR_PARTS_KEY_FALLBACK: ${CONTOUR_PARTS_KEY_FALLBACK:-0}
       OPENBLAS_NUM_THREADS: "2"
       GRAPH_TOOLS_PEOPLE: "0"
       PYTHONUNBUFFERED: "1"

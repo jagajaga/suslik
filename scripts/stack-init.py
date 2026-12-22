@@ -74,7 +74,8 @@ SCOPES: dict[str, list[str]] = {
     "selfadmin": ["TELEGRAM_BOT_TOKEN"],     # to send the owner approval requests itself
     "whatsapp": [],             # every key matching WHATSAPP_KEYS: the run-on-demand importer
     "telegram": ["TG_API_ID", "TG_API_HASH"],   # the backup's own Telegram application
-    # circles: the front desk's own model key, read by desk-llm-proxy alone (the circles design, §13 "Secrets")
+    # circles: the front desk's own model key, read by desk-llm-proxy (the circles design, §13 "Secrets"); contour-label,
+    # run only, gets the same file for the automatic parts' fallback (CONTOUR_PARTS_KEY_FALLBACK=1), so nothing to recreate
     "desk-llm": ["DESK_LLM_API_KEY"],
 }
 # The services that read each file; `stack-init.py --secrets` names the ones to recreate.

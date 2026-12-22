@@ -3,9 +3,11 @@
 two levels, one model call a part for its name, the labeller's questions (tier, never) asked in batches, ids that stay
 across runs, and mail only in the vault joined to its nearest part. A stand-in graph of synthetic facts and vectors, a
 stand-in model and embedder. Invented people, places and companies only."""
+import io
 import json
 import re
 import sqlite3
+import urllib.error
 
 import numpy as np
 import pytest
@@ -329,3 +331,149 @@ def test_stable_ids_follow_the_majority_and_a_split_gets_a_new_id():
     old = {k: "ct_old1" for k in keys}
     made = iter(["ct_new1", "ct_new2"])
     assert P.stable_ids(member, keys, old, 3, make=lambda: next(made)) == ["ct_old1", "ct_new1", "ct_new2"]
+
+
+# ── the subscription first, then DESK_LLM_API_KEY (the owner, 2026-12-22: "as usual subscription or if it's blocked:
+# key") ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def answer(user, schema):
+    """What FakeModel answers, as a Messages response."""
+    got, _ = FakeModel().call("", user, P.NAME_SCHEMA if schema == P.NAME_SCHEMA else schema)   # it came as JSON
+    return {"content": [{"type": "text", "text": json.dumps(got)}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1000, "output_tokens": 100}}
+
+
+class Subscription:
+    """subscription_llm's shape for contour_label.Model: messages_sync(body, env), and its subscription_cap module,
+    whose CapPaused is what a held cap raises before anything is sent. `held`: the cap holds for every call;
+    `sorting`: the cap lets the naming calls through and answers the sorting ones with a 429."""
+
+    class subscription_cap:
+        class CapPaused(Exception):
+            def __init__(self, reason, until=None):
+                super().__init__(f"{reason}; resumes later")
+                self.reason, self.until = reason, until
+
+    def __init__(self, held=False, sorting=True):
+        self.held, self.sorting, self.sent = held, sorting, []
+
+    def messages_sync(self, body, env):
+        if self.held:
+            raise self.subscription_cap.CapPaused("the subscription answered 429", 1798048800.0)
+        user = body["messages"][0]["content"]
+        if not self.sorting and "detail_tier" in json.dumps(body["output_config"]):
+            raise urllib.error.HTTPError("https://api.anthropic.com/v1/messages", 429, "Too Many Requests",
+                                         {"retry-after": "3600"}, None)
+        self.sent.append(body)
+        return answer(user, body["output_config"]["format"]["schema"])
+
+
+class Key:
+    """api.anthropic.com on DESK_LLM_API_KEY, as contour_label.Model posts to it (its opener)."""
+
+    def __init__(self):
+        self.sent = []
+
+    def __call__(self, req, timeout=None):
+        assert req.full_url == "https://api.anthropic.com/v1/messages" and req.get_header("X-api-key") == "sk-invented"
+        body = json.loads(req.data)
+        self.sent.append(body)
+        return io.BytesIO(json.dumps(answer(body["messages"][0]["content"],
+                                            body["output_config"]["format"]["schema"])).encode())
+
+
+def accounts(sub, fallback, key=None, logged=None):
+    m = L.Model("claude-subscription", "claude-haiku-5-5", subscription=sub, env={})
+    k = L.Model("anthropic", "claude-haiku-5-5", key="sk-invented", usage=m.usage, opener=key) if key else None
+    return P.Accounts(m, k, fallback, log=(logged.append if logged is not None else lambda _m: None))
+
+
+def test_a_held_subscription_with_the_fallback_off_asks_no_key_names_nothing_and_says_why(tmp_path):
+    sub, key = Subscription(held=True), Key()
+    st = job(tmp_path, corpus(), accounts(sub, False, key)).run()
+    assert key.sent == [] and sub.sent == []
+    assert parts_json(tmp_path / "circles") == []
+    assert ("naming waits: the subscription's cap holds (the subscription answered 429); CONTOUR_PARTS_KEY_FALLBACK "
+            "is off") in st["notes"]
+    assert st["answered"] == {} and st["key_usd"] == 0
+    # on with no key in the container: the same, said so
+    st = job(tmp_path / "nokey", corpus(), accounts(sub, True)).run()
+    assert parts_json(tmp_path / "nokey" / "circles") == []
+    assert any("CONTOUR_PARTS_KEY_FALLBACK is on but DESK_LLM_API_KEY is not set" in n for n in st["notes"])
+
+
+def test_a_held_subscription_with_the_fallback_on_is_answered_on_the_key_and_the_parts_are_named(tmp_path):
+    sub, key, logged = Subscription(held=True), Key(), []
+    st = job(tmp_path, corpus(), accounts(sub, True, key, logged)).run()
+    assert sorted(p["name"] for p in parts_json(tmp_path / "circles")) == ["Company budgets", "Tennis"]
+    assert all(r.tier == 1 for r in rows(tmp_path / "circles").values())
+    assert len(key.sent) == 3 and {b["model"] for b in key.sent} == {"claude-haiku-5-5"}     # the same small model
+    assert st["answered"] == {"DESK_LLM_API_KEY": 3} and st["key_usd"] > 0
+    assert logged == ["parts: claude-haiku-5-5 answered on DESK_LLM_API_KEY (the subscription's cap holds (the "
+                      "subscription answered 429))"]
+    assert not any("sk-invented" in line for line in logged)
+
+
+def test_the_subscription_answers_first_and_the_key_only_what_it_refuses(tmp_path):
+    sub, key, logged = Subscription(), Key(), []
+    st = job(tmp_path, corpus(), accounts(sub, True, key, logged)).run()
+    assert key.sent == [] and len(sub.sent) == 3 and st["answered"] == {"the owner's Claude subscription": 3}
+    assert logged == ["parts: claude-haiku-5-5 answered on the owner's Claude subscription"]
+    # names on the subscription, the sorting refused with a 429: the sorting goes to the key
+    sub, key = Subscription(sorting=False), Key()
+    st = job(tmp_path / "b", corpus(), accounts(sub, True, key)).run()
+    assert len(sub.sent) == 2 and len(key.sent) == 1
+    assert st["answered"] == {"DESK_LLM_API_KEY": 1, "the owner's Claude subscription": 2}
+    # any other failure is the answer, never a switch to the key
+    m = accounts(Subscription(), True, key)
+    m.sub.subscription.messages_sync = lambda body, env: (_ for _ in ()).throw(OSError("no route"))
+    with pytest.raises(OSError):
+        m.call("s", "u", P.NAME_SCHEMA)
+    assert len(key.sent) == 1
+
+
+def test_the_key_stops_at_the_runs_dollars(tmp_path):
+    sub, key = Subscription(held=True), Key()
+    st = job(tmp_path, corpus(), accounts(sub, True, key), run_usd=0.0001).run()     # a call is $0.00015 here
+    assert len(key.sent) == 1 and len(parts_json(tmp_path / "circles")) == 1
+    assert any("the run's or the day's dollars for DESK_LLM_API_KEY are spent" in n for n in st["notes"])
+
+
+def test_the_key_is_read_only_with_the_setting_on():
+    def sub_model(kind, ai_too=False):
+        assert ai_too
+        return L.Model("claude-subscription", "claude-haiku-5-5", subscription=Subscription(), env={})
+    off = P.model_from_settings({"CONTOUR_PARTS_KEY_FALLBACK": "0", "DESK_LLM_API_KEY": "sk-invented"}, sub_model)
+    assert isinstance(off, P.Accounts) and off.key is None and not off.fallback
+    on = P.model_from_settings({"CONTOUR_PARTS_KEY_FALLBACK": "1", "DESK_LLM_API_KEY": "sk-invented"}, sub_model)
+    assert on.fallback and on.key.provider == "anthropic" and on.key.key == "sk-invented"
+    assert on.key.model == on.model == "claude-haiku-5-5" and on.key.usage is on.usage    # one budget for both
+    # not on the subscription: the provider as it is, no key of the desk's
+    other = P.model_from_settings({"CONTOUR_PARTS_KEY_FALLBACK": "1", "DESK_LLM_API_KEY": "sk-invented"},
+                                  lambda kind, ai_too=False: L.Model("openai", "gpt-5.4-nano", key="k"))
+    assert other.provider == "openai" and other.key == "k"
+
+
+def test_names_made_and_the_sorting_refused_still_lists_the_parts_and_asks_nothing(tmp_path):
+    """The owner confirms and ticks parts as soon as they have names; their facts stay unasked (no tier: desk-export
+    signs nothing of them) until the sorting runs."""
+    sub = Subscription(sorting=False)
+    st = job(tmp_path, corpus(), accounts(sub, False)).run()
+    assert {p["name"]: p["kind"] for p in parts_json(tmp_path / "circles")} == {"Tennis": "interests",
+                                                                               "Company budgets": "work"}
+    assert all(r.tier is None and r.never is None for r in rows(tmp_path / "circles").values())
+    assert st["asked"] == 0 and any(n.startswith("sorting waits: the subscription answered 429") for n in st["notes"])
+    # and the next run, the subscription free again, sorts them under the same ids, naming nothing again
+    ids = {p["name"]: p["id"] for p in parts_json(tmp_path / "circles")}
+    sub.sorting = True
+    sub.sent.clear()
+    st = job(tmp_path, corpus(), accounts(sub, False)).run()
+    assert {p["name"]: p["id"] for p in parts_json(tmp_path / "circles")} == ids
+    assert st["asked"] == 60 and all("detail_tier" in json.dumps(b["output_config"]) for b in sub.sent)
+
+
+def test_the_provider_is_the_subscription_when_only_ai_provider_names_it():
+    assert L.graph_provider("", "claude-subscription", ai_too=True) == "claude-subscription"
+    assert L.graph_provider("", "claude-subscription") == "openai"                  # the labeller, as before
+    assert L.graph_provider("openai", "claude-subscription", ai_too=True) == "openai"   # GRAPH_LLM_PROVIDER first
+    assert L.graph_provider("", "", ai_too=True) == "openai"
