@@ -31,38 +31,46 @@ async function read (args) {
     bytes = await handle.readFile();
   } finally { await handle.close(); }
   const { openPdf, PdfPasswordError } = await import('/app/node_modules/clawpdf/dist/index.js');
-  await using pdf = await openPdf(bytes).catch(error => {
+  const pdf = await openPdf(bytes).catch(error => {
     if (error instanceof PdfPasswordError) throw new Error('This PDF requires an unlocked copy.');
     throw error;
   });
+  try {
+    await readPages(pdf, start, end, skip, render);
+  } finally { pdf.destroy(); }
+}
+
+async function readPages (pdf, start, end, skip, render) {
   if (start < 1 || start > pdf.pageCount || end < start) throw new Error(`Invalid page range. This PDF has ${pdf.pageCount} pages.`);
   console.log(`PDF, ${pdf.pageCount} pages`);
   let folder, images = 0, budget = 24000;
   for (let n = start; n <= Math.min(end, pdf.pageCount); n++) {
     if (n >= start + 12 || budget <= 0) return console.log(`Continue at page ${n}.`);
-    using page = pdf.page(n);
-    const text = page.text().replaceAll('\0', '').trim();
-    const offset = n === start ? Number(skip) : 0;
-    if (offset > text.length) throw new Error('Offset exceeds page length.');
-    if (render || text.length < 80) {
-      if (images >= 3) return console.log(`Continue at page ${n}.`);
-      if (!folder) {
-        // view_image can be restricted to the agent workspace even when the
-        // gateway shell has access to the system temporary directory.
-        const scratch = join(process.env.OPENCLAW_WORKSPACE_DIR || process.cwd(), '.openclaw', 'tmp');
-        await mkdir(scratch, { recursive: true, mode: 0o700 });
-        folder = await mkdtemp(join(scratch, 'suslik-pdf-'));
+    const page = pdf.page(n);
+    try {
+      const text = page.text().replaceAll('\0', '').trim();
+      const offset = n === start ? Number(skip) : 0;
+      if (offset > text.length) throw new Error('Offset exceeds page length.');
+      if (render || text.length < 80) {
+        if (images >= 3) return console.log(`Continue at page ${n}.`);
+        if (!folder) {
+          // view_image can be restricted to the agent workspace even when the
+          // gateway shell has access to the system temporary directory.
+          const scratch = join(process.env.OPENCLAW_WORKSPACE_DIR || process.cwd(), '.openclaw', 'tmp');
+          await mkdir(scratch, { recursive: true, mode: 0o700 });
+          folder = await mkdtemp(join(scratch, 'suslik-pdf-'));
+        }
+        const path = join(folder, `page-${n}.png`);
+        const size = page.width >= page.height ? { width: 1800 } : { height: 1800 };
+        await writeFile(path, await page.png({ ...size, forms: true }), { mode: 0o600 });
+        images++;
+        console.log(`Page ${n} image for view_image: ${path}`);
       }
-      const path = join(folder, `page-${n}.png`);
-      const size = page.width >= page.height ? { width: 1800 } : { height: 1800 };
-      await writeFile(path, await page.png({ ...size, forms: true }), { mode: 0o600 });
-      images++;
-      console.log(`Page ${n} image for view_image: ${path}`);
-    }
-    const chunk = text.slice(offset, offset + budget);
-    if (chunk) console.log(`\n[Page ${n}]\n${chunk}`);
-    budget -= chunk.length;
-    if (offset + chunk.length < text.length) return console.log(`Continue with page ${n}, offset ${offset + chunk.length}.`);
+      const chunk = text.slice(offset, offset + budget);
+      if (chunk) console.log(`\n[Page ${n}]\n${chunk}`);
+      budget -= chunk.length;
+      if (offset + chunk.length < text.length) return console.log(`Continue with page ${n}, offset ${offset + chunk.length}.`);
+    } finally { page[Symbol.dispose](); }
   }
   if (end < pdf.pageCount) console.log(`Next page: ${end + 1}.`);
 }
