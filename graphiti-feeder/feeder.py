@@ -687,7 +687,10 @@ class GraphitiCoreSink:
         # FEEDER_LLM_PROVIDER=anthropic. Embeddings never use the LLM's provider: they are the stack's
         # own embedder's, whoever extracts. AnthropicClient is
         # imported lazily so the base image (no `anthropic` SDK) is unaffected unless anthropic is used.
-        if c["llm_provider"] == "claude-subscription":
+        if c["llm_provider"] == "gateway":
+            import ai_route
+            llm = ai_route.graph_client(self._env if self._env is not None else os.environ, KEEP_LANGUAGE)
+        elif c["llm_provider"] == "claude-subscription":
             import subscription_llm
             llm, self._cap = subscription_llm.graphiti_llm(self._env if self._env is not None else os.environ,
                                                            c["llm_model"], extra_system=KEEP_LANGUAGE)
@@ -880,7 +883,7 @@ def extraction_endpoint(env):
     explicitly selected DeepSeek, without mixing credentials between providers."""
     from urllib.parse import urlsplit
     provider = llm_provider(env)
-    if provider in ("anthropic", "claude-subscription"):
+    if provider in ("anthropic", "claude-subscription", "gateway"):
         return "", ""
     base = env.get("FEEDER_LLM_BASE_URL") or ("https://api.deepseek.com" if provider == "deepseek" else "")
     if not base:

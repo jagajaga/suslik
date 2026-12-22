@@ -48,6 +48,8 @@ def secret(name: str) -> str:
 
 def providers() -> list[tuple[str, str]]:
     """[(provider, key)] in the order they are asked."""
+    if store.cfg("GLOBAL_AI_MODE"):
+        return [("gateway", "")]
     have = {"anthropic": secret("ANTHROPIC_API_KEY"), "openai": secret("OPENAI_API_KEY")}
     first = (store.cfg("AI_PROVIDER") or "").strip().lower()
     order = [first] if first in have else []
@@ -90,7 +92,18 @@ def _openai(key: str, system: str, user: str, schema: dict, max_tokens: int) -> 
     return (ch.get("message") or {}).get("content") or ""
 
 
-CALL = {"anthropic": _anthropic, "openai": _openai}
+def _selected(key: str, system: str, user: str, schema: dict, max_tokens: int) -> str:
+    import sys
+    sys.path.insert(0, os.path.join(store.ROOT, "graphiti-feeder"))
+    try:
+        import ai_route
+        state = os.path.join(store.settings.openclaw_home(store.ROOT), "state")
+        return ai_route.complete(state, system, user, schema)["text"]
+    except (ImportError, OSError, KeyError, RuntimeError) as exc:
+        raise Unavailable("Selected model unavailable") from exc
+
+
+CALL = {"anthropic": _anthropic, "openai": _openai, "gateway": _selected}
 
 
 def _valid(v, schema: dict) -> bool:

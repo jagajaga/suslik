@@ -61,6 +61,9 @@ def llm_config() -> dict:
     provider = (os.environ.get("GRAPH_LLM_PROVIDER") or settings.get("GRAPH_LLM_PROVIDER") or "openai").lower()
     model = os.environ.get("GRAPH_LLM_MODEL") or settings.get("GRAPH_LLM_MODEL") or ""
     base = os.environ.get("GRAPH_LLM_BASE_URL") if "GRAPH_LLM_BASE_URL" in os.environ else settings.get("GRAPH_LLM_BASE_URL", "")
+    if provider == "gateway":
+        return {"provider": provider, "model": model, "key": "", "root": settings.get("PROJECT_ROOT") or
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}
     if provider == SUBSCRIPTION:
         # the owner's Claude subscription, through the feeders' client and under their cap (their 0.20 share)
         root = os.environ.get("BOT_ROOT") or settings.get("PROJECT_ROOT") or os.path.dirname(HERE)
@@ -87,10 +90,15 @@ def ask_llm(facts: list[str], cfg: dict | None = None) -> dict:
     """The model's answer for one batch: {"1": "<category>", ...}. Raises on any failure (on the subscription,
     subscription_cap.CapPaused while the feeders are paused)."""
     cfg = cfg or llm_config()
-    if not cfg["model"] or not (cfg["key"] or cfg["provider"] == SUBSCRIPTION):
+    if not cfg["model"] or not (cfg["key"] or cfg["provider"] in (SUBSCRIPTION, "gateway")):
         raise ValueError("no model or key configured for GRAPH_LLM_PROVIDER")
     system = PROMPT.format(cats=", ".join(CATEGORY_WEIGHT))
     items = "\n".join(f"{i + 1}. {' '.join(str(t).split())}" for i, t in enumerate(facts))
+    if cfg["provider"] == "gateway":
+        sys.path.insert(0, os.path.join(cfg["root"], "graphiti-feeder"))
+        import ai_route
+        state = os.path.join(settings.openclaw_home(cfg["root"]), "state")
+        return json.loads(ai_route.complete(state, system, items, {"type": "object"})["text"])
     if cfg["provider"] == SUBSCRIPTION:
         sl = cfg.get("client") or subscription_llm(cfg["root"])
         text = sl.text_of(sl.messages_sync(

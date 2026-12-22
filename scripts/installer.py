@@ -298,7 +298,8 @@ def validate_settings(s: dict[str, str]) -> list[str]:
             errors.append(f"{key} must be an absolute path")
     if s.get("AI_PROVIDER", "") not in ("",) + AI_PROVIDERS:
         errors.append(f"AI_PROVIDER must be one of: {', '.join(AI_PROVIDERS)}")
-    elif s.get("AI_PROVIDER", "") not in ("",) + offered_providers():
+    elif s.get("AI_PROVIDER", "") not in ("",) + offered_providers() and not (
+            s.get("AI_PROVIDER") == "chatgpt-subscription" and s.get("GLOBAL_AI_MODE") == "codex"):
         errors.append("bad value for AI_PROVIDER: " + subscription_signin.CHATGPT_UNAVAILABLE)
     if s.get("AI_MONTHLY_LIMIT_USD", "") and not re.fullmatch(r"[1-9]\d{0,6}", s["AI_MONTHLY_LIMIT_USD"]):
         errors.append("AI_MONTHLY_LIMIT_USD must be a whole number of dollars, 1 or more (or empty for no limit)")
@@ -312,8 +313,8 @@ def validate_settings(s: dict[str, str]) -> list[str]:
     if s.get("SETUP_PAGE_ORIGIN", "") and not re.fullmatch(r"https://[a-z0-9.-]+(:\d+)?", s["SETUP_PAGE_ORIGIN"]):
         errors.append("SETUP_PAGE_ORIGIN must be an origin such as https://host (no path)")
     errors += embedding_errors(s)
-    if s.get("GRAPH_MCP_LLM_PROVIDER", "") not in ("", "openai", "anthropic", "claude-subscription"):
-        errors.append("GRAPH_MCP_LLM_PROVIDER must be openai, anthropic or claude-subscription (the graph server's "
+    if s.get("GRAPH_MCP_LLM_PROVIDER", "") not in ("", *EXTRACTION_KEY):
+        errors.append("GRAPH_MCP_LLM_PROVIDER must be openai, anthropic, gateway or claude-subscription (the graph server's "
                       "extraction model)")
     tls = s.get("SUSLIK_TLS", "")
     if tls not in ("", "acme", "external"):
@@ -501,7 +502,7 @@ def embedding_errors(s: dict[str, str]) -> list[str]:
 GRAPH_ANTHROPIC_MODEL = "claude-haiku-5-5"          # the cheap Claude model, in the pinned OpenClaw catalogue
 GRAPH_OPENAI_MODEL = "gpt-4o-mini"
 GRAPH_SECRETS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-EXTRACTION_KEY = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "claude-subscription": ""}
+EXTRACTION_KEY = {"gateway": "", "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "claude-subscription": ""}
 EXTRACTION_SETTINGS = {
     "openai": {"GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": GRAPH_OPENAI_MODEL,
                "GRAPH_LLM_BASE_URL": "https://api.openai.com/v1",
@@ -527,7 +528,7 @@ def extraction_provider(settings: dict[str, str]) -> str:
     """Who extracts for graphiti-mcp: anthropic or claude-subscription when the settings say so, else OpenAI (the
     server's default)."""
     p = settings.get("GRAPH_MCP_LLM_PROVIDER", "")
-    return p if p in ("anthropic", "claude-subscription") else "openai"
+    return p if p in ("anthropic", "claude-subscription", "gateway") else "openai"
 
 
 def graph_keys(settings: dict[str, str]) -> list[str]:
@@ -627,6 +628,8 @@ def ai_plan(provider: str, secrets_set: set[str], settings: dict[str, str]) -> d
     key, model = table[provider]
     if key and key not in secrets_set:
         out["errors"].append(f"AI_PROVIDER={provider} needs {key}")
+    if provider == "chatgpt-subscription" and settings.get("GLOBAL_AI_MODE") == "codex":
+        model = "openai/gpt-5.5"
     if not settings.get("BOT_MODEL", "").startswith(model.split("/")[0] + "/"):
         out["settings"]["BOT_MODEL"] = model
     out["notes"] += graph_notes(secrets_set, settings, copy=True)

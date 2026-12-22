@@ -60,6 +60,12 @@ def default_llm_client(env=None):
     """The extraction client of a Graphiti given none: the Claude subscription's when the server is set to it,
     else one that refuses each call (no key)."""
     from . import subscription
+    import os
+    from pathlib import Path
+    env = os.environ if env is None else env
+    if env.get("GRAPH_MCP_LLM_PROVIDER") == "gateway":
+        path = Path(env.get("SUBSCRIPTION_LLM_DIR") or subscription.FEEDER_DIR)
+        return subscription._load("ai_route", path / "ai_route.py").graph_client(env)
     if subscription.on_subscription(env):
         return subscription.llm_client(env)
     return NoExtractionClient()

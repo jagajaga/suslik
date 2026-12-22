@@ -415,7 +415,7 @@ def detect_nicknames(group_id: str) -> dict:
             return {"nicknames": [], "scanned": 0,
                     "note": f"no chat transcript found for {canonical!r}"}
         messages = _parse_messages(files)
-        if not ANTHROPIC_API_KEY:
+        if not ANTHROPIC_API_KEY and not os.getenv("SUSLIK_GLOBAL_AI_MODE"):
             return {"nicknames": [], "scanned": len(messages),
                     "note": "AI key not configured (ANTHROPIC_API_KEY)"}
         self_forms = ({SELF_NAME.strip().lower()} | SELF_NICKNAMES

@@ -62,6 +62,8 @@ def llm_config() -> dict:
     provider = (os.environ.get("GRAPH_LLM_PROVIDER") or settings.get("GRAPH_LLM_PROVIDER") or "openai").lower()
     model = os.environ.get("GRAPH_LLM_MODEL") or settings.get("GRAPH_LLM_MODEL") or ""
     base = os.environ.get("GRAPH_LLM_BASE_URL") if "GRAPH_LLM_BASE_URL" in os.environ else settings.get("GRAPH_LLM_BASE_URL", "")
+    if provider == "gateway":
+        return {"provider": provider, "model": model, "key": "", "root": _root()}
     if provider == SUBSCRIPTION:
         # the owner's Claude subscription, through the feeders' client and under their cap (their 0.20 share)
         return {"provider": SUBSCRIPTION, "model": model, "key": "", "root": _root(),
@@ -86,7 +88,12 @@ def subscription_llm(root: str):
 
 def _ask(cfg: dict, batch: list[dict]) -> list:
     items = "\n".join(f"{i + 1}. {c['name']} | {c['alias']}" for i, c in enumerate(batch))
-    if cfg["provider"] == SUBSCRIPTION:
+    if cfg["provider"] == "gateway":
+        sys.path.insert(0, os.path.join(cfg["root"], "graphiti-feeder"))
+        import ai_route
+        state = os.path.join(settings.openclaw_home(cfg["root"]), "state")
+        text = ai_route.complete(state, PROMPT, items, {"type": "object"})["text"]
+    elif cfg["provider"] == SUBSCRIPTION:
         sl = cfg.get("client") or subscription_llm(cfg["root"])
         text = sl.text_of(sl.messages_sync(
             {"model": cfg["model"], "max_tokens": 1024, "system": PROMPT,
@@ -120,7 +127,7 @@ def judge(candidates: list[dict], cfg: dict | None = None, log=sys.stderr) -> li
         verdicts = [None] * len(batch)
         if paused is None:
             try:
-                if not cfg["model"] or not (cfg["key"] or cfg["provider"] == SUBSCRIPTION):
+                if not cfg["model"] or not (cfg["key"] or cfg["provider"] in (SUBSCRIPTION, "gateway")):
                     raise ValueError("no model or key configured for GRAPH_LLM_PROVIDER")
                 verdicts = _ask(cfg, batch)
             except (OSError, ValueError, KeyError, IndexError, RuntimeError, urllib.error.URLError) as e:

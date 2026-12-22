@@ -464,6 +464,14 @@ When unsure, it stays. Quote the words that decide it, then answer, as JSON only
 
 def claude(system: str, messages: list[dict]) -> str | None:
     """One Messages call on the owner's Claude subscription (never the API key); None when it cannot be made."""
+    if settings.get("GLOBAL_AI_MODE"):
+        sys.path.insert(0, os.path.join(ROOT, "graphiti-feeder"))
+        import ai_route
+        try:
+            return ai_route.complete(os.path.dirname(TOKEN_DB), system, json.dumps(messages),
+                                     {"type": "object"})["text"]
+        except (OSError, RuntimeError, ValueError):
+            return None
     token = subscription_token()
     if not token:
         print("bootstrap-budget: no subscription token in OpenClaw's state")
