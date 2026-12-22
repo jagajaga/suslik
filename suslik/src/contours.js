@@ -379,6 +379,9 @@ export class Contours {
     if (!live.length) {
       state = pstate === 'working' ? 'proposing' : pstate === 'ready' ? 'proposal' : 'start';
       action = state === 'proposal' ? { id: 'proposal', label: WORDS.proposal } : state === 'start' ? { id: 'propose', label: WORDS.propose } : null;
+    } else if (live.some((c) => c.origin === 'auto')) {
+      // the parts job (graph-tools/contour_parts.py) made them and put every fact in one itself: no floors to confirm
+      // and no sorting to wait for, so his app shows them at once, for his one Confirm on Circles
     } else if (this.floorsMissing(status).length) {
       state = 'floors';
       action = { id: 'floors', label: WORDS.floors };
