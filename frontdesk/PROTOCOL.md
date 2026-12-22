@@ -302,7 +302,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
       minutes ahead of their clock.
     - **Its limit:** within that hour a reader cannot tell a fresh set-up from a folder whose marks were all deleted. Who
       can delete them in the first hour can also show it shortened logs.
-- `changes`: everything else, names included: `person.name`, `circle.name`, `contour.name`, `floor.set`, `label.set`,
+- `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 
 **How readers fold the release chain** (`sender.release_state`; the bodies of every op are in suslik/docs/API.md,
@@ -820,8 +820,7 @@ release objects:
   bind was signed from; a reader shows the body alone when a part has none (written before it existed).
 - **Card words.** Risk lines and `ready_reason` are codes. The words for them, and for intents and precisions, are
   the app's (§15.2), from `vectors/words.json`.
-- **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.name`. A part's is
-  `{contour, name_sha}` at `contour:<ct>`; a rename is a new record, and until it is signed the old name stays in force.
+- **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.*`.
 - **The assertion** is WebAuthn's own fields, base64url: `{cred, authenticatorData, clientDataJSON, signature,
   gate_nonce, ts}`. The app verifies it against the credential key in the `askers` chain.
 - `card_sha256` is hex(H(dCBOR(card))).

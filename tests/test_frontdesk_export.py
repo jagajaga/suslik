@@ -289,32 +289,6 @@ def _labels(C, items):
     return defs, rows, at
 
 
-def test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_still_hold(shop):
-    """The owner, 2026-12-21: "no-one will label anything, do that automatically". A fact of an automatic part (a
-    label row by "auto", graph-tools/contour_parts.py) whose source has no confirmed floor is read as having none:
-    once his circle ticks the part (signed name and kind), it goes, with no Memory ▸ Where things come from step. A
-    model label of such a source stays unsorted; a floor he set still adds its part (a never-shared one keeps the fact
-    in); the never categories still keep a fact out."""
-    import dataclasses
-    C = EX.contours_rule()
-    items = [("u-auto", WORK, ["ct_open"], 1, [], False),
-             ("u-model", "Alex leads the night shift.", ["ct_open"], 1, [], False),
-             ("u-money", "Alex earns more since the spring.", ["ct_open"], 1, ["money"], False),
-             ("u-held", "Alex works in the east wing.", ["ct_open"], 1, [], False)]
-    defs, rows, at = _labels(C, items)
-    defs = dataclasses.replace(defs, floors={"ward": ["ct_vault"]})          # "chats" never confirmed; "ward" is
-    defs.contours["ct_vault"] = dataclasses.replace(defs.contours["ct_vault"], never_out=True)
-    src = {"u-auto": "chats", "u-model": "chats", "u-money": "chats", "u-held": "ward"}
-    rows = {k: dataclasses.replace(r, source=src[k[1]], by="" if k[1] == "u-model" else "auto")
-            for k, r in rows.items()}
-    facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
-    check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
-    _set2(shop, {"ct_open": 1})
-    rel = S.release_state(shop.w.state())
-    got = [r["text"] for r in EX.compute_parts(rel, C, (defs, rows, at), facts, check, set()).get(PERSON, [])]
-    assert got == [WORK]
-
-
 def test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list(shop):
     """For a circle signed with policy.set2, desk-export signs each fact the labeller sorted into parts that circle has
     on, at a tier its level's `facts` allows (work level 1: general facts), on no never-list category and not in

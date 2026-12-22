@@ -94,7 +94,6 @@ OPS = {
     "person.name": ("changes", _f("person:{}", "person")),
     "person.registry": ("changes", _f("registry:{}", "person")),
     "circle.name": ("changes", _f("circle:{}", "circle")),
-    "contour.name": ("changes", _f("contour:{}", "contour")),
     "approver.name": ("changes", _f("approver:{}", "key")),
     "hold.lift": ("changes", _f("hold:{}", "person")),
     "settings.set": ("changes", _f("settings:{}", "key")),
@@ -120,14 +119,13 @@ NEVER_APPENDED = frozenset({"peer.ask", "peer.revocation"})
 CHANGES_ROUTE = frozenset({"asker.suspend", "contours.set", "policy.widen", "wording.set", "budgets.set", "owner.name",
                            "circle.members", "statement.mark", "quote.mark", "trip.confirm", "stop.all", "lift.stop",
                            "heads.min", "heads.accept", "approver.name", "settings.set", "home.set",
-                           "calendar.classify", "calendar.seen", "contour.name"})
+                           "calendar.classify", "calendar.seen"})
 
 # the ops a decision envelope may carry beside its decisions (one card only)
 DECISION_CHANGES = frozenset({"policy.widen", "parse.substitute", "slot.accept"})
 
 # fields of each body that name a content row by hash (the row rides in the request's `content`)
 CONTENT_FIELDS = {"person.name": "name_sha", "circle.name": "name_sha", "approver.name": "name_sha",
-                  "contour.name": "name_sha",
                   "home.set": "sha", "trip.confirm": "sha", "slot.accept": "sha", "statement.mark": "sha"}
 
 

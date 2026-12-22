@@ -42,7 +42,6 @@ CREATE TABLE IF NOT EXISTS statement (id TEXT PRIMARY KEY, text TEXT NOT NULL, c
 CREATE TABLE IF NOT EXISTS change (seq INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT NOT NULL, body TEXT NOT NULL,
   by TEXT NOT NULL, at INTEGER NOT NULL, prev TEXT NOT NULL, hash TEXT NOT NULL, sig TEXT);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS auto_kind (id TEXT PRIMARY KEY, kind TEXT NOT NULL);
 `;
 
 export const NAME_MAX = 40;
@@ -50,8 +49,6 @@ export const DESCRIPTION_MAX = 300;
 export const STATEMENT_MAX = 280;
 const MAX_CONTOURS = 30;
 const AUTO_ID = /^ct_[a-z2-7]{12}$/;   // graph-tools/contour_parts.py new_id
-// The kinds a part may be (frontdesk/circle_parts.json, the kinds `per: "part"`; graph-tools/contour_parts.py KIND_IDS)
-export const PART_KINDS = ['work', 'interests', 'personal_life'];
 const GENESIS = '0'.repeat(64);
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const SUMMARY_MS = 20_000;
@@ -331,9 +328,8 @@ export class Contours {
   /** The parts made automatically from his memory (graph-tools/contour_parts.py writes labels/parts.json): each one
    *  this store has never had is added, named and described as the job named it, with origin "auto" and every flag
    *  off. Nothing else is ever done with them here: a part he renamed, changed, merged or deleted is his, and an id
-   *  this store has had is never added again. Up to MAX_CONTOURS live parts in all; a name he already uses is skipped,
-   *  and so is a part without a kind (work, interests, personal_life): the job's kind is kept beside it (auto_kind) and
-   *  given with the part as `kind`, which his app signs with the name in his one Confirm on Circles. */
+   *  this store has had is never added again. Up to MAX_CONTOURS live parts in all; a name he already uses is skipped.
+   *  The apps list each new one to confirm before any circle can share it (a signed name and kind). */
   syncAuto () {
     const list = this.labels('parts.json')?.parts;
     if (!Array.isArray(list) || !list.length) return 0;
@@ -344,22 +340,20 @@ export class Contours {
     for (const p of list) {
       const id = String(p?.id ?? '');
       if (!AUTO_ID.test(id) || have.has(id) || live.length + add.length >= MAX_CONTOURS) continue;
-      if (!PART_KINDS.includes(p.kind)) continue;
       let c;
       try { c = this.input({ name: p.name, description: p.description }); } catch { continue; }
       const folded = c.name.normalize('NFKC').toLocaleLowerCase();
       if (names.has(folded)) continue;
       names.add(folded);
       have.add(id);
-      add.push({ id, name: c.name, description: c.description, kind: p.kind });
+      add.push({ id, name: c.name, description: c.description });
     }
     if (!add.length) return 0;
-    this.change('contour.auto', { contours: add.map((c) => ({ id: c.id, name: c.name, description: sha(c.description), kind: c.kind })) }, 'contour-parts', (seq, at) => {
+    this.change('contour.auto', { contours: add.map((c) => ({ id: c.id, name: c.name, description: sha(c.description) })) }, 'contour-parts', (seq, at) => {
       let rank = (live.at(-1)?.rank ?? -1) + 1;
       for (const c of add) {
         this.db.prepare("INSERT INTO contour (id, name, description, rank, never_out, quotable_ok, separate_storage, version, created_seq, origin, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0, 0, 1, ?, 'auto', ?, ?)")
           .run(c.id, c.name, c.description, rank++, seq, at, at);
-        this.db.prepare('INSERT OR REPLACE INTO auto_kind (id, kind) VALUES (?, ?)').run(c.id, c.kind);
       }
     });
     return add.length;
@@ -430,19 +424,11 @@ export class Contours {
   /** Locking away is refused without the keyring: it would promise what nothing here does. */
   mayLock (on) { if (on && !this.keyring) throw new ContoursError(400, NO_KEYRING); }
 
-  /** The kind the parts job gave an automatic part (work, interests, personal_life), or null. */
-  autoKind (id) {
-    return this.db.prepare('SELECT kind FROM auto_kind WHERE id = ?').get(id)?.kind ?? null;
-  }
-
   contourView (c, n = null) {
     const items = n?.items || 0;
     const share = (k) => (items ? Math.round((n[k] / items) * 100) / 100 : 0);
-    const kind = this.autoKind(c.id);
     return {
       id: c.id, name: c.name, description: c.description, version: c.version,
-      // an automatic part's kind, for his app to sign with its name (a part he made himself has none here)
-      ...(kind ? { kind } : {}),
       items, queue: n?.queue || 0, shares: { floor: share('floor'), model: share('model'), owner: share('owner') },
       line: `${plural(items, 'item', 'items')} · ${num(n?.queue || 0)} to check`,
       flags: FLAGS.filter((id) => this.offered(id, c)).map((id) => ({ id, label: WORDS[id], on: !!c[id], help: this.help(id) })),

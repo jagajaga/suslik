@@ -78,7 +78,6 @@ class View:
     home_sha: str | None = None
     calendars: dict = field(default_factory=dict)
     approver_names: dict = field(default_factory=dict)
-    contour_names: dict = field(default_factory=dict)    # ct -> the newest signed name's content hash
 
     # -- policy questions ---------------------------------------------------------------------------------------
 
@@ -223,8 +222,6 @@ def _changes(v: View, rec) -> None:
     elif op == "circle.name":
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         c["name_sha"], c["urgent"] = b.get("name_sha"), bool(b.get("urgent"))
-    elif op == "contour.name":
-        v.contour_names[b.get("contour")] = b.get("name_sha")
     elif op == "approver.name":
         v.approver_names[b.get("key")] = b.get("name_sha")
     elif op == "hold.lift":

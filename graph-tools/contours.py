@@ -156,7 +156,6 @@ class Row:
     # label again and desk-export signs nothing of it
     tier: int | None = None
     never: list | None = None
-    by: str = ""                   # who made the row: "auto" for graph-tools/contour_parts.py's (export.compute_parts)
 
 
 @dataclass(frozen=True)
@@ -323,8 +322,7 @@ def row_from(r) -> Row:
                mentions_others=bool(r["mentions_others"]), states_detail=bool(r["states_detail"]),
                episodes=json.loads(r["episodes"] or "[]"), labelled_at=int(r["labelled_at"] or 0),
                tier=tier if isinstance(tier, int) and 1 <= tier <= 3 else None,
-               never=[str(c) for c in never] if isinstance(never, list) else None,
-               by=str(r["by"] or "") if "by" in cols else "")
+               never=[str(c) for c in never] if isinstance(never, list) else None)
 
 
 def open_snapshot(path: str) -> sqlite3.Connection | None:
