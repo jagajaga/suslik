@@ -1892,10 +1892,6 @@ services:
   # started by ./contour-label.sh (config/jobs.toml). Bolt and the graph's model, as the feeders have; it reads his
   # definitions and the vault (read-only: its raw-text units, cut as graph-tools' raw-text index cuts them) and writes
   # only labels/ and its own state. It never edits a fact or a note.
-  # `contour-label parts` (graph-tools/contour_parts.py): the automatic parts, made by clustering his facts by their
-  # embeddings in two levels, one model call a new part for its name and the labeller's questions (tier, never) a
-  # hundred facts a call; labels/parts.json, which the gateway adds to his parts, and the same labels.db. About 0.8 GB
-  # for 400k facts: the memory limit is its. On an experimental instance: scripts/experimental.py parts (nightly).
   contour-label:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
@@ -1908,7 +1904,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777,noexec
-    mem_limit: 1536m
+    mem_limit: 1g
     cap_drop:
       - ALL
     env_file:
@@ -1937,10 +1933,6 @@ services:
       CONTOUR_LABEL_RUN_USD: ${CONTOUR_LABEL_RUN_USD:-0.5}
       CONTOUR_LABEL_MODEL: ${CONTOUR_LABEL_MODEL:-}
       CONTOUR_PROPOSE_MODEL: ${CONTOUR_PROPOSE_MODEL:-}
-      CONTOUR_PARTS_RUN_USD: ${CONTOUR_PARTS_RUN_USD:-6}
-      CONTOUR_PARTS_DAY_USD: ${CONTOUR_PARTS_DAY_USD:-8}
-      CONTOUR_PARTS_MAX: ${CONTOUR_PARTS_MAX:-24}
-      OPENBLAS_NUM_THREADS: "2"
       GRAPH_TOOLS_PEOPLE: "0"
       PYTHONUNBUFFERED: "1"
     depends_on:

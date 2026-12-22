@@ -44,8 +44,6 @@ low, the contour list as a cached prefix: about $0.00003 per fact and $0.0002 pe
     python contour_label.py estimate               counts and the estimate only (no model call)
     python contour_label.py loop [--every 180]     run, then again every so many seconds (an instance with no
                                                    scheduler, such as the experimental one, runs it as a service)
-    python contour_label.py parts                  the automatic parts (contour_parts.py), in this store of labels
-    python contour_label.py parts-count            their counts only: read and cluster, no model, nothing written
 """
 from __future__ import annotations
 
@@ -908,13 +906,10 @@ def estimate_census(census: dict, model: Model) -> float:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=["run", "estimate", "loop", "parts", "parts-count"])
+    ap.add_argument("cmd", choices=["run", "estimate", "loop"])
     ap.add_argument("--every", type=int, default=180, help="loop: seconds between runs")
     ap.add_argument("--max-usd", type=float, default=None, help="this run's budget (default CONTOUR_LABEL_RUN_USD)")
     a = ap.parse_args(argv)
-    if a.cmd in ("parts", "parts-count"):
-        import contour_parts    # numpy: only this command needs it
-        return contour_parts.main(["run" if a.cmd == "parts" else "count"])
     sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or "/opt/mybot/config")
     import instance_settings as settings  # noqa: E402
     owner = settings.get("OWNER_FIRST_NAME") or settings.get("OWNER_NAME") or ""

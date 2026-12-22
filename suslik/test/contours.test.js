@@ -109,38 +109,6 @@ test('saving contours publishes defs with random ids, ranks and the chain head',
   assert.equal(t.defs().contours.at(-1).origin, 'add', 'a later contour queues every item');
 });
 
-test('automatic parts (labels/parts.json) are added once each, flags off, origin auto; his changes stand', async () => {
-  const t = make();
-  const parts = (list) => fs.writeFileSync(path.join(t.dir, 'labels', 'parts.json'), JSON.stringify({ v: 1, parts: list }));
-  parts([
-    { id: 'ct_tennisaaaaaa', name: 'Tennis', description: 'Matches, practice and the club.', facts: 40 },
-    { id: 'ct_budgetsaaaaa', name: 'Company budgets', description: 'Plans and approvals of spending.', facts: 30 },
-    { id: 'not-an-id', name: 'Odd' },
-    { id: 'ct_hiddenaaaaaa', name: 'Bad\u200bname' },
-    { id: 'ct_twiceaaaaaaa', name: 'tennis' },
-  ]);
-  let p = await t.c.page();
-  assert.deepEqual(p.contours.map((c) => c.name), ['Tennis', 'Company budgets']);
-  assert.deepEqual(t.defs().contours.map((c) => [c.id, c.origin, c.never_out, c.quotable_ok, c.separate_storage, c.version]), [
-    ['ct_tennisaaaaaa', 'auto', false, false, false, 1], ['ct_budgetsaaaaa', 'auto', false, false, false, 1]]);
-  const log = t.c.db.prepare('SELECT body FROM change').all().map((r) => r.body).join('\n');
-  assert.ok(!log.includes('Matches'), 'descriptions are hashed in the log');
-  // his rename and his delete stand: the job's file names them again, and nothing comes back or is added twice
-  parts([
-    { id: 'ct_tennisaaaaaa', name: 'Tennis', description: 'Matches, practice and the club.' },
-    { id: 'ct_budgetsaaaaa', name: 'Company budgets', description: 'Plans and approvals of spending.' },
-  ]);
-  await t.c.patch('ct_tennisaaaaaa', { version: 1, name: 'My tennis' }, 'app:x');
-  await t.c.remove('ct_budgetsaaaaa', 1, 'app:x');
-  p = await t.c.page();
-  assert.deepEqual(p.contours.map((c) => c.name), ['My tennis']);
-  assert.equal(t.defs().contours.length, 2);
-  // never more than MAX_CONTOURS live parts
-  parts(Array.from({ length: 40 }, (_, i) => ({ id: `ct_many${'abcdefghijklmnopqrstuvwxyz234567'[i % 32]}${'ab'[Math.floor(i / 32)]}aaaaaa`, name: `Topic ${i}` })));
-  p = await t.c.page();
-  assert.equal(p.contours.length, 30);
-});
-
 test('the changes form a hash chain and the log holds no free text', async () => {
   const t = await seeded();
   await t.c.addStatement({ text: 'I swim on weekends.', contours: [t.h.id] }, 'x');

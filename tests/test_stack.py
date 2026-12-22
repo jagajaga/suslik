@@ -1330,17 +1330,6 @@ def test_every_start_of_the_copy_s_memgraph_deletes_its_text_indexes_first(tmp_p
     assert _copy_start_problem(tmp_path, ["/bin/sh", "-c", 'exec /usr/lib/memgraph/memgraph "$$@"', "memgraph"])
 
 
-def test_the_automatic_parts_run_in_contour_label_with_the_memory_they_need():
-    """`contour-label parts` (graph-tools/contour_parts.py): the one writer of labels/ makes the parts too; it mounts
-    his definitions read-only and writes labels/, its own state and the subscription's cap only, with room for
-    400k facts (about 1.1 GB; scripts/experimental.py PARTS_MEMORY guards the same)."""
-    svc = SERVICES["contour-label"]
-    rw = [v for v in svc["volumes"] if isinstance(v, str) and not v.endswith(":ro")]
-    assert sorted(v.split(":")[-1] for v in rw) == ["/circles/labels", "/contour-state", "/subcap"], rw
-    assert svc["mem_limit"] == "1536m" and svc["read_only"] is True and "contour-parts" not in SERVICES
-    assert svc["environment"]["OPENBLAS_NUM_THREADS"] == "2"
-
-
 def test_the_labeller_and_the_sealer_read_the_vault_and_cannot_write_it():
     """Their raw-text units come from the owner's notes (docs/CIRCLES.md §5.3): mounted read-only, once, in both."""
     for name in ("contour-label", "contour-seal"):

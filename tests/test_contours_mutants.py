@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Every guarantee of contours can fail: each mutant breaks one rule in a copy of graph-tools/contours.py,
-contour_label.py, trip_detect.py or contour_parts.py, and the tests that hold that rule must then fail (docs/CIRCLES.md §16.1)."""
+contour_label.py or trip_detect.py, and the tests that hold that rule must then fail (docs/CIRCLES.md §16.1)."""
 import os
 import shutil
 import subprocess
@@ -127,41 +127,6 @@ MUTANTS = [
      "                out[pid] = pid", "test_circles_api.py"),
     ("part people answer for a part that is not his", "circles_api.py",
      "isinstance(c, str) and defs.resolve(c) == c}", "isinstance(c, str)}", "test_circles_api.py"),
-    # ---- graph-tools/contour_parts.py: the automatic parts (the owner, 2026-12-21)
-    ('the never list is dropped', "contour_parts.py", '        out[n] = (tier, sorted(never))',
-     '        out[n] = (tier, [])', 'test_contour_parts.py'),
-    ('a fact left out of the answer counts as asked', "contour_parts.py", '            tier, never = checked.get(facts.shas[f], (None, None))',
-     '            tier, never = checked.get(facts.shas[f], (1, []))', 'test_contour_parts.py'),
-    ("the parts' budget is ignored", "contour_parts.py", 'spent + per_call * (len(pending) + 1) <= budget',
-     'True', 'test_contour_parts.py'),
-    ('an off-schema tier reads as general', "contour_parts.py", '        tier = tier if tier in L.TIERS and not isinstance(tier, bool) else L.TIERS[-1]',
-     '        tier = tier if tier in L.TIERS and not isinstance(tier, bool) else L.TIERS[0]', 'test_contour_parts.py'),
-    ('an off-schema never list reads as none', "contour_parts.py", '            isinstance(c, str) for c in never) else set(L.NEVER_IDS)',
-     '            isinstance(c, str) for c in never) else set()', 'test_contour_parts.py'),
-    ('a part he deleted comes back under a new id', "contour_parts.py",
-     '        old = dict(self.work.db.execute("SELECT key, part FROM fact_part"))',
-     '        old = {k: json.loads(r["contours"])[0][0] for (kind, k), r in rows.items() if r["by"] == AUTO}',
-     'test_contour_parts.py'),
-    ('a rerun makes new ids', "contour_parts.py", 'for i, c in votes[p].items() if 2 * c > had[p]),',
-     'for i, c in votes[p].items() if False),', 'test_contour_parts.py'),
-    ('a part is named again each run', "contour_parts.py", '            if pid in named or pid in defs.contours or self.model is None:',
-     '            if self.model is None:', 'test_contour_parts.py'),
-    ('a part he deleted takes facts', "contour_parts.py", '                target.append(defs.resolve(pid))',
-     '                target.append(pid)', 'test_contour_parts.py'),
-    ('his own labels are overwritten', "contour_parts.py", '            if cid is None or (r is not None and r["by"] != AUTO):',
-     '            if cid is None:', 'test_contour_parts.py'),
-    ('noise joins a part', "contour_parts.py", '        ok = sims[np.arange(len(best)), best] >= floor',
-     '        ok = sims[np.arange(len(best)), best] >= -1.0', 'test_contour_parts.py'),
-    ('unlike topics merge', "contour_parts.py", '        if not np.isfinite(score[i, j]) or score[i, j] < threshold:',
-     '        if not np.isfinite(score[i, j]):', 'test_contour_parts.py'),
-    ('a part grows past its share', "contour_parts.py", '        if sizes[i] + sizes[j] > cap:\n',
-     '        if False:\n', 'test_contour_parts.py'),
-    ('notes that are not mail are embedded', "contour_parts.py", '            if MAIL not in src.split("+"):\n                continue\n',
-     '', 'test_contour_parts.py'),
-    ('a unit is embedded again', "contour_parts.py", '        todo = [u for u in found if u[2] not in have][:UNITS_RUN]',
-     '        todo = found[:UNITS_RUN]', 'test_contour_parts.py'),
-    ('the questions go one fact a call', "contour_parts.py", '        batches = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]',
-     '        batches = [todo[i:i + 1] for i in range(len(todo))]', 'test_contour_parts.py'),
 ]
 
 
@@ -175,10 +140,10 @@ def run_copy(tmp_path, tests):
 
 
 @pytest.mark.parametrize("tests", ["test_contours.py", "test_contour_label.py", "test_trip_detect.py",
-                                   "test_circles_api.py", "test_contour_parts.py"])
+                                   "test_circles_api.py"])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     """The harness itself: the same copy without a mutant passes, so a failing mutant run means the mutant."""
-    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py", "contour_parts.py"):
+    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py"):
         shutil.copy(GT / f, tmp_path / f)
     r = run_copy(tmp_path, tests)
     assert r.returncode == 0, r.stdout[-2000:]
@@ -186,7 +151,7 @@ def test_the_unbroken_copy_passes(tmp_path, tests):
 
 @pytest.mark.parametrize("what, file, text, repl, tests", MUTANTS, ids=[m[0] for m in MUTANTS])
 def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
-    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py", "contour_parts.py"):
+    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py"):
         shutil.copy(GT / f, tmp_path / f)
     src = (tmp_path / file).read_text(encoding="utf-8")
     assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"

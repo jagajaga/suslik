@@ -282,20 +282,6 @@ services:
     oom_score_adj: 1000
     cpus: 1
 
-  # contour-label, and its automatic parts (scripts/experimental.py label, parts): the model is the main instance's
-  # assistant's subscription, read-only, as trip-detect's is
-  contour-label:
-    volumes:
-      - type: bind
-        source: ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/state
-        target: /oc-state
-        read_only: true
-        bind:
-          create_host_path: false
-    memswap_limit: 1536m
-    oom_score_adj: 1000
-    cpus: 2
-
   circles-login:
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
     profiles: ["experimental-off"]

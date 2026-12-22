@@ -37,11 +37,6 @@ const MUTANTS = [
   ['the changes chain', '.run(seq, op, JSON.stringify(body), by, at, h.hash, sha(', '.run(seq, op, JSON.stringify(body), by, at, GENESIS, sha('],
   ['the log keeps statements out', "this.change('statement.add', { text: sha(s.text),", "this.change('statement.add', { text: s.text,"],
   ['a deleted floor contour unconfirms the source', '.filter((f) => JSON.parse(f.contours).some((id) => !live.has(this.resolve(id)))).map((f) => f.source));', '.filter(() => false).map((f) => f.source));'],
-  ['an automatic part is added once', "if (!AUTO_ID.test(id) || have.has(id) ||", 'if (!AUTO_ID.test(id) ||'],
-  ['an automatic part comes with every flag off', "VALUES (?, ?, ?, ?, 0, 0, 0, 1, ?, 'auto', ?, ?)", "VALUES (?, ?, ?, ?, 0, 1, 0, 1, ?, 'auto', ?, ?)"],
-  ['the page adds the automatic parts', '    this.syncAuto();\n', ''],
-  ['automatic parts stay under the cap', ' || live.length + add.length >= MAX_CONTOURS) continue;', ') continue;'],
-  ['an automatic part with a name he uses is skipped', '      if (names.has(folded)) continue;\n', ''],
   ['only the owner', "if (req.device.user_id !== 1) return reply.code(403)", 'if (false) return reply.code(403)'],
 ];
 
