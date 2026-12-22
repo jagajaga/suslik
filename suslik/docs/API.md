@@ -795,8 +795,15 @@ Contour = {"id": "ct_…", "name", "description", "version": 3,
   "items": 1234, "queue": 4, "shares": {"floor": 0.2, "model": 0.7, "owner": 0.1},
   "line": "<'1,234 items · 4 to check'>",
   "flags": [{"id": "never_out" | "quotable_ok" | "separate_storage", "label", "on": true, "help": "<one sentence>"}],
-  "badges": ["<'Never leaves'>", "<'May be quoted'>"]}
+  "badges": ["<'Never leaves'>", "<'May be quoted'>"],
+  "kind"?: "work" | "interests" | "personal_life"}
 ```
+
+`kind` is on a part the parts job made (graph-tools/contour_parts.py, origin `auto`): the kind its naming call gave
+it. A part without one is never added. The app signs it in `contours.set` with the part's name (`contour.name`), in
+the one Confirm on Circles ("Suslik found N parts of your data"). A fact of such a part needs no floor step: desk-export
+reads a source with no confirmed floor as having none for it (frontdesk/export.py), so a part he ticks in a circle
+shares with nothing more to do.
 
 `state` drives the first run (§15.1 steps 1, 6–8): `start` (no contours yet: show `estimate` and `action` "Suggest my
 contours"), `proposing` (the host is reading a sample of his data; poll every few seconds while shown), `proposal`
@@ -1090,7 +1097,8 @@ reads come from the cache).
   and recovery for setting up; confirm for confirming a phone by its number (`confirm.call`, `confirm.call.note`: the
   number is said on a call or in person, never sent in a message); hub, card, found, own, held, days and ago for the
   Questions tab (`ago.now`, and the counted `ago.min`, `ago.h` and `ago.d`); settings, quiet, summary, you and travel
-  for Settings; contour.name for confirming the names of parts. A circle's block: `circle.blocks.old` (a circle saved
+  for Settings; contour.name for confirming the names of parts; the counted `contour.new` ("Suslik found {n} parts of your
+  data") and `contour.new.text` for the one Confirm that signs the names and kinds of the parts Suslik made. A circle's block: `circle.blocks.old` (a circle saved
   in the old form that shares nothing: it blocks until he changes it), `circle.blockedPeople.line`,
   `first.choose.blocked`, `proposal.leftOut`, and `circle.unblocked` with `circle.unblocked.nobody` and the counted
   `circle.unblocked.line` and `circle.unblocked.waits` ({n} being how many people {people} names). `members.takeOut`
@@ -1928,6 +1936,7 @@ otherwise the route named above.
 | changes | `person.name` | `person:<pe>` | `{person, name_sha}` | people routes |
 | changes | `person.registry` | `registry:<pe>` | `{person, registry_id}` | people routes |
 | changes | `circle.name` | `circle:<tc>` | `{circle, name_sha, urgent: bool}` | trust-circle routes |
+| changes | `contour.name` | `contour:<ct>` | `{contour, name_sha}`: the name of one of his parts, as he confirmed it (a rename is a new record, and the signed name stays until then). It names a live part of the newest `contours.set` or of the one signed beside it (422 `unknown_contour`) with a name that shows something. His one Confirm on Circles signs every new part's `contour.name` and the `contours.set` that adds them, each with its `kind` (GET `/api/v1/contours`' `kind`, the parts job's), in one envelope | C |
 | changes | `approver.name` | `approver:<key>` | `{key, name_sha}` | `POST /approvers`, C |
 | changes | `hold.lift` | `hold:<pe>` | `{person}` | `…/release-hold` |
 | changes | `settings.set` | `settings:<key>` | `{key: "digest" \| "quiet" \| "delivery", value}` | C |

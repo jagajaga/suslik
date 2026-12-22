@@ -67,17 +67,19 @@ class FakeGraph:
 class FakeModel(L.Model):
     """Names a part by what its facts say; for the labeller's questions, money for a salary, else nothing, tier 1."""
 
-    def __init__(self, drop=()):
+    def __init__(self, drop=(), kind=None):
         super().__init__("anthropic", "claude-haiku-5-5")
-        self.requests, self.drop = [], set(drop)
+        self.requests, self.drop, self.kind = [], set(drop), dict(kind or {})
 
     def call(self, system, user, schema, max_tokens=400):
         self.requests.append({"system": system, "user": user, "schema": schema})
         self.usage.add(self.model, {"input_tokens": 1000, "output_tokens": 100}, self.price)
         if schema is P.NAME_SCHEMA:
             if "tennis" in user:
-                return {"name": "Tennis", "description": "Matches, practice and the club."}, 0.0
-            return {"name": "Company budgets", "description": "Plans and approvals of spending."}, 0.0
+                return {"name": "Tennis", "description": "Matches, practice and the club.",
+                        "kind": self.kind.get("tennis", "interests")}, 0.0
+            return {"name": "Company budgets", "description": "Plans and approvals of spending.",
+                    "kind": self.kind.get("budget", "work")}, 0.0
         out = []
         for n, text in re.findall(r"^(\d+)\. (.*)$", user, re.M):
             if not any(d in text for d in self.drop):
@@ -154,6 +156,45 @@ def test_two_clear_topics_make_two_parts_named_with_one_call_each_and_noise_in_n
     assert st["parts"] == 2 and st["noise"] == 4 and st["in_parts"] == 60
     r = rows(tmp_path / "circles")[("edge", "t000")]
     assert r.tier == 1 and r.never == [] and r.episodes == [] and r.source == "chats"
+
+
+def test_every_part_gets_its_kind_from_its_naming_call_and_none_is_listed_without_one(tmp_path):
+    """The owner: "no-one will label anything, do that automatically". The naming call also gives the part's kind
+    (the registry's part kinds only), parts.json carries it for the gateway, and his app signs it with the name. An
+    answer with no kind the registry has lists nothing and is asked again next run; a part named before parts had
+    kinds keeps its name and takes only the kind."""
+    circles = tmp_path / "circles"
+    m = FakeModel()
+    job(tmp_path, corpus(), m).run()
+    assert {p["name"]: p["kind"] for p in parts_json(circles)} == {"Tennis": "interests", "Company budgets": "work"}
+    assert m.requests[0]["schema"]["properties"]["kind"]["enum"] == list(P.KIND_IDS)
+    assert all(k in m.requests[0]["system"] for k in P.KIND_IDS)
+    # a kind off the registry: that part waits, unlisted, for the next run
+    tmp2 = tmp_path / "again"
+    m = FakeModel(kind={"tennis": "hobby"})
+    job(tmp2, corpus(), m).run()
+    assert [p["name"] for p in parts_json(tmp2 / "circles")] == ["Company budgets"]
+    m = FakeModel()
+    job(tmp2, corpus(), m).run()
+    assert m.kinds().count("name") == 1
+    assert {p["name"]: p["kind"] for p in parts_json(tmp2 / "circles")} == {"Tennis": "interests",
+                                                                            "Company budgets": "work"}
+    # named before kinds: the name stays, the kind is added, and the gateway's part is not asked about again
+    w = L.Work(tmp_path / "state" / "work.db")
+    named = w.meta("auto_parts", {})
+    for v in named.values():
+        v.pop("kind")
+        v["name"] = "Old " + v["name"]
+    w.set_meta("auto_parts", named)
+    gateway_adds(circles)
+    m = FakeModel()
+    job(tmp_path, corpus(), m).run()
+    assert m.kinds().count("name") == 2
+    assert {p["name"]: p["kind"] for p in parts_json(circles)} == {"Old Tennis": "interests",
+                                                                   "Old Company budgets": "work"}
+    m = FakeModel()
+    job(tmp_path, corpus(), m).run()
+    assert "name" not in m.kinds()
 
 
 def test_a_rerun_keeps_each_parts_id_and_name_and_asks_only_about_new_facts(tmp_path):

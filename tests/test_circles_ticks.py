@@ -198,8 +198,9 @@ def test_the_circles_answer_has_each_circle_s_choice_form_and_the_registry_words
     assert s == 200, out
     out, c = _circle(kit, CIRCLE)
     assert "presets" not in out and "parts" not in out
-    assert out["contours"] == [{"id": "ct_food", "never_out": False, "quotable_ok": True, "kind": None},
-                               {"id": "ct_health", "never_out": True, "quotable_ok": True, "kind": None}]
+    assert out["contours"] == [{"id": "ct_food", "never_out": False, "quotable_ok": True, "kind": None, "name_sha": None},
+                               {"id": "ct_health", "never_out": True, "quotable_ok": True, "kind": None,
+                                "name_sha": None}]
     assert c["ticks"] == {**TK.effective(choice), "automatic": False} and c["form"] == "ticks"
     assert TK.words("en").items() <= out["words"].items()
     assert all(k in out["words"] for k in ("yourData", "answers.approve", "answers.auto", "circle.oldForm"))

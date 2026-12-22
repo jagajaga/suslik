@@ -432,7 +432,9 @@ def owner_router(desk: Desk) -> Router:
                         "auto": S.auto_rows(desk, cid), "ticks": TK.ticks_of(c.get("policy"), auto),
                         "form": TK.form_of(c.get("policy"), auto, v.contours)})
         named = [{"id": k, "never_out": bool(c.get("never_out")), "quotable_ok": bool(c.get("quotable_ok")),
-                  "kind": TK.part_kind(k, v.contours)} for k, c in v.contours.items() if not c.get("deleted")]
+                  "kind": TK.part_kind(k, v.contours),
+                  "name_sha": v.contour_names.get(k)}      # his signed name's hash (op contour.name); null: none yet
+                 for k, c in v.contours.items() if not c.get("deleted")]
         out = page(desk, "circles", {
             # `contours`: his parts (and `never_out`, which can't be on); `intents`: for apps that still show the old
             # form, until they read `ticks`
