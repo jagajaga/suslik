@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // In the gateway, skills are mounted outside /app. Use the gateway's bundled
 // PDFium runtime directly, without installing anything or fetching URLs.
-import { openPdf, PdfPasswordError } from '/app/node_modules/clawpdf/dist/index.js';
-import { mkdtemp, open, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { resolvePreferredOpenClawTmpDir } from '/app/dist/plugin-sdk/temp-path.js';
 import { join, sep } from 'node:path';
 
 async function localPath (file) {
@@ -32,7 +30,11 @@ async function read (args) {
     if (!stat.isFile() || !stat.size || stat.size > 100 * 1024 * 1024) throw new Error('Expected a non-empty local PDF up to 100 MiB.');
     bytes = await handle.readFile();
   } finally { await handle.close(); }
-  await using pdf = await openPdf(bytes);
+  const { openPdf, PdfPasswordError } = await import('/app/node_modules/clawpdf/dist/index.js');
+  await using pdf = await openPdf(bytes).catch(error => {
+    if (error instanceof PdfPasswordError) throw new Error('This PDF requires an unlocked copy.');
+    throw error;
+  });
   if (start < 1 || start > pdf.pageCount || end < start) throw new Error(`Invalid page range. This PDF has ${pdf.pageCount} pages.`);
   console.log(`PDF, ${pdf.pageCount} pages`);
   let folder, images = 0, budget = 24000;
@@ -44,7 +46,13 @@ async function read (args) {
     if (offset > text.length) throw new Error('Offset exceeds page length.');
     if (render || text.length < 80) {
       if (images >= 3) return console.log(`Continue at page ${n}.`);
-      folder ??= await mkdtemp(join(resolvePreferredOpenClawTmpDir(), 'suslik-pdf-'));
+      if (!folder) {
+        // view_image can be restricted to the agent workspace even when the
+        // gateway shell has access to the system temporary directory.
+        const scratch = join(process.env.OPENCLAW_WORKSPACE_DIR || process.cwd(), '.openclaw', 'tmp');
+        await mkdir(scratch, { recursive: true, mode: 0o700 });
+        folder = await mkdtemp(join(scratch, 'suslik-pdf-'));
+      }
       const path = join(folder, `page-${n}.png`);
       const size = page.width >= page.height ? { width: 1800 } : { height: 1800 };
       await writeFile(path, await page.png({ ...size, forms: true }), { mode: 0o600 });
@@ -62,6 +70,6 @@ async function read (args) {
 try {
   await read(process.argv.slice(2));
 } catch (error) {
-  console.error(error instanceof PdfPasswordError ? 'This PDF requires an unlocked copy.' : error.message);
+  console.error(error.message);
   process.exitCode = 1;
 }

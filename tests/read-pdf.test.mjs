@@ -3,12 +3,11 @@
 // node --test /check/tests/read-pdf.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { resolvePreferredOpenClawTmpDir } from '/app/dist/plugin-sdk/temp-path.js';
 
 const reader = fileURLToPath(new URL('../openclaw/bin/read-pdf.mjs', import.meta.url));
 
@@ -33,18 +32,31 @@ function mixedPdf () {
   return pdf + xref + 'trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n' + pdf.length + '\n%%EOF\n';
 }
 
-test('reads text and puts scanned pages where view_image can open them', t => {
+function setup (t) {
   const dir = mkdtempSync(join(tmpdir(), 'pdf-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'media'));
   writeFileSync(join(dir, 'media', 'two pages.pdf'), mixedPdf());
   const run = (...args) => execFileSync(process.execPath, [reader, ...args], {
-    env: { ...process.env, OPENCLAW_STATE_DIR: dir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
+    env: { ...process.env, OPENCLAW_STATE_DIR: dir, OPENCLAW_WORKSPACE_DIR: dir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
   });
+  return { dir, run };
+}
+
+test('rejects remote inputs and media paths outside the media directory before loading a parser', t => {
+  const { run } = setup(t);
+  assert.throws(() => run('media://..'), /Invalid media path/);
+  assert.throws(() => run('https://example.org/file.pdf'), /Only local PDFs/);
+});
+
+test('reads text and puts scanned pages where view_image can open them', {
+  skip: existsSync('/app/dist/index.js') ? false : 'requires the OpenClaw gateway image'
+}, t => {
+  const { dir, run } = setup(t);
   const result = run('media://two pages.pdf');
   assert.match(result, /Reference 9512/);
   const png = result.match(/Page 2 image for view_image: (.+)/)[1];
-  assert.equal(dirname(dirname(png)), resolvePreferredOpenClawTmpDir());
+  assert.equal(dirname(dirname(png)), join(dir, '.openclaw', 'tmp'));
   assert.match(png, /\/suslik-pdf-[\w-]+\/page-2\.png$/);
   t.after(() => rmSync(dirname(png), { recursive: true, force: true }));
   assert.equal(readFileSync(png).subarray(1, 4).toString(), 'PNG');
@@ -52,6 +64,4 @@ test('reads text and puts scanned pages where view_image can open them', t => {
   assert.match(first, /Next page: 2/);
   assert.doesNotMatch(first, /view_image/);
   assert.throws(() => run('media://two pages.pdf', '3'), /Invalid page range/);
-  assert.throws(() => run('media://..'), /Invalid media path/);
-  assert.throws(() => run('https://example.org/file.pdf'), /Only local PDFs/);
 });
