@@ -186,14 +186,16 @@ def test_his_check_of_the_draft_itself_does_not_stop_it(kit):
     assert [x["ask"] for x in S.auto_release(kit.desk, RELEASE)] == [a]
 
 
-@pytest.mark.parametrize("what", ["hold", "suspended"])
-def test_a_hold_or_a_suspension_blocks_it(kit, what):
+@pytest.mark.parametrize("what", ["hold", "suspended", "over_budget"])
+def test_a_hold_a_suspension_or_being_over_budget_blocks_it(kit, what):
     first, a = first_then_another(kit)
     auto_on(kit)
     if what == "hold":
         kit.desk._alert(kit.person, "sweep")
-    else:
+    elif what == "suspended":
         _suspend(kit, True)
+    else:
+        kit.desk.db.x("UPDATE asks SET collapsed=1 WHERE id=?", a)
     assert S.auto_release(kit.desk, RELEASE) == []
     assert is_open(kit, a) and fell(kit) == [what] and autos(kit) == []
 

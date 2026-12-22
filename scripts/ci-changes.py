@@ -323,11 +323,6 @@ MUTANT_TARGETS = {
     "tests/test_frontdesk_drafter_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
                                                 "tests/frontdesk_kit.py", "tests/test_frontdesk_drafter.py",
                                                 "graph-tools/contours.py"),
-    # answering any question that fits the circle: the copy of frontdesk/, the kits and the drafter's tests it imports
-    "tests/test_circles_parts_drafting_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py",
-                                                     "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
-                                                     "tests/test_frontdesk_drafter.py",
-                                                     "tests/test_circles_parts_drafting.py", "graph-tools/contours.py"),
     # "send Suslik's answer if I don't": the copy of frontdesk/, the kits and tests copy_tree puts beside it, and the
     # two test files its mutants run
     "tests/test_circles_auto_draft_mutants.py": (

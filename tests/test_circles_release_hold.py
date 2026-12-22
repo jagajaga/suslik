@@ -77,11 +77,15 @@ def test_five_in_an_hour_raise_a_hold_and_once_lifted_only_five_more_do(kit):
     assert ask(kit, minutes=1)[1]["ready_reason"] == "hold" and held(kit) == "rate"
 
 
-def test_questions_about_others_raise_no_hold(kit):
-    """A question about someone else is one the circles answer (the owner, 2026-12-21): many in a day hold nothing."""
-    for i in range(8):
+def test_five_about_others_raise_a_hold_and_once_lifted_only_five_more_do(kit):
+    asks = [ask(kit, about="someone_else") for _ in range(5)]
+    assert held(kit) == "other"
+    assert lift(kit, asks[0][0])[0] == 200 and held(kit) is None
+    for i in range(4):
         ask(kit, about="someone_else")
         assert held(kit) is None, i
+    ask(kit, about="someone_else")
+    assert held(kit) == "other"
 
 
 def test_a_restart_and_a_redraw_keep_the_moment_of_the_lift(kit):
@@ -92,14 +96,24 @@ def test_a_restart_and_a_redraw_keep_the_moment_of_the_lift(kit):
     assert all(drafted(kit.card(a)[0]) for a in asks)
 
 
-def test_no_total_or_daily_count_holds_a_question_after_a_lift(kit):
-    """Only a burst raises a hold; after its lift, a person asking all week is read every time: there are no ask
-    budgets any more (no first-week total, no daily count)."""
+def test_the_totals_go_on_after_a_lift(kit):
+    """Ten in the first week, whatever he lifts: that limits how much a person may ask at all."""
     last = [ask(kit, minutes=1) for _ in range(5)][-1][0]
     lift(kit, last)
-    cards = [ask(kit, minutes=300)[1] for _ in range(12)]
-    assert all(c["ready_reason"] not in ("over_budget", "hold") for c in cards) and held(kit) is None
-    assert len(kit.llm_calls) == 17
+    for _ in range(5):
+        ask(kit, minutes=300)
+    assert ask(kit, minutes=300)[1]["ready_reason"] == "over_budget"
+    assert len(kit.desk.db.q("SELECT 1 FROM asks WHERE person=?", kit.person)) == 11
+
+
+def test_a_person_only_over_budget_gets_what_waits_read_and_no_count_starts_anew(kit):
+    asks = [ask(kit, minutes=40)[0] for _ in range(7)]
+    assert [kit.card(a)[0]["ready_reason"] for a in asks[5:]] == ["over_budget"] * 2 and held(kit) is None
+    assert len(kit.llm_calls) == 5
+    s, out = lift(kit, asks[6])
+    assert s == 200 and sorted(out["released"]) == sorted(asks)
+    assert len(kit.llm_calls) == 7 and all(drafted(kit.card(a)[0]) for a in asks)
+    assert ask(kit, minutes=40)[1]["ready_reason"] == "over_budget"           # the next one is as before
 
 
 def test_a_signature_lifts_one_hold_once(kit):

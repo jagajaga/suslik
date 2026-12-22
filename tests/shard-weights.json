@@ -122,8 +122,6 @@
 "tests/test_circles_mounts.py": 13.0,
 "tests/test_circles_open_list.py": 11.7,
 "tests/test_circles_own_keys.py": 17.7,
-"tests/test_circles_parts_drafting.py": 6.0,
-"tests/test_circles_parts_drafting_mutants.py": 60.0,
 "tests/test_circles_reading.py": 27.6,
 "tests/test_circles_reading.py::test_a_card_he_is_writing_on_stays_and_is_renewed_afterwards": 0.9,
 "tests/test_circles_reading.py::test_a_decision_on_the_card_before_it_was_read_is_answered_changed": 1.4,

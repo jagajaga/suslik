@@ -305,10 +305,11 @@ def test_only_open_questions_meant_for_the_model_are_read_again(kit):
     held = arrive(kit, "Is Alex free on the 22nd?")
     calls = kit.provider.calls
     kit.clock.t = NOW + 2 * MIN
-    kit.desk.db.x("INSERT INTO holds(person, since, reason) VALUES(?, 1, 'rate')", kit.person)
-    assert not kit.desk.read_again() and kit.provider.calls == calls
-    kit.desk.db.x("DELETE FROM holds")
-    kit.desk.db.x("UPDATE asks SET collapsed=1 WHERE person=?", kit.person)   # an old build's over-budget mark: read
+    for what in ("INSERT INTO holds(person, since, reason) VALUES(?, 1, 'rate')", "UPDATE asks SET collapsed=1 WHERE person=?"):
+        kit.desk.db.x(what, kit.person)
+        assert not kit.desk.read_again() and kit.provider.calls == calls
+        kit.desk.db.x("DELETE FROM holds")
+    kit.desk.db.x("UPDATE asks SET collapsed=0")
     assert kit.desk.read_again() and not kit.desk.read_again() and kit.provider.calls == calls + 1
     assert kit.desk.read_open(held)["reading"]["tries"] == 2
 

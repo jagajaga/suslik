@@ -645,7 +645,7 @@ def test_no_suggestion_for_the_owner_alone_or_a_held_ask(d):
     kit, proxy, model, calls = d
     a = asked_card(kit, owner_only=True, text="Only for Alex: are you free?")
     assert kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "no_ai", "signed": None}
-    kit.desk._alert(kit.person, "sweep")
+    kit.budget("default", asks_day=1, first_week_day=1)
     b = asked_card(kit, text="And Thursday?")
     assert kit.card(b)[0]["suggestion"] is None
     kit.desk.suggest_again()

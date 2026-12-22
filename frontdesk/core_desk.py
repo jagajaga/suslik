@@ -51,7 +51,7 @@ FACTS_WAIT_MS = 5 * 60_000          # a person's rows not there now (his midnigh
 WRITING_MS = 30 * 60_000            # his own words posted this recently (POST /check, old builds): he is writing on it
 RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
-PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES = 5, 3, 4
+PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES, PROBE_OTHER = 5, 3, 4, 5
 POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
 HELD_MAX = 20                       # the most asks desk-gate holds for one asker (gate.HELD_PER_ASKER)
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
@@ -902,29 +902,36 @@ class Desk:
     # ---------------------------------------------------------------------------------------------- budgets, probes
 
     def _budget_or_probe(self, r, v: F.View) -> str | None:
-        """None or "hold" (§7.6): under a hold, or a burst that raises one (_probe). Held, the ask gets no draft and the
-        asker sees nothing."""
+        """None, "over_budget" or "hold" (§7.6). Over budget the ask is held with no draft; the asker sees nothing."""
         person, now = r["person"], self.clock()
         if self.db.one("SELECT 1 FROM holds WHERE person=?", person):
             return "hold"
-        # asks still waiting to be processed (a burst arriving together) count once their own turn comes. No count of
-        # asks a day, a month or in the first week stops a question (the owner, 2026-12-21: "no per-day question
-        # limits"); only a burst far above the person's own rate (abuse: someone scripting the asker page) holds them
+        b = v.budgets_for(person)
+        # asks still waiting to be processed (a burst arriving together) count once their own turn comes
         rows = self.db.q("SELECT received_at FROM asks WHERE person=? AND id != ? AND state NOT IN ('preview', 'new')",
                          person, r["id"])
         times = [x["received_at"] for x in rows]
+        first = min(times + [r["received_at"]])
+        day_from = self._counts_from(person, now - DAY_MS)
+        day = sum(1 for t in times if t > day_from)
+        month = sum(1 for t in times if t > now - 30 * DAY_MS)
+        if now - first < 7 * DAY_MS:
+            if day >= b["first_week_day"] or len(times) >= b["first_week_total"]:
+                return "over_budget"
+        if day >= b["asks_day"] or month >= b["asks_month"]:
+            return "over_budget"
         if self._probe(person, now, times):
             return "hold"
         return None
 
     def held_now(self, r) -> str | None:
         """"hold" while the person is under a probe hold, "suspended" while the owner has suspended the asker (the
-        ask is parsed and drafted, only its answer waits), else None. There are no ask budgets any more."""
+        ask is parsed and drafted, only its answer waits), "over_budget" for a collapsed ask, else None."""
         if self.db.one("SELECT 1 FROM holds WHERE person=?", r["person"]):
             return "hold"
         if self.suspended(r):
             return "suspended"
-        return None             # an ask an old build held over its ask budget is read and drafted as any other
+        return "over_budget" if r["collapsed"] else None
 
     def suspended(self, r) -> bool:
         """The ask's asker is suspended on the askers chain (CIRCLES.md §9.1): new answers wait, nothing else."""
@@ -972,15 +979,21 @@ class Desk:
         return False
 
     def probe_after_parse(self, person: str) -> None:
-        """Sweeps across ranges: one person asking about many different stretches of his calendar in a day (someone
-        mapping where he is). Questions of any other kind, or about other people, are what circles answer now (the
-        owner, 2026-12-21) and raise nothing."""
+        """Sweeps across ranges and many `other` or `someone_else` parses (weak signals: the asker steers them)."""
         now = self.clock()
         rs = self.db.q("SELECT id, range_key FROM asks WHERE person=? AND received_at > ? AND state != 'preview'",
                        person, self._counts_from(person, now - DAY_MS))
         keys = {x["range_key"] for x in rs if x["range_key"]}
+        others = 0
+        for x in rs:
+            o = self.read_open(x["id"]) or {}
+            p = ((o.get("parse") or {}).get("obj") or {}).get("parse") or {}
+            if p.get("about") == "someone_else" or all(a.get("intent") == "other" for a in p.get("asks") or [{}]):
+                others += 1
         if len(keys) >= PROBE_SWEEP_RANGES:
             self._alert(person, "sweep")
+        elif others >= PROBE_OTHER:
+            self._alert(person, "other")
 
     def _alert(self, person: str, why: str) -> None:
         if self.db.one("SELECT 1 FROM holds WHERE person=?", person):
@@ -1269,10 +1282,7 @@ class Desk:
                 still = False
             if not still:
                 return {"state": "failed", "why": "changed", "signed": None}
-        out = {"state": sug["state"], "why": sug.get("why"), "signed": sug.get("signed")}
-        if sug["state"] == "ready" and sug.get("quotes"):
-            out["quotes"] = sug["quotes"]           # the facts of his own it tells, for him to see under it
-        return out
+        return {"state": sug["state"], "why": sug.get("why"), "signed": sug.get("signed")}
 
     def _facts_still(self, r, o: dict, sug: dict, ctx: dict | None = None) -> bool:
         """Every fact a ready draft was written from may still be told as it was, whatever the draft says it used
@@ -1450,24 +1460,6 @@ class Desk:
                 self._write_open(ask_id, o)
             return False
         key, facts = self._context_key(ctx), self._facts_of(ctx)
-        free = self.free_form(r, o)
-        if free and not self._covering(ctx, o, r):
-            # a question only the parts his circles share could answer, and none of their facts touches it: the card
-            # comes with no draft, and nothing goes to the model (the owner, 2026-12-21: "don't invent")
-            with self.person_lock(r["person"]):
-                o = self.read_open(ask_id)
-                if o is None:
-                    return False
-                sug = dict(o.get("suggestion") or {"n": 0, "tries": 0})
-                keep = sug.get("state") == "ready" and self._facts_still(r, o, sug, ctx)
-                sug.update(key=key, facts=facts, next_at=None)
-                if not keep:
-                    sug.update(state="failed", why="no_facts", signed=None)
-                o["suggestion"] = sug
-                self._write_open(ask_id, o)
-                if not self._writing(ask_id) and self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", ask_id):
-                    self.draft_and_sign(ask_id)
-            return False
         if channel_of(r) == "group":
             sig = {"kind": "peer", "asker": r["asker"], "frame": o["frame"], "group": o["group"],
                    "root_pub": o.get("root_pub")}
@@ -1498,14 +1490,9 @@ class Desk:
                 sug.update(key=key, facts=facts, n=had.get("n", 0) + 1, tries=0, next_at=None)
                 # a ready draft stays for one that failed, while every fact it was written from may still be told;
                 # else the new draft (or none) replaces it, kept with the facts it was given as they passed the check
-                # a free-form question the facts do not answer gets no draft, not a "holding" reply
-                none = free and obj["kind"] == "holding"
-                if none and not ready:
-                    sug.update(state="failed", why="no_facts", signed=None)
-                elif not (ready and not obj["kind"]):
+                if not (ready and not obj["kind"]):
                     sug.update(state="ready" if obj["kind"] else "failed", why=obj["why"], signed=got,
-                               policy=ctx["policy"], given=dict(ctx["checked"]), ready_at=self.clock(),
-                               quotes=self._quotes(ctx, obj))
+                               policy=ctx["policy"], given=dict(ctx["checked"]), ready_at=self.clock())
             elif why == "later":
                 tries = had.get("tries", 0) + 1
                 sug.update(tries=tries, next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])
@@ -1520,36 +1507,6 @@ class Desk:
             if not self._writing(ask_id) and self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", ask_id):
                 self.draft_and_sign(ask_id)
         return obj is not None
-
-    def free_form(self, r, o: dict) -> bool:
-        """A question no template answers from his calendar: no part of its reading asks about the owner's days or
-        whereabouts (one about someone else, a request, a question of any other kind), or one with no reading. Only
-        the facts of the parts his circles share can answer it (own_part_rows)."""
-        parse = self._parse_of_open(r, o) or {}
-        return not (parse.get("about") == "owner" and any(a.get("intent") in R.DAY_INTENTS + ("whereabouts",)
-                                                          for a in parse.get("asks") or []))
-
-    def _covering(self, ctx: dict, o: dict, r) -> bool:
-        """Some fact of his own the person may be told (a part row or a quote, as checked for them now) shares a word
-        with what the question is about: the topic spans its reading names (the reader marks what it is about, in
-        any language; the words it is asked with are not among them). A reading that names none: the writer reads
-        all the shared facts, and a "holding" reply from it is no draft either."""
-        shared = [x["obj"].get("text") or "" for x in ctx["rows"]
-                  if x["obj"].get("k") in ("part", "quote") and x["obj"].get("id") in ctx["checked"]]
-        text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
-        parse = self._parse_of_open(r, o) or {}
-        spans = [sp for a in parse.get("asks") or [] for sp in a.get("topic") or []]
-        if not shared or not spans:
-            return bool(shared)
-        # words of four letters or more: a span's articles and prepositions say nothing of what it is about
-        words = {t.casefold() for t in _TOKEN.findall(" ".join(text[a:b] for a, b in spans)) if len(t) >= 4}
-        return any(words & {t.casefold() for t in _TOKEN.findall(x)} for x in shared)
-
-    @staticmethod
-    def _quotes(ctx: dict, obj: dict) -> list:
-        """The facts of his own a draft tells (its `used`), as the owner sees them under it: [{id, text}]."""
-        by = {x["obj"]["id"]: x["obj"] for x in ctx["rows"] if x["obj"].get("k") in ("part", "quote")}
-        return [{"id": i, "text": by[i]["text"]} for i in obj.get("used") or [] if i in by]
 
     def suggest_again(self) -> bool:
         """Draft the one open ask that is due, if any: one with no draft yet once its reading is done, one whose try
@@ -1714,9 +1671,9 @@ class Desk:
             return no(held)
         if dev != "confirmed":
             return no("unconfirmed")
-        # a question about someone else, or of no template kind, has no template answer: the drafter writes one from
-        # the parts his circles share (suggest), or the card comes with no draft. Never refused for being about others
-        if (parse or {}).get("about") != "owner" or intent not in R.LADDER or intent == "other":
+        if (parse or {}).get("about") != "owner":
+            return no("about_other")
+        if intent not in R.LADDER or intent == "other":
             return no("other")
         allowed = policy["intents"].get(intent, "none")
         part["precision"] = allowed

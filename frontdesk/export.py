@@ -20,7 +20,7 @@ For every person with a quote intent allowed, and every statement or quotable fa
 
 **Part rows** (`k: "part"`), for a person whose circle was signed with `policy.set2` only: each fact of his memory
 the labeller sorted (labels/labels.db, the owner's definitions defs/defs.json, by graph-tools/contours.py's own rule:
-sorted, no never_out part; it may name other people), whose every part is on in that circle at a level whose `facts` tier
+sorted, about him alone, no never_out part), whose every part is on in that circle at a level whose `facts` tier
 (frontdesk/circle_parts.json, ticks.facts_of) is at least the fact's tier, and that touches no category of the
 never-without-asking list. Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a draft
 from it goes only with the owner's approval of that answer. At most PART_ROWS a person, the newest first. A part in
@@ -263,12 +263,10 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
             continue
         text = f["text"]
         eff = C.effective(row, defs, episodes, C.sha256(text))
-        # a fact that names someone else is kept: "Where do you know Dana from?" is answered from the parts his
-        # circles share (the owner, 2026-12-21). A part row goes only to the drafter, and its draft only with his
-        # approval; the labeller's never categories (money, health, beliefs, credentials) still keep a fact out
-        if eff.unsorted or eff.never_out or not eff.contours or row.never:
-            continue                              # unsorted, never shared, or on the never list
-        if any(c in separate for c in eff.contours) or not CN.is_canonical(text, (owner_lang,)):
+        if eff.unsorted or eff.mentions_others or eff.never_out or not eff.contours or row.never:
+            continue                              # unsorted, about someone else, never shared, or on the never list
+        if any(c in separate for c in eff.contours) or not CN.is_canonical(text, (owner_lang,)) \
+                or check.names_someone(text):
             continue
         ok.append((-int(at.get(key) or 0), key, text, sorted(eff.contours), row.tier))
     ok.sort()
