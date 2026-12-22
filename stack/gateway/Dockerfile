@@ -41,5 +41,5 @@ RUN apt-get update \
  && python3 -m pip install --no-cache-dir --require-hashes --break-system-packages -r /tmp/requirements.txt \
  && apt-get purge -y --auto-remove python3-pip \
  && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt \
- && python3 -c "import anyascii"
+ && python3 -c "import anyascii, openpyxl, docx, PIL.Image, reportlab, defusedxml, numpy, onnxruntime"
 USER node

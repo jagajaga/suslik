@@ -440,13 +440,23 @@ def calendar(labels: list[str], start: str, end: str, q: str = "", limit: int = 
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="gmail.py")
+    ap.add_argument("--account", dest="global_account", help="account label before the command")
     sub = ap.add_subparsers(dest="cmd", required=True)
     def cmd(name, *flags):
         p = sub.add_parser(name)
         if name != "accounts":
             p.add_argument("--account", default="", help="one label, or a few (a,b); default: every linked account")
         for f in flags:
-            p.add_argument(f, action="store_true") if f in ("--body", "--dry-run") else p.add_argument(f)
+            if f in ("--body", "--dry-run"):
+                p.add_argument(f, action="store_true")
+            elif f == "--q" and name in ("search", "count", "calendar"):
+                p.add_argument("--q", "--query")
+            elif f == "--max":
+                p.add_argument("--max", "--limit", type=int)
+            else:
+                p.add_argument(f)
+        if name in ("search", "count", "get", "thread", "api"):
+            p.add_argument("value", nargs="?", help="query, message/thread ID or GET path")
         return p
     cmd("accounts"); cmd("profile"); cmd("search", "--q", "--max"); cmd("count", "--q")
     cmd("thread", "--id", "--body"); cmd("get", "--id", "--body")
@@ -454,6 +464,17 @@ def main(argv: list[str]) -> int:
     cmd("unsubscribe-info", "--id"); cmd("api", "--method", "--path", "--data")
     cmd("calendar", "--from", "--to", "--tz", "--q", "--max")
     a = ap.parse_args(argv)
+    if a.global_account:
+        if a.cmd == "accounts" or a.account:
+            ap.error("give --account once for a command that uses an account")
+        a.account = a.global_account
+    if getattr(a, "value", None) is not None:
+        key = {"get": "id", "thread": "id", "api": "path"}.get(a.cmd, "q")
+        if getattr(a, key) is not None or (a.cmd == "api" and (a.method or "GET").upper() != "GET"):
+            ap.error(f"give --{key} once without a positional argument")
+        setattr(a, key, a.value)
+    if a.cmd in ("get", "thread") and not a.id:
+        ap.error("give --id or a positional ID")
     if a.cmd == "accounts":
         print(json.dumps(linked(), ensure_ascii=False, indent=1))
         return 0
