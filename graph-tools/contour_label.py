@@ -212,23 +212,11 @@ def price_of(model: str):
     return PRICES.get(model, (1.0, 5.0))
 
 
-def graph_provider(graph: str, ai: str, ai_too: bool = False) -> str:
-    """GRAPH_LLM_PROVIDER; unset, and `ai_too`, the owner's Claude subscription when AI_PROVIDER is it (as the front
-    desk's proxy reads them: frontdesk/llmproxy.model_access; an experimental instance sets only AI_PROVIDER); else
-    openai."""
-    graph, ai = (graph or "").strip().lower(), (ai or "").strip().lower()
-    if graph:
-        return graph
-    return "claude-subscription" if ai_too and ai == "claude-subscription" else "openai"
-
-
-def model_from_settings(kind: str = "label", usage: Usage | None = None, ai_too: bool = False) -> Model:
-    """The graph's provider, as the feeders and scripts/salience.py use it (graph_provider: with `ai_too`, also the
-    subscription AI_PROVIDER names)."""
+def model_from_settings(kind: str = "label", usage: Usage | None = None) -> Model:
+    """The graph's provider, as the feeders and scripts/salience.py use it."""
     sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or "/opt/mybot/config")
     import instance_settings as settings  # noqa: E402
-    provider = graph_provider(os.environ.get("GRAPH_LLM_PROVIDER") or settings.get("GRAPH_LLM_PROVIDER"),
-                              os.environ.get("AI_PROVIDER") or settings.get("AI_PROVIDER"), ai_too)
+    provider = (os.environ.get("GRAPH_LLM_PROVIDER") or settings.get("GRAPH_LLM_PROVIDER") or "openai").lower()
     family = "openai" if provider not in ("anthropic", "claude-subscription") else "anthropic"
     small = (models_json().get(family) or {}).get("title") or [""]
     big = (models_json().get(family) or {}).get("chat") or small

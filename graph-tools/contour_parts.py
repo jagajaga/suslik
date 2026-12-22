@@ -33,18 +33,6 @@ One pass (`contour_label.py parts`: the contour-label service, its store of labe
    the part whose centroid is nearest, at or above ASSIGN, by the embedder's vector of its text (cached by its
    sha256). Its tier stays unset: nothing reads units for drafts yet. No embedder reachable: units are left alone.
 
-The model: the graph's provider (contour_label.model_from_settings; on an instance that sets only AI_PROVIDER, the
-owner's Claude subscription when that names it), its small model. On the subscription, the owner's rule (2026-12-22):
-"as usual subscription or if it's blocked: key". Each call goes to the subscription first; one it refuses without
-reading (its cap holds: a 429's back-off, the hard stop, a rejected status, the feeders' share; it answers 429 or a
-rejected status; no token) goes to DESK_LLM_API_KEY with the same model, as desk-llm-proxy's fallback does
-(frontdesk/llmproxy.Providers), but only with CONTOUR_PARTS_KEY_FALLBACK=1 (off unless he turns it on: the key is
-paid), and only while the run's and the day's dollars (RUN_USD, DAY_USD, which every call counts toward) last. Any
-other failure is the answer, never a switch. Which account answered is logged, never a key. Off, a refused call
-waits for the next run: names are not made, facts stay unasked, and the status says why. Names made and the sorting
-refused: parts.json is written all the same (it is written before the sorting starts), so he can confirm the parts;
-their facts stay unasked, and desk-export signs nothing unasked.
-
 What it writes: `labels/parts.json` (each part's id, name, description, kind and size), which the gateway adds to his parts
 as new ones (src/contours.js, origin "auto"), and a label row per fact in a part (by "auto"). Rows the model labeller
 made stay as they are. Nothing is written to the graph or the vault.
@@ -58,9 +46,7 @@ import json
 import os
 import secrets
 import sys
-import threading
 import time
-import urllib.error
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
@@ -431,110 +417,6 @@ def clean(text, most: int) -> str:
     return s[:most].rstrip()
 
 
-# ── who answers: the subscription first, then the key (the owner's rule) ─────────────────────────────────────────
-
-SUBSCRIPTION_NAME, KEY_NAME = "the owner's Claude subscription", "DESK_LLM_API_KEY"   # said, never a key or a token
-KEY_FALLBACK = "CONTOUR_PARTS_KEY_FALLBACK"
-H_STATUS = "anthropic-ratelimit-unified-status"          # graphiti-feeder/subscription_cap.H_STATUS
-
-
-class Held(L.ModelError):
-    """No account may answer now: the subscription refused the call without reading it, and the key may not be asked
-    (the setting is off, there is no key, or the run's or the day's dollars are spent). Asked again next run."""
-
-
-def limited(status) -> bool:
-    """A unified status that refuses calls now (subscription_cap.is_rejected; frontdesk/llmproxy.limited)."""
-    s = str(status or "").strip().lower()
-    return s not in ("", "allowed", "allowed_warning") and (s.startswith("rejected") or "limit" in s)
-
-
-def refused(exc: Exception, subscription) -> str | None:
-    """Why the subscription refused a call without reading it (subscription_llm.messages_sync: its cap holds, it
-    answered 429 or a rejected status, there is no token), or None for any other failure: that is the answer, never a
-    switch to the key (the request may have been read, or the key would fail the same way)."""
-    cap = getattr(subscription, "subscription_cap", None)
-    paused = getattr(cap, "CapPaused", None)
-    if paused is not None and isinstance(exc, paused):
-        return f"the subscription's cap holds ({getattr(exc, 'reason', '') or 'paused'})"
-    if isinstance(exc, urllib.error.HTTPError):
-        if exc.code == 429:
-            return "the subscription answered 429"
-        if limited((exc.headers or {}).get(H_STATUS)):
-            return f"the subscription answered {exc.code} with a rejected status"
-    if isinstance(exc, RuntimeError) and str(exc).startswith("no Claude subscription token"):
-        return "no Claude subscription token"
-    return None
-
-
-class Accounts:
-    """The job's model on the subscription: call(system, user, schema, max_tokens) as contour_label.Model's. Each
-    call goes to `sub` (a claude-subscription Model) first; one it refuses without reading goes to `key` (an anthropic
-    Model on DESK_LLM_API_KEY, the same model, the same Usage) when `fallback` is on and the run's usage is below
-    `limit` dollars (Job.run sets it from RUN_USD and what the day has spent). The subscription is asked again on every
-    call (a refusal while its cap holds sends nothing), so the key answers only while it refuses."""
-
-    def __init__(self, sub: L.Model, key: L.Model | None, fallback: bool, log=L.log):
-        self.sub, self.key, self.fallback, self.log = sub, key, fallback, log
-        self.model, self.price, self.usage = sub.model, sub.price, sub.usage
-        self.limit = float("inf")
-        self.answered = Counter()                         # name -> calls it answered
-        self.key_usd = 0.0
-        self.why = ""                                     # the subscription's last refusal
-        self.lock = threading.Lock()
-        self.said = ""
-
-    def _say(self, msg: str) -> None:
-        if msg != self.said:                              # once until it changes: thousands of calls, a few lines
-            self.said = msg
-            self.log(f"parts: {msg}")
-
-    def call(self, system: str, user: str, schema: dict, max_tokens: int = 400) -> tuple[dict, float]:
-        try:
-            got = self.sub.call(system, user, schema, max_tokens=max_tokens)
-        except Exception as e:  # noqa: BLE001  sorted below: a refusal, or the answer
-            why = refused(e, self.sub.subscription)
-            if why is None:
-                raise
-            with self.lock:
-                self.why = why
-        else:
-            with self.lock:
-                self.answered[SUBSCRIPTION_NAME] += 1
-                self._say(f"{self.model} answered on {SUBSCRIPTION_NAME}")
-            return got
-        if not self.fallback:
-            raise Held(f"{self.why}; {KEY_FALLBACK} is off")
-        if self.key is None:
-            raise Held(f"{self.why}; {KEY_FALLBACK} is on but {KEY_NAME} is not set")
-        if self.usage.usd >= self.limit:
-            raise Held(f"{self.why}; the run's or the day's dollars for {KEY_NAME} are spent")
-        got, usd = self.key.call(system, user, schema, max_tokens=max_tokens)
-        with self.lock:
-            self.answered[KEY_NAME] += 1
-            self.key_usd += usd
-            self._say(f"{self.model} answered on {KEY_NAME} ({self.why})")
-        return got, usd
-
-
-def model_from_settings(env=None, graph_model=None):
-    """The graph's small model (contour_label.model_from_settings, the subscription also when only AI_PROVIDER names
-    it); on the subscription, Accounts, with DESK_LLM_API_KEY behind it when CONTOUR_PARTS_KEY_FALLBACK=1 (the
-    key is read only then; it reaches this container only through its env file, secrets/desk-llm.env)."""
-    env = os.environ if env is None else env
-    model = (graph_model or L.model_from_settings)("label", ai_too=True)
-    if model.provider != "claude-subscription":
-        return model                                      # a key of its own already, or another provider
-    on = env.get(KEY_FALLBACK)                            # compose passes it; a run outside compose reads it here
-    if on is None:
-        sys.path.insert(0, env.get("MYBOT_CONFIG_DIR") or "/opt/mybot/config")
-        import instance_settings as settings  # noqa: E402
-        on = settings.get(KEY_FALLBACK)
-    on = (on or "").strip() == "1"
-    key = (env.get(KEY_NAME) or "").strip() if on else ""
-    return Accounts(model, L.Model("anthropic", model.model, key=key, usage=model.usage) if key else None, on)
-
-
 # ── vault mail ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 EMBED_MODEL, EMBED_DIMENSIONS = "voyage-4-nano", 1024     # graphiti-feeder/embedding.py's: the graph's own vectors
@@ -669,16 +551,7 @@ class Job:
             self.work.db.executemany("INSERT INTO fact_part (key, part) VALUES (?, ?)",
                                      ((facts.keys[f], ids[int(cl.member[f])]) for f in np.flatnonzero(cl.member >= 0)))
             self.work.db.commit()
-        budget = min(self.run_usd, max(0.0, self.day_usd - self.work.spent_today()))
-        if isinstance(self.model, Accounts):
-            self.model.limit = self.model.usage.usd + budget      # the key stops where the run's budget ends
         self.name_parts(ids, cl, facts, named, defs)
-        # the parts with their names and kinds, before any fact is asked about: a sorting the subscription refuses (or
-        # that fails) never keeps them from him; their facts stay unasked until it runs
-        parts = [{"id": pid, "name": named[pid]["name"], "description": named[pid]["description"],
-                  "kind": named[pid]["kind"], "facts": cl.sizes[p]} for p, pid in enumerate(ids)
-                 if named.get(pid, {}).get("kind") in KIND_IDS]       # the gateway adds a part only with its kind
-        L.write_json(self.labels_dir / "parts.json", {"v": 1, "made": L.now_s(), "parts": parts})
         # what each part's facts are labelled with: its id, through his merges; none when he deleted it or it has no
         # name yet (a name is what the gateway needs to add it)
         target = []
@@ -687,11 +560,15 @@ class Job:
                 target.append(defs.resolve(pid))
             else:
                 target.append(pid if pid in named else None)
-        checked = self.check(facts, cl, target, start, budget)
+        checked = self.check(facts, cl, target, start)
         units = self.units(facts.projection, cl.centroids, target)
         self.charge()
         wrote = self.write_rows(defs, facts, cl, target, checked, units, rows)
         self.work.publish(self.labels_dir / "labels.db")
+        parts = [{"id": pid, "name": named[pid]["name"], "description": named[pid]["description"],
+                  "kind": named[pid]["kind"], "facts": cl.sizes[p]} for p, pid in enumerate(ids)
+                 if named.get(pid, {}).get("kind") in KIND_IDS]       # the gateway adds a part only with its kind
+        L.write_json(self.labels_dir / "parts.json", {"v": 1, "made": L.now_s(), "parts": parts})
         status = self.status(facts, cl, ids, target, checked, units, wrote, start)
         self.write_status(facts, status)
         return status
@@ -712,9 +589,6 @@ class Job:
             items = "\n".join(f"<fact>{' '.join(facts.texts[f].split())[:NAME_CHARS]}</fact>" for f in near)
             try:
                 got, _ = self.model.call(system, f"<facts>\n{items}\n</facts>", NAME_SCHEMA, max_tokens=300)
-            except Held as e:                             # no account may answer: the rest wait for the next run
-                self.notes.append(f"naming waits: {e}")
-                break
             except Exception as e:  # noqa: BLE001  a part without a name waits for the next run
                 self.notes.append(f"naming failed: {type(e).__name__}")
                 continue
@@ -736,7 +610,7 @@ class Job:
         self.work.set_meta("auto_parts", named)
 
     # tier and never
-    def check(self, facts: Facts, cl: Clustering, target: list, start: float, budget: float) -> dict:
+    def check(self, facts: Facts, cl: Clustering, target: list, start: float) -> dict:
         """sha256 -> (tier, never) for every fact in a part: from earlier runs, and BATCH a call for the rest, newest
         first, until the run's or the day's budget or its time is spent."""
         done = {r[0]: (r[1], json.loads(r[2])) for r in
@@ -752,11 +626,12 @@ class Job:
             return done
         system = CHECK_PROMPT.format(owner=self.owner, never=L.NEVER_LINES.format(owner=self.owner))
         schema = check_schema()
+        budget = min(self.run_usd, max(0.0, self.day_usd - self.work.spent_today()))
         before = self.model.usage.usd
         p_in, p_out = self.model.price
         per_call = ((500 + 45 * BATCH) * p_in + 15 * BATCH * p_out) / 1e6     # a batch's tokens in and out, about
         batches = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
-        failed, held = 0, False
+        failed = 0
 
         def one(batch):
             lines = "\n".join(f"{i}. {' '.join(facts.texts[f].split())[:CHECK_CHARS]}" for i, f in enumerate(batch, 1))
@@ -768,7 +643,7 @@ class Job:
             while True:
                 spent = self.model.usage.usd - before
                 while (len(pending) < self.workers * 2 and spent + per_call * (len(pending) + 1) <= budget
-                       and self.clock() - start < self.seconds and failed < 20 and not held):
+                       and self.clock() - start < self.seconds and failed < 20):
                     b = next(it, None)
                     if b is None:
                         break
@@ -779,10 +654,6 @@ class Job:
                 for fut in finished:
                     try:
                         batch, got = fut.result()
-                    except Held as e:            # no account may answer: no more batches; the rest wait for next run
-                        held = True
-                        self.notes.append(f"sorting waits: {e}")
-                        continue
                     except Exception as e:  # noqa: BLE001  those facts stay unasked, and are asked next run
                         failed += 1
                         self.notes.append(f"check failed: {type(e).__name__}")
@@ -902,9 +773,7 @@ class Job:
                 "level1": cl.level1, "level2": cl.level2, "parts": len(ids), "in_parts": int(inp.sum()),
                 "noise": int((~inp).sum()), "asked": sum(p["asked"] for p in per),
                 "kept_out": sum(p["kept_out"] for p in per), "never": dict(sorted(never.items())), "units": len(units),
-                "rows": wrote, "per_part": per, "notes": sorted(set(self.notes)),
-                "answered": dict(sorted(getattr(self.model, "answered", {}).items())),
-                "key_usd": round(getattr(self.model, "key_usd", 0.0), 4)}
+                "rows": wrote, "per_part": per, "notes": sorted(set(self.notes))}
 
     def write_status(self, facts: Facts, parts: dict) -> None:
         """labels/status.json: the labeller's, with this job's counts under "parts", and every source of a fact
@@ -927,7 +796,7 @@ def main(argv=None) -> int:
     import instance_settings as settings  # noqa: E402
     owner = settings.get("OWNER_FIRST_NAME") or settings.get("OWNER_NAME") or ""
     langs = settings.get_list("OWNER_LANGUAGES") or ["en"]
-    model = model_from_settings() if a.cmd == "run" else None
+    model = L.model_from_settings("label") if a.cmd == "run" else None
     job = Job(L.Graph(), model, L.Sources(), owner=owner, lang=langs[0])
     if a.cmd == "count":
         print(json.dumps(job.count()))

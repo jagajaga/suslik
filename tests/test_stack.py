@@ -2005,8 +2005,7 @@ def test_the_front_desk_services_give_their_entry_points_exactly_their_settings(
 def test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk():
     readers = [n for n, s in SERVICES.items()
                if any("desk-llm.env" in (e["path"] if isinstance(e, dict) else e) for e in s.get("env_file", []))]
-    # and contour-label, a run-only job outside the desk, for the automatic parts' fallback (CONTOUR_PARTS_KEY_FALLBACK)
-    assert sorted(readers) == ["contour-label", "desk-llm-proxy"]
+    assert readers == ["desk-llm-proxy"]
     assert init.SCOPES["desk-llm"] == ["DESK_LLM_API_KEY"] and init.SCOPE_SERVICES["desk-llm"] == ["desk-llm-proxy"]
     for name in DESK_SERVICES + DESK_JOBS:
         if name != "desk-llm-proxy":
@@ -2017,10 +2016,9 @@ def test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk():
 
 
 def test_no_service_but_desk_llm_proxy_names_the_model_key_anywhere():
-    """The model key reaches desk-llm-proxy, through its own env file: no other service, in compose or any optional
-    overlay, may name DESK_LLM_API_KEY or that file anywhere (environment, env_file, command, labels, healthcheck),
-    nor may a top-level extension that services merge in. The one exception is contour-label (the automatic parts'
-    fallback, graph-tools/contour_parts.py): the same env file, optional, in compose only, and nothing else of it."""
+    """The model key reaches desk-llm-proxy alone, through its own env file: no other service, in compose or any
+    optional overlay, may name DESK_LLM_API_KEY or that file anywhere (environment, env_file, command, labels,
+    healthcheck), nor may a top-level extension that services merge in."""
     def named(obj) -> bool:
         text = json.dumps(obj)
         return "DESK_LLM_API_KEY" in text or "desk-llm.env" in text
@@ -2028,10 +2026,6 @@ def test_no_service_but_desk_llm_proxy_names_the_model_key_anywhere():
     places += [(f"{m}/{n}", o) for m, files in OPTIONAL.items() for n, o in files.items()]
     for where, doc in places:
         for name, svc in (doc.get("services") or {}).items():
-            if name == "contour-label" and where == "stack/compose.yml":
-                assert [e for e in svc["env_file"] if named(e)] == [
-                    {"path": "${STATE_DIR:-./state}/secrets/desk-llm.env", "required": False}]
-                svc = {k: v for k, v in svc.items() if k != "env_file"}
             assert name == "desk-llm-proxy" or not named(svc), (where, name)
         assert not named({k: v for k, v in doc.items() if k.startswith("x-")}), where
 
