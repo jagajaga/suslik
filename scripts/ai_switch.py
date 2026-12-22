@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Owner's global AI selector. The first Codex switch signs in through OpenClaw."""
+import argparse
+import copy
+import fcntl
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+import ai_worker
+import anthropic_failover as host
+import installer
+
+MODES = {
+    "codex": ("chatgpt-subscription", "openai/gpt-5.5", "codex", "oauth"),
+    "claude": ("claude-subscription", "anthropic/claude-opus-5-5", "openclaw", "token"),
+    "claude-key": ("anthropic-key", "anthropic/claude-opus-5-5", "openclaw", "api_key"),
+    "codex-key": ("openai-key", "openai/gpt-5.5", "openclaw", "api_key"),
+}
+ROOT = Path(host.LIVE)
+HOME = Path(host.OPENCLAW_DIR)
+STATE = HOME / "state" / "selected-ai"
+SELECTION = STATE / "selected-ai.json"
+SETTINGS = host.settings.env_path()
+BACKUPS = Path(host.STATE_DIR) / "ai-switch"
+
+
+def plan(mode):
+    provider, model, runtime, _ = MODES[mode]
+    return {"mode": mode, "provider": provider, "model": model, "runtime": runtime}
+
+
+def settings_for(mode):
+    p = plan(mode)
+    model = p["model"]
+    short = model.partition("/")[2]
+    graph = "claude-subscription" if mode == "claude" else "gateway"
+    return dict(GLOBAL_AI_MODE=mode, AI_PROVIDER=p["provider"], BOT_MODEL=model,
+                BOT_FALLBACK_MODELS="", BOT_UTILITY_MODEL=model, BOT_LLM_BASE_URL="",
+                GRAPH_LLM_BASE_URL="", GRAPH_LLM_PROVIDER=graph, GRAPH_MCP_LLM_PROVIDER=graph,
+                GRAPH_LLM_MODEL=short, GRAPH_MCP_LLM_MODEL=short, MEMORY_CONSOLIDATE_MODEL=short,
+                INC_LLM_PROVIDER=graph, INC_LLM_MODEL=short, INC_LLM_BASE_URL="",
+                PAST_PLANS_MODEL=short, PROACTIVE_MODEL=short, SUSLIK_NAMING_MODEL=short,
+                SUSLIK_FOLDERS_MODEL=short, SUSLIK_LIVE_MODEL=model, SUSLIK_LIVE_ROUTINE_MODEL=model,
+                MEETINGS_OPENCLAW_STATE_HOST_DIR=str(STATE.parent), SUSLIK_AI_DIR=str(STATE), ANTHROPIC_FAILOVER="off")
+
+
+def configure(original, mode, profile):
+    cfg = copy.deepcopy(original)
+    p = plan(mode)
+    model = p["model"]
+    provider = model.partition("/")[0]
+    agents = cfg["agents"]
+    defaults = agents["defaults"]
+    defaults["model"] = {"primary": model, "fallbacks": []}
+    defaults["utilityModel"] = model
+    defaults.setdefault("subagents", {})["model"] = model
+    for agent in agents.setdefault("entries", {}).values():
+        agent["model"] = model
+        if agent.get("subagents", {}).get("model"):
+            agent["subagents"]["model"] = model
+    for entry in [defaults, *agents["entries"].values()]:
+        if entry.get("compaction", {}).get("model"):
+            entry["compaction"]["model"] = model
+        if entry.get("heartbeat", {}).get("model"):
+            entry["heartbeat"]["model"] = model
+    defaults.setdefault("models", {}).setdefault(model, {})["agentRuntime"] = {"id": p["runtime"]}
+    cfg.setdefault("auth", {}).setdefault("order", {})[provider] = [profile]
+    for plugin in {provider, p["runtime"]} - {"openclaw"}:
+        plugins = cfg.setdefault("plugins", {})
+        if plugin not in plugins.setdefault("allow", []):
+            plugins["allow"].append(plugin)
+        plugins.setdefault("entries", {}).setdefault(plugin, {})["enabled"] = True
+    return cfg
+
+
+def choose_profile(profiles, mode):
+    _, model, _, kind = MODES[mode]
+    matching = [name for name, row in profiles.items()
+                if row.get("type") == kind and row.get("provider") == model.partition("/")[0]]
+    if len(matching) > 1:
+        raise ValueError("Multiple matching accounts. Resolve the duplicate in OpenClaw first.")
+    return matching[0] if matching else None
+
+
+def offline(*args):
+    subprocess.run([host.STACK, "run", "--rm", "--no-deps", "-T", host.OPENCLAW_SERVICE, *args],
+                   cwd=ROOT, timeout=360, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def install_worker():
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    unit = Path.home() / ".config/systemd/user/suslik-selected-ai.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    args = [sys.executable, str(ROOT / "scripts/ai_worker.py"), str(STATE), host.OPENCLAW_CONTAINER]
+    if any(any(c in arg for c in '%$"\\\n\r') for arg in args):
+        raise ValueError("Unsupported systemd path")
+    save(unit, "[Unit]\nDescription=Suslik selected AI\n[Service]\nUMask=0077\nExecStart=" +
+         " ".join('"' + arg + '"' for arg in args) +
+         "\nRestart=on-failure\n[Install]\nWantedBy=default.target\n")
+    for args in (["daemon-reload"], ["enable", unit.name], ["restart", unit.name]):
+        subprocess.run(["systemctl", "--user", *args], timeout=30, check=True)
+
+
+def check_worker():
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(4)
+        sock.connect(str(STATE / "selected-ai.sock"))
+        sock.sendall(b'{"ping":true}\n')
+        if sock.recv(32).strip() != b'{"ok":true}':
+            raise RuntimeError("AI worker did not answer.")
+
+
+def register(bot, mode):
+    profile = choose_profile(bot.profiles(), mode)
+    if not profile and mode == "codex":
+        # OpenClaw owns its profile store. Its native device flow needs a TTY and an offline gateway.
+        cfg = bot.read_config()
+        plugins = cfg.setdefault("plugins", {})
+        if "openai" not in plugins.setdefault("allow", []):
+            plugins["allow"].append("openai")
+        plugins.setdefault("entries", {}).setdefault("openai", {})["enabled"] = True
+        bot.write_config(cfg)
+        subprocess.run([host.STACK, "run", "--rm", "--no-deps", host.OPENCLAW_SERVICE,
+                        "env", "-u", "OPENAI_API_KEY", "-u", "CODEX_API_KEY", "openclaw",
+                        "models", "auth", "login", "--provider", "openai", "--device-code",
+                        "--profile-id", "openai:suslik-codex"], cwd=ROOT, timeout=1000, check=True)
+    elif not profile and mode in ("claude-key", "codex-key"):
+        vendor = plan(mode)["model"].partition("/")[0]
+        offline("sh", "-ec", 'test -n "$' + vendor.upper() + '_API_KEY"; printf "%s\\n" "$' +
+                vendor.upper() + '_API_KEY" | openclaw models auth paste-api-key --provider ' +
+                vendor + ' --profile-id ' + vendor + ':suslik-key')
+    profile = choose_profile(bot.profiles(), mode)
+    if not profile:
+        raise ValueError("Finish account sign-in before switching.")
+    return profile
+
+
+def save(path, text):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        f.write(text)
+    os.replace(f.name, path)
+
+
+def jobs(bot):
+    with sqlite3.connect("file:" + bot.state_db + "?mode=ro", uri=True) as db:
+        data = db.execute("SELECT job_json FROM cron_jobs").fetchall()
+    for (raw,) in data:
+        job = json.loads(raw)
+        payload = job.get("payload") or {}
+        if payload.get("kind") == "agentTurn" and job.get("sessionTarget") != "main":
+            if job.get("runtimeAuthority"):
+                raise ValueError("A scheduled task has its own runtime. Resolve it before switching.")
+            if not (job.get("inferenceBinding") or {}).get("profileId"):
+                raise ValueError("One scheduled task has no restorable account. Bind it before switching.")
+            yield job["id"], payload.get("model"), (job.get("inferenceBinding") or {}).get("profileId")
+
+
+def unpin(entry):
+    if isinstance(entry, dict):
+        for name in list(entry):
+            if name.startswith(("modelOverride", "providerOverride", "authProfileOverride")):
+                del entry[name]
+            else:
+                unpin(entry[name])
+    elif isinstance(entry, list):
+        for child in entry:
+            unpin(child)
+
+
+def reset_sessions(bot, backup):
+    # The global choice supersedes old per-chat model and billing pins. Keep chat history.
+    path = backup / "rows.json"
+    rows = json.loads(path.read_text())
+    rows["session_nodes"] = []
+    with sqlite3.connect(bot.agent_db) as db:
+        for key, raw in db.execute("SELECT session_key, entry_json FROM session_nodes WHERE entry_json LIKE '%Override%'"):
+            entry = json.loads(raw)
+            unpin(entry)
+            if entry != json.loads(raw):
+                rows["session_nodes"].append([key, raw])
+                db.execute("UPDATE session_nodes SET entry_json=? WHERE session_key=?", (json.dumps(entry), key))
+        save(path, json.dumps(rows))
+
+
+def restore_job(system, job, model, prior_profile, default):
+    if prior_profile:
+        target = host.strip_profile(model or default) + "@" + prior_profile
+        if not system.job_edit(job, target)[0]:
+            return False
+        if model:
+            return True
+    return system.job_edit(job, model)[0]
+
+
+def active_services():
+    ps = subprocess.check_output([host.STACK, "ps", "--services", "--status", "running"], cwd=ROOT,
+                                 text=True, timeout=60).splitlines()
+    return [s for s in ("graphiti-mcp", "graph-ui", "suslik-gateway", "meeting-sync", "scheduler") if s in ps]
+
+
+def check_services(services):
+    # Old images ignore the global setting and may still bill an API key.
+    for service, file in [
+        ("openclaw-gateway", "/home/node/.openclaw/bin/selected-model.mjs"),
+        ("suslik-gateway", "/app/src/config.js"),
+        ("meeting-sync", "/srv/app/llm.py"),
+        ("graphiti-mcp", "/app/mcp/.venv/lib/python3.11/site-packages/graphiti_memgraph/clients.py"),
+        ("graph-ui", "/app/nickname_detect.py"),
+    ]:
+        if service in services or service == "openclaw-gateway":
+            marker = "agentHarnessId" if service == "openclaw-gateway" else (
+                "ai_route" if service == "graphiti-mcp" else "SUSLIK_GLOBAL_AI_MODE")
+            check = subprocess.run([host.STACK, "exec", "-T", service, "grep", "-q", marker, file],
+                                   cwd=ROOT, timeout=30, stderr=subprocess.DEVNULL)
+            if check.returncode:
+                raise RuntimeError(f"Update {service} to a build with global AI support before switching.")
+
+
+def verify_account(bot, provider, profile):
+    with sqlite3.connect("file:" + bot.agent_db + "?mode=ro", uri=True) as db:
+        row = db.execute("SELECT state_json FROM auth_profile_state WHERE state_key='primary'").fetchone()
+    if not row or json.loads(row[0]).get("order", {}).get(provider) != [profile]:
+        raise RuntimeError("The agent did not select the requested account.")
+    if bot.read_config().get("auth", {}).get("order", {}).get(provider) != [profile]:
+        raise RuntimeError("The gateway did not select the requested account.")
+
+
+def reload_services(services):
+    if services:
+        subprocess.run([host.STACK, "up", "-d", "--no-build", "--no-deps", *services],
+                       timeout=240, cwd=ROOT, check=True)
+
+
+def switch(mode):
+    bot = host.Bot()
+    services = active_services()
+    if "suslik-gateway" in services:
+        name = subprocess.check_output([host.STACK, "ps", "-q", "suslik-gateway"], cwd=ROOT, text=True, timeout=30).strip()
+        host.SUSLIK_CONTAINER = subprocess.check_output(
+            ["docker", "inspect", "-f", "{{.Name}}", name], text=True, timeout=30).strip().lstrip("/")
+    system = host.Host(bot, "")
+    if not system.bot_running() or system.live_call() != "clear":
+        raise RuntimeError("Wait until the assistant is online and the live call has ended.")
+    check_services(services)
+    check_worker()
+    before = SETTINGS.read_text()
+    original = bot.read_config()
+    previous = SELECTION.read_text() if SELECTION.exists() else None
+    route = dict(plan(mode), generation=secrets.token_hex(16))
+    changes = settings_for(mode)
+    # Validate the new environment before stopping anything.
+    after = installer.merge_env(before, changes)
+    host.settings.parse(after)
+    cap = host.settings.get("MEMORY_IMPORT_CAP")
+    if cap and installer.import_cap_errors(cap, changes["AI_PROVIDER"]):
+        raise ValueError("This memory import limit is incompatible with the new billing method. Set a compatible limit first.")
+    profile = choose_profile(bot.profiles(), mode)
+    if not profile and mode == "codex" and not sys.stdin.isatty():
+        raise ValueError("First Codex sign-in needs an interactive terminal.")
+    if not profile and mode == "claude":
+        raise ValueError("Connect your Claude subscription first.")
+    automations = list(jobs(bot))
+    changed = []
+    BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix="switch-", dir=BACKUPS))
+    if previous:
+        save(backup / "selected-ai.json", previous)
+    save(backup / "instance.env", before)
+    save(backup / "jobs.json", json.dumps(automations))
+    if not system.stop_bot():
+        if not system.bot_running():
+            system.start_bot()
+        raise RuntimeError("Could not stop the gateway cleanly.")
+    try:
+        host.snapshot(bot, "", str(backup))
+        reset_sessions(bot, backup)
+        profile = register(bot, mode)
+        new_config = configure(bot.read_config(), mode, profile)
+        bot.write_config(new_config)
+        offline("openclaw", "config", "validate")
+        offline("openclaw", "models", "auth", "order", "set", "--provider",
+                route["model"].partition("/")[0], profile)
+        verify_account(bot, route["model"].partition("/")[0], profile)
+        if not system.start_bot():
+            raise RuntimeError("Gateway failed to start.")
+        probe = ai_worker.call(host.OPENCLAW_CONTAINER, route, "Answer only SUSLIK_READY.")
+        if probe["text"].strip() != "SUSLIK_READY":
+            raise RuntimeError("The selected model did not complete its test.")
+        for job, old_model, old_profile in automations:
+            target = route["model"] + "@" + profile
+            changed.append((job, old_model, old_profile))
+            if not system.job_edit(job, target)[0]:
+                raise RuntimeError("Scheduled task switch failed.")
+        actual = {j: (m, p) for j, m, p in jobs(bot)}
+        if set(actual) != {j for j, _, _ in automations} or any(
+                p != profile or host.strip_profile(m or "") != route["model"] for m, p in actual.values()):
+            raise RuntimeError("A scheduled task kept its old account or model.")
+        if SETTINGS.read_text() != before:
+            raise RuntimeError("Settings changed while switching.")
+        save(SETTINGS, after)
+        save(SELECTION, json.dumps(route))
+        reload_services(services)
+    except BaseException:
+        if system.bot_running() and not system.stop_bot():
+            raise RuntimeError("Rollback could not stop the gateway. Saved settings are in " + str(backup))
+        if (backup / "rows.json").is_file():
+            host.restore(bot, str(backup))
+        else:
+            bot.write_config(original)
+        if previous is None:
+            SELECTION.unlink(missing_ok=True)
+        else:
+            save(SELECTION, previous)
+        if SETTINGS.read_text() == after:
+            save(SETTINGS, before)
+        if not system.start_bot():
+            raise RuntimeError("Rollback needs attention. Backup at " + str(backup))
+        errors = []
+        for job, model, prior_profile in reversed(changed):
+            default = original["agents"]["defaults"]["model"]["primary"]
+            if not restore_job(system, job, model, prior_profile, default):
+                errors.append(job)
+        reload_services(services)
+        if errors:
+            raise RuntimeError("Check scheduled jobs against the backup at " + str(backup))
+        raise
+    print("Active:", mode, route["model"], "Scheduled jobs:", len(automations))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    cmd = parser.add_subparsers(dest="action", required=True)
+    cmd.add_parser("status")
+    cmd.add_parser("install-worker", help="enable the owner service for background tasks")
+    for action in ("plan", "use"):
+        cmd.add_parser(action).add_argument("mode", choices=MODES)
+    args = parser.parse_args()
+    if args.action == "plan":
+        print(json.dumps(settings_for(args.mode), indent=2))
+    elif args.action == "install-worker":
+        install_worker()
+    elif args.action == "status":
+        print("Selected:", host.settings.get("GLOBAL_AI_MODE") or "existing settings")
+        print("Assistant jobs:", len(list(jobs(host.Bot()))))
+    else:
+        if not STATE.is_dir():
+            raise RuntimeError("Run install-worker first.")
+        BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (STATE / ".ai-switch.lock").open("a") as lock, (BACKUPS.parent / "anthropic-failover.lock").open("a") as auto:
+            fcntl.flock(auto, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            switch(args.mode)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+        sys.exit(str(e) if isinstance(e, RuntimeError) or type(e) is ValueError
+                 else "Switch failed. Check gateway status and the local AI worker.")

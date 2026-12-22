@@ -80,6 +80,20 @@ class Claude:
 
     def message(self, *, stream: bool = False, what: str = "claude", **kw):
         """client.beta.messages.create(**kw), or .stream(**kw) to its final message; the subscription first."""
+        if os.getenv("SUSLIK_GLOBAL_AI_MODE"):
+            if self.user_id is None or int(self.user_id) != OWNER_USER_ID:
+                raise RuntimeError("The selected account is owner-only")
+            import json
+            import sys
+            from types import SimpleNamespace
+            if "/opt/suslik-ai" not in sys.path:
+                sys.path.insert(0, "/opt/suslik-ai")
+            import ai_route
+            schema = kw.get("output_config", {}).get("format", {}).get("schema")
+            answer = ai_route.complete(ai_route.state_dir(os.environ), str(kw.get("system") or ""),
+                                       json.dumps(kw["messages"], ensure_ascii=False), schema)
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text=answer["text"])],
+                                   stop_reason="end_turn", model=answer["model"])
         auths = self.auths()
         owner_only = bool(self.api_key) and not self.key_allowed
         if not auths:

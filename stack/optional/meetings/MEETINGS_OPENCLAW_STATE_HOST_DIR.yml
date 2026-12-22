@@ -7,4 +7,5 @@ services:
     environment:
       OPENCLAW_DB: /openclaw-state/openclaw.sqlite
     volumes:
+      - ./graphiti-feeder/ai_route.py:/opt/suslik-ai/ai_route.py:ro
       - ${MEETINGS_OPENCLAW_STATE_HOST_DIR:?}:/openclaw-state:ro

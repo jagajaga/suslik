@@ -256,6 +256,12 @@ def infer(label: str, transcript: str, key: str) -> dict:
         "max_tokens": 800,
         "messages": [{"role": "user", "content": PROMPT.format(label=label, transcript=transcript, owner=OWNER, owner_forms=OWNER_FORMS)}],
     }).encode()
+    if settings.get("GLOBAL_AI_MODE"):
+        sys.path.insert(0, os.path.join(ROOT, "graphiti-feeder"))
+        import ai_route
+        state = os.path.join(settings.openclaw_home(ROOT), "state")
+        prompt = json.loads(body)["messages"][0]["content"]
+        return json.loads(ai_route.complete(state, prompt, "", {"type": "object"})["text"])
     last_err = None
     for attempt in range(2):
         try:
@@ -286,7 +292,7 @@ def main() -> None:
     parser.add_argument("--out", help="Write JSON results to this file (default: stdout only)")
     args = parser.parse_args()
 
-    key = load_key()
+    key = "" if settings.get("GLOBAL_AI_MODE") else load_key()
     all_cands = candidate_chats()
 
     if args.uid:
