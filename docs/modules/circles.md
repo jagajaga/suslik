@@ -29,7 +29,8 @@ other error (an expired sign-in, a fault, a timeout) does not switch, so a broke
 than quietly costing the key. An installation not on the subscription reads on the key alone:
 
 ```bash
-./install secret DESK_LLM_API_KEY      # optional on a Claude subscription (its fallback); only desk-llm-proxy holds it
+./install secret DESK_LLM_API_KEY      # optional on a Claude subscription (its fallback); desk-llm-proxy holds it
+                                       # (and the automatic parts, with CONTOUR_PARTS_KEY_FALLBACK=1 only)
 ```
 
 Set `ASKER_PUBLIC_NAME` to a host name of its own (not `SUSLIK_PUBLIC_NAME`) and point it at this machine: the

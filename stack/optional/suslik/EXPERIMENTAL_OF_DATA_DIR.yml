@@ -283,7 +283,10 @@ services:
     cpus: 1
 
   # contour-label, and its automatic parts (scripts/experimental.py label, parts): the model is the main instance's
-  # assistant's subscription, read-only, as trip-detect's is
+  # assistant's subscription, read-only, as trip-detect's is (the parts take it from AI_PROVIDER, all this instance
+  # sets); with CONTOUR_PARTS_KEY_FALLBACK=1 in its settings, what the subscription refuses goes to this instance's
+  # front-desk key (its own STATE_DIR/secrets/desk-llm.env, stack/compose.yml). No embedder runs here, so the parts
+  # leave the vault's mail units alone ("embedder: URLError" in their status)
   contour-label:
     volumes:
       - type: bind

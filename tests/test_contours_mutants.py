@@ -171,6 +171,28 @@ MUTANTS = [
      '        todo = found[:UNITS_RUN]', 'test_contour_parts.py'),
     ('the questions go one fact a call', "contour_parts.py", '        batches = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]',
      '        batches = [todo[i:i + 1] for i in range(len(todo))]', 'test_contour_parts.py'),
+    # the subscription first, then DESK_LLM_API_KEY, only with CONTOUR_PARTS_KEY_FALLBACK=1 (the owner, 2026-12-22)
+    ('the key is asked with the fallback off', "contour_parts.py", '        if not self.fallback:\n            raise Held(',
+     '        if False:\n            raise Held(', 'test_contour_parts.py'),
+    ('the key is read with the fallback off', "contour_parts.py",
+     '    key = (env.get(KEY_NAME) or "").strip() if on else ""', '    key = (env.get(KEY_NAME) or "").strip()',
+     'test_contour_parts.py'),
+    ('a held subscription never reaches the key', "contour_parts.py",
+     '            if why is None:\n                raise\n', '            if True:\n                raise\n',
+     'test_contour_parts.py'),
+    ('the key answers before the subscription', "contour_parts.py",
+     '            got = self.sub.call(system, user, schema, max_tokens=max_tokens)',
+     '            raise urllib.error.HTTPError("", 429, "", {}, None)', 'test_contour_parts.py'),
+    ('any failure switches to the key', "contour_parts.py", '    return None\n\n\nclass Accounts:',
+     '    return "failed"\n\n\nclass Accounts:', 'test_contour_parts.py'),
+    ('the key spends past the dollars', "contour_parts.py", '        if self.usage.usd >= self.limit:',
+     '        if False:', 'test_contour_parts.py'),
+    ('a refused sorting loses the named parts', "contour_parts.py",
+     '                        held = True\n                        self.notes.append(f"sorting waits: {e}")\n',
+     '                        raise\n', 'test_contour_parts.py'),
+    ('the parts wait for no AI_PROVIDER subscription', "contour_label.py",
+     '    return "claude-subscription" if ai_too and ai == "claude-subscription" else "openai"',
+     '    return "openai"', 'test_contour_parts.py'),
 ]
 
 
