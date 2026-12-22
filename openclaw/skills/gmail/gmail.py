@@ -442,7 +442,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="gmail.py")
     ap.add_argument("--account", dest="global_account", help="account label before the command")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    def cmd(name, *flags):
+    def cmd(name, *flags, positional=None):
         p = sub.add_parser(name)
         if name != "accounts":
             p.add_argument("--account", default="", help="one label, or a few (a,b); default: every linked account")
@@ -455,13 +455,14 @@ def main(argv: list[str]) -> int:
                 p.add_argument("--max", "--limit", type=int)
             else:
                 p.add_argument(f)
-        if name in ("search", "count", "get", "thread", "api"):
+        if positional:
+            p.set_defaults(positional=positional)
             p.add_argument("value", nargs="?", help="query, message/thread ID or GET path")
         return p
-    cmd("accounts"); cmd("profile"); cmd("search", "--q", "--max"); cmd("count", "--q")
-    cmd("thread", "--id", "--body"); cmd("get", "--id", "--body")
+    cmd("accounts"); cmd("profile"); cmd("search", "--q", "--max", positional="q"); cmd("count", "--q", positional="q")
+    cmd("thread", "--id", "--body", positional="id"); cmd("get", "--id", "--body", positional="id")
     cmd("archive", "--ids", "--q", "--dry-run"); cmd("mark-read", "--ids", "--q", "--dry-run")
-    cmd("unsubscribe-info", "--id"); cmd("api", "--method", "--path", "--data")
+    cmd("unsubscribe-info", "--id"); cmd("api", "--method", "--path", "--data", positional="path")
     cmd("calendar", "--from", "--to", "--tz", "--q", "--max")
     a = ap.parse_args(argv)
     if a.global_account:
@@ -469,7 +470,7 @@ def main(argv: list[str]) -> int:
             ap.error("give --account once for a command that uses an account")
         a.account = a.global_account
     if getattr(a, "value", None) is not None:
-        key = {"get": "id", "thread": "id", "api": "path"}.get(a.cmd, "q")
+        key = a.positional
         if getattr(a, key) is not None or (a.cmd == "api" and (a.method or "GET").upper() != "GET"):
             ap.error(f"give --{key} once without a positional argument")
         setattr(a, key, a.value)
