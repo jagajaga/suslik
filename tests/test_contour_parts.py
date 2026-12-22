@@ -174,6 +174,8 @@ def test_every_part_gets_its_kind_from_its_naming_call_and_none_is_listed_withou
     m = FakeModel(kind={"tennis": "hobby"})
     job(tmp2, corpus(), m).run()
     assert [p["name"] for p in parts_json(tmp2 / "circles")] == ["Company budgets"]
+    kept = L.Work(tmp2 / "state" / "work.db").meta("auto_parts", {})
+    assert sorted(v["name"] for v in kept.values()) == ["Company budgets"]   # nothing kept of the odd answer
     m = FakeModel()
     job(tmp2, corpus(), m).run()
     assert m.kinds().count("name") == 1
@@ -187,6 +189,8 @@ def test_every_part_gets_its_kind_from_its_naming_call_and_none_is_listed_withou
         v["name"] = "Old " + v["name"]
     w.set_meta("auto_parts", named)
     gateway_adds(circles)
+    job(tmp_path, corpus(), FakeModel(kind={"tennis": "hobby", "budget": "hobby"})).run()
+    assert parts_json(circles) == []                                     # not listed until a kind comes
     m = FakeModel()
     job(tmp_path, corpus(), m).run()
     assert m.kinds().count("name") == 2
