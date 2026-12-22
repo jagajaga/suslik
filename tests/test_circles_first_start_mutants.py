@@ -339,7 +339,7 @@ MUTANTS = [
      "test_desk_gate_holds_a_reading_to_the_time_in_the_question_it_received[when_it_came]"),
     ("desk-gate forgets the question's time with its text", "gate.py",
      'json.dumps({"ts": ts}) if ts else None', "None", DAY,
-     "test_an_answer_taken_back_at_its_release_and_sent_again_keeps_the_questions_time"),
+     "test_an_answer_taken_back_at_its_slot_and_sent_again_keeps_the_questions_time"),
     ("no reading made before the update counts", "sender.py", "    return before_field and", "    return False and", DAY,
      "test_a_question_read_before_the_update_is_still_answered"),
     ("a reading made before the update fits the same words on any day", "sender.py",

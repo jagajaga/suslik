@@ -2,8 +2,7 @@
 """Timing (the circles design, jagajaga/suslik#94, §16.3): the holding reply's latency and the page's states are the
 same for allowed, refused, over-budget, held, unconfirmed and unverified asks, and for an ask whose approved answer the
 senders' check refused and desk-core sent again (the refusal notice of PROTOCOL.md §12 goes to desk-core only), and for
-one whose answer passed at the fetch and was refused at its release, right after (taken back, the notice, sent again,
-refused again).
+one whose answer passed at the fetch and was refused at its slot (taken back, the notice, sent again, refused again).
 desk-gate knows none of these; what differs is what desk-core and the chains do around it, so each category is made of that: desk-core slow to take the
 ask, down, closing it at once, the device pending or unknown. The holding reply's latency is the same for all of them;
 the states are too, but for a device the askers chain never named, whose asks desk-gate holds (its own state, which
@@ -123,7 +122,7 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
     monkeypatch.setattr(G, "QUEUE_CAP", 10 ** 6)
     monkeypatch.setattr(G, "HELD_PER_ASKER", 10 ** 6)
     # the senders' check refuses every approved answer: older than the newest head, as after a day signer's run; the
-    # slot category's pass at the fetch and are stale at their release (as past home midnight)
+    # slot category's pass at the fetch and are stale at their slot (as past home midnight)
     def sender(item, state, ledger, now):
         if item.get("ask") not in core.slot:
             return {"ok": False, "code": "older_than_head"}
@@ -186,14 +185,21 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
     def notices(code):
         return sum(x["code"] == code for x in core.notices)
 
+    def fetched():
+        return w.gate.store.one("SELECT COUNT(*) FROM pending")[0]
     deadline = time.monotonic() + 120
-    # each answer refused, sent again, refused; the slot category's pass at the fetch and are taken back at their
-    # release, which follows at once (the outbound round's release_due): the notice, sent again, taken back again
-    while (notices("older_than_head") < 2 * n or notices("stale") < 2 * n) and time.monotonic() < deadline:
-        time.sleep(0.05)
+    while (notices("older_than_head") < 2 * n or fetched() < n) and time.monotonic() < deadline:
+        time.sleep(0.05)                                   # each answer refused, sent again, refused; the slot's held
+    assert fetched() == n, "the slot category's answers did not pass at the fetch"
+    w.clock.t = t0 + G.SENT_FOR_S + 1                      # before their slots: to the page, like every other category
     def seen(c):                                           # as the category's device sees its asks
         return {a["state"] for cred, in w.gate.store.q("SELECT DISTINCT cred FROM asks WHERE asker=?", (f"as_{c}",))
                 for a in w.gate.asks({"asker": f"as_{c}", "cred": cred})}
+    assert all(sorted(seen(c)) == [shown("unverified" == c, "waiting")] for c in CATEGORIES)
+    while notices("stale") < 2 * n and time.monotonic() < deadline:
+        w.clock.t = max(w.clock.t, (w.gate.store.one("SELECT MAX(deliver_at) FROM asks")[0] or 0) + 1)
+        w.gate.tick()                                      # the slots: refused, taken back, the notice, sent again
+        time.sleep(0.05)
     srv.shutdown()
     srv.server_close()
     w.gate.stop.set()

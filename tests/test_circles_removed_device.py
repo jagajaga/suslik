@@ -89,11 +89,12 @@ def test_all_the_way_it_never_leaves_and_the_other_device_can_answer(front):  # 
     front.gate.tick()
     a = asked(front)
     decide(front, a)
-    assert fetched(front, a) == front.now_ms                  # stored to go at once
+    at = fetched(front, a)
+    assert at > front.now_ms
     front.at(front.now_ms + 60_000)
-    phone = remove_phone(k, tablet, front.now_ms)             # before its re-check runs
-    pass_the_slot(front, front.now_ms)
-    assert front.page_asks()[a]["state"] in ("sent", "waiting")
+    phone = remove_phone(k, tablet, front.now_ms)
+    pass_the_slot(front, at)
+    assert front.page_asks()[a]["state"] == "waiting"
     assert not front.gate.store.q("SELECT * FROM ledger WHERE ask=?", (a,))
     front.gate_round()                                        # the gate's notice reaches desk-core
     assert state(front.desk, a) == ("open", "changed") and to_answer(k, a) and released(front.desk, a) == 0

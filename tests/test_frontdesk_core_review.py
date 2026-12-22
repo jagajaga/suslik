@@ -263,22 +263,36 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     assert found == []
 
 
-def test_a_decision_is_good_for_24_hours_and_goes_at_once(kit):
-    """The senders refuse a decision older than 24 hours (decision_expired). desk-gate sends an answer the moment it
-    takes it, with no slot after, so a decision desk-core queues a second inside its 24 hours passes the senders'
-    check at once, and one a second past them is refused when posted."""
+def test_a_decision_is_good_for_24_hours_up_to_its_latest_slot(kit):
+    """The senders refuse a decision older than 24 hours at its slot (decision_expired), and desk-gate draws the slot,
+    so desk-core queues none whose latest slot is past them: a second either side of the edge, and the same edge at
+    the time it is posted. desk-gate never draws a later one, wherever in a slot the approval falls."""
+    import random
+
+    import gate as G
     import sender as SND
     from core_desk import DAY_MS
     from test_frontdesk_core import sender_state
     a = ready_ask(kit)
+    received = kit.desk.db.one("SELECT received_at FROM asks WHERE id=?", a)["received_at"]
+    for at in range(NOW, NOW + 40 * 60_000, 61_000):
+        kit.clock.t = at
+        latest = D.latest_slot(kit.desk, received)
+        gate = type("Gate", (), {"rand": random.Random(at), "slot_after": G.Gate.slot_after})()
+        drawn = [gate.slot_after(max(at, received + D.MIN_SLOT_DELAY_MS) / 1000) * 1000 for _ in range(50)]
+        assert max(drawn) <= latest <= max(at, received + D.MIN_SLOT_DELAY_MS) + 2 * D.SLOT_MS
     kit.clock.t = NOW
+    slot = D.latest_slot(kit.desk, received)
+    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=slot - DAY_MS - 1000)
+    assert out["results"][0]["state"] == "refused" and out["results"][0]["code"] == "expired", out
+    assert answers(kit, a) == []
     (s, out), _ = kit.decide(kit.decision_leaves(a), ts=NOW - DAY_MS - 1000)
     assert s == 422 and out["code"] == "expired", out
-    assert answers(kit, a) == []
-    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=NOW - DAY_MS + 1000)
-    assert out["results"][0]["state"] == "queued" and out["results"][0]["slot_at"] is None, out
+    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=slot - DAY_MS + 1000)
+    assert out["results"][0]["state"] == "queued", out
     (it,) = answers(kit, a)
-    res = SND.check_outbound(it, sender_state(kit, a), SND.Ledger(), NOW)
+    kit.clock.t = slot
+    res = SND.check_outbound(it, sender_state(kit, a), SND.Ledger(), slot)
     assert res.ok, res.code
 
 
@@ -397,8 +411,8 @@ def test_a_line_the_server_returns_is_filled_except_the_three_the_app_fills(tmp_
 
 
 def test_sending_at_once_is_refused_and_said_to_be_unavailable(kit):
-    """An answer he sends already leaves at once, and desk-gate never sees the setting, so no other value is taken:
-    refused with the owner's line, a value stored before ignored by the settings answer and by the decision."""
+    """desk-gate draws when an answer leaves and never sees the setting, so "now" is not offered: refused with the
+    owner's line, a value stored before ignored by the settings answer and by the decision."""
     a = ready_ask(kit)
 
     def put(v):
@@ -406,7 +420,7 @@ def test_sending_at_once_is_refused_and_said_to_be_unavailable(kit):
             ("changes", "settings.set", "settings:delivery", {"key": "delivery", "value": v})]))
     for v in ("now", "digest", None):
         s, out = put(v)
-        assert (s, out["code"]) == (409, "delivery_unavailable") and out["error"] == "Answers you send go out at once.", out
+        assert (s, out["code"]) == (409, "delivery_unavailable") and "isn't available yet" in out["error"], out
     assert put("slots")[0] == 200
     kit.owner.commit("changes", "settings.set", "settings:delivery", {"key": "delivery", "value": "now"})
     _s, st = kit.call("GET", "/v1/circles-settings")

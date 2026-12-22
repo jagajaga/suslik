@@ -861,7 +861,7 @@ leaves:
   quotes: {"<n>": [quote row ids]} }
 ```
 
-It names no time: desk-gate sends it at once and says when (§12, `slot`).
+It names no time: the sender draws it (§12, `slot`).
 
 - **The chains a sender compares.** `SenderState.chains` names the chains the sender verified itself, and desk-gate
   passes `GATE_CHAINS` = approvers, askers, release (it never mounts `changes`). Envelope heads and slice heads still
@@ -1367,11 +1367,12 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     because desk-core's answer to it was lost, changes nothing and gets `state: "unknown"`, so desk-gate stops sending
     it. Another field, or a `C` of another form, is a 400;
   - `POST /v1/inbound {type: "slot", ask, C, slot_at}`: desk-gate has stored an answer and will send it at `slot_at`
-    (ms). An answer the owner signed goes at once: `slot_at` is the moment desk-gate stored it, and it is released on
-    the gate's next pass (right after the outbound round that fetched it, and at the latest on its next 10-second
-    tick). An automatic answer's is its digest's release moment. It queues this in the transaction that stores the
-    answer. desk-core shows the owner no other time; until this arrives the decision has none. It answers
-    `{ok, state: "queued" | "unknown"}`;
+    (ms). desk-gate alone draws that time (at random, 10 minutes after the ask at the earliest, and at most an hour
+    after that or after it stored the answer). It queues this in the transaction that stores the answer. desk-core
+    shows the owner no other time; until this arrives the decision has none. It answers
+    `{ok, state: "queued" | "unknown"}`. *Not built yet, and required before automatic answers can be switched on*: the
+    answers the owner signs in a digest leave at the same moment as that digest's automatic ones (§7.2 of the circles
+    design), so that the time does not show which were automatic;
   - `POST /v1/inbound {type: "undone", ask, C}`: an `asks.undo` took back an answer desk-gate had stored, and it will not
     leave. For each answer it fetched desk-gate says exactly one of `sent`, `refused` and `undone`. After an undo
     desk-core holds the decision as `undoing` until it hears one of them, so the owner never reads "taken back" of an

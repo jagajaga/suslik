@@ -1530,12 +1530,12 @@ A decision signed over the card before answers `changed`, and the ask stays open
 `marks`: every reader's signed mark, for the head-behind alarm.
 `release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers
 go out: Suslik's written answers to the questions that were in this digest with their draft (each card's own
-`auto.release_at`). An answer he signs goes out at once (`decided.slot_at`, the moment desk-gate stored it).
+`auto.release_at`). An answer he signs goes out at the sender's own time (`decided.slot_at`).
 
 ```json
 POST /api/v1/asks/decisions      signed: op "asks.decide" (PROTOCOL.md §3 and §10)
 → {"results": [{"ask": "ak_…", "state": "queued" | "changed" | "refused", "code": null | "<why>",
-               "slot_at": 1795620000000 | null,       // null for a link answer: desk-gate sends it at once and tells the time a moment later
+               "slot_at": 1795620000000 | null,       // null for a link answer: desk-gate draws the time a moment later
                "line": "<one sentence>"}],
    "applied": {...}, "words": Words}
 ```
@@ -1557,8 +1557,8 @@ desk-core's clock (the senders allow the same): a phone's clock drifts, and the 
 own 24 hours. A decision for an ask with an undo must be signed at release heads that hold it: 409 `{code: "heads",
 heads, seqs}` otherwise, and the app replays the logs and signs again. It never outlives its key: the signer's key is judged when the decision arrives, at the current
 approvers head and at the one it names, on a state settled by desk-core's clock (403 once revoked or suspended), and
-the senders judge it again when it is released. Every other deadline is desk-core's clock too, never the signed ts: the ask's
-expiry and open state (`expired`, `decided`), holds
+the senders judge it again at the slot. Every other deadline is desk-core's clock too, never the signed ts: the ask's
+expiry and open state (`expired`, `decided`), the latest slot within 24 hours of the signed ts, holds
 and the asker's suspension, the card's freshness (`changed`) and the peer approval window. `results[].code`: `changed`, `decided` (decided
 already), `declined` (he declined the card: only "Tell {person} no" is taken, until `declined.until`), `expired`,
 `stale_card` (the card was redrafted: `card_sha256` differs), `not_once` (a widening not for this answer alone),
@@ -1823,7 +1823,7 @@ GET   /api/v1/circles-settings → {
   "title", "text", "words": Words,
   "owner_name": {"value": "<as signed>" | null},
   "digest": {"times": ["09:00", "19:00"]}, "quiet": {"from": "22:00", "to": "08:00"} | null,
-  "delivery": "slots", "send_now_line": "<that answers go out at once, one sentence>",
+  "delivery": "slots", "send_now_line": "<why answers can't be sent at once yet, one sentence>",
   "urgent": ["tc_…"],
   "wording": [{"lang": "en", "templates": {"<template id>": "<text>"}, "defaults": {"<template id>": "<text>"}}],
                                              // every language there is a pack for; templates {}: he changed none
@@ -1852,8 +1852,7 @@ POST  /api/v1/circles/changes   signed: any of the ops in the table below marked
 ```
 
 Settings are saved as signed changes through `POST /api/v1/circles/changes`; each Save of a screen is one envelope.
-`delivery` is always `slots` (a name kept for older apps): an answer he sends leaves at once, and the gate takes no
-instruction about it. A
+`delivery` is always `slots` for now: the sender draws when an answer leaves and takes no instruction about it. A
 `settings.set` of `delivery` to anything else is 409 `delivery_unavailable` (its `error` is `send_now_line`), and a
 value stored before is ignored. The apps show `send_now_line` under Delivery and offer no other choice.
 Times are the owner's own home zone (`segments.tz`). `asker_host`: set on the host (the installer asks), or before the

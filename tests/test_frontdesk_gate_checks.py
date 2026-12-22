@@ -359,8 +359,7 @@ def test_no_notice_goes_out_for_an_answer_its_slot_has_not_let_go(w):
     w.gate.accept_answer(w.answer(ask_id, ask))
     shutil.rmtree(os.path.join(w.circles, "marks", "desk-gate"))
     w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
-    # its release comes later than the hour after the genesis, when marks that are gone read as a restore, not a set-up
-    w.clock.t += CH.FIRST_MARKS_MS / 1000 + 1
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
     w.gate.tick()
     assert w.push.sent == [] and "answer" not in _delivered(w, sess, ask_id)
 

@@ -301,15 +301,13 @@ def test_desk_gate_holds_a_reading_to_the_time_in_the_question_it_received(front
             if k == "refused"] == ["wrong_parse"]
 
 
-def test_an_answer_taken_back_at_its_release_and_sent_again_keeps_the_questions_time(front):  # noqa: F811
+def test_an_answer_taken_back_at_its_slot_and_sent_again_keeps_the_questions_time(front):  # noqa: F811
     """desk-gate drops the question once it has taken the answer, and keeps its signed time for the next try."""
     front.at(int(dt.datetime(2027, 1, 15, 23, 52, tzinfo=dt.timezone.utc).timestamp() * 1000))
     front.release_store()
     a = asked_slowly(front)
     decide(front, a)
-    fetched(front, a)
-    # its re-check runs only after home midnight (the gate's clock stood still a while): the rows are old
-    pass_the_slot(front, int(dt.datetime(2027, 1, 16, 0, 5, tzinfo=dt.timezone.utc).timestamp() * 1000))
+    pass_the_slot(front, fetched(front, a))                                  # after home midnight: the rows are old
     assert front.page_asks()[a]["state"] == "waiting"
     front.release_store()
     front.gate_round()
