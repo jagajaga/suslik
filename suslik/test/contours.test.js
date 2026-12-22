@@ -124,6 +124,10 @@ test('automatic parts (labels/parts.json) are added once each, flags off, origin
   ]);
   let p = await t.c.page();
   assert.deepEqual(p.contours.map((c) => c.name), ['Tennis', 'Company budgets']);
+  // the job put every fact in a part itself: no floors wait (none are set here) and nothing waits to be sorted, so
+  // the page is ready, which is what his app needs to show the parts for his one Confirm on Circles
+  assert.equal(p.state, 'ready');
+  assert.equal(p.action, null);
   // each with the kind the job gave it, for his app to sign with the name in his one Confirm
   assert.deepEqual(p.contours.map((c) => c.kind), ['interests', 'work']);
   assert.deepEqual(t.defs().contours.map((c) => [c.id, c.origin, c.never_out, c.quotable_ok, c.separate_storage, c.version]), [
