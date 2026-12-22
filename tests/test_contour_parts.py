@@ -9,8 +9,10 @@ import re
 import sqlite3
 import urllib.error
 
-import numpy as np
 import pytest
+
+# graph-tools runs on Python 3.12, the only one numpy 2.5 is built for: the 3.11 run has no numpy and skips this file
+np = pytest.importorskip("numpy")
 
 import contour_label as L
 import contour_parts as P

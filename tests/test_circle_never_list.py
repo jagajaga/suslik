@@ -6,6 +6,8 @@ without the front desk."""
 import json
 from pathlib import Path
 
+import pytest
+
 import contour_label as L
 
 REG = Path(__file__).resolve().parents[1] / "frontdesk" / "circle_parts.json"
@@ -20,6 +22,7 @@ def test_the_parts_job_and_the_gateway_give_only_the_registrys_part_kinds():
     """Each automatic part's kind (graph-tools/contour_parts.py KIND_IDS, src/contours.js PART_KINDS) is a kind of the
     registry with `per: "part"`, so the app can sign it in contours.set with the part's name."""
     import re
+    pytest.importorskip("numpy")   # contour_parts needs it; the Python 3.11 run has none (requirements-dev.in)
     import contour_parts as P
     reg = json.loads(REG.read_text("utf-8"))
     kinds = [k["id"] for k in reg["kinds"] if k["per"] == "part"]
