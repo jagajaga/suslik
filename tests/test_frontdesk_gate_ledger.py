@@ -114,3 +114,38 @@ def test_an_answer_the_gate_refuses_after_the_senders_passed_it_is_not_counted(w
     assert w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (doc["ask"],)) == (0,)
     w.gate.push_inbound()
     assert [i["code"] for i in w.core.got if i.get("type") == "refused"] == ["gate_body_hash"]
+
+
+def test_the_module_sender_gets_the_asking_device_and_the_gates_own_chains(w):
+    """The senders' freshness check compares only the chains this reader verified (it never mounts `changes`), and is
+    handed the ask as the gate received it, with the device it came from (frontdesk/sender.py SenderState)."""
+    got = {}
+    made = w.senders.SenderState
+    w.senders.SenderState = lambda **kw: got.update(kw) or made(**kw)
+    auth, sess, _ = w.register(token=w.invite(asker="as_dana", person="pe_dana"))
+    doc, ask = w.ask(auth, sess)
+    w.gate.accept_answer(w.answer(doc["ask"], ask, kind="owner"))
+    assert got["asks"][doc["ask"]]["cred"] == sess["cred"] and got["channel"] == "link"
+    assert got["chains"] == G.GATE_CHAINS
+
+
+def test_an_ask_that_closes_while_its_answer_is_checked_stores_nothing(w):
+    """The ask was still open when the answer came, and its close falls before the answer is stored: it is refused as
+    closed and counts for nothing, so the page that showed "closed" never turns to "answered" (§7.1 step 11)."""
+    auth, sess, _ = w.register(token=w.invite(asker="as_dana", person="pe_dana"))
+    doc, ask = w.ask(auth, sess)
+    close_at = w.gate.store.one("SELECT close_at FROM asks WHERE id=?", (doc["ask"],))[0]
+    w.clock.t = close_at - 1
+    found_open = w.gate._open_ask
+
+    def then_closes(item):
+        out = found_open(item)
+        w.clock.t = close_at
+        return out
+
+    w.gate._open_ask = then_closes
+    with pytest.raises(G.Refuse) as e:
+        w.gate.accept_answer(w.answer(doc["ask"], ask, kind="owner"))
+    assert G.notice_code(e.value) == "gate_closed"
+    assert w.gate.store.one("SELECT delivered, answer FROM asks WHERE id=?", (doc["ask"],)) == (0, None)
+    assert w.gate.store.q("SELECT * FROM ledger WHERE ask=?", (doc["ask"],)) == []

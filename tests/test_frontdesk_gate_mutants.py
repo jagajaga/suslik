@@ -144,9 +144,6 @@ MUTANTS = [
      "        return v.state is None or self.standing(v).held"),
     ("an answer after the close", "gate.py", "        if self.clock() >= close_at:\n            raise Refuse(\"closed\")",
      "        if False:\n            raise Refuse(\"closed\")"),
-    ("the module sender without the device", "gate.py", '"cred": cred, ', ""),
-    ("the senders' check over every chain", "gate.py", "asks=asks,\n                                   chains=GATE_CHAINS)",
-     "asks=asks)"),
 ]
 
 REFUSED = "test_frontdesk_gate_refused.py"
@@ -298,12 +295,15 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
 ]]
 LEDGER = "test_frontdesk_gate_ledger.py"
 MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
-    ("an answer stored for a slot after its ask closes", "gate.py",
-     '        if deliver_at >= self.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]:',
-     "        if False:"),
     ("an answer released at a slot after its ask closed", "gate.py", "        if now >= close_at:", "        if False:"),
 ]]
 MUTANTS += [(what, file, text, repl, LEDGER) for what, file, text, repl in [
+    ("the module sender without the device", "gate.py", '"cred": cred, ', ""),
+    ("the senders' check over every chain", "gate.py", "asks=asks,\n                                   chains=GATE_CHAINS)",
+     "asks=asks)"),
+    ("an answer stored after its ask closes", "gate.py",
+     '        if deliver_at >= self.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]:',
+     "        if False:"),
     ("an undo leaves the senders' record of the answer", "gate.py",
      "            self._take_back(ask_id, json.loads(row[1]))\n",
      '            self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL WHERE id=?", (ask_id,))\n'),
