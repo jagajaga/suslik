@@ -5,10 +5,10 @@
   const names = { codex: 'Codex', claude: 'Claude', 'codex-key': 'Codex API key', 'claude-key': 'Claude API key' };
   let ticket = location.hash.slice(1);
   history.replaceState(null, '', location.pathname);
-  let next, timer, retries = 0;
+  let next, timer, lastAccounts, switching, retries = 0;
   function show (message, panel) {
     if (panel !== 'pair') el('code').textContent = '';
-    el('status').textContent = message;
+    if (el('status').textContent !== message) el('status').textContent = message;
     for (const id of ['options', 'pair', 'confirm', 'circle']) el(id).hidden = panel !== id;
   }
   function choose (state, value) {
@@ -18,20 +18,36 @@
       'claude-key': 'An Anthropic API key',
       'codex-key': 'An OpenAI API key',
     };
+    const pending = state.busy === 'use';
+    const current = state.selected || state.chat;
     const options = Object.keys(labels).map(id => ({
       id, label: labels[id], testid: 'ai-choice-' + id,
       hint: id.endsWith('-key') ? 'Pay for ' + (id === 'claude-key' ? 'Claude' : 'OpenAI') + ' usage separately.' :
         (id === 'codex' ? 'Use Codex with your ChatGPT plan.' : 'Use Opus with your Claude plan.'),
-      tag: state.selected === id ? 'Active' : state.ready.includes(id) ? 'Connected' : undefined,
+      tag: state.target === id ? 'Switching…' : state.selected === id ? 'In use' :
+        current === id ? 'Used for chats' : !pending && state.ready.includes(id) ? 'Connected' : undefined,
     }));
     el('choices').replaceChildren(renderChoices({
       label: 'Your AI', options, value, onPick: id => choose(state, id),
     }));
+    for (const [index, row] of el('choices').querySelectorAll('[role=radio]').entries()) {
+      row.disabled = pending;
+      const id = options[index].id;
+      if (current === id && state.target !== id) row.setAttribute('aria-current', 'true');
+      if (state.target === id) row.setAttribute('aria-busy', 'true');
+    }
+    el('continue').hidden = pending || (!!value && value === state.selected);
+    el('edit-circle').hidden = pending || !state.circle;
+    if (pending) {
+      el('continue').disabled = true;
+      el('hint').textContent = '';
+      return;
+    }
     const connect = value === 'codex' && !state.ready.includes(value);
     const missing = value && !connect && !state.ready.includes(value);
     const button = el('continue');
     button.disabled = !value || state.selected === value || !!missing;
-    button.textContent = connect ? 'Connect Codex' : state.selected && state.selected === value ? 'Active everywhere' : 'Continue';
+    button.textContent = connect ? 'Connect Codex' : 'Continue';
     el('hint').textContent = missing ? (value.endsWith('-key') ? 'Add this key in Suslik’s Secrets settings first.' :
       'Connect Claude on your server first.') : connect ? 'Sign in once. You can decide when to switch.' : '';
     button.onclick = () => {
@@ -104,6 +120,17 @@
     draw();
     el('enabled').focus();
   }
+  function progress (state) {
+    const accounts = state.ready ? state : lastAccounts || { ready: [] };
+    const target = state.target || switching?.target;
+    const label = target ? 'Switching to ' + names[target] : 'Switching accounts';
+    if (!switching || switching.target !== target ||
+        (state.ready && (switching.selected !== state.selected || switching.chat !== state.chat))) {
+      switching = { ...accounts, busy: 'use', target };
+      choose(switching, accounts.selected || accounts.chat);
+    }
+    show(label + '… You can close this page while Suslik finishes.', 'options');
+  }
   function render (state) {
     if (state.error === 'expired') return show('Reopen AI account in Suslik to get a fresh link.');
     if (state.error) return show('Account controls are unavailable. Reopen Connections to refresh.');
@@ -115,11 +142,13 @@
           el('copy-code').textContent = 'Copy code';
         }
         show('Waiting for OpenAI approval…', 'pair');
-      } else show(state.busy === 'use' ? 'Switching and checking your account…' : 'Connecting Codex…');
+      } else if (state.busy === 'use') progress(state);
+      else show('Connecting Codex…');
       timer = setTimeout(() => request('status'), 2500);
       return;
     }
-    el('edit-circle').hidden = !state.circle;
+    switching = null;
+    lastAccounts = state;
     if (state.circle) {
       const rule = state.circle;
       const on = rule.enabled ? (rule.order.includes(state.selected) ? 'On' : 'Paused') : 'Off';
@@ -135,7 +164,8 @@
   }
   async function request (action, mode, circle) {
     clearTimeout(timer);
-    if (action !== 'status') show(action === 'connect' ? 'Starting sign-in…' : 'Checking your account…');
+    if (action === 'use') progress({ target: mode });
+    else if (action !== 'status') show(action === 'connect' ? 'Starting sign-in…' : 'Checking your account…');
     try {
       const response = await fetch(location.pathname, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -151,7 +181,8 @@
       render(state);
     } catch {
       if (action === 'open' || ++retries > 40) return show('Connection lost. Reopen AI account in Suslik to check the status.');
-      show('Reconnecting to Suslik…');
+      if (switching) show('Reconnecting to check the switch… You can close this page.', 'options');
+      else show('Reconnecting to Suslik…');
       timer = setTimeout(() => request('status'), 3000);
     }
   }

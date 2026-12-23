@@ -17,3 +17,15 @@ a.button { text-decoration: none; }
 #order span { flex: 1; }
 #order button { padding: .5rem; min-width: 2.75rem; font-size: 1.25rem; }
 #available:empty, #order:empty { display: none; }
+#choices .option:disabled { cursor: default; opacity: 1; }
+#choices .option:disabled[aria-checked=false] { border-color: var(--field-edge); }
+#choices [aria-current] .option-tag { color: var(--accent-ink); background: var(--accent); }
+#choices [aria-current] .option-tag::before { content: '✓ '; }
+#choices [aria-busy] .option-tag::before {
+  content: ''; display: inline-block; vertical-align: -.1em; margin-right: .4em;
+  width: .9em; height: .9em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #choices [aria-busy] .option-tag::before { animation: turning 1s linear infinite; }
+}
+@keyframes turning { to { transform: rotate(1turn); } }
