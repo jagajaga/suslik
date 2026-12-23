@@ -12,6 +12,9 @@
 #   vgit checkout <rev> -- .                            # restore everything
 # where: alias vgit='git --git-dir=$HOME/.vault-snapshots.git --work-tree=$VAULT_HOST_DIR'
 set -euo pipefail
+# The snapshots' own store, whatever git's environment says: an installation that points git at another object store for
+# its read-only checkout must not make this repository unreadable, or keep a snapshot's files outside it.
+unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR
 GIT_DIR="$HOME/.vault-snapshots.git"
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../config/instance_settings.sh"
 WORK_TREE="${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}"
