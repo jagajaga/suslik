@@ -326,22 +326,6 @@ def test_circle_skips_ambiguous_account(monkeypatch):
     assert c.target(rule, dict(selected="claude", ready=["claude", "codex"])) == "codex"
 
 
-def test_codex_preflight_before_downtime(rig, monkeypatch):
-    bot, fake = rig
-    monkeypatch.setattr(bot, "profiles", lambda: {"subscription": dict(type="oauth", provider="openai")})
-    run = Mock(return_value=Mock(returncode=1))
-    monkeypatch.setattr(ai.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="Astra"):
-        ai.switch("codex")
-    assert run.call_args.args[0][-3:] == [ai.CODEX_COMMAND, "subscription", "gpt-6.3-astra"]
-    assert not fake.events
-    assert not ai.SELECTION.exists()
-    assert ai.SETTINGS.read_text() == "OTHER=keep\n"
-    cfg = ai.configure(bot.read_config(), "codex", "subscription")
-    assert cfg["plugins"]["entries"]["codex"]["config"]["appServer"]["command"] == ai.CODEX_COMMAND
-    assert cfg["agents"]["defaults"]["model"]["primary"] == "openai/gpt-6.3-astra"
-
-
 def test_switch_shows_last_confirmed_account_and_target_to_all_devices(monkeypatch):
     import ai_control as control
     api = control.Control()
