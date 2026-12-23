@@ -76,7 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
-           "draft": "198882c13d7567f9659227618c9a632f4bb3cdd84b1913c396f1e122e525b773"}
+           "draft": "03cb0835a6e01fdaa131a4a6f405d8ab09d91b14c75cf9d9e5aca5144ad3b687"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
@@ -629,8 +629,18 @@ class Proxy:
                                f"\nReply language: {reply_lang}", facts_block(facts, unticked)))
         res = {"kind": None, "why": "model", "text": None, "preview": None, "used": [], "missing": []}
         try:
-            out = json.loads(_text(self.provider(request_body(system, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS,
-                                                              self.draft_model), timeout=DRAFT_TIMEOUT_S)))
+            until, left, more = time.monotonic() + DRAFT_TIMEOUT_S, DRAFT_TIMEOUT_S, ""
+            while True:
+                out = json.loads(_text(self.provider(
+                    request_body(system + more, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS, self.draft_model),
+                    timeout=left)))
+                words = [] if more else DS.other_letters(out, owner_lang, reply_lang)
+                if not words:
+                    break
+                # a nickname copied from a fact in another language: written once more without it, in the same time
+                more = "\n\nWords your first try copied in other letters; write the reply without them: " + \
+                    ", ".join(words)
+                left = max(1, until - time.monotonic())
             res = {**DS.check(out, refs, owner_lang, reply_lang, unticked), "why": None}
         except TimeoutError as e:           # sent, and too slow: it may have been written, so the try counts
             self.unclaim_draft(name, one, spent=True)

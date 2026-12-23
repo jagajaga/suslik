@@ -8,6 +8,8 @@ the text is in canonical form (no links, contact URIs, controls or hidden charac
 scripts), it is short, it names only facts it was given, and "what was not shared" is the code's own list."""
 from __future__ import annotations
 
+import re
+
 import canonical as CN
 
 KINDS = ("answer", "holding", "decline")
@@ -82,6 +84,17 @@ def _text(t, langs) -> str:
     if not t or len(t) > MAX_TEXT or not CN.is_canonical(t, langs):
         raise Unsafe("text")
     return t
+
+
+def other_letters(out, owner_lang: str, reply_lang: str) -> list:
+    """The words of the model's reply that are in neither language's letters (at most 8), for one more try without
+    them; [] for anything that is not a reply."""
+    if not isinstance(out, dict):
+        return []
+    langs = tuple(dict.fromkeys((owner_lang, reply_lang)))
+    said = " ".join(x for x in (out.get("text"), out.get("preview")) if isinstance(x, str))
+    words = re.findall(r"[^\W\d_]{1,40}", said)
+    return [w for w in dict.fromkeys(words) if not CN.is_canonical(w, langs)][:8]
 
 
 def check(out, refs: dict, owner_lang: str, reply_lang: str, unticked) -> dict:

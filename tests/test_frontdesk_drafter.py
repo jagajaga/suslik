@@ -276,6 +276,19 @@ def test_a_draft_with_a_link_a_hidden_character_or_too_long_is_signed_without_te
     assert (o["kind"], o["why"], o["text"], o["preview"]) == (None, "unsafe_text", None, None)
 
 
+def test_a_word_in_other_letters_is_written_again_without_it_once(w):
+    """A nickname copied from a Russian fact into an English reply: one more try, told which word; then no more."""
+    kit, proxy, model = w
+    model.answers = [{**ANSWER, "text": "I drive the van, my \u0424\u0443\u0440\u0433\u043e\u043d."}, {**ANSWER, "text": "I drive the van."}]
+    o = draft(proxy, kit)["obj"]
+    assert (o["why"], o["text"], len(model.bodies)) == (None, "I drive the van.", 2)
+    assert "\u0424\u0443\u0440\u0433\u043e\u043d" not in model.bodies[0]["system"]
+    assert model.bodies[1]["system"].endswith("write the reply without them: \u0424\u0443\u0440\u0433\u043e\u043d")
+    model.answers = [{**ANSWER, "text": "My \u0424\u0443\u0440\u0433\u043e\u043d."}] * 3
+    o = draft(proxy, kit, text="Which van do you have now?")["obj"]
+    assert (o["why"], o["text"], len(model.bodies)) == ("unsafe_text", None, 4)
+
+
 @pytest.mark.parametrize("answer, why", [
     ({**ANSWER, "used": ["d9"]}, "unsafe_text"),                    # a fact it was not given
     ({**ANSWER, "kind": "send_calendar"}, "model"),
