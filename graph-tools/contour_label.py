@@ -47,6 +47,7 @@ low, the contour list as a cached prefix: about $0.00003 per fact and $0.0002 pe
     python contour_label.py parts                  the automatic parts (contour_parts.py), in this store of labels
     python contour_label.py parts-count            their counts only: read and cluster, no model, nothing written
     python contour_label.py importance             how much each fact of a topic matters (fact_importance.py)
+    python contour_label.py sort                   the parts pass, with every fact in no part sorted (fact_sorting.py)
 """
 from __future__ import annotations
 
@@ -60,6 +61,7 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -927,19 +929,45 @@ def estimate_census(census: dict, model: Model) -> float:
     return (n * (PREFIX_TOKENS * p_in * 0.1 + OUT_TOKENS * p_out) + chars * TOKENS_PER_CHAR * p_in) / 1e6
 
 
+# the one-off runs (scripts/experimental.py starts them, --rm): this service's own command names
+JOBS = ("importance", "parts", "parts-count", "sort")
+
+
+def failed(e: BaseException) -> str:
+    """A one-off run's last line when it fails: the exception's type and the file and line it came from (the innermost
+    frame of this service's own code), never its message, which may hold a fact's text. Its container is removed with
+    it, so this line, which scripts/experimental.py logs, is all that is left."""
+    frames = traceback.extract_tb(e.__traceback__)
+    mine = [f for f in frames if Path(f.filename).resolve().parent == HERE] or frames
+    where = f"{Path(mine[-1].filename).name}:{mine[-1].lineno}" if mine else "?"
+    return f"FAILED {type(e).__name__} at {where}"
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:1] == ["importance"]:
+    if argv[:1] and argv[0] in JOBS:
+        try:
+            return run_job(argv)
+        except Exception as e:  # noqa: BLE001  said by its type and place only (failed)
+            print(failed(e), flush=True)
+            return 1
+    return run_service(argv)
+
+
+def run_job(argv: list) -> int:
+    if argv[0] == "importance":
         import fact_importance                    # its own options (--first)
         return fact_importance.main(argv[1:])
+    import contour_parts    # numpy: only these commands need it
+    return contour_parts.main(["run" if argv[0] == "parts" else "count" if argv[0] == "parts-count" else "sort"])
+
+
+def run_service(argv: list) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=["run", "estimate", "loop", "parts", "parts-count", "importance"])
+    ap.add_argument("cmd", choices=["run", "estimate", "loop", *JOBS])
     ap.add_argument("--every", type=int, default=180, help="loop: seconds between runs")
     ap.add_argument("--max-usd", type=float, default=None, help="this run's budget (default CONTOUR_LABEL_RUN_USD)")
     a = ap.parse_args(argv)
-    if a.cmd in ("parts", "parts-count"):
-        import contour_parts    # numpy: only this command needs it
-        return contour_parts.main(["run" if a.cmd == "parts" else "count"])
     sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or "/opt/mybot/config")
     import instance_settings as settings  # noqa: E402
     owner = settings.get("OWNER_FIRST_NAME") or settings.get("OWNER_NAME") or ""

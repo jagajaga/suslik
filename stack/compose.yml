@@ -1955,6 +1955,10 @@ services:
       FACT_IMPORTANCE_TOTAL_USD: ${FACT_IMPORTANCE_TOTAL_USD:-5}
       FACT_IMPORTANCE_WORKERS: ${FACT_IMPORTANCE_WORKERS:-4}
       FACT_IMPORTANCE_KEY: ${FACT_IMPORTANCE_KEY:-0}
+      # the facts in no part, sorted (graph-tools/fact_sorting.py, `contour_label.py sort`) on DESK_LLM_API_KEY alone:
+      # its own budget over all runs, apart from importance's, and calls at a time
+      FACT_SORT_TOTAL_USD: ${FACT_SORT_TOTAL_USD:-3.5}
+      FACT_SORT_WORKERS: ${FACT_SORT_WORKERS:-4}
       OPENBLAS_NUM_THREADS: "2"
       GRAPH_TOOLS_PEOPLE: "0"
       PYTHONUNBUFFERED: "1"

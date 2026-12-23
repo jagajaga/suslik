@@ -70,12 +70,15 @@ CREATE TABLE IF NOT EXISTS importance (key TEXT PRIMARY KEY, sha256 TEXT NOT NUL
 """
 
 # instructions to a model, not vocabularies (docs/NO_VOCABULARIES.md)
-IMPORTANCE_PROMPT = """You rate facts from {owner}'s private memory: how much would it matter if someone asked {owner} a question about it? Facts about the people close to {owner} count as much as facts about {owner}. Give every fact one score:
-1: nobody would ever ask about it: logs, greetings, links sent, homework files, records of calls or of data being sent or synced
+# the scores' words, which fact_sorting.SORT_PROMPT asks with the same
+SCORE_LINES = """1: nobody would ever ask about it: logs, greetings, links sent, homework files, records of calls or of data being sent or synced
 2: passing chatter, or an encyclopedia fact about the world, a product, a film or a company {owner} has nothing to do with
 3: a real but small detail about {owner} or the people close to {owner}
 4: plans, purchases that matter, belongings, places, work, relations, health, opinions {owner} holds
-5: who someone is to {owner}, home, family, job, owning a company, big purchases
+5: who someone is to {owner}, home, family, job, owning a company, big purchases"""
+
+IMPORTANCE_PROMPT = """You rate facts from {owner}'s private memory: how much would it matter if someone asked {owner} a question about it? Facts about the people close to {owner} count as much as facts about {owner}. Give every fact one score:
+""" + SCORE_LINES + """
 
 Each fact comes after its id in brackets. Answer with every id and its score, each id exactly once.
 

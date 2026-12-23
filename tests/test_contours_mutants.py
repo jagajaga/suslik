@@ -120,8 +120,8 @@ MUTANTS = [
     # ---- graph-tools/contour_parts.py: the automatic parts (the owner, 2026-12-21)
     ('the never list is dropped', "contour_parts.py", '        out[n] = (tier, sorted(never))',
      '        out[n] = (tier, [])', 'test_contour_parts.py'),
-    ('a fact left out of the answer counts as asked', "contour_parts.py", '            tier, never = checked.get(facts.shas[f], (None, None))',
-     '            tier, never = checked.get(facts.shas[f], (1, []))', 'test_contour_parts.py'),
+    ('a fact left out of the answer counts as asked', "contour_parts.py", 'checked.get(facts.shas[f], (None, None)))',
+     'checked.get(facts.shas[f], (1, [])))', 'test_contour_parts.py'),
     ("the parts' budget is ignored", "contour_parts.py", 'spent + per_call * (len(pending) + 1) <= budget',
      'True', 'test_contour_parts.py'),
     ('an off-schema tier reads as general', "contour_parts.py", '        tier = tier if tier in L.TIERS and not isinstance(tier, bool) else L.TIERS[-1]',
@@ -196,7 +196,7 @@ def test_the_unbroken_copy_passes(tmp_path, tests):
     if tests == "test_contour_parts.py":
         pytest.importorskip("numpy")   # the Python 3.11 run has none (requirements-dev.in), and skips that file
     for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py", "contour_parts.py",
-              "fact_importance.py"):
+              "fact_importance.py", "fact_sorting.py"):
         shutil.copy(GT / f, tmp_path / f)
     r = run_copy(tmp_path, tests)
     assert r.returncode == 0, r.stdout[-2000:]
@@ -207,7 +207,7 @@ def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
     if tests == "test_contour_parts.py":
         pytest.importorskip("numpy")   # the Python 3.11 run has none (requirements-dev.in), and skips that file
     for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py", "trip_detect.py", "contour_parts.py",
-              "fact_importance.py"):
+              "fact_importance.py", "fact_sorting.py"):
         shutil.copy(GT / f, tmp_path / f)
     src = (tmp_path / file).read_text(encoding="utf-8")
     assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"

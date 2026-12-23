@@ -264,7 +264,7 @@ def parting(labelling, monkeypatch, tmp_path):
 def test_parts_runs_contour_parts_once_and_says_how_many(parting):
     ran = _Ran(out="RESULT 23 part\n")
     assert exp.parts(False, runner=ran) == 0
-    assert ran.calls == [("run", "--rm", "--no-deps", *KEY_ENV, "contour-label", "parts")]
+    assert ran.calls == [("run", "--rm", "--no-deps", *KEY_ENV, *SORT_ENV, "contour-label", "parts")]
     assert parting[1][-1] == "parts: 23 part"
     assert exp.main(["parts", "--dry-run"]) == 0 and parting[1][-1] == "dry run: would run contour-label parts; guards fine"
 
@@ -316,6 +316,7 @@ def test_a_failed_parts_run_is_a_failure(parting):
 
 # fact importance on the front-desk key alone, 8 calls at a time, $4.59 over all runs ($5 less the samples' $0.41)
 KEY_ENV = ("-e", "FACT_IMPORTANCE_KEY=1", "-e", "FACT_IMPORTANCE_TOTAL_USD=4.59", "-e", "FACT_IMPORTANCE_WORKERS=8")
+SORT_ENV = ("-e", "FACT_SORT_TOTAL_USD=3.5", "-e", "FACT_SORT_WORKERS=8")
 
 
 def test_importance_runs_on_the_key_alone_with_the_parts_he_named_first_behind_parts_guards(parting, monkeypatch):
@@ -329,6 +330,24 @@ def test_importance_runs_on_the_key_alone_with_the_parts_he_named_first_behind_p
     ran = _Ran()
     assert exp.importance("", False, runner=ran) == 2 and ran.calls == []
     assert parting[1][-1] == "importance skipped: a live call is on in the main instance"
+
+
+def test_sort_is_by_hand_on_the_key_alone_behind_parts_guards_and_never_in_cron(parting, monkeypatch):
+    ran = _Ran(out="RESULT 1200 sorted, 0 left, $2.10 of $3.50\n")
+    assert exp.sort(False, runner=ran) == 0
+    assert ran.calls == [("run", "--rm", "--no-deps", *KEY_ENV, *SORT_ENV, "contour-label", "sort")]
+    assert parting[1][-1] == "sort: 1200 sorted, 0 left, $2.10 of $3.50"
+    assert exp.main(["sort", "--dry-run"]) == 0 and parting[1][-1] == "dry run: would run contour-label sort; guards fine"
+    assert " sort" not in exp.cron_block("/srv/x", "/srv/x/data")
+    # a failed run (its container removed with it): the type and place it printed, never more
+    assert exp.sort(False, runner=_Ran(code=1, out="sorting: 3 asked\nFAILED KeyError at fact_sorting.py:200\n")) == 1
+    assert parting[1][-1] == "sort failed (exit 1): KeyError at fact_sorting.py:200"
+    assert exp.parts(False, runner=_Ran(code=137, out="")) == 1
+    assert parting[1][-1] == "parts failed (exit 137): it said nothing more"
+    monkeypatch.setattr(exp, "live_call", lambda p: True)
+    ran = _Ran()
+    assert exp.sort(False, runner=ran) == 2 and ran.calls == []
+    assert parting[1][-1] == "sort skipped: a live call is on in the main instance"
 
 
 def test_the_parts_reach_the_main_instances_subscription_read_only():
