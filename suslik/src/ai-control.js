@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Only the app's owner endpoints can issue a link. Never add it to the bot catalog.
-import { LOOK } from './pair-page.js';
+import { LOOK, MASCOT } from './pair-page.js';
 import { aiControlSocket } from './config.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 
-const route = '/api/v1/connect/ai';
 const valid = t => typeof t === 'string' && /^[\w-]{43}$/.test(t);
 const modes = ['codex', 'claude', 'codex-key', 'claude-key'];
 const asset = file => readFileSync(new URL('../assets/ai-control.' + file, import.meta.url), 'utf8');
 const css = LOOK + '\n' + asset('css');
-const script = asset('js');
+const choices = readFileSync(new URL('../assets/choice-list.js', import.meta.url), 'utf8');
+const script = choices + '\n' + asset('js');
 const hash = s => createHash('sha256').update(s).digest('base64');
-const page = asset('html').replace('/* css */', () => css).replace('/* js */', () => script);
+const page = asset('html').replace('MASCOT', () => MASCOT).replace('/* css */', () => css).replace('/* js */', () => script);
 
 function host (data) {
   return new Promise((resolve, reject) => {
@@ -48,14 +48,14 @@ export async function aiAccount (callback) {
 
 export function registerAiControl (app, connectors) {
   if (!aiControlSocket()) return;
-  app.get(route, async (_, reply) => reply
+  app.get('/api/v1/connect/ai', async (_, reply) => reply
     .header('Cache-Control', 'no-store')
     .header('Referrer-Policy', 'no-referrer')
     .header('X-Content-Type-Options', 'nosniff')
     .header('Content-Security-Policy', "default-src 'none'; img-src data:; script-src 'sha256-" + hash(script) +
       "'; style-src 'sha256-" + hash(css) + "'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
     .type('text/html; charset=utf-8').send(page));
-  app.post(route, { bodyLimit: 256 }, async (req, reply) => {
+  app.post('/api/v1/connect/ai', { bodyLimit: 256 }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const { action, ticket, mode } = req.body || {};
     if (!connectors?.enabled || !valid(ticket) || !['open', 'status', 'connect', 'use'].includes(action) ||

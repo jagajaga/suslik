@@ -29,7 +29,8 @@ test('only an owner device issues the private link and the browser cannot issue 
   assert.equal((await app.inject({ url, headers: { user: '2' } })).statusCode, 403);
   const html = (await app.inject({ url: url + '/ai' })).body;
   assert.ok(html.includes(LOOK));
-  assert.ok(!html.includes('<svg'));
+  assert.match(html, /class="mascot"/);
+  assert.match(html, /replaceChildren\(renderChoices\(/);
   assert.match(html, /class="button quiet"/);
   const post = payload => app.inject({ url: url + '/ai', method: 'POST', payload });
   for (const payload of [{ action: 'issue', ticket }, { action: 'use', mode: 'other', ticket }, { action: 'open' }]) {

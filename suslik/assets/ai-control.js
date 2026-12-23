@@ -10,32 +10,36 @@
     el('status').textContent = message;
     for (const id of ['options', 'pair', 'confirm']) el(id).hidden = panel !== id;
   }
-  function row (mode, state) {
-    const key = mode.endsWith('-key');
-    const active = state.selected === mode;
-    const available = state.ready.includes(mode);
-    const connect = mode === 'codex' && !available;
-    const button = document.createElement('button');
-    button.className = 'button quiet row';
-    button.disabled = active || (!available && !connect);
-    button.id = mode;
-    button.setAttribute('aria-pressed', String(active));
-    button.innerHTML = '<span></span><b></b>';
-    const label = button.querySelector('span');
-    label.textContent = names[mode];
-    const hint = document.createElement('small');
-    hint.textContent = key ? (mode === 'codex-key' ? 'OpenAI' : 'Anthropic') :
-      (mode === 'codex' ? 'ChatGPT' : 'Opus');
-    label.append(hint);
-    button.querySelector('b').textContent = active ? '✓ Active' : connect ? 'Connect' : available ? 'Use' : 'Missing';
+  function choose (state, value) {
+    const labels = {
+      claude: 'My Claude subscription',
+      codex: 'My ChatGPT subscription',
+      'claude-key': 'An Anthropic API key',
+      'codex-key': 'An OpenAI API key',
+    };
+    const options = Object.keys(labels).map(id => ({
+      id, label: labels[id], testid: 'ai-choice-' + id,
+      hint: id.endsWith('-key') ? 'Pay for ' + (id === 'claude-key' ? 'Claude' : 'OpenAI') + ' usage separately.' :
+        (id === 'codex' ? 'Use Codex with your ChatGPT plan.' : 'Use Opus with your Claude plan.'),
+      tag: state.selected === id ? 'Active' : state.ready.includes(id) ? 'Connected' : undefined,
+    }));
+    el('choices').replaceChildren(renderChoices({
+      label: 'Your AI', options, value, onPick: id => choose(state, id),
+    }));
+    const connect = value === 'codex' && !state.ready.includes(value);
+    const missing = value && !connect && !state.ready.includes(value);
+    const button = el('continue');
+    button.disabled = !value || state.selected === value || !!missing;
+    button.textContent = connect ? 'Connect Codex' : state.selected && state.selected === value ? 'Active everywhere' : 'Continue';
+    el('hint').textContent = missing ? (value.endsWith('-key') ? 'Add this key in Suslik’s Secrets settings first.' :
+      'Connect Claude on your server first.') : connect ? 'Sign in once. You can decide when to switch.' : '';
     button.onclick = () => {
       if (connect) return request('connect');
-      next = mode;
-      el('question').textContent = 'Use ' + names[mode] + ' everywhere?';
-      el('billing').textContent = key ? 'All model usage will be billed to this API key.' : 'All model usage will count toward your subscription limits.';
+      next = value;
+      el('question').textContent = 'Use ' + names[value] + ' everywhere?';
+      el('billing').textContent = value.endsWith('-key') ? 'All model usage will be billed to this API key.' : 'All model usage will count toward your subscription limits.';
       show(el('status').textContent, 'confirm');
     };
-    el(key ? 'keys' : 'subscriptions').append(button);
   }
   function render (state) {
     if (state.error === 'expired') return show('Reopen AI account in Suslik to get a fresh link.');
@@ -50,11 +54,9 @@
     }
     const current = state.selected ? 'Active everywhere · ' + names[state.selected] :
       (state.chat ? 'Chat uses ' + names[state.chat] + '. ' : '') + 'Background tasks have separate settings.';
-    const note = state.result === 'connected' ? 'Codex connected. Choose Use to switch. ' :
+    const note = state.result === 'connected' ? 'Codex connected. Continue to switch. ' :
       state.result === 'failed' ? 'Couldn’t finish. Check server status before retrying. ' : '';
-    el('keys').replaceChildren();
-    el('subscriptions').replaceChildren();
-    for (const mode of Object.keys(names)) row(mode, state);
+    choose(state, state.result === 'connected' ? 'codex' : state.selected || state.chat);
     show(note + current, 'options');
   }
   async function request (action, mode) {

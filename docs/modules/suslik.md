@@ -110,8 +110,8 @@ model and account overrides. API modes can bill for background work as well as m
    `SUSLIK_AI_CONTROL_DIR` to the absolute path of `~/.local/state/suslik/ai-control` in
    `config/instance.env` and recreate suslik-gateway. Only that gateway gets the control socket.
    The owner’s app opens a single-use link valid for ten minutes. Keep it private.
-4. In Connections → AI account choose Connect beside Codex. Enter the code on OpenAI’s site.
-   Return to the same tab, choose Use and confirm the switch. Connecting alone keeps the existing
+4. In Connections → AI account choose My ChatGPT subscription → Connect Codex. Enter the code on OpenAI’s site.
+   Return to the same tab, choose Continue and confirm the switch. Connecting alone keeps the existing
    selection. The browser session lasts 30 minutes. Reopen Connections if it expires.
 
 **Terminal alternative after step 2**

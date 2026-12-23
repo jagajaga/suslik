@@ -1430,6 +1430,8 @@ gateway_internal:
   - "GET /api/v1/connect/google/callback"  # the browser's redirect after Google's consent
   - "GET /api/v1/connect/google/from-setup"  # the setup page's one-time "Sign in with Google" link, opened in a browser
   - "GET /api/v1/connect/oauth/callback"  # the browser's redirect after an add-on's OAuth consent
+  - "GET /api/v1/connect/ai"  # empty account picker, opened from Connections
+  - "POST /api/v1/connect/ai"  # short-lived owner ticket
   - "GET /api/v1/connect/proton/vault"  # empty browser shell for a vault selection
   - "POST /api/v1/connect/proton/vault"  # one pending login, authorized by its short-lived ticket
   - "GET /api/v1/meetings/speedtest"  # the speed test page in the phone's browser (meetings.speedtest opens it)

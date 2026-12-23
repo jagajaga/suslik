@@ -14,7 +14,7 @@ const base = live || (await app.listen({ port: 0 })) + '/api/v1/connect/ai';
 const browser = await chromium.launch({ executablePath: process.env.CHROME });
 try {
   for (const width of [360, 412, 900]) {
-    const page = await browser.newPage({ viewport: { width, height: 860 }, colorScheme: width === 412 ? 'dark' : 'light' });
+    const page = await browser.newPage({ viewport: { width, height: 1000 }, colorScheme: width === 412 ? 'dark' : 'light' });
     const actions = [];
     if (!live) await page.route('**/api/v1/connect/ai', async route => {
       if (route.request().method() === 'GET') return route.continue();
@@ -27,14 +27,14 @@ try {
     });
     const ticket = live ? tickets[[360, 412, 900].indexOf(width)] : 'x'.repeat(43);
     await page.goto(base + '#' + ticket);
-    await page.waitForSelector('#codex', { timeout: 8000 });
+    await page.waitForSelector('[data-testid=ai-choice-codex]', { timeout: 8000 });
     assert.equal(page.url(), base);
     const metrics = await page.evaluate(() => {
       const css = getComputedStyle(document.documentElement);
       return [css.zoom, css.transform, devicePixelRatio, document.body.scrollWidth];
     });
     assert.deepEqual(metrics, ['1', 'none', 1, width]);
-    for (const el of await page.locator('.row').all()) {
+    for (const el of await page.locator('[role=radio]').all()) {
       assert(await el.evaluate(e => {
         const r = e.getBoundingClientRect();
         return r.height >= 44 && e.scrollWidth <= e.clientWidth &&
@@ -43,10 +43,12 @@ try {
     }
     await page.screenshot({ path: 'ai-' + width + '.png', fullPage: true });
     if (!live) {
-      await page.click('#claude');
+      await page.click('[data-testid=ai-choice-claude]');
+      await page.click('#continue');
       assert(await page.isVisible('#confirm'));
       await page.click('#cancel');
-      await page.click('#codex');
+      await page.click('[data-testid=ai-choice-codex]');
+      await page.click('#continue');
       await page.waitForSelector('#pair');
       assert.deepEqual(actions, ['open', 'status', 'status', 'connect']);
     }
