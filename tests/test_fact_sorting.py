@@ -220,8 +220,13 @@ def test_the_prompt_shares_importances_words_and_offers_the_answer_form():
     assert json.dumps(FS.topic_name(" Boats |  sails "), ensure_ascii=False) == '"Boats / sails"'
 
 
+# what must stay private may be the last thing a fact says: the model reads all of it
+LONG = "Alex wrote down how to get into the house in Eastport. " * 5 + "The door code is 4821."
+
+
 def test_old_dates_no_date_no_text_and_a_long_text_are_sorted_without_a_failure(tmp_path):
-    """Real facts: some dated before 1970 (a time below 0), one with no date, one with no text, one very long."""
+    """Real facts: some dated before 1970 (a time below 0), one with no date, one with no text, one long and one too long
+    for the model to read whole, which stays in no part."""
     rng = np.random.default_rng(13)
     facts = corpus(noise=2)
     old = "Alex's grandfather was born in Eastport"
@@ -231,17 +236,19 @@ def test_old_dates_no_date_no_text_and_a_long_text_are_sorted_without_a_failure(
               fact("o_again", old, None, rng, ("e_o3", None), at="1950-03-01T00:00:00Z"),
               dict(fact("o_nodate", "Alex once visited Northport", None, rng, ("e_o4", None)), at=None),
               fact("o_empty", "   ", None, rng, ("e_o5", None)),
-              fact("o_long", "Alex wrote a very long note. " * 400, None, rng, ("e_o6", None))]
+              fact("o_long", LONG, None, rng, ("e_o6", None)),
+              fact("o_too_long", "Alex wrote a very long note. " * 400, None, rng, ("e_o7", None))]
     s = SortModel(answers={"grandfather": "none | 5 | none"})
     # (the importance pass at the end is fixed for old dates on its own: fact_importance.todo)
     st = job(tmp_path, facts, s, sorting="all", importance=False).run()
     asked = s.asked()
     assert asked.count(old) == 1 and "Alex's grandmother kept bees in Eastport" in asked
     assert "Alex once visited Northport" in asked and not any(not t.strip() for t in asked)
-    assert all(len(t) <= FI.LINE_CHARS for t in asked)
+    assert FI.LINE_CHARS < len(LONG) <= FS.CHARS and LONG in asked and all(len(t) <= FS.CHARS for t in asked)
     rs = rows(tmp_path / "circles")
     assert rs[("edge", "o_again")].importance == 5 and rs[("edge", "o_first")].importance == 1   # the newer is asked
-    assert ("edge", "o_empty") not in rs and ("edge", "o_long") in rs and ("edge", "o_nodate") in rs
+    assert not {("edge", "o_empty"), ("edge", "o_too_long")} & set(rs)
+    assert ("edge", "o_long") in rs and ("edge", "o_nodate") in rs
     assert st["sorting"]["left"] == 0
 
 

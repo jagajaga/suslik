@@ -58,6 +58,7 @@ TOTAL_USD = _env("FACT_SORT_TOTAL_USD", 3.5)            # over every run, kept i
 RUN_USD = _env("FACT_SORT_RUN_USD", 3.5)
 SECONDS = _env("FACT_SORT_SECONDS", 4 * 3600, int)
 WORKERS = _env("FACT_SORT_WORKERS", 4, int)
+CHARS = 400                # a longer fact stays in no part: its private check would not have read all of it
 SPENT = "sort_usd"         # the store's meta keys: dollars every run has spent,
 DONE = "sort_done"         # whether a run by hand has ended with nothing left (the daily pass sorts only then),
 ELSE_ID = "everything_else"  # and Everything else's part id
@@ -90,6 +91,10 @@ def schema(ids: list) -> dict:
     """Structured output: exactly these ids, each a string (read by parse_sorts)."""
     return {"type": "object", "additionalProperties": False, "required": list(ids),
             "properties": {i: {"type": "string"} for i in ids}}
+
+
+def one_line(text) -> str:
+    return " ".join(str(text or "").split())
 
 
 def topic_name(name: str) -> str:
@@ -193,8 +198,9 @@ class Sorter:
         """({fact number: (part id or "" for Everything else, [private category])} of every fact in no part that has
         an answer, a summary). `topics`: {part number: Topic} offered; `ask`: whether facts with no answer yet are
         asked now (else only the answers kept are read)."""
-        # a fact with no text says nothing to sort: it stays in no part
-        cur = [int(f) for f in np.flatnonzero((member < 0) & facts.current & ~facts.calls) if facts.texts[f].strip()]
+        # a fact with no text says nothing to sort, one longer than CHARS cannot be read whole: they stay in no part
+        cur = [int(f) for f in np.flatnonzero((member < 0) & facts.current & ~facts.calls)
+               if 0 < len(one_line(facts.texts[f])) <= CHARS]
         newest = {}
         for f in np.flatnonzero(facts.current):
             sha, at = facts.shas[f], (int(facts.at[f]), facts.keys[f])
@@ -263,7 +269,7 @@ class Sorter:
 
         def one(batch):
             keys = FI.new_ids(len(batch), self.rng)
-            text = "\n".join(f"[{i}] {FI.line(facts.texts[f])}" for i, f in zip(keys, batch))
+            text = "\n".join(f"[{i}] {one_line(facts.texts[f])}" for i, f in zip(keys, batch))
             answer, usd = self.model.call(system, f"<facts>\n{text}\n</facts>", schema(keys),
                                           max_tokens=100 + 24 * len(batch))
             self.book(usd)                                     # this call's own dollars: the threads share a Usage
