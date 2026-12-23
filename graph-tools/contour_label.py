@@ -123,6 +123,9 @@ class ModelError(Exception):
     pass
 
 
+BUSY = (408, 429, 500, 502, 503, 504, 529)      # answers that say "later", not "no"
+
+
 @dataclass
 class Usage:
     calls: int = 0
@@ -163,12 +166,13 @@ class Model:
     """One structured call to the graph's provider. call(system, user, schema) → (dict, usd)."""
 
     def __init__(self, provider: str, model: str, key: str = "", url: str = "", subscription=None, env=None,
-                 price=None, usage: Usage | None = None, opener=None):
+                 price=None, usage: Usage | None = None, opener=None, waits: int = 0, sleep=time.sleep):
         self.provider, self.model, self.key, self.url = provider, model, key, url
         self.subscription, self.env = subscription, env
         self.price = price or price_of(model)
         self.usage = usage or Usage()
         self.opener = opener or urllib.request.urlopen
+        self.waits, self.sleep = waits, sleep   # times a call is sent again when the provider is busy (0: never)
 
     def call(self, system: str, user: str, schema: dict, max_tokens: int = 400) -> tuple[dict, float]:
         if self.provider in ("anthropic", "claude-subscription"):
@@ -200,11 +204,28 @@ class Model:
 
     def _post(self, url: str, body: dict, headers: dict) -> dict:
         req = urllib.request.Request(url, json.dumps(body).encode(), {**headers, "content-type": "application/json"})
-        try:
-            with self.opener(req, timeout=120) as r:
-                return json.load(r)
-        except urllib.error.HTTPError as e:
-            raise ModelError(f"the provider answered {e.code}") from e
+        for n in range(self.waits + 1):
+            after = None
+            try:
+                with self.opener(req, timeout=120) as r:
+                    return json.load(r)
+            except urllib.error.HTTPError as e:
+                why = f"the provider answered {e.code}"
+                if e.code not in BUSY or n == self.waits:
+                    raise ModelError(why) from e
+                after = e.headers.get("retry-after") if e.headers else None
+            except OSError as e:                # no connection, a cut one, a timeout
+                if n == self.waits:
+                    raise
+                why = f"no answer ({type(e).__name__})"
+            try:
+                pause = min(90.0, max(0.0, float(after)))
+            except (TypeError, ValueError):
+                pause = min(60.0, 2.0 ** n)
+            pause += random.uniform(0, 1 + pause / 4)      # the threads do not all come back at once
+            log(f"{why}: asking again in {pause:.0f} s")
+            self.sleep(pause)
+        raise ModelError("no answer")           # not reached: the last try returns or raises
 
 
 def price_of(model: str):

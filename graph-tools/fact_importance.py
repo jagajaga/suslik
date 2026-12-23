@@ -38,6 +38,7 @@ import os
 import secrets
 import string
 import sys
+import threading
 import time
 
 import contour_label as L
@@ -52,6 +53,8 @@ def _env(name: str, default, kind=float):
 BATCH = 25                 # facts a call
 ID_LEN = 3                 # letters of a fact's id in its call
 TRIES = 3                  # times a run asks for a fact an answer left unscored
+WAITS = 8                  # times one call is sent again when the provider is busy (its calls or tokens a minute)
+FAILED_ROW = 20            # calls failed one after another that end a run
 LINE_CHARS = 200           # of a fact, in that call
 SCORES = (1, 2, 3, 4, 5)
 TOTAL_USD = _env("FACT_IMPORTANCE_TOTAL_USD", 5.0)      # over every run, kept in the store
@@ -92,12 +95,19 @@ def schema(ids: list) -> dict:
             "properties": {i: {"type": "integer", "enum": list(SCORES)} for i in ids}}
 
 
+_ids, _ids_lock = [], threading.Lock()
+
+
 def new_ids(n: int, rng=secrets) -> list:
-    """n short ids, different from each other, in no order: a fact's score is read by its id, never by its place."""
-    out = set()
-    while len(out) < n:
-        out.add("".join(rng.choice(string.ascii_lowercase) for _ in range(ID_LEN)))
-    return list(out)
+    """n short ids, different from each other: a fact's score is read by its id, never by its place. Made up once a run
+    and the same in every call of n facts, so the calls share one answer form: the provider builds each new form anew,
+    50 a minute at most, and refuses the calls over that (429). No fact can know them: they are random every run."""
+    with _ids_lock:
+        while len(_ids) < n:
+            i = "".join(rng.choice(string.ascii_lowercase) for _ in range(ID_LEN))
+            if i not in _ids:
+                _ids.append(i)
+        return _ids[:n]
 
 
 def parse_scores(answer, ids: list) -> dict:
@@ -139,7 +149,7 @@ def key_model(default):
     if not key:
         L.log("importance: FACT_IMPORTANCE_KEY is on but DESK_LLM_API_KEY is not set: no model call")
         return None
-    return L.Model("anthropic", getattr(default, "model", "") or MODEL, key=key)
+    return L.Model("anthropic", getattr(default, "model", "") or MODEL, key=key, waits=WAITS)
 
 
 def topic_keys(work: L.Work) -> dict:
@@ -258,7 +268,7 @@ class Job:
         unscored are asked again together, each at most TRIES times in a run."""
         queue = [(rest[i:i + BATCH], 1) for i in range(0, len(rest), BATCH)]
         queue.reverse()                           # popped from the end: the newest first
-        scored = failed = 0
+        scored = failed = row = 0                 # row: calls failed one after another; FAILED_ROW of them end the run
         held = False
 
         def one(batch):
@@ -270,7 +280,7 @@ class Job:
             pending = {}
             while True:
                 while (queue and len(pending) < self.workers * 2 and self.room(len(pending) + 1)
-                       and self.clock() - start < self.seconds and failed < 20 and not held):
+                       and self.clock() - start < self.seconds and row < FAILED_ROW and not held):
                     b = queue.pop()
                     pending[pool.submit(one, b[0])] = b
                 if not pending:
@@ -285,9 +295,10 @@ class Job:
                             held = True
                             self.notes.append(f"importance waits: {e}")
                         else:
-                            failed += 1
-                            self.notes.append(f"importance: {type(e).__name__}")
+                            failed, row = failed + 1, row + 1
+                            self.notes.append(f"importance: {e if isinstance(e, L.ModelError) else type(e).__name__}")
                         continue
+                    row = 0
                     done = [(key, sha, n) for (_, key, sha, _), n in zip(batch, got) if n is not None]
                     self.put(done, BY_MODEL)
                     scored += len(done)
@@ -313,6 +324,8 @@ def main(argv=None) -> int:
     L.log(f"importance: {len(first)} parts first")
     st = Job(L.Graph(), key_model(P.model_from_settings()), work, owner=owner, first=first).run()
     work.publish(L.CIRCLES_DIR / "labels" / "labels.db")
+    print(f"{st['left']} left, ${st['usd_total']:.2f} of ${TOTAL_USD:.2f}"
+          + (f"; {'; '.join(st['notes'])}" if st["left"] and st["notes"] else ""))
     print(f"RESULT {st['free'] + st['scored']} fact")
     return 0
 
