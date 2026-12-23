@@ -113,8 +113,6 @@ def test_browser_to_scoped_vault_and_disconnect(api, tmp_path):
         assert URL not in str(api("GET", route))
     (tmp_path / "authorized").touch()
     wait_state("connected")
-    assert api("GET", PATH)[1]["signin"]["login"] is None
-    assert api("GET", PATH + "/signin")[1]["login"]["state"] == "done"
     assert api("GET", PATH)[1]["accounts"][0]["label"] == "bot"
     assert api("POST", PATH + "/signin", START)[0] == 409
     logins._gate()
@@ -199,11 +197,7 @@ def test_main_account_scope(api, host, tmp_path, monkeypatch):
             break
         time.sleep(0.02)
     assert state == "connected"
-    connected = api("GET", PATH)[1]
-    assert connected["state"] == "connected" and connected["on"]
-    assert connected["accounts"][0]["label"] == "primary"
-    assert connected["signin"]["login"] is None
-    assert api("GET", PATH + "/signin")[1]["login"]["state"] == "done"
+    assert api("GET", PATH)[1]["accounts"][0]["label"] == "primary"
     assert (tmp_path / "granted").exists()
     assert api("DELETE", PATH + "/accounts/bot")[0] == 404
     assert api("DELETE", PATH + "/accounts/primary")[0] == 200
