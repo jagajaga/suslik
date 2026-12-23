@@ -184,9 +184,7 @@ export function loadConfig (env = process.env) {
      * the owner's Claude subscription), one session per call. The routine model is for v2's standing watchers.
      */
     live: {
-      // With global routing, omit the model from sessions.create so each new call
-      // inherits the current account even after a switch without an app restart.
-      model: env.SUSLIK_GLOBAL_AI_MODE ? undefined : env.SUSLIK_LIVE_MODEL || 'anthropic/claude-sonnet-5-5',
+      model: env.SUSLIK_LIVE_MODEL || 'anthropic/claude-sonnet-5-5',
       thinking: env.SUSLIK_LIVE_THINKING || 'low',
       routineModel: env.SUSLIK_LIVE_ROUTINE_MODEL || 'anthropic/claude-haiku-4-5',
       idleEndMinutes: Number(env.SUSLIK_LIVE_IDLE_END_MIN || 45),
