@@ -1303,7 +1303,7 @@ features:
     android_notes: "type in the live screen's ask field, or hold its mic row and speak (the transcript pauses meanwhile)"
     ios_notes: "ask during a room meeting (suslik-mac#59)"
   - id: live.panel
-    title: "Private live panel: a floating window always on top, left out of screen sharing"
+    title: "Live panel in a floating window that stays on top"
     android: platform_specific
     mac: done
     ios: platform_specific
