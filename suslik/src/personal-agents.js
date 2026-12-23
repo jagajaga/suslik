@@ -14,9 +14,8 @@ const fail = (status, msg) => { throw new BridgeError(status, msg); };
 const uid = prefix => prefix + '_' + randomUUID();
 const closed = a => ['stopped', 'finished'].includes(a.state);
 const exhausted = b => b.spentToday >= b.perDay || b.spentTotal >= b.total;
-const editable = ['title', 'emoji', 'goal', 'schedule', 'ends', 'notify', 'sources',
-  'template', 'permissions', 'fields', 'pipeline', 'actions', 'layouts'];
-const allowed = { start: ['draft'], pause: ['running'], resume: ['paused', 'stopped', 'finished'], run: ['running'], stop: ['draft', 'running', 'paused'] };
+const editable = ['title', 'emoji', 'goal', 'schedule', 'ends', 'notify', 'sources'];
+const allowed = { start: ['draft'], pause: ['running'], resume: ['paused'], run: ['running'], stop: ['draft', 'running', 'paused'] };
 
 function validate (bundle) {
   const errors = checkBundle(bundle);
@@ -24,18 +23,12 @@ function validate (bundle) {
   try { localDay(0, bundle.agent.schedule.timeZone ?? 'UTC'); } catch { fail(400, 'Unknown time zone'); }
 }
 
-function validatePolicy (a, policy) {
-  if (policy && (!Array.isArray(policy.required) || !policy.required.length ||
-      !policy.required.every(k => k !== policy.reason && a.fields.some(f => f.key === k)) ||
-      !a.fields.some(f => f.key === policy.reason && f.type === 'text') ||
-      typeof (policy.inspect ?? false) !== 'boolean')) fail(400, 'Declare the required evidence fields and a separate text field for gaps');
-}
-
 // Only owner-editable configuration identifies an exact retry. Never infer a
 // replacement from a shared title, template or similar wording.
 function plan (a) {
+  const keys = [...editable, 'template', 'permissions', 'fields', 'pipeline', 'actions', 'layouts'];
   const { perDay, total } = a.budget;
-  return { ...Object.fromEntries(editable.filter(k => Object.hasOwn(a, k)).map(k => [k, a[k]])), budget: { perDay, total } };
+  return { ...Object.fromEntries(keys.filter(k => Object.hasOwn(a, k)).map(k => [k, a[k]])), budget: { perDay, total } };
 }
 
 // One atomic snapshot per agent. Internal job ids and card bindings never go
@@ -140,31 +133,28 @@ export class PersonalAgents {
     if (typeof separate !== 'boolean' || (reviseId != null && (!createdFrom || typeof reviseId !== 'string' || !reviseId || separate))) {
       fail(400, 'Choose one revision in this chat or a separate agent');
     }
-    // The creation chat and the agent's own conversation are both owner
-    // entry points. A scheduled worker has no owner chat session.
     const peers = createdFrom && !separate ? this.db.prepare(`SELECT
       json_extract(data, '$.bundle.agent') AS agent, json_extract(data, '$.editUntil') AS editUntil,
       json_extract(data, '$.replaces') AS replaces, json_extract(data, '$.previousIds') AS previousIds
-      FROM personal_agents WHERE json_extract(data, '$.supersededBy') IS NULL AND
-        (json_extract(data, '$.bundle.agent.createdFrom')=? OR json_extract(data, '$.bundle.agent.chatId')=?)
-      ORDER BY rowid DESC`).all(createdFrom, createdFrom).map(row => ({
+      FROM personal_agents WHERE state IN ('draft','running','paused') AND json_extract(data, '$.bundle.agent.createdFrom')=?
+      ORDER BY rowid DESC`).all(createdFrom).map(row => ({
       bundle: { agent: JSON.parse(row.agent) }, editUntil: row.editUntil, replaces: row.replaces, previousIds: JSON.parse(row.previousIds),
     })) : [];
-    const own = peers.find(p => p.bundle.agent.chatId === createdFrom);
     const editing = peers.filter(({ bundle: { agent }, editUntil }) => agent.state === 'draft' && editUntil > this.now() &&
       (!settings.template || settings.template === agent.template));
-    if (!reviseId && !own && editing.length > 1) fail(409, 'Choose the draft to edit with reviseId');
-    let parent = reviseId ? peers.find(p => p.bundle.agent.id === reviseId) : own || editing[0];
+    if (!reviseId && editing.length > 1) fail(409, 'Choose the draft to edit with reviseId');
+    let parent = reviseId ? peers.find(p => p.bundle.agent.id === reviseId) : editing[0];
     const stale = reviseId && !parent;
     if (stale) {
       // A retry can still name the draft that was just replaced.
       parent = peers.find(p => p.previousIds?.includes(reviseId));
       if (!parent) fail(409, 'Choose a current agent from this chat');
     }
-    const prior = parent?.bundle.agent;
-    if (prior && prior.state !== 'draft' && !stale) {
-      return this.proposeEdit(this.get(prior.id), createdFrom, settings, evidence);
+    if (parent) {
+      // Revisions of the same approved agent replace its pending proposal.
+      parent = peers.find(p => p.bundle.agent.state === 'draft' && p.replaces === parent.bundle.agent.id) || parent;
     }
+    const prior = parent?.bundle.agent;
     const base = prior && (settings.template ?? prior.template) === prior.template
       ? plan(prior) : templates.find(t => t.id === settings.template);
     const a = { ...base, ...settings, id: uid('ag'), state: 'draft', pauseReason: null, chatId: null,
@@ -174,9 +164,12 @@ export class PersonalAgents {
     const bundle = { schema: CONTRACT, agent: a, items: [], runs: [], rules: [] };
     validate(bundle);
     const policy = evidence ?? (prior && this.get(prior.id).evidence);
-    validatePolicy(a, policy);
+    if (policy && (!Array.isArray(policy.required) || !policy.required.length ||
+        !policy.required.every(k => k !== policy.reason && a.fields.some(f => f.key === k)) ||
+        !a.fields.some(f => f.key === policy.reason && f.type === 'text') ||
+        typeof (policy.inspect ?? false) !== 'boolean')) fail(400, 'Declare the required evidence fields and a separate text field for gaps');
     const same = (parent ? [parent] : peers).find(p => isDeepStrictEqual(plan(p.bundle.agent), plan(a)));
-    if (same && !closed(same.bundle.agent) && !same.editUntil && (!policy || isDeepStrictEqual(policy, this.get(same.bundle.agent.id).evidence))) return this.get(same.bundle.agent.id).bundle;
+    if (same && !same.editUntil && (!policy || isDeepStrictEqual(policy, this.get(same.bundle.agent.id).evidence))) return this.get(same.bundle.agent.id).bundle;
     if (stale) fail(409, 'Choose a current agent from this chat');
     const conflicts = peers.filter(p => p.bundle.agent.title === a.title);
     if (!parent && conflicts.length) {
@@ -191,8 +184,10 @@ export class PersonalAgents {
     if (prior) {
       const fresh = this.get(prior.id);
       if (fresh.supersededBy || !isDeepStrictEqual(fresh.bundle.agent, prior)) fail(409, 'Agent changed. Review the current plan.');
-      previous.push(fresh);
-      s.replaces = fresh.replaces; // Pending replacements issued by older versions.
+      if (prior.state === 'draft') {
+        previous.push(fresh);
+        s.replaces = fresh.replaces;
+      } else s.replaces = prior.id;
     }
     if (this.bridge.store) {
       this.bridge.store.updateChat(chat.id, { meeting_context: 'Personal agent: ' + a.title + '\nGoal: ' + a.goal });
@@ -209,81 +204,12 @@ export class PersonalAgents {
     return this.save(s, [], previous);
   }
 
-  proposeEdit (s, chatId, settings, evidence) {
-    const a = s.bundle.agent;
-    const pending = s.pendingEdit;
-    if (settings.budget != null && typeof settings.budget !== 'object') fail(400, 'Invalid budget');
-    // Edits in the same conversation build on the last proposed values.
-    const base = pending?.chatId === chatId ? pending : null;
-    const preview = { ...s, job: s.job && { ...s.job }, bundle: { ...s.bundle, agent: structuredClone(a) } };
-    this.applyEdit(preview, { ...base?.settings, ...settings,
-      budget: { ...base?.settings.budget, ...settings.budget } }, evidence ?? base?.evidence);
-    const next = preview.bundle.agent;
-    const resume = a.state !== 'running';
-    if (resume && s.replaces) fail(409, 'Use the current agent');
-    const proposal = { chatId, settings: plan(next), evidence: preview.evidence ?? null, resume };
-    if (s.card && isDeepStrictEqual(pending, proposal) && (!this.cards.row || this.cards.row(s.card)?.state === 'open')) return s.bundle;
-    const current = plan(a);
-    const changed = Object.keys(proposal.settings).filter(k => !isDeepStrictEqual(current[k], proposal.settings[k]));
-    if (!isDeepStrictEqual(s.evidence, preview.evidence)) changed.push('evidence');
-    if (!changed.length && !resume && !pending) return s.bundle;
-    const label = resume ? (changed.length ? 'Update and resume' : 'Resume') : 'Update';
-    const text = [
-      changed.length ? 'Changes · ' + changed.join(', ') : 'Same plan',
-      'Every ' + next.schedule.everyMinutes + ' minutes · $' + next.budget.perDay + '/day · $' + next.budget.total + ' total',
-      'Previous spending counts. External actions require approval.',
-      next.permissions.join(', '), next.ends?.date, s.job && 'New instructions apply on the next run.', next.goal,
-    ].filter(Boolean).join('\n').slice(0, 600);
-    const old = s.card;
-    s.card = this.cards.create({ chatId, card: { kind: 'buttons', title: label + ' · ' + next.title, text,
-      options: [{ id: 'start', label }, { id: 'edit', label: 'Edit' }, { id: 'stop', label: 'Not now' }] } }).id;
-    s.pendingEdit = proposal;
-    this.save(s);
-    if (old && (!this.cards.row || this.cards.row(old))) this.cards.close(old, { as: 'replaced', replacedBy: s.card });
-    return s.bundle;
-  }
-
-  applyEdit (s, body, evidence) {
-    const a = s.bundle.agent;
-    if (Object.hasOwn(body, 'expectedGoal') && body.expectedGoal !== a.goal) fail(409, 'Task changed. Reload before saving.');
-    if (Object.hasOwn(body, 'goal') && (typeof body.goal !== 'string' || !body.goal.trim() || [...body.goal].length > 4000)) {
-      fail(400, 'Enter a task of up to 4000 characters');
-    }
-    const schedule = a.schedule;
-    if (s.job && body.ends && !isDeepStrictEqual(a.ends, body.ends)) {
-      s.job.endsChanged = true;
-      s.job.finished = false;
-    }
-    for (const k of editable) if (Object.hasOwn(body, k)) a[k] = body[k];
-    for (const k of ['perDay', 'total']) if (body.budget?.[k] != null) a.budget[k] = body.budget[k];
-    validate(s.bundle);
-    validatePolicy(a, evidence ?? s.evidence);
-    if (evidence) s.evidence = { required: [...new Set(evidence.required)], reason: evidence.reason, inspect: evidence.inspect === true };
-    const zone = a.schedule.timeZone ?? this.zone();
-    const now = this.now();
-    // Changing time zone must not reset the daily spend.
-    if (schedule.timeZone !== a.schedule.timeZone) s.day = localDay(now, zone);
-    const resume = body.resume === true && a.state !== 'draft' && a.state !== 'running';
-    if (resume) {
-      a.state = 'running';
-      a.pauseReason = null;
-      a.budget.resumesAt = null;
-    }
-    if (a.state === 'running' && (resume || !isDeepStrictEqual(schedule, a.schedule))) {
-      const first = now - a.schedule.everyMinutes * 60;
-      a.nextRunAt = nextRun(a.schedule, zone, resume && !s.job ? first : Math.max(a.lastRunAt ?? first, first));
-      s.zone = zone;
-    }
-    this.refresh(s);
-  }
-
   beforeAnswer (card, answer) {
     if (answer.option !== 'start') return;
     const row = this.db.prepare('SELECT id FROM personal_agents WHERE card=?').get(card);
     if (!row) return;
     const s = this.get(row.id);
     if (s.supersededBy) fail(409, 'This draft was replaced');
-    if (s.pendingEdit) this.applyEdit(s, { ...s.pendingEdit.settings, resume: s.pendingEdit.resume }, s.pendingEdit.evidence);
     if (s.replaces) this.predecessors(s, [s.replaces]);
   }
 
@@ -291,18 +217,6 @@ export class PersonalAgents {
     const row = this.db.prepare('SELECT id FROM personal_agents WHERE card=?').get(card);
     if (!row) return false;
     const s = this.get(row.id);
-    if (s.supersededBy) return true;
-    if (s.pendingEdit) {
-      if (answer.option === 'start') {
-        const { settings, resume } = s.pendingEdit;
-        this.command(row.id, 'edit', { ...settings, resume }, s.pendingEdit.evidence);
-      } else {
-        s.card = null;
-        if (answer.option !== 'edit') delete s.pendingEdit;
-        this.save(s);
-      }
-      return answer.option !== 'edit';
-    }
     if (s.bundle.agent.state === 'draft') {
       if (answer.option === 'edit') {
         s.editUntil = this.now() + 15 * 60;
@@ -435,7 +349,7 @@ export class PersonalAgents {
     return { ok: true };
   }
 
-  command (id, op, body = {}, evidence) {
+  command (id, op, body = {}) {
     const s = this.get(id);
     const { agent: a, items, rules } = s.bundle;
     const changes = [];
@@ -445,7 +359,6 @@ export class PersonalAgents {
       if (body.confirm !== true) fail(400, 'Confirm agent deletion');
       return this.remove(id);
     }
-    if (s.replaces && closed(a) && (op === 'resume' || body.resume === true)) fail(409, 'Use the current agent');
     if (op === 'reconcile') {
       if (!['running', 'paused'].includes(a.state)) fail(409, 'Choose the approved agent to keep');
       previous = this.predecessors(s, body.previousIds);
@@ -491,12 +404,20 @@ export class PersonalAgents {
     } else if (op === 'read') {
       for (const i of items) if (!body.item || i.id === body.item) i.unread = false;
     } else if (op === 'edit') {
-      this.applyEdit(s, body, evidence);
+      const goalOnly = Object.hasOwn(body, 'goal') && Object.keys(body).every(k => k === 'goal' || k === 'expectedGoal');
+      if (closed(a) || (!goalOnly && (s.job || a.state === 'running'))) fail(409, 'Pause the agent first');
+      if (Object.hasOwn(body, 'expectedGoal') && body.expectedGoal !== a.goal) fail(409, 'Task changed. Reload before saving.');
+      if (Object.hasOwn(body, 'goal') && (typeof body.goal !== 'string' || !body.goal.trim() || [...body.goal].length > 4000)) {
+        fail(400, 'Enter a task of up to 4000 characters');
+      }
+      for (const k of editable) if (Object.hasOwn(body, k)) a[k] = body[k];
+      for (const k of ['perDay', 'total']) if (body.budget?.[k] != null) a.budget[k] = body.budget[k];
+      validate(s.bundle);
       if (this.bridge.store && (body.title != null || body.goal != null)) {
         this.bridge.store.updateChat(a.chatId, { ...(body.title != null && { title: a.title }), meeting_context: 'Personal agent: ' + a.title + '\nGoal: ' + a.goal });
       }
     } else {
-      if (!Object.hasOwn(allowed, op) || !allowed[op].includes(a.state) || (s.job && ['resume', 'run'].includes(op))) fail(409, 'Agent is busy or unavailable');
+      if (!allowed[op]?.includes(a.state) || (s.job && ['resume', 'run'].includes(op))) fail(409, 'Agent is busy or unavailable');
       if (op === 'start' && s.replaces) {
         previous = this.predecessors(s, [s.replaces]);
         s.day = localDay(this.now(), a.schedule.timeZone ?? this.zone());
@@ -514,9 +435,7 @@ export class PersonalAgents {
       }
       this.refresh(s);
     }
-    const invalidatesCard = op === 'edit' || (Object.hasOwn(allowed, op) && op !== 'run');
-    if (invalidatesCard) delete s.pendingEdit;
-    if (s.card && invalidatesCard) {
+    if (s.card && ['start', 'stop', 'edit'].includes(op)) {
       // A lifecycle command from the Agents screen supersedes the chat buttons.
       this.cards.close(s.card, { as: op === 'edit' ? 'replaced' : 'done' });
       s.card = null;
