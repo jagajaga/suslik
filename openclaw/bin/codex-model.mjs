@@ -1,11 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ask the same Codex app-server that will handle turns. An API-key catalog
 // or a cache from an earlier login cannot prove subscription availability.
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
+
+// The native client spawns a sibling for every code-mode call. For npm's
+// launcher, resolve the same platform package relative to the real launcher.
+function toolHostPath (command) {
+  const cli = realpathSync(command);
+  let bin = dirname(cli);
+  if (cli.endsWith('/codex.js')) {
+    const pkg = createRequire(cli).resolve(`@openai/codex-linux-${process.arch}/package.json`);
+    const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+    bin = join(dirname(pkg), 'vendor', `${arch}-unknown-linux-musl`, 'bin');
+  }
+  return join(bin, 'codex-code-mode-host');
+}
+
+export function checkToolHost (command) {
+  try {
+    const result = spawnSync(toolHostPath(command), ['--help'], { stdio: 'ignore', timeout: 5000 });
+    return result.status === 0;
+  } catch {
+    return false;
+  }
+}
 
 export async function checkModel (child, profile, model) {
   const reader = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -41,6 +65,10 @@ async function main () {
   const { readFileSync } = await import('node:fs');
   const config = JSON.parse(readFileSync('/home/node/.openclaw/openclaw.json', 'utf8'));
   const [command, profileId, model] = process.argv.slice(2);
+  if (!checkToolHost(command)) {
+    process.exitCode = 2;
+    return false;
+  }
   const store = await ensureAuthProfileStoreForLocalUpdateAsync(resolveAgentDir(config, 'main'));
   const home = mkdtempSync(tmpdir() + '/suslik-model-');
   const env = { ...process.env, CODEX_HOME: home };
@@ -61,7 +89,7 @@ async function main () {
 
 if (import.meta.main) {
   try {
-    process.exitCode = await main() ? 0 : 1;
+    if (!await main()) process.exitCode ??= 1;
   } catch {
     process.exitCode = 1;
   }

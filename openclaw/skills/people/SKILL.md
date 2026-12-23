@@ -18,7 +18,7 @@ certainty.
 
 ## Answering "what do you know about <Name>?"
 
-**Call `graph-tools__ask` first** (code mode: `MCP.graphTools.ask({question: "<the user's question, verbatim>"})`)
+**Call `graph-tools__ask` first** (Codex exec uses `tools.graph_tools__ask`, catalog mode uses `MCP.graphTools.ask({question: "<the user's question, verbatim>"})`)
 for any question about a person or the user's life — who someone is, their email/phone, last contact,
 meetings, emails, chats. It resolves the name through the registry and returns one dated, cited evidence
 pack from every store; use the steps below only to dig deeper.

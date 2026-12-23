@@ -363,6 +363,12 @@ def test_circle_skips_ambiguous_account(monkeypatch):
     assert c.target(rule, dict(selected="claude", ready=["claude", "codex"])) == "codex"
 
 
+def test_missing_codex_tool_host_is_not_reported_as_a_subscription_error(monkeypatch):
+    monkeypatch.setattr(ai.subprocess, "run", Mock(return_value=Mock(returncode=2)))
+    with pytest.raises(RuntimeError, match="tool helper"):
+        ai.check_codex_model("subscription", "openai/gpt-6.3-astra")
+
+
 def test_codex_preflight_before_downtime(rig, monkeypatch):
     bot, fake = rig
     monkeypatch.setattr(bot, "profiles", lambda: {"subscription": dict(type="oauth", provider="openai")})
