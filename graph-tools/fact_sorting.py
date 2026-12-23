@@ -23,8 +23,8 @@ of the graph and no second clustering:
    the tier), and to the check's own store by sha256, so the parts pass never asks these facts again.
 5. **Its own budget over all runs**, TOTAL_USD (the store's `sort_usd`), apart from importance's; DESK_LLM_API_KEY
    alone, never the owner's subscription; WORKERS calls at a time. A run that reaches the budget stops and says so.
-6. **The first run is by hand** (`contour_label.py sort`: a parts pass that sorts every such fact). Until one has ended
-   with nothing left, the daily parts pass asks nothing; afterwards it sorts the new ones. The ship never runs it.
+6. **The first run is by hand** (`contour_label.py sort`: a parts pass that sorts every such fact). Until one has asked
+   about every one of them, the daily parts pass asks nothing; afterwards it sorts the new ones. The ship never runs it.
 
     python contour_label.py sort                  the parts pass with every fact in no part sorted
 """
@@ -60,7 +60,7 @@ SECONDS = _env("FACT_SORT_SECONDS", 4 * 3600, int)
 WORKERS = _env("FACT_SORT_WORKERS", 4, int)
 CHARS = 400                # a longer fact stays in no part: its private check would not have read all of it
 SPENT = "sort_usd"         # the store's meta keys: dollars every run has spent,
-DONE = "sort_done"         # whether a run by hand has ended with nothing left (the daily pass sorts only then),
+DONE = "sort_done"         # whether a run by hand has asked about every such fact (the daily pass sorts only then),
 ELSE_ID = "everything_else"  # and Everything else's part id
 BY_MODEL, BY_REPEAT = "sort", "repeat"
 
@@ -300,6 +300,9 @@ class Sorter:
                         if type(e).__name__ == "Held":
                             held = True
                             summary["stopped"] = f"no account may answer: {e}"
+                        elif isinstance(e, L.NoAnswer) and len(batch) > 1:      # one fact of it, mostly: halves,
+                            row, half = 0, len(batch) // 2                      # so the others are still sorted
+                            queue += [(batch[:half], tries), (batch[half:], tries)]
                         else:
                             row += 1
                             why = str(e) if isinstance(e, L.ModelError) else type(e).__name__

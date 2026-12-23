@@ -123,6 +123,10 @@ class ModelError(Exception):
     pass
 
 
+class NoAnswer(ModelError):
+    """The model answered, but refused or wrote no JSON: about these texts, so other texts may still get an answer."""
+
+
 BUSY = (408, 429, 500, 502, 503, 504, 529)      # answers that say "later", not "no"
 
 
@@ -188,7 +192,7 @@ class Model:
                 data = self._post("https://api.anthropic.com/v1/messages", body,
                                   {"x-api-key": self.key, "anthropic-version": "2023-06-01"})
             if data.get("stop_reason") == "refusal":
-                raise ModelError("the model refused")
+                raise NoAnswer("the model refused")
             text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
         else:
             body = {"model": self.model, "response_format": {"type": "json_object"},
@@ -200,7 +204,7 @@ class Model:
         try:
             return json.loads(text[text.find("{"):text.rfind("}") + 1]), usd
         except ValueError as e:
-            raise ModelError("the answer was not JSON") from e
+            raise NoAnswer("the answer was not JSON") from e
 
     def _post(self, url: str, body: dict, headers: dict) -> dict:
         req = urllib.request.Request(url, json.dumps(body).encode(), {**headers, "content-type": "application/json"})
