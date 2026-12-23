@@ -2092,8 +2092,8 @@ pipeline, every action is one its permissions allow).
 | `GET /api/v1/agents/:id` | Bundle with results, rules and the last 100 runs, newest first. |
 | `GET /api/v1/agents/:id/items` | Filter by `status`, sort by `firstSeen` or `lastChanged`, page by `offset` and `limit` (maximum 100). |
 | `GET /api/v1/agents/:id/stream` | SSE with named events, JSON data, step ids and Last-Event-ID replay. Fetch the bundle after reconnecting. |
-| `POST /api/v1/agents/:id/:op` | Owner commands except deletion return a Bundle. Use `start`, `pause`, `resume`, `stop` or `run` with an empty object. Use `edit` with changed fields in any state, `read` with optional item id, `action` with `{item,action,text?}`, or `undo` with `{rule}`. |
-| `POST /api/v1/agents/:id/edit` | Send `{goal,expectedGoal}` to edit the task in place, even during a run. Use the previous text as expectedGoal. A stale edit returns 409. The next run uses the new task (1–4000 characters). Schedule, budget limits, title, emoji, notifications, end conditions, sources and compatible result definitions can change in place. Include `resume:true` to resume a paused, stopped or finished agent with the same request. Spending and end limits still apply. |
+| `POST /api/v1/agents/:id/:op` | Owner commands except deletion return a Bundle. Use `start`, `pause`, `resume`, `stop` or `run` with an empty object. Use `edit` with changed fields while draft or paused, `read` with optional item id, `action` with `{item,action,text?}`, or `undo` with `{rule}`. |
+| `POST /api/v1/agents/:id/edit` | Send `{goal,expectedGoal}` to edit the task in place, even during a run. Use the previous text as expectedGoal. A stale edit returns 409. The next run uses the new task (1–4000 characters). |
 | `POST /api/v1/agents/:id/delete` | Send `{"confirm":true}` to stop scheduling and remove an agent, its revisions, pending proposals, results and history. The chat remains. Returns `{"ok":true}` and closes the stream with a `deleted` event. |
 
 The list omits superseded versions. On the detail URL, `?revisions=1` returns `{currentId, revisions: Agent[]}`
@@ -2107,12 +2107,9 @@ to keep. Supply `{"previousIds":["ag_earlier"]}` explicitly. All entries must co
 have no active job. This retires the selected schedules and carries their recorded spending forward.
 
 The personal-agents skill proposes a draft with a Start card in an owner chat. For revisions the draft tool
-takes `agent.reviseId` from the creation chat or the agent's own chat. The latter targets itself
-by default. A single tap applies a pending update to the original agent, resuming it when indicated.
-Current runs keep their task. The chat, results, feedback and recorded spending stay with the agent.
-To request a resume without changes, send only the id. A null approval means no new card.
-Unstarted drafts can still replace earlier drafts. For independent agents pass `agent.separate=true`.
-Scheduled work runs
+takes `agent.reviseId` from that chat. Edit also binds the next proposal for 15 minutes. A draft can replace
+an earlier draft, but replacing an approved schedule requires a new owner approval. For independent agents
+with the same title, pass `agent.separate=true` explicitly. Scheduled work runs
 as an isolated one-shot OpenClaw job under the bot’s current tool policy. Each new job receives active rules.
 The cards plugin checks scheduled direct messages and asks for single-use approval in the
 agent’s Suslik chat for shell commands, browser interactions and MCP calls. Approval applies to

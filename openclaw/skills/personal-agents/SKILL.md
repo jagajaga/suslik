@@ -21,13 +21,10 @@ If the owner gave a stop date, set ends.date to the first inactive local day. Fo
 condition use ends.condition. Ask for missing search criteria only when a useful draft is impossible.
 
 The draft tool posts a Start card. Summarize the plan and wait. Only the owner can start it.
-To change or resume an existing agent, send its id as `agent.reviseId` and only the settings to change.
-Use the creation chat or the agent's own chat. In its own chat, get the id from `suslik_agent_results`.
-For a restart with no changes send just the id. Never create a copy after an error.
-Show the proposed changes, then wait for the owner to tap Update, Resume or Update and resume.
-If approval is null, report the returned state. The same agent keeps its results, chat and spending.
-A run in progress keeps its instructions. Changes apply to the next run.
-Use `agent.separate=true` only if the owner requested an independent agent.
+Keep the returned id. For edits pass it as `agent.reviseId` in the same chat with the changed details.
+An approved schedule continues until the owner taps Replace and start. Explain that previous spending
+counts toward the new limits. Use `agent.separate=true` only if the owner requested an independent
+agent. If unsure which plan they mean, ask. Never create a parallel automation to work around a conflict.
 Scheduled agents can use the tools and skills available under the bot's policy. Delegate as needed.
 Keep external actions on the approval path, including those done by a worker. For a goal requiring
 visual evidence, declare image, source link, diagram link and gap text fields. Set agent.evidence to

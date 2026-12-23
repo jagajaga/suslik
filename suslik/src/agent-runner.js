@@ -365,7 +365,7 @@ export class AgentRunner {
     if (typeof summary === 'string') {
       run.summary = summary;
       s.job.reported = true;
-      s.job.finished = Boolean(!s.job.endsChanged && agent.ends?.condition && conditionMet === true);
+      s.job.finished = Boolean(agent.ends?.condition && conditionMet === true);
     }
     if (items.length) delete s.job.retryItems;
     try {
