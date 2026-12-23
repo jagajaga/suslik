@@ -10,9 +10,7 @@
 // once and are never logged. Signed changes (turning one of his own on, deleting it) stay connector.on and
 // connector.delete (secrets.js); a backup change arrives with step 2. The old routes are unchanged (aliases, D54).
 // Contract: docs/API.md "Extensions".
-import { aiControlSocket } from './config.js';
 import { readFileSync } from 'node:fs';
-import { aiAccount } from './ai-control.js';
 import { ConnectError, shapeQr, shapeSummary, text } from './connect.js';
 import { SCHEMA_PATH } from './connector-def.js';
 import { outcomeFields, runEndFields, shapeOutcome } from './action-outcome.js';
@@ -301,11 +299,6 @@ export class Extensions {
   get enabled () { return !!this.client?.enabled; }
 
   async one (cid) {
-    if (cid === 'suslik-ai' && aiControlSocket()) {
-      const account = await aiAccount(this.callback);
-      if (!account) throw new ConnectError(503, 'unavailable', 'Reopen Connections to try again.');
-      return shapeExtension(account);
-    }
     return shapeExtension(await this.client.call('GET', `/v1/ext/${id(cid)}`));
   }
 

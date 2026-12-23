@@ -25,8 +25,6 @@ MODES = {
     "codex-key": ("openai-key", "openai/gpt-5.5", "openclaw", "api_key"),
 }
 ROOT = Path(host.LIVE)
-if os.environ.get("SUSLIK_AI_STACK"):
-    host.STACK = os.environ["SUSLIK_AI_STACK"]
 HOME = Path(host.OPENCLAW_DIR)
 STATE = HOME / "state" / "selected-ai"
 SELECTION = STATE / "selected-ai.json"
@@ -101,7 +99,7 @@ def install_worker():
     STATE.mkdir(mode=0o700, exist_ok=True)
     unit = Path.home() / ".config/systemd/user/suslik-selected-ai.service"
     unit.parent.mkdir(parents=True, exist_ok=True)
-    args = [sys.executable, str(Path(__file__).with_name("ai_worker.py").resolve()), str(STATE), host.OPENCLAW_CONTAINER]
+    args = [sys.executable, str(ROOT / "scripts/ai_worker.py"), str(STATE), host.OPENCLAW_CONTAINER]
     if any(any(c in arg for c in '%$"\\\n\r') for arg in args):
         raise ValueError("Unsupported systemd path")
     save(unit, "[Unit]\nDescription=Suslik selected AI\n[Service]\nUMask=0077\nExecStart=" +
@@ -156,8 +154,6 @@ def jobs(bot):
         data = db.execute("SELECT job_json FROM cron_jobs").fetchall()
     for (raw,) in data:
         job = json.loads(raw)
-        if (job.get("state") or {}).get("runningAtMs"):
-            raise RuntimeError("Wait for scheduled work to finish.")
         payload = job.get("payload") or {}
         if payload.get("kind") == "agentTurn" and job.get("sessionTarget") != "main":
             if job.get("runtimeAuthority"):
@@ -207,8 +203,6 @@ def restore_job(system, job, model, prior_profile, default):
 def active_services():
     ps = subprocess.check_output([host.STACK, "ps", "--services", "--status", "running"], cwd=ROOT,
                                  text=True, timeout=60).splitlines()
-    if any("feeder" in service for service in ps):
-        raise RuntimeError("Wait for the current memory import to finish.")
     return [s for s in ("graphiti-mcp", "graph-ui", "suslik-gateway", "meeting-sync", "scheduler") if s in ps]
 
 

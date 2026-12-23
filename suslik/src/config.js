@@ -7,8 +7,6 @@ import path from 'node:path';
 import { parseBotFileRoots } from './files.js';
 import { ANDROID_CERT_SHA256 } from './pair-page.js';
 
-export const aiControlSocket = () => process.env.SUSLIK_AI_CONTROL_SOCKET || '';
-
 /**
  * A secret from the environment, else from a file, else generated into that file (mode 600)
  * on first start. Keeps secrets out of compose files and process listings.

@@ -297,35 +297,3 @@ html.liquid .window img { box-shadow: 0 24px 50px -24px var(--glass-drop); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   html.liquid .card, html.liquid .glass, html.liquid .button.quiet { background: var(--glass-solid); }
 }
-
-/* One question with its options as a list; on the hero, each option goes on at once. */
-.option-field { display: flex; flex-direction: column; gap: 0.6rem; }
-.option-question { margin: 0; font-weight: 600; color: var(--ink); }
-.option-list { display: flex; flex-direction: column; gap: 0.6rem; }
-.option {
-  box-sizing: border-box; width: 100%; display: flex; flex-direction: column; gap: 0.25rem; text-align: left;
-  padding: 0.85rem 1rem 0.85rem 2.6rem; position: relative; cursor: pointer; font: inherit; color: var(--ink-soft);
-  background: var(--grain), var(--field-fill); border: 1px solid var(--field-edge); border-radius: var(--radius-small);
-  transition: border-color 0.15s ease;
-}
-.option.go { padding-left: 1rem; padding-right: 2.4rem; }
-.option:hover { border-color: var(--accent); }
-.option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-/* The radio dot: a ring, filled when picked. The arrow of an option that goes on at once. */
-.option[role="radio"]::before {
-  content: ""; position: absolute; left: 1rem; top: 1.05rem; box-sizing: border-box; width: 1.05rem; height: 1.05rem;
-  border-radius: 50%; border: 2px solid var(--field-edge); background: var(--field-fill);
-}
-.option[aria-checked="true"] { border-color: var(--accent); background: var(--grain), var(--info-fill); }
-.option[aria-checked="true"]::before { border: 0.3rem solid var(--accent); background: var(--accent-ink); }
-.option.go::after {
-  content: ""; position: absolute; right: 1.1rem; top: 50%; width: 0.5rem; height: 0.5rem;
-  border-right: 2px solid var(--ink-soft); border-top: 2px solid var(--ink-soft); transform: translateY(-50%) rotate(45deg);
-}
-.option.go:hover::after { border-color: var(--accent); }
-.option-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; }
-.option-head strong { color: var(--ink); font-weight: 600; }
-.option-tag { font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.45rem; border-radius: var(--radius-chip); color: var(--accent-hover); background: var(--accent-quiet); }
-.option-hint { font-size: 0.92rem; line-height: 1.45; }
-.option-meta { font-size: 0.82rem; color: var(--ink-soft); }
-@media (prefers-reduced-motion: reduce) { .option { transition: none; } }

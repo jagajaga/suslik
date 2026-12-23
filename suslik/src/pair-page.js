@@ -25,7 +25,7 @@ const CODE_RE = new RegExp(`^[${PAIR_ALPHABET}]{8}$`);
 
 /** The look both of Suslik's pages share: tokens, background, THE card, THE button. */
 export const LOOK = readFileSync(new URL('../assets/look.css', import.meta.url), 'utf8');
-export const MASCOT = `data:image/webp;base64,${readFileSync(new URL('../assets/mascot.webp', import.meta.url)).toString('base64')}`;
+const MASCOT = `data:image/webp;base64,${readFileSync(new URL('../assets/mascot.webp', import.meta.url)).toString('base64')}`;
 
 // This page's own layout, in the look's terms only (suslik/test/pair-page.test.js: no colour and no token of its own).
 // Laid out like the setup page on a phone: the figure's head above the card, the card's buttons full width.

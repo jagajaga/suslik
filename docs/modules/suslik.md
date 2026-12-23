@@ -85,8 +85,9 @@ timer or cron on the host. `python3 scripts/anthropic_failover.py status` shows 
 
 ### One AI account for the whole assistant
 
-On an existing Linux install the owner can use **Connections → AI account** or a private terminal.
-The web installer still offers Claude sign-in and API keys. This feature is experimental.
+On an existing hardened Linux install, the owner can switch the assistant from a private terminal.
+The web installer still offers Claude sign-in and API keys. The first Codex sign-in needs an interactive
+terminal. This feature is experimental. Use a test install first.
 
 | Mode | Account | Model |
 | --- | --- | --- |
@@ -106,21 +107,11 @@ model and account overrides. API modes can bill for background work as well as m
 2. As the deployment user in the live project directory, run `python3 scripts/ai_switch.py install-worker`
    once. This starts a systemd user service for local text requests. The service uses a private Unix
    socket and has no network listener. Keep the systemd user manager running after logout.
-3. To enable the app control, run `python3 scripts/ai_control.py install` as the same user. Set
-   `SUSLIK_AI_CONTROL_DIR` to the absolute path of `~/.local/state/suslik/ai-control` in
-   `config/instance.env` and recreate suslik-gateway. Only that gateway gets the control socket.
-   The owner’s app opens a single-use link valid for ten minutes. Keep it private.
-4. In Connections → AI account choose My ChatGPT subscription → Connect Codex. Enter the code on OpenAI’s site.
-   Return to the same tab, choose Continue and confirm the switch. Connecting alone keeps the existing
-   selection. The browser session lasts 30 minutes. Reopen Connections if it expires.
-
-**Terminal alternative after step 2**
-
-1. Run `python3 scripts/ai_switch.py plan codex` to preview settings. Replace `codex` with any mode above.
-2. When no live call or import is running, run `python3 scripts/ai_switch.py use codex`.
+3. Run `python3 scripts/ai_switch.py plan codex` to preview settings. Replace `codex` with any mode above.
+4. When no live call or import is running, run `python3 scripts/ai_switch.py use codex`.
    **This stops the assistant during sign-in.** Follow the device prompt in your own browser.
    Keep the terminal open. Never send a device code or key in chat. A saved matching profile is reused.
-3. Check `python3 scripts/ai_switch.py status` for the selection and job count.
+5. Check `python3 scripts/ai_switch.py status` for the selection and job count.
 
 Each switch uses a model probe, checks the account order and updates scheduled jobs. On an error
 the command attempts to restore the previous settings and job bindings. If recovery fails, inspect
