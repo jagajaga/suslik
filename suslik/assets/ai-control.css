@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Use the shared Suslik look. Only the arrangement of the account rows lives here. */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { min-height: 100vh; }
+body { margin: 0; line-height: 1.4; }
+main { width: min(100%, 32rem); margin: auto; padding: 1.5rem 1rem 2rem; }
+header { margin: 0 0 1rem .5rem; color: var(--ink-soft); font-weight: 600; }
+.card + .card, #options { margin-top: .9rem; }
+.card h3, .row b { color: var(--accent); }
+#status, .foot { font-size: .94rem; }
+#keys, #subscriptions { display: grid; gap: .55rem; }
+.card .row { display: flex; justify-content: space-between; align-items: center; text-align: left; gap: .6rem; padding: .75rem 1rem; }
+.row small { display: block; color: var(--ink-soft); margin-top: .2rem; font-weight: 400; }
+.row b { font-size: .94rem; font-weight: 600; }
+#code { text-align: center; font: 700 1.6rem monospace; letter-spacing: .06em; overflow-wrap: anywhere; }
+a.button { text-decoration: none; }

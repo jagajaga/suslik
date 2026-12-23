@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" class="liquid"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI account · Suslik</title><style>/* css */</style>
+<main>
+<header>Suslik · Connections</header>
+<section class="card">
+<h1>AI account</h1>
+<p>Choose one account for chats, agents, scheduled tasks and memory processing.</p>
+<section id="status" role="status">Checking your accounts…</section>
+</section>
+<section id="options" hidden>
+<section class="card"><h3>Subscriptions</h3><div id="subscriptions"></div></section>
+<section class="card"><h3>API keys</h3><div id="keys"></div>
+<p class="foot">API usage is billed separately. Manage API keys in Suslik’s Secrets settings.</p></section>
+</section>
+<section class="card" id="pair" hidden>
+<h2>Connect Codex</h2>
+<p>Enter this code on OpenAI’s sign-in page. Return here after approving access.</p>
+<strong id="code"></strong>
+<a class="button" href="https://auth.openai.com/codex/device" rel="noopener noreferrer" target="_blank">Open OpenAI ↗</a>
+<p class="foot">Keep this tab open. Connecting leaves your current account in use.</p>
+</section>
+<section class="card" id="confirm" hidden>
+<h2 id="question"></h2>
+<p id="billing"></p><p>Suslik will restart briefly and check the new account. Wait for any active chats to finish first.</p>
+<button class="button" id="switch">Switch account</button>
+<button class="button quiet" id="cancel">Cancel</button>
+</section>
+</main><script>/* js */</script></html>
