@@ -7,6 +7,7 @@ import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from unittest.mock import Mock
@@ -20,6 +21,13 @@ import ai_worker
 import subscription_cap
 
 ROUTE = dict(mode="codex", generation="active", model="openai/gpt-6.3-astra", runtime="openclaw")
+
+
+@pytest.fixture
+def tmp_path():
+    """Short: a Unix socket's path holds 107 bytes, and a CI runner's own temporary directory can be longer."""
+    with tempfile.TemporaryDirectory(prefix="ai", dir="/tmp") as d:
+        yield Path(d)
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
