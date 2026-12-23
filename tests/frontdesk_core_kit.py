@@ -43,9 +43,10 @@ def _write_key(d, component, priv):
     CH.write_atomic(os.path.join(d, "keys", component, "key"), scalar.encode(), mode=0o600)
 
 
-def facts_answer(q: str, kw: dict, texts: dict, expired=()) -> list:
+def facts_answer(q: str, kw: dict, texts: dict, expired=(), days=None) -> list:
     """What the graph answers desk-export's fact queries from `texts` (uuid -> fact): by uuid (graph_facts), by words
-    (graph_candidates: Memgraph's toLower folds Latin letters only, as here), and their count (graph_total)."""
+    (graph_candidates: Memgraph's toLower folds Latin letters only, as here), and their count (graph_total). `days`:
+    uuid -> (valid_at, invalid_at) as the graph writes them."""
     low = {k: "".join(c.lower() if c.isascii() else c for c in t) for k, t in texts.items()}
     if "UNWIND $ts" in q:
         return [{"t": x, "n": sum(1 for v in low.values() if x in v)} for x in kw["ts"]]
@@ -53,7 +54,8 @@ def facts_answer(q: str, kw: dict, texts: dict, expired=()) -> list:
         return [{"n": len(texts)}]
     if "ts" in kw:
         live = "expired_at IS NULL" in q                # `expired`: facts a newer one replaced (expired_at set)
-        return [{"uuid": k, "fact": texts[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])
+        since = {k: dict(zip(("since", "ended"), (days or {}).get(k, (None, None)))) for k in texts}
+        return [{"uuid": k, "fact": texts[k], **since[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])
                 and not (live and k in expired)]
     return [{"uuid": k, "fact": texts[k], "envelope": None} for k in kw.get("keys", []) if k in texts]
 

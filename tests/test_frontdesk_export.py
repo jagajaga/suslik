@@ -351,6 +351,7 @@ def test_part_rows_are_his_sorted_facts_in_a_part_his_circle_ticks_and_never_a_p
              ("u-moved", "Alex works days.", ["ct_open"], 1, [], False)]
     labels = _labels(C, items)
     facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
+    facts["u-general"]["since"] = "2020-11-05"                 # told to the drafter with the fact
     facts["u-moved"] = {"text": "Alex works days and nights.", "envelope": None}     # changed since it was labelled
     reg = PE.load_registry(shop.dir)
     check = PE.PersonCheck(reg, *PE.graph_person_names(FakeDriver()))
@@ -371,7 +372,7 @@ def test_part_rows_are_his_sorted_facts_in_a_part_his_circle_ticks_and_never_a_p
              if r["text"] == WORK]
     assert row == {"v": 1, "k": "part", "id": f"p:{PERSON}:edge:u-general", "person": PERSON, "key": "edge:u-general",
                    "contours": ["ct_open"], "tier": 1, "never": [], "private": False, "text": WORK,
-                   "sha256": C.sha256(WORK)}
+                   "sha256": C.sha256(WORK), "since": "2020-11-05", "ended": None}
 
 
 def test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separate_storage(shop):

@@ -113,8 +113,14 @@ def _variants(stems: list) -> list:
     return out
 
 
+def day_of(at) -> str | None:
+    """The date of a time the graph wrote ("2020-11-05T10:55:00…"), None without one."""
+    s = str(at or "")[:10]
+    return s if S.iso_day(s) else None
+
+
 def graph_candidates(driver, words: list) -> dict:
-    """uuid -> {text} of every RELATES_TO edge whose text holds one of the words' stems (wants.stem): all of them, so
+    """uuid -> {text, since, ended (the days the graph has it true from and to)} of every RELATES_TO edge whose text holds one of the words' stems (wants.stem): all of them, so
     a stem's count among them is its count in the whole graph (BM25's idf). A fact a newer one replaced (expired_at
     set) is left out; one about something that has ended (invalid_at) stays, a good answer to "how was it"."""
     stems = sorted({WN.stem(w) for w in words})
@@ -123,9 +129,11 @@ def graph_candidates(driver, words: list) -> dict:
         return out
     with driver.session() as s:
         for r in s.run("MATCH ()-[e:RELATES_TO]->() WHERE e.expired_at IS NULL "
-                       "AND any(t IN $ts WHERE toLower(e.fact) CONTAINS t) RETURN e.uuid AS uuid, e.fact AS fact", ts=_variants(stems)):
+                       "AND any(t IN $ts WHERE toLower(e.fact) CONTAINS t) RETURN e.uuid AS uuid, e.fact AS fact, "
+                       "toString(e.valid_at) AS since, toString(e.invalid_at) AS ended", ts=_variants(stems)):
             if r["uuid"]:
-                out[r["uuid"]] = {"text": r["fact"] or "", "envelope": None}
+                out[r["uuid"]] = {"text": r["fact"] or "", "envelope": None, "since": day_of(r.get("since")),
+                                  "ended": day_of(r.get("ended"))}
     return out
 
 
@@ -414,7 +422,8 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
                 have.add(f"edge:{key}")
                 mine.append({"v": 1, "k": "part", "id": f"p:{w['person']}:edge:{key}", "person": w["person"],
                              "key": f"edge:{key}", "contours": cs, "tier": tier, "never": never,
-                             "private": TK.starts_unticked(never), "text": text, "sha256": C.sha256(text)})
+                             "private": TK.starts_unticked(never), "text": text, "sha256": C.sha256(text),
+                             "since": facts[key].get("since"), "ended": facts[key].get("ended")})
     return out
 
 

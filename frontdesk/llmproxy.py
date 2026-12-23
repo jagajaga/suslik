@@ -76,7 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
-           "draft": "98e7ffa8a72af85c0b8fedf0085b942e7f138a5353bfbbab7434e9886316609a"}
+           "draft": "d335b32166ed18988b275ddd066ce802cb2b49faaf343e38df52f6ed47ae7fbb"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
@@ -816,7 +816,10 @@ def fact_line(o: dict) -> str:
         where = o.get("city") if o.get("precision") == "city" and isinstance(o.get("city"), str) else o.get("country")
         return f"Away {_day_name(o['from'])} to {_day_name(o['to'])}: in {where}"
     if o["k"] == "part":                 # not for quoting: what the owner may be asked to approve in a reply
-        return f'A fact about the owner, to use in your own words, never quoted: "{o["text"]}"'
+        when = [f"known since {o['since']}"] if o.get("since") else []
+        when += [f"ended {o['ended']}"] if o.get("ended") else []
+        return (f"A fact about the owner, to use in your own words, never quoted{' (' + ', '.join(when) + ')' if when else ''}"
+                f': "{o["text"]}"')
     said = "The owner's own words" if o.get("kind") == "statement" else "A fact the owner marked may be quoted"
     return f'{said}: "{o["text"]}"'
 

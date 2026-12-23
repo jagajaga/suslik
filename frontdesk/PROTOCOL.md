@@ -530,10 +530,11 @@ release objects:
   - `sha256` is the hash that mark binds: the salted content hash for a statement, or hex(H(UTF-8 text)) for a fact.
   - `salt` is the statement's content salt (`null` for a fact), so a sender recomputes the salted hash from `text`.
 - **Part row**: `{v, k: "part", id: "p:<person>:edge:<uuid>", person, key: "edge:<uuid>", contours, tier, never: [],
-  text, sha256, export_seq, heads, not_after}`, in `release/<person>/parts/<sha256(id)>.json`.
+  text, sha256, since, ended, export_seq, heads, not_after}`, in `release/<person>/parts/<sha256(id)>.json`.
   - One of his facts as the labeller sorted it (graph-tools/contour_label.py): `contours` its parts, `tier` how
     detailed it is (1 general to 3 specific), `never` the never-without-asking categories it touches (only an empty
-    list is ever signed). `sha256` is hex(H(UTF-8 text)).
+    list is ever signed). `sha256` is hex(H(UTF-8 text)). `since` and `ended` are the days the graph has it true from
+    and to ("YYYY-MM-DD", or null), so that the drafter tells an old fact as of its time.
   - desk-export signs one for each person in a circle signed with `policy.set3` that ticks it (`ticks.fact_in`: a
     part of it ticked, the fact not unticked there, a private one ticked by itself), in that one circle; never one about someone else, naming someone, in separate
     storage, unsorted, labelled before the labeller asked its tier, or not canonical; the newest 400 at most.
