@@ -68,13 +68,18 @@ def asked(kit, text="Free for a call next Wednesday afternoon?", lang="en", owne
 
 
 def context(kit, person=None, days=("2027-01-20", "2027-01-21", "2027-01-22")):
-    """What desk-core hands the proxy for a person: rows from the release store as the signers wrote them."""
+    """A draft request for a person: his day rows and manifest as the day signer wrote them. desk-core hands the
+    proxy his part rows alone; the proxy reads whatever a request carries with the senders' row check."""
     from core_release import ReleaseStore
     store = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock())
     person = person or kit.person
-    rows = [store.day(person, d) for d in days]
-    return {"rows": [r for r in rows if r is not None], "manifest": store.day_manifest(person), "hisdays": None,
-            "parse": None}
+    rows = []
+    for d in days:
+        path = os.path.join(kit.dir, "days", person, f"{d}.json")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                rows.append(json.load(f))
+    return {"rows": rows, "manifest": store.day_manifest(person), "hisdays": None, "parse": None}
 
 
 def draft(proxy, kit, ctx=None, **kw):

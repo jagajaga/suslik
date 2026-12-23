@@ -1294,9 +1294,9 @@ def manifest_code(scene, manifest, state=None, now=NOW):
     return "ok"
 
 
-def old_state(scene):
-    """A reader that has seen no head newer than the chains as they are now."""
-    return scene.state({"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")})
+def heads_now(scene):
+    """The newest heads a reader has seen while the chains are as they are now (it reads the chains later)."""
+    return {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
 
 
 def test_hours_go_only_to_someone_who_may_hear_the_city(scene):
@@ -1340,10 +1340,10 @@ def test_quotes_must_be_marked_for_this_person(scene):
     bad = scene.w.quote_row(PERSON, "st_1", "statement", "I mostly drive to work.", P.hx(scene.st_content),
                             scene.st_mark, salt="c2FsdHNhbHRzYWx0c2FsdA")
     assert row_code(scene, bad) == "quote_hash"
-    old = old_state(scene)
+    old = heads_now(scene)
     scene.w.commit("release", "statement.mark", "statement:st_1", {
         "sha": P.hx(scene.st_content), "contours": ["ct_open"], "receivers": {"circles": [], "people": ["pe_eve"]}})
-    assert row_code(scene, q, state=old) == "quote_not_marked"
+    assert row_code(scene, q, state=scene.state(old)) == "quote_not_marked"
     assert row_code(scene, q) == "older_than_head"           # and a fresh head refuses the old row anyway
 
 
@@ -1364,10 +1364,10 @@ def test_a_quote_marked_for_someone_else_is_refused(scene):
 def test_a_trip_needs_its_confirmed_record(scene):
     trip = scene.rows()[-1]
     assert row_code(scene, trip) == "ok"
-    old = old_state(scene)
+    old = heads_now(scene)
     scene.w.commit("release", "trip.confirm", "trip:tr_1", {"trip": "tr_1", "sha": None, "contours": [],
                                                                   "deleted": True})
-    assert row_code(scene, trip, state=old) == "trip_not_confirmed"
+    assert row_code(scene, trip, state=scene.state(old)) == "trip_not_confirmed"
 
 
 def test_his_own_word_overrides_a_found_trip(scene):
@@ -1375,18 +1375,18 @@ def test_his_own_word_overrides_a_found_trip(scene):
     the found trip's row no longer goes, though the day signer signed it before."""
     row = found_row(scene)
     assert row_code(scene, row) == "ok"
-    old = old_state(scene)
+    old = heads_now(scene)
     scene.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": None, "contours": [],
                                                                 "deleted": True})
-    assert row_code(scene, row, state=old) == "trip_overridden"
+    assert row_code(scene, row, state=scene.state(old)) == "trip_overridden"
     other = "tf_" + "2e" * 16
     row = found_row(scene, tid=other)
     assert row_code(scene, row) == "ok"
-    old = old_state(scene)
+    old = heads_now(scene)
     scene.w.commit("release", "trip.confirm", f"trip:{other}", {
         "trip": other, "sha": scene.w.content('{"from": "2027-01-20", "to": "2027-01-22"}'), "contours": ["ct_open"],
         "deleted": False})
-    assert row_code(scene, row, state=old) == "trip_overridden"
+    assert row_code(scene, row, state=scene.state(old)) == "trip_overridden"
 
 
 def test_not_right_holds_for_those_days_whatever_the_found_trips_id(scene):
@@ -1396,14 +1396,14 @@ def test_not_right_holds_for_those_days_whatever_the_found_trips_id(scene):
     third, fourth = "tf_" + "3d" * 16, "tf_" + "4c" * 16
     row = found_row(scene, tid=third)
     assert row_code(scene, row) == "ok"
-    old = old_state(scene)
+    old = heads_now(scene)
     scene.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": None, "contours": [],
                                                                 "deleted": True})
-    assert row_code(scene, row, state=old) == "ok"                               # no dates: its own id only
+    assert row_code(scene, row, state=scene.state(old)) == "ok"                               # no dates: its own id only
     scene.w.commit("release", "trip.confirm", f"trip:{fourth}", {
         "trip": fourth, "sha": None, "contours": [], "deleted": True, "from": "2027-01-21", "to": "2027-01-24",
         "country": "DE"})
-    assert row_code(scene, row, state=old) == "trip_overridden"
+    assert row_code(scene, row, state=scene.state(old)) == "trip_overridden"
     assert row_code(scene, found_row(scene, tid=third, frm="2027-01-24", to="2027-01-25")) == "trip_overridden"
     assert row_code(scene, found_row(scene, tid=third, frm="2027-01-25", to="2027-01-26")) == "ok"   # the next day
     assert row_code(scene, found_row(scene, tid=third, frm="2027-01-19", to="2027-01-20")) == "ok"   # the day before
@@ -1441,14 +1441,14 @@ def test_a_contour_change_voids_quote_and_trip_confirmations(scene):
     """§5.5 merge/split/description: quotable and trip confirmations signed before it no longer hold."""
     q, trip = scene.quote(), scene.rows()[-1]
     assert row_code(scene, q, trip) == "ok"
-    old = old_state(scene)
+    old = heads_now(scene)
     scene.w.commit("release", "contours.set", "contours", {"contours": [
         {"id": "ct_open", "version": 2, "never_out": False, "quotable_ok": True, "separate_storage": False,
          "deleted": False},
         {"id": "ct_never", "version": 1, "never_out": True, "quotable_ok": False, "separate_storage": False,
          "deleted": False}]})
-    assert row_code(scene, q, state=old) == "contour_changed"
-    assert row_code(scene, trip, state=old) == "contour_changed"
+    assert row_code(scene, q, state=scene.state(old)) == "contour_changed"
+    assert row_code(scene, trip, state=scene.state(old)) == "contour_changed"
     rel = S.release_state(scene.w.state())
     assert not rel.marks_hold(["ct_open"], rel.contours["ct_open"]["seq_changed"])
     assert rel.marks_hold(["ct_open"], rel.contours["ct_open"]["seq_changed"] + 1)

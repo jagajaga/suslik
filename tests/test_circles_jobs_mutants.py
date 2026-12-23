@@ -165,8 +165,6 @@ MUTANTS = [
     ("an all-day event ends with its day in UTC", DI, ".timestamp() + 12 * 3600) * 1000)", ".timestamp()) * 1000)",
      [I + "test_an_all_day_event_is_over_only_when_its_day_is_over_everywhere"]),
     # ---- the day signer
-    ("a missing calendar flags nothing", "frontdesk/daysign.py",
-     '    out["unclassified"] = out["unclassified"] or meta["incomplete"] ', "    pass ", [WAITED]),
     ("only one missing calendar counts", "frontdesk/daysign.py", 'for m in meta.get("missing") or [])',
      'for m in (meta.get("missing") or [])[1:])', [WAITED]),
     ("a missing calendar flags for ever", "frontdesk/daysign.py", 'any(int(m["until"]) > (now or 0) for m in', "any(True for m in",

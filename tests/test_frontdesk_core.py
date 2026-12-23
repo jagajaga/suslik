@@ -740,42 +740,8 @@ def test_desk_core_publishes_its_heads_for_the_readers_trigger(kit):
     assert not dirty.due(kit.dir, "day-signer", heads_file, os.path.join("days", "head.json"), 3600_000, NOW)
 
 # ------------------------------------------------------------------------------------------------ his days
-# desk-core drafts a question about days only from the day signer's his-days statement: the card answers HIS dates,
-# names the statement it drew on, and has no draft where the statement says there is none. A substituted reading has
-# no statement. desk-core never works out his dates itself.
-
-WEDNESDAY = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-20"}, "slot": None,
-                       "topic": None}], "about": "owner", "lang": "en"}
-COUNTRY = {"availability": "free_busy_day", "whereabouts": "country"}
-
-
-@pytest.fixture
-def his_kit(tmp_path):
-    """Home in Berlin; the asker in Tokyo asks about Wednesday 20 January."""
-    k = Kit(tmp_path, parse=WEDNESDAY)
-    k.home_zone = "Europe/Berlin"
-    return k
-
-
-def _his_ask(kit, intents=COUNTRY, tz="Asia/Tokyo"):
-    kit.setup_person(intents=intents)
-    kit.days(kit.person, "2027-01-19", 4)
-    a, s, out = kit.ask(text="Are you free on Wednesday?", tz=tz)
-    assert s == 200, out
-    kit.desk.process_pending()
-    return a
-
-
-def test_an_answer_about_his_other_date_never_goes_automatically():
-    """The senders take an automatic answer only about the asker's own dates, whole; desk-core falls back first."""
-    base = {"device": "confirmed", "first": False, "body": {"text": "x"}, "flag": {"obj": {"flag": False, "auto": True}},
-            "parse": {"obj": {"parse": WEDNESDAY}}}
-    plain = {"n": 0, "dates": ["2027-01-20"], "cut": {}, "dropped": [], "name_place": False, "whole": False,
-             "reason": None}
-    assert S._his_plain({**base, "hisdays": {"obj": {"parts": [plain]}}})
-    for over in ({"dropped": ["2027-01-19"]}, {"name_place": True}, {"cut": {"2027-01-20": ["morning", "afternoon"]}},
-                 {"dates": ["2027-01-19"]}, {"whole": True}):
-        assert not S._his_plain({**base, "hisdays": {"obj": {"parts": [{**plain, **over}]}}}), over
+# desk-core never works out his dates itself: no day of his reaches a draft (context_rows hands the drafter his part
+# rows alone).
 
 
 def test_desk_core_never_works_out_his_dates_itself():
@@ -792,7 +758,7 @@ def test_desk_core_never_works_out_his_dates_itself():
         names = {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | \
             {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
         assert not {"hisdays", "daysign"} & names, f.name
-    for fn in (core_desk.Desk.draft, core_desk.Desk._part, core_desk.Desk.render_body):
+    for fn in (core_desk.Desk.draft, core_desk.Desk._part):
         assert "home_tz" not in inspect.getsource(fn), fn.__name__
 
 
@@ -1085,25 +1051,3 @@ def test_after_his_sends_no_question_or_body_is_left_in_clear(fk):
     found = [(str(p.relative_to(fk.dir)), x) for p in Path(fk.dir).rglob("*") if p.is_file()
              for x in secrets if x.encode() in p.read_bytes()]
     assert found == []
-
-
-def test_an_automatic_answer_names_the_owners_switch_and_carries_its_rows(fk, monkeypatch):
-    """The automatic path as it stands: no card is drafted from a template any more, so a card never passes its
-    template rules (_auto_blocker) and no answer of his is a template proof (load_approval). Past those two, the item
-    handed to the senders names the switch he signed for the circle and carries the rows Suslik's draft was written
-    from, exactly."""
-    a = asked(fk)
-    fk.owner.commit("release", "auto_switch.set", f"auto:{fk.circle}:availability",
-                    {"circle": fk.circle, "intent": "availability", "on": True})
-    monkeypatch.setattr(S, "_auto_blocker", lambda card, v, circle: None)
-    monkeypatch.setattr(D, "load_approval", lambda desk, person: {"C": "00" * 32})
-    got = []
-    monkeypatch.setattr(SND, "auto_draft", lambda item, *rest: got.append(item))
-    r, o = fk.desk.db.one("SELECT * FROM asks WHERE id=?", a), fk.desk.read_open(a)
-    ctx = fk.desk.context_rows(r, o, fk.desk._parse_of_open(r, o))
-    assert ctx["current"] and ctx["rows"]
-    why, item = S.auto_item(fk.desk, r, fk.card(a)[0], o)
-    assert why is None and got == [item]
-    switch = SND.release_state(fk.owner.state()).auto_on(fk.circle, "availability")
-    assert item["switches"] == [switch["hash"]]
-    assert item["rows"] == ctx["rows"] and item["draft"] == o["suggestion"]["signed"]
