@@ -44,7 +44,6 @@ def canonical(desk: Desk, text: str, langs: tuple) -> str:
     return " ".join(t.split())
 
 
-RELEASE_DELAY_MS = 45 * 60_000                 # a digest's automatic answers go this long after it (§7.2)
 DECLINE_KEEP_MS = 15 * 60_000                  # a quiet Decline keeps its card this long for "Tell {person} no"
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "digest_groups.json"),
           encoding="utf-8") as _f:
@@ -440,7 +439,7 @@ def withdraw_flagged(desk: Desk) -> int:
     he did not sign with that line shown (`flagged`)."""
     from core_release import ReleaseStore
     store, n = None, 0
-    for d in desk.db.q("SELECT * FROM decisions WHERE state='queued' AND kind IN ('template', 'auto')"):
+    for d in desk.db.q("SELECT * FROM decisions WHERE state='queued' AND kind='template'"):
         payload = json.loads(d["payload"] or "{}")
         cur = payload.get("cursor")
         if payload.get("waits") or not isinstance(cur, int) or payload.get("withdrawn") == cur:
@@ -489,10 +488,8 @@ def resume_suspended(desk: Desk, asker: str) -> None:
 
 def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
     """The refused item with its rows, manifest and flag fetched again, or None if what the owner signed (the body
-    and preview hashes; for an automatic answer, the switches and the body) would no longer come out of them."""
+    and preview hashes) would no longer come out of them."""
     fresh = desk.fresh_flag(card)
-    if item.get("type") == "auto" and item.get("draft") is not None:
-        return _rematerialise_draft(desk, r, card, item, fresh)
     if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] != "template":
         return {**item, "flag": fresh}                   # his own words and the polite no tell no days: no flag needed
     if desk.told_range(card["parts"]) is not None and \
@@ -514,44 +511,7 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
             return None
         return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],
                 "quotes": mat["quotes"]} | {"hisdays": mat["hisdays"]}
-    if item.get("type") == "auto":
-        mat = material(desk, r, None, card)
-        if mat is None or (mat["flag"] or {}).get("obj", {}).get("auto") is not True:
-            return None
-        circle = SND.auto_circle(mat["rel"], card["person"], [p["intent"] for p in card["parts"]],
-                                 set(item.get("switches") or []))
-        switches = sorted({(mat["rel"].auto_on(circle, p["intent"]) or {}).get("hash") for p in card["parts"]}
-                          - {None}) if circle else None
-        b = desk.render_body(mat["parse"], None, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
-                             mat["rel"], r, mat["his"])
-        if switches != item["switches"] or b is None or b["text"] != (card.get("body") or {}).get("text"):
-            return None
-        return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],
-                "hisdays": mat["hisdays"]}
     return None
-
-
-def _rematerialise_draft(desk: Desk, r, card: dict, item: dict, flag) -> dict | None:
-    """Suslik's draft going by itself, with the rows it was written from, the manifest, his-days statement and flag
-    fetched again: only while every check of it still passes as at its release (sender.auto_draft), so each row still
-    says what it said when the draft was written."""
-    from core_release import ReleaseStore
-    o = desk.read_open(r["id"])
-    if o is None:
-        return None
-    ctx = desk.context_rows(r, o, desk._parse_of_open(r, o))
-    if not ctx["current"]:
-        return None
-    new = {**item, "rows": ctx["rows"], "manifest": ctx["manifest"], "flag": flag, "hisdays": ctx["hisdays"]}
-    st = desk.state()
-    store = ReleaseStore(desk.dir, st.components, desk.clock())
-    try:
-        SND.auto_draft(new, SND.release_state(st), r["person"], card["parse"]["obj"], r["lang"], r["ask_sha256"],
-                       r["asker"], (store.day_head or {}).get("obj"), (store.export_head or {}).get("obj"),
-                       SND.Ledger(), desk.clock())
-    except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError, IndexError):
-        return None
-    return new
 
 
 def delivered(desk: Desk, b: dict) -> dict:
@@ -1245,11 +1205,6 @@ def queue_signed_for_gate(desk: Desk, signed: dict, kind: str = "narrow", leaves
 
 # ------------------------------------------------------------------------------------------------ the digest
 
-def _summary(desk: Desk, day: str) -> dict | None:
-    import core_sched as S
-    return S.read_summary(desk, day)
-
-
 def digest_times(v: F.View) -> list:
     """The owner's digest times ("HH:MM" in his home zone, settings `digest`), or the two by default."""
     times = (v.settings.get("digest") or {}).get("times") if isinstance(v.settings.get("digest"), dict) else None
@@ -1311,8 +1266,7 @@ def digest(desk: Desk) -> dict:
                 except (OSError, P.ProtoError, KeyError, TypeError):
                     continue
     return {"at": last // 1000 if last else None, "next_at": nxt // 1000 if nxt else None,
-            "release_at": (last + 45 * 60_000) // 1000 if last else None, "ready": ready,
+            "ready": ready,
             "counts": {"ready": len(ready), "no_draft": by["needs_answer"], "review": by["review"], "held": by["held"],
                        "expiring": len(expiring)},
-            "expiring": expiring, "questions": questions, "marks": desk.marks(),
-            "summary": _summary(desk, today.isoformat())}
+            "expiring": expiring, "questions": questions, "marks": desk.marks()}

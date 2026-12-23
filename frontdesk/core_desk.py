@@ -145,12 +145,11 @@ def _shows(text) -> bool:
 
 class Desk:
     def __init__(self, circles_dir: str, host: str = "", llm=None, clock=now_ms, ttl_ms: int = DEFAULT_TTL_MS,
-                 audit_days: int = 365, rng=None, auto_answers: bool = False, drafter=None):
+                 audit_days: int = 365, rng=None, drafter=None):
         self.dir, self.host, self.llm, self.clock = circles_dir, host, llm, clock
         self.drafter = drafter                              # desk-llm's /v1/draft (core.drafter_client), or none
         self._suggest_looked = 0                            # when suggest_again last looked for new facts
         self.ttl_ms, self.audit_days = ttl_ms, audit_days
-        self.auto_answers = auto_answers                    # phase 3 can be switched on at all (core.py's SETTINGS)
         self.rng = rng or random.SystemRandom()
         self.db = DB(os.path.join(circles_dir, "desk", "circles.db"))
         self.open_dir = os.path.join(circles_dir, P.OPEN_DIR)
@@ -522,8 +521,6 @@ class Desk:
                 if r.body.get("on") is False:
                     import core_decide as D
                     D.resume_suspended(self, r.body["asker"])
-        import core_sched
-        core_sched.auto_off(self)            # a card that stopped going by itself says so now, not at the next tick
 
     def marks(self) -> list:
         """Every reader's signed mark (marks/<reader>/mark.cbor, PROTOCOL.md §9), passed on unread."""

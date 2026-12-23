@@ -347,8 +347,6 @@ def owner_router(desk: Desk) -> Router:
                           "refusal": desk.refusal_body(x), "partial": _partial(desk, x, card),
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
                           "learned": S.learned(desk, card),
-                          # whether Suslik's draft goes by itself, and when, unless he answers first
-                          "auto": S.auto_view(desk, x, card) if x["state"] == "open" else None,
                           **(_waits(w, card, held_by, unset, desk.clock()) if x["state"] == "open" else NO_WAIT),
                           # an ask that came back is as open as any other: what became of the answer before says nothing
                           "decided": None if x["state"] in ("open", "declined") else _decided(w, d, held_by),
@@ -424,11 +422,10 @@ def owner_router(desk: Desk) -> Router:
             out.append({"id": cid, "members": members, "policy": c.get("policy") if c.get("set3") else None,
                         "blocks": bool((rel.policies.get(cid) or {}).get("blocks")),
                         # `blocked`: those of its people on a list that blocks (sender.blocked_by), who get
-                        # nothing from this circle either, its automatic answers included: the app shows each with
+                        # nothing from this circle either: the app shows each with
                         # `circle.member.blocked` ({circle}: the blocking lists' names) instead of as a member
                         "blocked": _blocked_members(rel, members, cid),
-                        "urgent": bool(c.get("urgent")), "budgets": v.budgets.get(cid),
-                        "auto": S.auto_rows(desk, cid)})
+                        "urgent": bool(c.get("urgent")), "budgets": v.budgets.get(cid)})
         named = [{"id": k, "never_out": bool(c.get("never_out")), "quotable_ok": bool(c.get("quotable_ok")),
                   "name_sha": v.contour_names.get(k)}      # his signed name's hash (op contour.name); null: none yet
                  for k, c in v.contours.items() if not c.get("deleted")]
@@ -456,37 +453,6 @@ def owner_router(desk: Desk) -> Router:
                 out.append({"person": p, "by": by})
         return out
 
-    def _auto_leaves(checked, circles) -> None:
-        """The auto_switch.set leaves of a save: each for a circle this save is about, and on only where automatic
-        answers are available, for a template intent the circle grants above `none` as it is after this save
-        (_intents_after): a switch over nothing shared would answer nothing."""
-        v = desk.view()
-        for i in checked["changes"]:
-            body = i["leaf"]["body"]
-            if i["leaf"]["op"] != "auto_switch.set":
-                continue
-            if body.get("circle") not in circles:
-                raise HttpError(400, "bad_leaf", "a leaf names another circle")
-            if body.get("on") and not desk.auto_answers:
-                raise HttpError(409, "auto_unavailable", words(_lang(desk))["auto.unavailable"])
-            if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:
-                raise HttpError(422, "not_template", "only template intents answer automatically")
-            if body.get("on") and not RN.granted(_intents_after(checked, body["circle"], v), body["intent"]):
-                raise HttpError(422, "auto_ungranted", "the circle shares nothing of this kind of question")
-
-    def _intents_after(checked, circle, v) -> dict:
-        """The circle's {intent: level} once this save is applied: its last policy leaf here, else its policy now."""
-        pol = (v.circles.get(circle) or {}).get("policy") or {}
-        for i in checked["changes"]:
-            b = i["leaf"]["body"]
-            if b.get("circle") != circle:
-                continue
-            if i["leaf"]["op"] == "policy.set":
-                pol = {"intents": dict(b.get("intents") or {})}
-            elif i["leaf"]["op"] in ("policy.set2", "policy.set3"):
-                pol = {}                 # tells no intent
-        return pol.get("intents") or {}
-
     def _set3_ok(checked) -> None:
         """Each policy.set3 every reader reads as signed (ticks.set3_ok), each of its lists of facts a sorted JSON
         list of refs: one they could not read would release nothing."""
@@ -506,28 +472,22 @@ def owner_router(desk: Desk) -> Router:
                 if h is not None and TK.refs_of(text) is None:
                     raise HttpError(422, "bad_policy", "a list of facts is a sorted JSON list of fact refs")
 
-    def _apply_with_auto(b, checked) -> dict:
+    def _apply_save(b, checked) -> dict:
         _set3_ok(checked)
         # the old form has no marker: a policy.set carrying `blocked` is refused, as a marker beside a tick is
         if any(i["leaf"]["op"] == "policy.set" and "blocked" in (i["leaf"]["body"] or {}) for i in checked["changes"]):
             raise HttpError(422, "bad_policy", "a policy.set never carries `blocked`: Blocked is a policy.set3")
-        out = desk.apply(b, checked)
-        last = {i["leaf"]["obj"]: i for i in checked["changes"] if i["leaf"]["op"] == "auto_switch.set"}
-        # a switch off goes on the direct path too; a switch off, then on again, is on
-        D.queue_signed_for_gate(desk, b, leaves=[i for i in last.values() if not i["leaf"]["body"].get("on")])
-        return out
+        return desk.apply(b, checked)
 
-    # a new circle: its name, ticks and people, and its answers switches, under one signature
+    # a new circle: its name, ticks and people, under one signature
     def new_circle(req):
         b = _body(req)
         checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set", "policy.set2", "policy.set3",
-                                                     "circle.members", "auto_switch.set", "contour.name"}))
-        # its switches are the new circle's: the one circle this envelope names
+                                                     "circle.members", "contour.name"}))
         named = [i["leaf"]["body"].get("circle") for i in checked["changes"] if i["leaf"]["op"] == "circle.name"]
         if len(named) != 1:
             raise HttpError(400, "bad_leaf", "a new circle is one circle.name")
-        _auto_leaves(checked, set(named))
-        return 200, {"applied": _apply_with_auto(b, checked)}
+        return 200, {"applied": _apply_save(b, checked)}
     add("POST", "/v1/trust-circles", new_circle)
 
     def _for_circle(ops):
@@ -539,31 +499,14 @@ def owner_router(desk: Desk) -> Router:
                     continue
                 if i["leaf"]["body"].get("circle", i["leaf"]["body"].get("scope")) != req["params"]["id"]:
                     raise HttpError(400, "bad_leaf", "a leaf names another circle")
-            _auto_leaves(checked, {req["params"]["id"]})
-            return 200, {"applied": _apply_with_auto(b, checked)}
+            return 200, {"applied": _apply_save(b, checked)}
         return h
-    # Save on a circle: its name, ticks, people, limits and answers switches, under one signature
+    # Save on a circle: its name, ticks, people and limits, under one signature
     add("PATCH", "/v1/trust-circles/:id", _for_circle(
-        {"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set", "auto_switch.set",
-         "contour.name"}))
+        {"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set", "contour.name"}))
     add("DELETE", "/v1/trust-circles/:id", _for_circle({"circle.delete"}))
     add("PUT", "/v1/trust-circles/:id/members", _for_circle({"circle.members"}))
     add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set", "policy.set2", "policy.set3"}))
-
-    def auto_get(req):
-        w = words(_lang(desk))
-        rows = S.auto_rows(desk, req["params"]["id"])
-        for x in rows:
-            x["line"] = PL.counted(w, "auto.line", x["unedited_in_row"], total=S.RECOMMENDED_UNEDITED)
-        return 200, page(desk, "auto", {"explainer": _auto_explainer(desk, w), "rows": rows})
-    add("GET", "/v1/trust-circles/:id/auto", auto_get)
-
-    def auto_put(req):
-        b = _body(req)
-        checked = desk.verify_envelope(b, frozenset({"auto_switch.set"}))
-        _auto_leaves(checked, {req["params"]["id"]})
-        return 200, {"applied": _apply_with_auto(b, checked)}
-    add("PUT", "/v1/trust-circles/:id/auto", auto_put)
 
     # -- people and askers
     add("POST", "/v1/circles/people", lambda q: (200, {"applied": _signed_change(
@@ -716,8 +659,7 @@ def owner_router(desk: Desk) -> Router:
                 "line": w["line.trip.held" if t["held"] else "line.trip.found"]} for t in _found(desk, v)],
             "budgets": v.budgets_for(""), "asker_host": {
                 "name": desk.host or None, "can_set": False,
-                "line": w["line.askerHost"].replace("{host}", desk.host) if desk.host else w["invite.refused.no_host"]},
-            "auto_explainer": {"title": w["title.auto"], "text": _auto_explainer(desk, w)}})
+                "line": w["line.askerHost"].replace("{host}", desk.host) if desk.host else w["invite.refused.no_host"]}})
     add("GET", "/v1/circles-settings", settings)
 
     def changes(req):
@@ -904,15 +846,9 @@ def _found(desk, v) -> list:
             and not any(a <= t["to"] and b >= t["from"] for a, b in v.trip_spans)]
 
 
-def _auto_explainer(desk: Desk, w: dict) -> str:
-    """What the automatic answers' screen says above its rows: how they work, or why there are none yet."""
-    return w["auto.explainer" if desk.auto_answers else "auto.unavailable"]
-
-
-# a decision of the owner's that has not gone and that an undo still takes back (an automatic one is in the summary). One
+# a decision of the owner's that has not gone and that an undo still takes back. One
 # for another Suslik goes to federation at once and its card with it, so the open list leaves it out
-ON_ITS_WAY = "EXISTS(SELECT 1 FROM decisions d WHERE d.ask=a.id AND d.state IN ('queued','undoing','suspended') " \
-    "AND d.kind != 'auto')"
+ON_ITS_WAY = "EXISTS(SELECT 1 FROM decisions d WHERE d.ask=a.id AND d.state IN ('queued','undoing','suspended'))"
 NO_WAIT = {"unset": [], "waits_for": [], "waits_line": None}
 
 
