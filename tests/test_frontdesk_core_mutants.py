@@ -739,10 +739,8 @@ MUTANTS = [
      '        "PROXY_STATE": {"required": False,', '        "PROXY_STATES": {"required": False, "default": None},\n'
      '        "PROXY_STATE": {"required": False,', ENTRY, "settings_table"),
     # the digest groups cards by the shared table (frontdesk/vectors/digest_groups.json), one mutant per group
-    ("a reason left out of the table", "vectors/digest_groups.json", '  "today": "review",\n', "", REVIEW,
+    ("a reason left out of the table", "vectors/digest_groups.json", '  "stale": "review",\n', "", REVIEW,
      "one_digest_group"),
-    # each automatic answer's summary row carries the owner-language preview of its card
-    # check-in/auto/<ask>.json is {item, bind} exactly (PROTOCOL.md §10): the day signer refuses anything more
     # a passkey that may have been copied: fd-gate's exact report, flagged until revoked or invited again
     ("a report with another field is taken", "core_desk.py", 'if set(b) != {"type", "cred_sha256"} or ', "if ",
      REVIEW, "may_have_been_copied"),
