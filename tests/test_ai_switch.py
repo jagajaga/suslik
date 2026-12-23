@@ -5,7 +5,6 @@ from pathlib import Path
 import socketserver
 import sqlite3
 import sys
-import tempfile
 import threading
 from unittest.mock import Mock
 
@@ -18,13 +17,6 @@ sys.path.insert(0, str(ROOT / "graphiti-feeder"))
 import ai_route
 import ai_switch as ai
 import ai_worker
-
-
-@pytest.fixture
-def tmp_path():
-    """Short: a Unix socket's path holds 107 bytes, and a CI runner's own temporary directory can be longer."""
-    with tempfile.TemporaryDirectory(prefix="ai", dir="/tmp") as d:
-        yield Path(d)
 
 
 @pytest.mark.parametrize("mode,provider,kind,runtime", [
