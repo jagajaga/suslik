@@ -86,28 +86,15 @@ def _text(t, langs) -> str:
     return t
 
 
-LATIN = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя", (
-    "a b v g d e yo zh z i y k l m n o p r s t u f kh ts ch sh shch - y - e yu ya").replace("-", "").split(" "),
-    strict=True))
-
-
-def latin(word: str) -> str:
-    """A Russian word in Latin letters; one in any other letters is left out ("…")."""
-    out = "".join(LATIN.get(c, c) for c in word.lower())
-    if not (out.isascii() and out):
-        return "…"
-    return out.capitalize() if word[0].isupper() else out
-
-
-def other_letters(out, owner_lang: str, reply_lang: str) -> list:
-    """The words of the model's reply that are in neither language's letters (at most 8), for one more try without
-    them; [] for anything that is not a reply."""
-    if not isinstance(out, dict):
+def other_letters(out, field: str, owner_lang: str, reply_lang: str) -> list:
+    """The words of one text of the model's reply that are in neither language's letters (at most 8), to be spelled
+    again; [] for anything that is not a reply."""
+    said = out.get(field) if isinstance(out, dict) else None
+    if not isinstance(said, str) or len(said) > MAX_TEXT:
         return []
     langs = tuple(dict.fromkeys((owner_lang, reply_lang)))
-    said = " ".join(x for x in (out.get("text"), out.get("preview")) if isinstance(x, str))
-    words = re.findall(r"[^\W\d_]{1,40}", said)
-    return [w for w in dict.fromkeys(words) if not CN.is_canonical(w, langs)][:8]
+    words = dict.fromkeys(re.findall(r"[^\W\d_]{1,40}", said))
+    return [w for w in words if not CN.is_canonical(w, langs)][:8]
 
 
 def check(out, refs: dict, owner_lang: str, reply_lang: str, unticked) -> dict:

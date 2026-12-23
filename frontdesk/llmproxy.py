@@ -76,7 +76,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
-           "draft": "45d59c7ef46fb5f140acd41cd49852a1c7c70c7699403ef651ac0ca1437bf120"}
+           "draft": "45d59c7ef46fb5f140acd41cd49852a1c7c70c7699403ef651ac0ca1437bf120",
+           "respell": "1edf22b6951bf141f30ab1c163c34edad45674aea6edf874d687e8db192b35ae"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
@@ -629,19 +630,17 @@ class Proxy:
                                f"\nReply language: {reply_lang}", facts_block(facts, unticked)))
         res = {"kind": None, "why": "model", "text": None, "preview": None, "used": [], "missing": []}
         try:
-            until, left, again = time.monotonic() + DRAFT_TIMEOUT_S, DRAFT_TIMEOUT_S, False
-            while True:
-                out = json.loads(_text(self.provider(
-                    request_body(system, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS, self.draft_model),
-                    timeout=left)))
-                words = [] if again else DS.other_letters(out, owner_lang, reply_lang)
-                if not words:
-                    break
-                # a nickname copied from a fact in another language: written once more, in the same time, from the facts
-                # with that word in the reply's letters (told not to copy it, the model still did)
-                stems = "|".join(re.escape(w[:-1] if len(w) > 4 else w) for w in words)     # its other endings too
-                again, system = True, re.sub(rf"\b(?:{stems})\w*", lambda m: DS.latin(m[0]), system, flags=re.I)
-                left = max(1, until - time.monotonic())
+            until = time.monotonic() + DRAFT_TIMEOUT_S
+            out = json.loads(_text(self.provider(request_body(system, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS,
+                                                              self.draft_model), timeout=DRAFT_TIMEOUT_S)))
+            # a nickname copied from a fact in another language (told not to, the model still does): the reply is
+            # respelled once, in the same time, and checked as any other
+            for field, lang in (("text", reply_lang), ("preview", owner_lang)):
+                if words := DS.other_letters(out, field, owner_lang, reply_lang):
+                    out[field] = _text(self.provider(
+                        request_body(f"{self.prompts['respell']}\nTarget language: {lang}\nListed words: {', '.join(words)}",
+                                     out[field], None, DRAFT_MAX_TOKENS, self.draft_model),
+                        timeout=max(1, until - time.monotonic())))
             res = {**DS.check(out, refs, owner_lang, reply_lang, unticked), "why": None}
         except TimeoutError as e:           # sent, and too slow: it may have been written, so the try counts
             self.unclaim_draft(name, one, spent=True)

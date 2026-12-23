@@ -276,17 +276,18 @@ def test_a_draft_with_a_link_a_hidden_character_or_too_long_is_signed_without_te
     assert (o["kind"], o["why"], o["text"], o["preview"]) == (None, "unsafe_text", None, None)
 
 
-def test_a_word_in_other_letters_is_written_again_without_it_once(w, monkeypatch):
-    """A nickname copied from a Russian fact into an English reply: one more try from the facts with it in Latin letters."""
+def test_a_word_in_other_letters_is_spelled_again_once(w):
+    """A nickname copied from a Russian fact into an English reply: that text alone is respelled, and checked again."""
     kit, proxy, model = w
-    fact = "[d1] The van is his {0}; he drove the {0}\u0430 north.".format("\u0424\u0443\u0440\u0433\u043e\u043d")
-    monkeypatch.setattr(LP, "facts_block", lambda *a: fact)
-    model.answers = [{**ANSWER, "text": "I drive the van, my \u0424\u0443\u0440\u0433\u043e\u043d."}, {**ANSWER, "text": "I drive the van."}]
+    van = "\u0424\u0443\u0440\u0433\u043e\u043d"
+    model.answers = [{**ANSWER, "text": f"I drive the van, my {van}."}, "I drive the van, my Furgon."]
     o = draft(proxy, kit)["obj"]
-    assert (o["why"], o["text"], len(model.bodies)) == (None, "I drive the van.", 2)
-    assert model.bodies[0]["system"].count("\u0424\u0443\u0440\u0433\u043e\u043d") == 2
-    assert model.bodies[1]["system"].endswith("[d1] The van is his Furgon; he drove the Furgona north.")
-    model.answers = [{**ANSWER, "text": "My \u0424\u0443\u0440\u0433\u043e\u043d."}] * 3
+    assert (o["kind"], o["why"], o["text"]) == ("answer", None, "I drive the van, my Furgon.")
+    first, again = model.bodies
+    assert again["messages"] == [{"role": "user", "content": f"I drive the van, my {van}."}]
+    assert again["system"] == f"{proxy.prompts['respell']}\nTarget language: en\nListed words: {van}"
+    assert again["model"] == first["model"] and "format" not in again["output_config"]
+    model.answers = [{**ANSWER, "text": f"My {van}."}, f"My {van}.", "never asked for"]
     o = draft(proxy, kit, text="Which van do you have now?")["obj"]
     assert (o["why"], o["text"], len(model.bodies)) == ("unsafe_text", None, 4)
 
