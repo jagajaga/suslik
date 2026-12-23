@@ -476,7 +476,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     # a ru asker-page line names no one where the name would have to be declined (after a preposition, or as the one
     # shown or sent to) or would need a gender (a past-tense verb); where the nominative fits, it names the owner
     ru_drops = {k: {"{owner}"} for k in (
-        "asker.check_code_next", "asker.check_title", "asker.failed", "asker.from_auto", "asker.held",
+        "asker.check_code_next", "asker.check_title", "asker.failed", "asker.held",
         "asker.placeholder", "asker.placeholder_more", "asker.unchecked", "asker.unconfirmed",   # declined
         "asker.check_started", "asker.confirmed")}                                                 # a gender
     for k in base(en):                                             # with the same placeholders in every form
@@ -488,7 +488,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
-@pytest.mark.parametrize("where, counted", [("core_words.json", 24), ("vectors/words.json", 1)])
+@pytest.mark.parametrize("where, counted", [("core_words.json", 20), ("vectors/words.json", 1)])
 def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
     """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare
     key, only "<key>#<form>" for exactly its language's CLDR forms, each with the count in it; each language's map
@@ -553,11 +553,12 @@ def test_the_server_fills_a_count_with_its_languages_form():
     assert [PL.counted(ru, "line.asks", n) for n in (1, 3, 11, 21, 22, 25)] == [
         "1 вопрос ждёт вас", "3 вопроса ждут вас", "11 вопросов ждут вас", "21 вопрос ждёт вас", "22 вопроса ждут вас",
         "25 вопросов ждут вас"]
-    assert [PL.counted(en, "summary.line", n) for n in (1, 2)] == [
-        "1 answer went automatically", "2 answers went automatically"]
-    assert [PL.counted(ru, "summary.line", n) for n in (1, 3, 5)] == [
-        "Автоматически ушёл 1 ответ", "Автоматически ушло 3 ответа", "Автоматически ушло 5 ответов"]
-    assert PL.counted(en, "auto.line", 3, total=5) == "Unedited sends in a row: 3 of 5 recommended"
+    assert [PL.counted(en, "lines.expiring", n) for n in (1, 2)] == [
+        "1 expires within a day", "2 expire within a day"]
+    assert [PL.counted(ru, "circle.count", n) for n in (1, 3, 5)] == [
+        "1\u00a0человек", "3\u00a0человека", "5\u00a0человек"]
+    assert PL.counted(en, "circle.unblocked.line", 2, people="Dana, Bob") == \
+        "2\u00a0people get what their circles share again: Dana, Bob"
     assert R.words("xx")["lang"] == "en"                           # the fallback says it is English
 
 

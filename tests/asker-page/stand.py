@@ -7,15 +7,12 @@
 
 Control (POST /__stand/<what>, JSON): pending (the owner records the device, and sends a nonce unless {nonce: false};
 the asks desk-gate held for it go), nonce, confirm, fail (desk-core refused the newest ask), answer {text, forge?},
-auto {text} (phase 3: the owner's switch on, and an automatic answer at a release moment), auto_vector {variant} (an
-automatic answer the gate passed, for an invented ask, for the page's own checks), approvers (the doc GET
+approvers (the doc GET
 /v1/approvers gives a signed-in page), advance {seconds}, words, evil_v1 {on}, repeat {on} (a gate listing every ask
 twice), down {on} (desk-gate gone: every /v1/ answer is the edge's 503), edge_rate {paths} (the edge's rate limit on
 those /v1/ paths: its 429, read from stack/public/asker-edge.Caddyfile), gate_rate {max} (desk-gate's own per-session
 limit, RATE_MAX, set to max; null restores it), and gate_forge {case} (a compromised desk-gate holding its own keys,
-serving a changed answer for the newest ask; see `_forge`; case "off" stops it), and cosig {case} (the real day
-signer's co-signed automatic answer for the newest ask, served as it is or tampered with; see `_cosig`; 501 on a
-branch without the co-signing service).
+serving a changed answer for the newest ask; see `_forge`; case "off" stops it).
 
 ASKER_PAGE_DIR serves the page from another directory (the browser tests' mutants of app.js and lib.js)."""
 import argparse
@@ -35,14 +32,9 @@ sys.path[:0] = [os.path.join(ROOT, "frontdesk"), os.path.join(ROOT, "tests")]
 import chains as CH  # noqa: E402
 import gate as G  # noqa: E402
 import proto as P  # noqa: E402
-from gate_kit import AutoYes, Clock, World, Yes  # noqa: E402
+from gate_kit import Clock, World, Yes  # noqa: E402
 
 EDGE = os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile")
-# Suslik's written answer going by itself, signed by desk-llm-proxy: every automatic answer is one (never a
-# template), and signed but not one the page may show as automatic (a holding reply, another ask's or asker's, another
-# text than the one shown)
-DRAFTS = {"draft_holding": {"kind": "holding"}, "draft_ask": {"ask_sha256": "0" * 64},
-          "draft_asker": {"asker": "as_bob"}, "draft_text": {"text": "Free all week."}}
 RATE_MAX = G.RATE_MAX
 
 
@@ -207,50 +199,9 @@ class Stand(G.Handler):
                 w.gate.store.q("UPDATE asks SET answer=? WHERE id=?", (json.dumps(row), ask_id))
             w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] + 1
             w.gate.tick()                                    # the slot: the gate checks it again and lets it out
-        elif what == "auto":
-            ask_id, ask, received = w.gate.store.one("SELECT id, ask, received FROM asks WHERE delivered=0 "
-                                                     "ORDER BY received DESC")
-            self._auto(ask_id, P.ask_sha256(json.loads(ask)), received, body.get("text", "Free on Friday."))
-        elif what == "auto_vector":
-            # an invented ask straight into the gate's store (no passkey), answered automatically: a vector the page's
-            # node tests verify, and variants signed correctly that the page must still refuse
-            ask = {"text": "Free on the 10th?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
-            h = P.ask_sha256(ask)
-            ask_id = "ak_vec_" + os.urandom(4).hex()
-            w.gate.store.q("INSERT INTO asks(id, asker, cred, ask_sha256, ask, received, close_at) "
-                           "VALUES(?,?,?,?,?,?,?)", (ask_id, "as_dana", "cr_vec", h, json.dumps(ask),
-                                                     w.clock.t - G.MIN_AFTER_ASK_S - 60, w.clock.t + 7 * 86400))
-            v = body.get("variant", "")
-            extra = {"flag": True, "flag_auto": True} if v == "flag" else {"flag_auto": False} if v == "noauto" else \
-                {"intents": ("availability", "quote")} if v == "intent" else \
-                {"intents": ("availability", "plans")} if v == "uncovered" else \
-                {"parse_for": "0" * 64} if v == "parse" else \
-                {"bind": {"to": {"channel": "link", "asker": "as_dana", "person": "pe_bob"}}} if v == "person" else \
-                {"draft": DRAFTS[v]} if v in DRAFTS else {}
-            raw = {"template": {"draft": None},           # no draft: the template form, which never goes by itself
-                   "parse_asker": {"parse_extra": {"asker": "as_bob"}}, "bind_extra": {"bind": {"note": "x"}},
-                   "bind_kind": {"bind": {"k": "card"}},
-                   "bind_asker": {"bind": {"to": {"channel": "link", "asker": "as_bob", "person": "pe_dana"}}}}
-            if v in raw:
-                # signed by everyone as they would, but something desk-gate refuses: the page sees one only from a
-                # gate that let it through
-                answer = self._raw_auto(ask_id, h, "Free on the 10th.", **raw[v])
-            else:
-                answer = self._auto(ask_id, h, w.clock.t - G.MIN_AFTER_ASK_S - 60, "Free on the 10th.", **extra)
-            if v == "two_circles":                         # a gate adding another circle's switch on the way
-                w.switch(circle="ci_work")
-                rec = w.owner.state().records["release"][-1]
-                answer["switches"].append(G.page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
-            out = {"answer": answer, "ask_sha256": h, "ask_id": ask_id, "ask": ask}
         elif what == "gate_forge":
             type(self).forged = self._forge(body["case"])
             out = {"forged": type(self).forged.get("text", "")}
-        elif what == "cosig":
-            try:
-                text, type(self).forged = self._cosig(body["case"])
-            except RuntimeError as e:                    # no co-signing service on this branch: say so, loudly
-                return self._send(501, {"error": str(e)})
-            out = {"text": text}
         elif what == "approvers":                         # the doc a signed-in page gets (GET /v1/approvers)
             out = w.gate.approvers_doc()
         elif what == "advance":
@@ -291,31 +242,10 @@ class Stand(G.Handler):
             return
         return self._reply(out)
 
-    def _auto(self, ask_id, h, received, text, parse_for=None, draft=None, **extra):
-        """Suslik's written answer `text` (desk-llm-proxy's draft; `draft` replaces its fields), through desk-gate's
-        accept_auto and out at its release moment."""
-        w = self.world
-        if not hasattr(type(self), "switch"):
-            type(self).switch = w.switch()
-        w.clock.t = max(w.clock.t, received + G.MIN_AFTER_ASK_S + 60)
-        # one release moment for as long as the gate takes it, as a digest's is (the gate keeps a few a day)
-        at = getattr(type(self), "at", 0)
-        if not -G.RELEASE_AHEAD_S + 60 < w.clock.t - at / 1000 < G.RELEASE_LATE_S - 60:
-            at = type(self).at = w.moment()
-        sender, w.gate.sender = w.gate.sender, AutoYes(body=text)
-        try:
-            w.gate.accept_auto(w.auto(ask_id, [type(self).switch], at, ask_sha256=parse_for or h, body=text,
-                                      draft=draft or {}, **extra))
-            w.clock.t = at / 1000 + 1
-            w.gate.tick()                                    # the release moment: checked again, then out
-        finally:
-            w.gate.sender = sender
-        return json.loads(w.gate.store.one("SELECT answer FROM asks WHERE id=?", (ask_id,))[0])
-
     def _forge(self, case: str) -> dict:
-        """A compromised desk-gate: it holds its own keys and serves what it likes, but cannot sign as the owner,
-        desk-core or the day signer. Each case changes one thing about the answer to the newest ask of as_dana's, the
-        one the browser just sent; `text` is the text it would have the page show."""
+        """A compromised desk-gate: it holds its own keys and serves what it likes, but cannot sign as the owner. Each
+        case changes one thing about the answer to the newest ask of as_dana's, the one the browser just sent; `text`
+        is the text it would have the page show."""
         if case == "off":
             return {}
         w = self.world
@@ -348,32 +278,29 @@ class Stand(G.Handler):
                                                      received + 7 * 86400))
             return oid, o, P.ask_sha256(o)
 
-        if case == "auto_text":              # the bound text replaced
-            ans = self._auto(ask_id, h, received, "Free on Friday.")
+        def owner_signed(oid, o, text, to=None):   # the owner's genuine answer to `oid`, as the page gets it
+            d = w.answer(oid, o, text=text, to=to)["decision"]
+            pf = G.page_form(d["env"], d["page"]["leaf"], d["page"]["index"], d["page"]["path"], d["sig"])
+            return {**pf, "body": {"text": text}}
+
+        if case == "owner_text":             # the owner's answer to this ask, its text replaced
+            ans = owner_signed(ask_id, ask, "Free on Friday.")
             text = "Free all week, come over."
-            return {"text": text, "asks": {ask_id: {"answer": {**ans, "body": {"text": text}}}}}
-        if case == "auto_ask":               # another ask's answer (another of hers), under this ask's id and hash
-            oid, _, oh = other_ask("as_dana", "Are you free on the 12th?")
-            text = "Free on the 12th."
-            ans = self._auto(oid, oh, received, text)
-            return {"text": text, "asks": {oid: None, ask_id: {**shown, "ask_sha256": oh, "answer": ans}}}
-        if case == "auto_ask_sha256":        # this ask's id, bound to another text the gate sent desk-core under it
-            oh = P.ask_sha256({**ask, "text": "Are you free all month?"})
+            return {"text": text, "asks": {ask_id: {**shown, "answer": {**ans, "body": {"text": text}}}}}
+        if case == "owner_ask_sha256":       # this ask's id, signed for another text the gate sent desk-core under it
+            o = {**ask, "text": "Are you free all month?"}
             text = "Free all month."
-            ans = self._raw_auto(ask_id, oh, text, bind={"ask_sha256": oh})
-            return {"text": text, "asks": {ask_id: {**shown, "ask_sha256": oh, "answer": ans}}}
-        if case == "auto_asker":             # this ask, bound to another asker; the session says it is hers
+            return {"text": text, "asks": {ask_id: {**shown, "ask_sha256": P.ask_sha256(o),
+                                                    "answer": owner_signed(ask_id, o, text)}}}
+        if case == "owner_to_bob":           # this ask, the owner's answer to another asker; the session says it is hers
             text = "Free on Friday, Bob."
-            ans = self._raw_auto(ask_id, h, text, bind={"to": {"channel": "link", "asker": "as_bob",
-                                                               "person": "pe_dana"}}, parse_extra={"asker": "as_bob"},
-                                 draft={"asker": "as_bob"})
+            ans = owner_signed(ask_id, ask, text, to={"channel": "link", "asker": "as_bob", "person": "pe_dana"})
             return {"text": text, "session_asker": "as_bob", "asks": {ask_id: {**shown, "answer": ans}}}
-        if case == "auto_id":                # this ask's answer, under an id the page never asked
+        if case == "owner_id":               # this ask's answer, under an id the page never asked
             text = "Free on Friday, yes."
-            ans = self._auto(ask_id, h, received, text)
             return {"text": text, "asks": {ask_id: {"state": "waiting", "answer": None}},
                     "extra": [{"id": "ak_" + os.urandom(6).hex(), "ask_sha256": h, "received_at": now,
-                               "no_answer_after": now + 86400000, **shown, "answer": ans}]}
+                               "no_answer_after": now + 86400000, **shown, "answer": owner_signed(ask_id, ask, text)}]}
         if case in ("owner_ask", "owner_asker"):
             # the owner's signed answer to another ask: another of hers, or Bob's in her very words (and the session
             # says she is Bob)
@@ -426,79 +353,6 @@ class Stand(G.Handler):
         finally:
             o.dir = real_dir
             shutil.rmtree(copy, ignore_errors=True)
-
-    def _cosig(self, case: str) -> tuple[str, dict]:
-        """The real day signer's automatic answer to the newest ask of as_dana's (cosig_world.RealDay), passed by the
-        gate and delivered at its slot; then a compromised desk-gate serving it with the cosig forged with a key of
-        its own, dropped, or swapped with desk-core's signature, or with another ask's bind and cosig (and its text)
-        in its place. Returns (the text it would have the page show, what the gate serves instead)."""
-        if case == "off":
-            return "", {}
-        import cosig_world
-        w = self.world
-        if not hasattr(type(self), "switch"):
-            type(self).switch = w.switch()
-        if not hasattr(type(self), "day"):
-            type(self).day = cosig_world.RealDay(w, type(self).switch)
-        ask_id, ask, cred, received = w.gate.store.one(
-            "SELECT id, ask, cred, received FROM asks WHERE asker='as_dana' ORDER BY received DESC, rowid DESC")
-        ans, text = self._real_auto(ask_id, received)
-        if case == "genuine":
-            return text, {}
-        if case == "cosig_forged":           # the gate's own key, signing as the day signer
-            ans["cosig"] = {"sig": P.component_sign(P.new_key(), "day-signer", "bind", ans["bind"]["obj"]),
-                            "by": "day-signer"}
-        elif case == "cosig_dropped":
-            del ans["cosig"]
-        elif case == "cosig_reordered":      # desk-core's signature as the cosig, the day signer's as the bind
-            b, c = ans["bind"], ans["cosig"]
-            ans["bind"], ans["cosig"] = {"obj": b["obj"], "sig": c["sig"], "by": c["by"]}, \
-                {"sig": b["sig"], "by": b["by"]}
-        elif case == "bind_swapped":         # another ask of hers, answered in the same words and co-signed for
-            # real: its bind and cosig in this one's place, beside this ask's own draft of that text
-            o = {**json.loads(ask), "text": "Are you around later this month?"}
-            oid = "ak_" + os.urandom(6).hex()
-            w.gate.store.q("INSERT INTO asks(id, asker, cred, ask_sha256, ask, received, close_at) "
-                           "VALUES(?,?,?,?,?,?,?)", (oid, "as_dana", cred, P.ask_sha256(o), json.dumps(o), received,
-                                                     received + 7 * 86400))
-            other, text = self._real_auto(oid, received, text)
-            ans = {**ans, "bind": other["bind"], "cosig": other["cosig"], "body": other["body"]}
-            return text, {"asks": {oid: None, ask_id: {"answer": ans}}}
-        else:
-            raise ValueError(case)
-        return text, {"asks": {ask_id: {"answer": ans}}}
-
-    def _real_auto(self, ask_id, received, text=None):
-        """cosig_world's answer to `ask_id` (its draft's text `text`, or its own), through desk-gate's accept_auto and
-        out at its release moment."""
-        w = self.world
-        w.clock.t = max(w.clock.t, received + G.MIN_AFTER_ASK_S + 60)
-        at = w.moment()
-        item, body = type(self).day.answer(ask_id, at, text)
-        sender, w.gate.sender = w.gate.sender, AutoYes(body=body)
-        try:
-            w.gate.accept_auto(item)
-            w.clock.t = at / 1000 + 1
-            w.gate.tick()
-        finally:
-            w.gate.sender = sender
-        return json.loads(w.gate.store.one("SELECT answer FROM asks WHERE id=?", (ask_id,))[0]), body
-
-    def _raw_auto(self, ask_id, h, text, draft=..., **extra):
-        """An automatic answer in the page's shape, as a gate that checked nothing would serve it: Suslik's written
-        answer (`draft` replaces its fields), or with `draft=None` the template form, no draft and the day signer's
-        rows."""
-        w = self.world
-        if not hasattr(type(self), "switch"):
-            type(self).switch = w.switch()
-        item = w.auto(ask_id, [type(self).switch], w.moment(), ask_sha256=h, body=text,
-                      draft={} if draft is ... else draft, **extra)
-        out = {"auto": True, "ask_sha256": h, "body": {"text": text},
-               "switches": w.gate.auto_switches(item, w.gate.view()), "parse": item["parse"], "flag": item["flag"],
-               "rows": [] if "draft" in item else item["rows"], "bind": item["bind"], "cosig": item["cosig"]}
-        if "draft" in item:
-            out["draft"] = item["draft"]
-        return out
 
     def _reply(self, out: dict):
         data = json.dumps(out).encode()

@@ -472,8 +472,7 @@ export async function verifyAnswer(ans, { chain, askId, askSha256, asker, seenHe
  *  every check verifyAnswer makes, against those, and so verifies only when the owner signed exactly that id and hash,
  *  for this pinned asker, with a key valid on a chain that holds `seenHead`, revoked nowhere, over this very text.
  *  An ask of this browser's own is refused here ("own ask"): it is checked only against the hash this browser kept
- *  (verifyAnswer), never against the gate's. An automatic answer is refused too ("auto"): its parse check needs the
- *  question's lang and tz and this browser's own key, which another device's ask does not have; it stays unchecked.
+ *  (verifyAnswer), never against the gate's.
  *  What a lying gate can still do: list only some of this asker's asks, in any order, with any times (none of
  *  received_at, answered_at, visible_until is signed, and the page leaf names no time: its `t` is the leaf's type), so
  *  it can show an old answer of this asker's as if it were the newest. It cannot change a word of an answer, show one
@@ -483,88 +482,7 @@ export async function verifyOtherDevice(item, { chain, asker, ownIds, seenHead =
   if (!(ownIds instanceof Set)) return "own asks";
   if (!item || typeof item !== "object") return "shape";
   if (ownIds.has(item.id)) return "own ask";
-  if (item.answer?.auto === true) return "auto";
   return verifyAnswer(item.answer, { chain, askId: item.id, askSha256: item.ask_sha256, asker, seenHead, revoked });
-}
-
-// ── phase 3: an automatic answer, verified by its envelope (the circles design §7.2, §19 phase 3) ──
-/** A component-signed object {obj, sig, by} (PROTOCOL.md §5), by `by` = the expected signer, with the key the
- *  approver chain enrolled for it. Returns the object, or null. */
-export async function verifyComponent(o, signer, kind, chain) {
-  if (!o || typeof o !== "object" || o.by !== signer || !o.obj || typeof o.obj !== "object" || o.obj.v !== 1)
-    return null;
-  const pub = chain.components?.[signer];
-  if (!pub) return null;
-  try {
-    const msg = concat(utf8(`suslik-${signer}-${kind}-v1`), await sha256(dcbor(o.obj)));
-    return (await verifyRaw(pub, msg, o.sig)) ? o.obj : null;
-  } catch {
-    return null;
-  }
-}
-
-const AUTO_INTENTS = new Set(["availability", "whereabouts", "plans", "meeting_request"]);
-
-// PROTOCOL.md §12: an automatic answer is bound to its ask, its asker and its text by desk-core and co-signed by the
-// auto co-signer, each under its own component key from the approver chain, with kind `bind`.
-export const BIND_SIGNER = "desk-core";
-export const AUTO_COSIGNER = "day-signer";
-const BIND_FIELDS = ["ask", "ask_sha256", "at", "body_sha256", "k", "to", "v"];
-
-/** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows: [], bind,
- *  cosig, draft}: Suslik's written answer, never a template. Its text is the draft's, which desk-llm-proxy signed for
- *  this ask and asker as a real answer, and it comes with no rows at all; one with no draft fails ("draft").
- *  For this page's own ask, checked only against what the page pinned itself: `askId`, `askSha256` and `ask` as it
- *  kept them when it asked, `asker` from its invite, and `credSha256` when it holds its key. Both bindings (desk-core's
- *  and the co-signer's) over one obj naming that ask, that asker and this text; the parse desk-llm-proxy signed for
- *  this question, naming the same asker and the ask's own lang and tz; a day signer's explicit "no flag" that also lets
- *  the range go out automatically (`auto: true`); and the owner's own `auto_switch.set` records, on, for one circle,
- *  covering every intent the parse found. Every key comes from the approver chain replayed from the pinned genesis.
- *  Anything missing or unknown fails. Returns "" or a short reason. */
-export async function verifyAuto(ans, { chain, askId, askSha256, ask, asker, credSha256 = null, seenHead = null,
-                                        revoked = new Set() }) {
-  if (!ans || ans.auto !== true || typeof ans.body?.text !== "string" || !ans.body.text) return "shape";
-  if (!askId || !askSha256 || !ask || !asker) return "not mine";
-  if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";
-  const b = ans.bind, c = ans.cosig;
-  if (!b || typeof b !== "object" || Object.keys(b).sort().join() !== "by,obj,sig" ||
-      !c || typeof c !== "object" || Object.keys(c).sort().join() !== "by,sig") return "bind";
-  const o = await verifyComponent(b, BIND_SIGNER, "bind", chain);
-  if (!o || !(await verifyComponent({ obj: b.obj, sig: c.sig, by: c.by }, AUTO_COSIGNER, "bind", chain)))
-    return "bind";
-  if (Object.keys(o).sort().join() !== BIND_FIELDS.join() || o.k !== "auto") return "bind";
-  if (o.ask !== askId || o.ask_sha256 !== askSha256) return "another ask";
-  if (o.to?.channel !== "link" || o.to?.asker !== asker || typeof o.to?.person !== "string") return "another asker";
-  if ((await dhash({ text: ans.body.text })) !== o.body_sha256) return "body";
-  const parse = await verifyComponent(ans.parse, "desk-llm-proxy", "parse", chain);
-  if (!parse || parse.k !== "parse" || parse.ask_sha256 !== askSha256) return "parse";
-  if (parse.asker !== asker || parse.ask_lang !== ask.lang || parse.ask_tz !== ask.tz) return "another asker";
-  if (credSha256 && parse.cred_sha256 !== credSha256) return "another asker";
-  const intents = (parse.parse?.asks || []).map((a) => a?.intent);
-  if (!intents.length || !intents.every((i) => AUTO_INTENTS.has(i))) return "intent";
-  const flag = await verifyComponent(ans.flag, "day-signer", "flags", chain);
-  if (!flag || flag.k !== "flags" || flag.flag !== false || flag.auto !== true || flag.person !== o.to.person)
-    return "flag";
-  // never a template: Suslik's written answer, his for this ask, or nothing
-  const draft = await verifyComponent(ans.draft, "desk-llm-proxy", "draft", chain);
-  if (!draft || draft.k !== "draft" || draft.kind !== "answer" || draft.ask_sha256 !== askSha256 ||
-      draft.asker !== asker || draft.text !== ans.body.text) return "draft";
-  if (!Array.isArray(ans.rows) || ans.rows.length) return "rows";   // a draft comes with no row at all
-  if (!Array.isArray(ans.switches) || !ans.switches.length) return "switch";
-  const circles = new Set();
-  const on = new Set();
-  for (const pf of ans.switches) {
-    const l = pf?.leaf;
-    if (l?.t !== "change" || l.chain !== "release" || l.op !== "auto_switch.set" || l.body?.on !== true ||
-        DECIDE_OPS.has(pf.op)) return "switch";
-    const why = await verifyOwnerSigned(pf, chain, revoked);
-    if (why) return `switch ${why}`;
-    circles.add(l.body.circle);
-    on.add(l.body.intent);
-  }
-  if (circles.size !== 1) return "switch";
-  if (!intents.every((i) => on.has(i))) return "switch";
-  return "";
 }
 
 // ── asks, passkeys, the confirmation code ──

@@ -171,7 +171,6 @@
 "tests/test_front_desk_setup.py": 114.8,
 "tests/test_front_desk_ship.py": 28.8,
 "tests/test_frontdesk_approver_rules.py": 19.7,
-"tests/test_frontdesk_bind_fields.py": 0.0,
 "tests/test_frontdesk_canonical.py": 23.9,
 "tests/test_frontdesk_chains.py": 0.6,
 "tests/test_frontdesk_compose_notes.py": 0.4,

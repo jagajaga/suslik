@@ -618,4 +618,3 @@ def confirmation_code(cred_pub_b64u: str, asker_id: str, nonce_b64u: str) -> str
 # calendar, a fact of his memory (graph-tools/trip_detect.py says it; the day signer and desk-core check its shape)
 TRIP_SOURCES = ("calendar", "notes")
 OPEN_DIR = "desk-open"  # desk-core's open asks' clear text, never backed up (CIRCLES.md §4, §7.6)
-BIND_FIELDS = frozenset({"v", "k", "ask", "ask_sha256", "to", "body_sha256", "at"})  # PROTOCOL.md §10: the bound obj
