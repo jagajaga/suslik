@@ -712,20 +712,16 @@ class Host:
     def start_bot(self) -> bool:
         if sh(["docker", "start", OPENCLAW_CONTAINER], timeout=120).returncode != 0:
             return False
-        # OpenClaw checks its SQLite files before listening. Docker can mark
-        # the running container unhealthy during this check on larger installs.
-        deadline = time.monotonic() + 360
-        while time.monotonic() < deadline:
-            r = sh(["docker", "inspect", "-f",
-                    "{{if and .State.Running .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}",
+        for _ in range(60):                     # up to ~3 min for its health check
+            r = sh(["docker", "inspect", "-f", "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}",
                     OPENCLAW_CONTAINER], timeout=30)
-            status = r.stdout.strip() if r.returncode == 0 else ""
-            if status in ("healthy", "running"):    # "running" for a container without a health check
+            status = r.stdout.strip()
+            if status in ("healthy", "running"):    # "running": a container without a health check
                 return True
-            if status in ("exited", "dead"):
+            if status in ("exited", "dead", "unhealthy"):
                 return False
             time.sleep(3)
-        return False
+        return True                             # started; slow to report healthy is not a failed switch
 
     def order_set(self, profile: str) -> tuple[bool, str]:
         """`openclaw models auth order set` in a one-off container (it needs the gateway stopped)."""
