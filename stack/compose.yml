@@ -1950,6 +1950,11 @@ services:
       CONTOUR_PARTS_DAY_USD: ${CONTOUR_PARTS_DAY_USD:-8}
       CONTOUR_PARTS_MAX: ${CONTOUR_PARTS_MAX:-24}
       CONTOUR_PARTS_KEY_FALLBACK: ${CONTOUR_PARTS_KEY_FALLBACK:-0}
+      # how much each fact matters (graph-tools/fact_importance.py): its budget over all runs, calls at a time, and
+      # whether it asks DESK_LLM_API_KEY alone (1) instead of the subscription first
+      FACT_IMPORTANCE_TOTAL_USD: ${FACT_IMPORTANCE_TOTAL_USD:-5}
+      FACT_IMPORTANCE_WORKERS: ${FACT_IMPORTANCE_WORKERS:-4}
+      FACT_IMPORTANCE_KEY: ${FACT_IMPORTANCE_KEY:-0}
       OPENBLAS_NUM_THREADS: "2"
       GRAPH_TOOLS_PEOPLE: "0"
       PYTHONUNBUFFERED: "1"

@@ -33,6 +33,13 @@ than quietly costing the key. An installation not on the subscription reads on t
                                        # (and the automatic parts, with CONTOUR_PARTS_KEY_FALLBACK=1 only)
 ```
 
+How much each fact matters (graph-tools/fact_importance.py) decides which facts a circle can have at all: facts scored
+1 (nobody would ever ask about it) or 2 (passing chatter, or a fact about the world he has nothing to do with) are in
+no circle, whatever is ticked, unless he ticks that one fact by itself; facts not scored yet are in. The daily parts
+pass scores the new facts; `contour_label.py importance` (on an experimental instance `scripts/experimental.py
+importance`) scores the rest, under a budget over all runs (`FACT_IMPORTANCE_TOTAL_USD`, $5). With
+`FACT_IMPORTANCE_KEY=1` its calls go to DESK_LLM_API_KEY alone, never to the subscription your drafts use first.
+
 Set `ASKER_PUBLIC_NAME` to a host name of its own (not `SUSLIK_PUBLIC_NAME`) and point it at this machine: the
 public edge then serves the asker page there, with its own headers on `/v1/*`. Without the name there is no asker
 site.

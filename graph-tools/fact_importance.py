@@ -18,6 +18,8 @@ the key where he allows it) and its snapshot.
    about the world, 3 a small detail, 4 matters, 5 who someone is to him, home, family, job (IMPORTANCE_PROMPT). On a
    sample of 600 of the experimental graph's facts with 5 planted lines a call, 95% of the planted lines came back
    right (every miss a 5 answered 4); about $15 a million facts on Claude Haiku 5.5.
+   With FACT_IMPORTANCE_KEY=1 every call goes to DESK_LLM_API_KEY alone (key_model), never to the owner's
+   subscription, which his drafts use first; FACT_IMPORTANCE_WORKERS calls at a time.
 4. **A budget over all runs**: TOTAL_USD, the dollars every run of this job has spent counted in the store
    (`importance_usd`), never only per run; RUN_USD caps one run.
 5. **Published** with the labels: the snapshot's label rows carry `importance` (contour_label.Work.publish), where the
@@ -57,6 +59,7 @@ SECONDS = _env("FACT_IMPORTANCE_SECONDS", 3 * 3600, int)
 WORKERS = _env("FACT_IMPORTANCE_WORKERS", 4, int)
 BY_RULE, BY_MODEL = "rule", "model"
 SPENT = "importance_usd"   # the store's meta key: dollars every run has spent
+MODEL = "claude-haiku-5-5"  # on the key, when contour-label's own model names none
 
 FACTS = ("MATCH ()-[r:RELATES_TO]->() WHERE r.expired_at IS NULL RETURN r.uuid AS key, r.name AS name, "
          "r.fact AS text, toString(coalesce(r.valid_at, r.created_at)) AS at")
@@ -120,6 +123,19 @@ def ask(model, owner: str, texts: list, rng=secrets) -> tuple:
                           max_tokens=60 + 8 * len(texts))
     scores = parse_scores(got, ids)
     return [scores.get(i) for i in ids], usd
+
+
+def key_model(default):
+    """The model the job asks: `default` (contour-label's: the subscription first), or with FACT_IMPORTANCE_KEY=1 the
+    same small model on DESK_LLM_API_KEY alone, so the owner's subscription, where his drafts go first, is never asked
+    for it (an experimental instance runs it so). On, with no key: None (the free rules only)."""
+    if (os.environ.get("FACT_IMPORTANCE_KEY") or "").strip() != "1":
+        return default
+    key = (os.environ.get("DESK_LLM_API_KEY") or "").strip()
+    if not key:
+        L.log("importance: FACT_IMPORTANCE_KEY is on but DESK_LLM_API_KEY is not set: no model call")
+        return None
+    return L.Model("anthropic", getattr(default, "model", "") or MODEL, key=key)
 
 
 def topic_keys(work: L.Work) -> dict:
@@ -287,7 +303,7 @@ def main(argv=None) -> int:
     work = L.Work(L.STATE_DIR / "work.db")
     first = part_ids(L.CIRCLES_DIR, a.first.split(",")) if a.first else set()
     L.log(f"importance: {len(first)} parts first")
-    st = Job(L.Graph(), P.model_from_settings(), work, owner=owner, first=first).run()
+    st = Job(L.Graph(), key_model(P.model_from_settings()), work, owner=owner, first=first).run()
     work.publish(L.CIRCLES_DIR / "labels" / "labels.db")
     print(f"RESULT {st['free'] + st['scored']} fact")
     return 0

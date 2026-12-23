@@ -146,3 +146,15 @@ def test_the_snapshot_carries_a_score_only_for_the_text_it_was_made_for_and_the_
     assert not C.important(rows["n"]) and C.important(rows["k"]) and C.important(rows["u"])
     assert [C.important(C.Row("edge", "x", "", [], {}, 0, "chats", importance=n)) for n in FI.SCORES] == [
         False, False, True, True, True]
+
+
+def test_on_the_key_alone_it_never_asks_the_subscription(monkeypatch):
+    sub = L.Model("claude-subscription", "claude-haiku-5-5", subscription=object(), env={})
+    monkeypatch.delenv("FACT_IMPORTANCE_KEY", raising=False)
+    assert FI.key_model(sub) is sub
+    monkeypatch.setenv("FACT_IMPORTANCE_KEY", "1")
+    monkeypatch.setenv("DESK_LLM_API_KEY", "sk-invented")
+    m = FI.key_model(sub)
+    assert (m.provider, m.model, m.key) == ("anthropic", "claude-haiku-5-5", "sk-invented") and m.subscription is None
+    monkeypatch.setenv("DESK_LLM_API_KEY", "")
+    assert FI.key_model(sub) is None                 # on, with no key: the free rules only

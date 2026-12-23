@@ -688,7 +688,8 @@ class Job:
         # how much each fact matters, for the new ones (fact_importance.py: its own budget over all runs), before the
         # snapshot that carries it
         facts.x = None                  # the vectors (400 MB for 400k facts) are done with: room for its read
-        imp = FI.Job(self.graph, self.model, self.work, owner=self.owner).run() if self.importance else None
+        imp = FI.Job(self.graph, FI.key_model(self.model), self.work, owner=self.owner).run() if self.importance \
+            else None
         self.work.publish(self.labels_dir / "labels.db")
         status = self.status(facts, cl, ids, target, checked, units, wrote, start)
         status["importance"] = imp
