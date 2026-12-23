@@ -279,7 +279,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   - `wording.set`, `budgets.set`, `owner.name`;
   - `statement.mark`, `quote.mark`, `trip.confirm` (hashes, contours, receivers: `"by_part"` names every circle whose
     policy ticks all of the mark's contours, as it ticks them now);
-  - `auto_switch.set`, `stop.all`, `lift.stop`, `heads.min`;
+  - `stop.all`, `lift.stop`, `heads.min`;
   - `keyring.grant`, `keyring.revoke` (`{principal: "component:<name>" | "profile:<id>", contour, unwrap: bool}`),
     with `obj = "keyring:<principal>:<contour>"`, so `base_version` counts per grant;
   - `heads.accept`: `{heads: {chain: hex}, seqs: {chain: n}}`. The owner's app signs it after a restore, once it has
@@ -322,7 +322,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 - The older forms are read as follows. A `policy.set2` releases nothing; its `blocked` marker still blocks (below).
   A `policy.set`'s `intents` map each intent to a precision (a missing intent is `none`; its optional int `registry`
   lets a confirmed trip of no contour through), read by the senders and the day signer only; desk-core drafts nothing
-  from it. A contour not in the newest `contours.set`, deleted or
+  from it. Its boolean `quotes_auto`, from the automatic answers that are gone, is folded and used by nobody. A
+  contour not in the newest `contours.set`, deleted or
   `never_out` is never allowed. `contours.set` entries may carry a `kind` from older builds, which no one reads.
 - `circle.members` is the whole list, exactly `{circle, people}` with `circle` the one its obj `members:<circle>`
   names and `people` a list of person ids, each once (`ticks.members_of`). A body of any other shape empties the
@@ -342,17 +343,9 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   `policy_contour` and `policy_part` (that circle does not share it at all); a trip's parts are checked before
   where he is, so a circle that has a part of it off says `policy_contour`. The drafter's list of what is not shared
   reads the circles the same way (`draft_schema.not_ticked`; travel is shared where one circle tells where he is).
-  An automatic answer goes through one circle, the first (by id) with a switch on for every intent and named by the
-  item, at that circle's own policy alone (`sender.auto_policy`, through `sender._auto_policy`): every row of it is
-  checked against that circle, and desk-core runs the same `sender.auto_draft` before it binds one, so an answer
-  whose rows tell more (another circle's country, clock hours) stays a card at once, rather than be handed on for a
-  co-signature that will not come. Its draft is written from that same circle's own policy (`sender.draft_policy`):
-  desk-core hands the proxy its own signed reading of the ask (`parse`, §12), both pick the circle by `auto_circle`
-  over its intents, and both read the rows and the parts not shared (the context hash) under that circle alone, as the
-  senders check it, so an answer for someone in two circles is not refused for the other circle's parts.
-  Budgets: each the largest of the person's circles', then the person's own; an automatic answer takes its own
-  circle's budgets alone, then the person's own (`ReleaseState.budget(person, circle)`). A person in no circle gets
-  nothing.
+  A draft is written from the union of the person's circles (`sender.draft_policy`, which desk-core and
+  desk-llm-proxy both call). Budgets (desk-core's `View.budgets_for`): each the largest of the person's circles',
+  then the person's own. A person in no circle gets nothing.
 - **A list that blocks** (`sender.ReleaseState.blocked_by`, `ticks.blocks`, the one check every reader runs): a
   circle whose newest policy record is a `policy.set3` or `policy.set2` carrying the signed marker `blocked` (as the
   Blocked circle signs it), or an old-form `policy.set` that turns nothing on (no intent above `none` and no
@@ -364,8 +357,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   A `policy.set` never carries `blocked`: desk-core refuses one that does (422 `bad_policy`), and one signed anyway
   blocks, whatever else it turns on (fail closed). The marker is signed, so a server can neither add nor remove it.
   Anyone on it gets nothing from any circle, however many others they are in: `policy_for` gives them
-  nothing (no widening counts either) and `auto_circle` no circle, in the senders, the day signer (no rows) and
-  desk-core alike; only the polite no goes. What he signed decides, never what it releases today, so a circle
+  nothing (no widening counts either), in the senders, the day signer (no rows) and desk-core alike; only the polite
+  no goes. What he signed decides, never what it releases today, so a circle
   whose parts were deleted since is no block. desk-core lists such a person under `several` with `blocked`, under
   each circle's `blocked` and in the people list's `blocked` (the lists that block them). No question of theirs reaches a model (no parse, no draft, the card's
   `ready_reason` is `blocked` and its suggestion `failed` with `why: "blocked"`), and none is urgent.
@@ -381,14 +374,13 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 - A change record signed in an `asks.decide` (batch) envelope never counts, wherever it sits; every reader skips
   it. One signed in an `asks.decide1` envelope counts like any change record.
 - `budgets.set`'s scope is its `obj`: `budgets:default`, then `budgets:<circle>`, then `budgets:<person>`, over the
-  defaults. Senders use `days_ask`, `days_month` and `gate_share`.
+  defaults. No sender reads a budget; desk-core reads `global_days_month` (the card's `cross_reader` risk).
 - A `stop.all` holds until a `lift.stop` names its hash; `heads.min` raises the oldest heads a sender accepts, per
   chain, and never lowers them. On the direct path desk-gate holds an answer to it by its slices (§12).
 - An `asks.undo` takes back every decision for its ask that did not see it. A decision may leave only if its signed
   `env.heads.release` is at or after the ask's newest `asks.undo` in `release` (`chains.decided_after_undo`): the order
   is the chain's, never the clocks'. So the decision taken back stays taken back, and the owner can decide the ask
-  again. An automatic answer, which no one signs per ask, never leaves after an undo. Senders refuse with `undone`;
-  desk-core refuses such a decision when it is posted, with 409 `heads`.
+  again. Senders refuse with `undone`; desk-core refuses such a decision when it is posted, with 409 `heads`.
 
 ## 5. Component signatures
 
@@ -396,8 +388,9 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 msg = "suslik-<component>-<kind>-v1" ‖ H(dCBOR(obj))        sig = raw r‖s
 ```
 
-Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `slice`, `manifest`, `flags` and `head` (desk-export and the day signer), `verdict`
-(by `draft-check`'s key, now only desk-core's compatibility `proceed`, §13), `parse` (desk-llm-proxy), `mark` (every reader), and `digest`. Vectors: `vectors/component.json`.
+Kinds include `card` (desk-core), `slice`, `manifest` and `head` (desk-export and the day signer), `verdict` (by
+`draft-check`'s key, now only desk-core's compatibility `proceed`, §13), `parse` (desk-llm-proxy), `mark` (every
+reader), and `digest`. Vectors: `vectors/component.json`.
 
 ## 6. Sealing
 
@@ -475,18 +468,15 @@ release objects:
 
 | Object | kind | Signer | Directory |
 |---|---|---|---|
-| day row, trip row, flag statement, his-days statement, days head | `row`, `row`, `flags`, `hisdays`, `head` | `day-signer` | `days/` (the head also, byte for byte, in `days-head/`, the only part desk-gate mounts) |
+| day row, trip row, days head | `row`, `row`, `head` | `day-signer` | `days/` (the head also, byte for byte, in `days-head/`, the only part desk-gate mounts) |
 | quote row, part row, manifest, release head | `row`, `manifest`, `head` | `desk-export` | `release/`, `release-head/` |
 | parse | `parse` | `desk-llm-proxy` | (returned to desk-core) |
 | draft | `draft` | `desk-llm-proxy` | (returned to desk-core; kept in `desk-open/<ask>.json`) |
 | verdict (old apps only, §13) | `verdict` | `draft-check`'s key, held by `desk-core` | (returned by `GET /v1/asks/:id/check`) |
 | card, audit head | `card`, `audit` | `desk-core` | `core/` |
-| bind (phase 3) | `bind` | `desk-core` | `check-in/auto/<ask>.json` |
-| bind co-signature (phase 3) | `bind` | `day-signer` | `days/auto/<ask>.json` |
 | delivery receipt | `receipt` | `desk-gate` (later `fed-signer`) | `queue/` |
 | reader mark | `mark` | every reader | `marks/<reader>/mark.cbor` |
 | digest question | `digest` | `day-signer`, `desk-export` | `digest/horizon/`, `digest/export/` |
-| daily summary (phase 3) | `digest` | `desk-gate` (later `fed-signer`) | `digest/summary/` |
 
 **The objects**:
 
@@ -496,8 +486,7 @@ release objects:
     `zone1970.tab`, which gives one zone to several countries), an old zone name through its link
     (`proto.zone_country`). It is `null` where whereabouts is `none` for this person, on a day with a trip he told or
     one that is hidden, when no country has his zone, and when his country has more than one UTC offset on that date.
-    It never names a city in this version. An answer names it in brackets after his date, by CLDR's name of the
-    country (`territories.json`), only where the his-days statement says `name_place`.
+    It never names a city in this version. The drafter is told it beside the day (`llmproxy.fact_line`).
   - `precision` is the person's availability precision.
   - `state` is `free | busy | travel`, with `travel` only at `free_busy_travel_day` or finer and only where this
     person may receive the trip. At `segments`, `state` is the day's coarsest state.
@@ -523,19 +512,18 @@ release objects:
     ones too, kept in `day-signer/trip-spans.json` after their content is gone); its `country` is an ISO 3166-1
     alpha-2 code of a country with a time zone, told by CLDR's name in the body's language; its `city` only where the
     town part of the place of one of his own calendar events among its evidence, in its dates, is that city (his notes
-    alone tell the country); and its days say `auto: false` in every flag statement. The town part is refused, never
-    guessed: never a lone or the first part (as likely a venue or a street), only the last part that is not a
-    country, and only where it holds a postcode (a US state code and ZIP point to the part before them) or has no
-    digit and a country follows it. Every found trip
-    the day signer read and did not drop is listed, signed for someone or `held`, in `days/found.json` (`{v, k:
+    alone tell the country). The town part is refused, never guessed: never a lone or the first part (as likely a
+    venue or a street), only the last part that is not a country, and only where it holds a postcode (a US state code
+    and ZIP point to the part before them) or has no digit and a country follows it. Every found trip the day signer
+    read and did not drop is listed, signed for someone or `held`, in `days/found.json` (`{v, k:
     "found", trips: [{id, from, to, country, city, held, sources}], export_seq, heads, not_after}`, kind `found`), which
     Settings shows with "Not right?". Days are matched, never the country. The dates a found trip had when he spoke
     about its id (an edit to his own dates included) are kept too, also where trip_detect cited the same evidence
     anew before the day signer's next run (`day-signer/found-dates.json` keeps the dates of every found id it read).
-    A sender refuses one whose id or days (a body's `from` and `to`) the owner has spoken about (`trip_overridden`),
-    one starting inside the circle's lead time from the manifest's `from` (`trip_lead`), one with a contour the policy
-    does not allow (`policy_contour`), and one in the dates of an automatic answer's part (`auto_found_trip`): it goes
-    only in a draft he approves.
+    The senders' row check (`sender.check_draft_row`, which desk-core and desk-llm-proxy run on what the drafter
+    reads) refuses one whose id or days (a body's `from` and `to`) the owner has spoken about (`trip_overridden`), one
+    starting inside the circle's lead time from the manifest's `from` (`trip_lead`), and one with a contour the policy
+    does not allow (`policy_contour`): it goes only in a draft he approves.
 - **Quote row**: `{v, k: "quote", id: "q:<person>:<statement or fact id>", person, kind: "statement" | "fact", text,
   sha256, salt, mark, export_seq, heads, not_after}`.
   - `mark` is the hash of the `statement.mark` or `quote.mark` record that confirmed it for this person.
@@ -560,67 +548,19 @@ release objects:
     which stays in `log/content` for the day signer alone.
   - `trips` and `quotes` list ids; a left-out row shows.
   - `kept` is `null` or `{date, until}`: his yesterday's row, still covered until `until` (ms), one slot (35 minutes)
-    after his midnight, so an answer approved just before it leaves at its slot as approved. `from` stays his today. A
-    sender takes a date from `from` to `to`, or `kept.date` before `kept.until` (`sender.in_manifest`); an automatic
-    answer takes nothing before `from`.
+    after his midnight. `from` stays his today. A reader takes a date from `from` to `to`, or `kept.date` before
+    `kept.until` (`sender.in_manifest`, which desk-llm-proxy runs on the day rows it is given).
   - Each signer signs a manifest of its own rows: the day signer's carries `from`, `to` and `trips` (with `quotes: []`,
     `quote_stats: {}`, and no `parts`), desk-export's carries `quotes`, `parts` and `quote_stats` (with `from` and
-    `to` null, `trips: []`).
-    Senders take only the day signer's; desk-core ranks quotes with desk-export's.
-- **Flag statement**: `{v, k: "flags", person, from, to, flag: bool, auto: bool, export_seq, heads, not_after}`.
-  - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the day signer answers within seconds (it looks at that
-    folder at every poll).
-  - `flag: false` is an explicit "no flag".
-  - `auto: true` says the range may also go out automatically (phase 3): no flag, and no day in it is busy from an
-    unsorted event or one the owner has not labelled himself, nor from such events' smoothed pattern. A series marked
-    "may show" would clear that; no such record exists yet, so these days always fall back to approval.
-- **His-days statement**: `{v, k: "hisdays", id: "h:<person>:<ask>", ask, ask_sha256, asked_at, asker_tz, reading,
-  person, parts, at, export_seq, heads, not_after}`, kind `hisdays`, by `day-signer`.
-  - It turns the asker's dates into HIS dates: a question's part is a stretch of real time in the asker's zone, and
-    the day signer, which alone knows his zone, compares it with his parts of the day. A sender never uses the asker's
-    date as his date.
-  - `ask`, `ask_sha256` and `asked_at` are the question's as received, `asker_tz` its `tz`. `reading` is the reading
-    the day signer worked from, which it verified itself: `{kind: "proxy", sha256: dhash(the proxy-signed parse obj)}`
-    or `{kind: "substitute", sha256: hex(leaf_hash(the owner's parse.substitute leaf))}`. The second is reserved: the
-    app makes that leaf, salt and all, in the envelope of the decision itself, so no statement can name it before the
-    owner signs, and the body he signs is drafted before that. In this version a decision with a substitute reading
-    gets no statement, and its parts that tell days do not go (`no_statement`); he can still send his own words.
-  - `parts` has one entry per part that tells days (`availability`, `plans`, `meeting_request`, `whereabouts`), in
-    the parse's order, and none for any other part: `{n, dates, cut, dropped, name_place, whole, reason}`.
-    - `n` is the part's index in the parse's `asks`, as in Adjust.
-    - `dates` are his ISO dates in order, and the only dates an answer of the part names. `dropped` are his dates the
-      asked stretch touches that the answer leaves out (an edge it only grazes, or, where `name_place`, a date of his
-      outside the asked dates): never named, never counted.
-    - `cut` is `{date: [first, last]}`: for each date not told whole, the parts of his day (`morning`, `afternoon`,
-      `evening`, first to last) the answer tells, as the day signer computes them (what is still running, what the
-      asked stretch reaches). A date not in `cut` is told whole, and `[morning, evening]` is not a cut. A by-segment
-      answer tells exactly those parts (`render.told_segments`); a coarse one (free or busy by day) is about his whole
-      date by nature and says the day's own state. A `meeting_request` part's `cut` is `{}`: its answer is the slot in
-      her time, the slot's week, or his whole dates around it.
-    - `name_place`: the answer names where these dates lie (the day row's `place`), because the asked day reaches
-      into his parts on two dates or on another date.
-    - `whole`: one asked day or slot touches two of his dates, so the part is answered for all of them or not at all.
-    - `reason` is `null`, or why there is no draft: `night` (only his night), `two_days` (the wording cannot keep
-      his two dates apart, or must name a place it may not), `other_day` (one other date of his, and no place may be
-      named), `away` (a place to name on a day he is away), `past` (his date is over for him), `no_range` (the
-      reading gives the part no dates; its `dates` are empty).
-  - desk-core asks for it on each card that tells days and drafts only from it. The card names it, `hisdays_sha256`
-    = dhash(obj), so the body hash the owner signs binds it. It rides on the outbound item as `hisdays`, shaped as the
-    flag statement; the sender leaf gets no new field.
-  - Every sender checks it (`sender.check_hisdays`, `hisdays_code`): signed by the day signer, fresh, `id`, `ask`,
-    `ask_sha256`, `asked_at`, `asker_tz`, `person` and `reading` equal to its own (`wrong_statement`; none:
-    `no_statement`), one well-formed entry for exactly the parts that tell days (`wrong_statement`). A part whose
-    `reason` is not `null` does not go (`not_answerable`). Adjust's `range` is in his dates, within the entry's
-    (`widens_range`), and all of them when `whole` (`one_of_two_days`). Every sender rebuilds the answer's parts
-    from the statement (`sender.resolve_parts`), so a body that names a date outside `dates`, or by segment a part
-    outside `cut`, does not render again (`rerender_mismatch`); where `name_place`, each of its dates is followed
-    by the day row's country in brackets (`render.place_name`, CLDR's name in the body's language), and a row with
-    no `place` gives `no_place`. A day row's `place` is null or `{country}`, and null
-    where the policy's `where` is `none` (`row_precision`). The senders also refuse a part whose last asked date is
-    over in the asker's zone and 14 hours more have gone by (`passed`); the precise "period over" is desk-core's and
-    the day signer's.
-  - `vectors/hisdays.json` has the cases: a zone's country, a statement for a question, a part with its Adjust,
-    `passed`, and the manifest's `kept`.
+    `to` null, `trips: []`). Day rows and trip rows are read with the day signer's only; desk-core ranks quotes with
+    desk-export's.
+- **Flag statement**: removed. The day signer writes none, and nothing asks for one: no answer tells days of the
+  calendar by itself.
+- **His-days statement** (kind `hisdays`, by `day-signer`): removed. The day signer writes none, and desk-core
+  sends `hisdays: null` to the drafter. desk-llm-proxy still takes one on `/v1/draft` (§12) and drops it, counting it
+  in `dropped`, unless it is signed by the day signer, for this person and this ask's hash, and fresh.
+  `vectors/hisdays.json` keeps the cases that outlived it: a zone's country (`proto.zone_country`) and the
+  manifest's `kept`.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
 - **Draft**: `{v, k: "draft", ask_sha256, asker, context_sha256, dropped, kind, why, text, preview, lang, used,
   missing, model, at}`: a reply the drafter wrote for the owner to read, never an answer. `asker` is the proxy's own
@@ -638,10 +578,8 @@ release objects:
   or check_part_row, the day manifest, the limits of 14 day rows, 4 trips, 20 quotes and 20 part rows of at most 500
   characters) and was never read.
   desk-core shows a draft only when it verifies under desk-llm-proxy's key for this ask's hash and asker, and its
-  text and preview are canonical again (`draft_schema.verify`). It leaves as the owner's own words (§10 `kind:
-  "owner"`), which he signs over its exact text, or, in a circle that answers by itself, as that circle's automatic
-  answer when he has not answered first (§10 "Suslik's written answer"): then and only then the text that goes is the
-  draft's, never a template sentence.
+  text and preview are canonical again (`draft_schema.verify`). It leaves only as the owner's own words (§10 `kind:
+  "owner"`), which he signs over its exact text; nothing leaves without his signature.
 - **Parse**: `{v, k: "parse", ask_sha256, asker, cred_sha256, ask_lang, ask_tz, asked_at, parse, translations:
   [{lang, text}] (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's
   own reading of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
@@ -651,10 +589,9 @@ release objects:
   - `asked_at` (ms) is the time signed with the ask, as the proxy verified it: the assertion's `ts`, a preview's
     `env.ts`, a peer frame's `at`. The days in `parse` are counted from the asker's date at that moment, however late
     the question is read, so nothing desk-core says about when it came moves them. The same words asked on two days
-    have one `ask_sha256`, so desk-core and every sender take a parse only when `asked_at` equals the time signed with
-    the ask as they received it (`sender.read_for`; a sender: `wrong_parse`). A parse signed before this field has
-    none: desk-core and the senders take it by its `at` (not more than 5 minutes before the ask's time), and never
-    for an automatic answer.
+    have one `ask_sha256`, so desk-core takes a parse only when `asked_at` equals the time signed with the ask as it
+    received it (`sender.read_for`). A parse signed before this field has none: desk-core takes it by its `at` (not
+    more than 5 minutes before the ask's time).
   - A question whose `tz` names no time zone (`proto.zone`) is not read (`zone`); it waits for the owner, unread.
   - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
@@ -665,7 +602,8 @@ release objects:
   one. desk-core signs this object at once, `proceed` always, with the draft-check component key, only for old app
   builds that still ask for it (§13).
 - **Receipt**: `{v, k: "receipt", ask, person, asker, released_days, at}`. This is the sender's own ledger entry.
-  "Not the person's first answer" is never read from receipts: it is the owner's own approval, `approved` (§10).
+  `released_days` is 0 for both kinds of answer, which tell no days. Whether an answer is the person's first is
+  desk-core's (the card's `first` and its risk `first_ask`), never read from receipts.
 - **Reader mark**: `{v, k: "mark", reader, seqs: {chain: n}, heads, at}`.
 - **Digest question** (kind `digest`, by `day-signer` in `digest/horizon/`, by `desk-export` in `digest/export/`):
   `{v, k: "digest", id, kind, seq, sealed_sha256}`, where `kind` is `calendar | trip | event | seen | lapsed`, `seq`
@@ -695,25 +633,23 @@ release objects:
   - "shared": one he can write (`owner`, `writer`, `writerWithoutPrivateAccess`) whose data owner is someone else;
   - unclassified: any other (no access role, no data owner for a calendar he can write, or a data owner where his
     own address is not known: a copy from before the main instance's export named them). Its events count as plain
-    busy, and every range is flagged: fail-closed where the fetch does not say;
+    busy: fail-closed where the fetch does not say;
   - one calendar listed under two of his accounts (his primary shared read-only into another): his if any listing
     proves it, else unclassified where the listings disagree.
-  Google's `organizer.self` and `attendees[].self` are about the calendar a copy is on, not about him: on Kim's
-  calendar Kim's events and answers read as "self". So they count for him only on his own calendars; anywhere else he
-  is found by his accounts' addresses (`organizer_me`, `creator_me`, `my_response` in the fetch); a shared calendar
-  with any copy that lacks them (an export from before them) is unclassified. Events of "not mine"
-  calendars never count; of shared ones only those he organised or made, or is invited to (accepted, tentative, or not
-  answered yet), by his address; of his own every one, so an invitation from anyone, one made from mail and the
-  assistant's make his days busy at once (busy releases nothing about them; a run of three such hidden days is
-  flagged). Declined (his own answer), cancelled and shown-as-free timed events never count. An event counts from the
-  first run that reads it, and a change he has not looked at holds no day. A found trip's city comes only from an
-  event on his own calendar that he organised and made himself (`creator_me`: not one a delegate put there).
+  Google's `organizer.self` and `attendees[].self` are about the calendar a copy is on, not about him: on Kim's calendar
+  Kim's events and answers read as "self". So they count for him only on his own calendars; anywhere else he is found by
+  his accounts' addresses (`organizer_me`, `creator_me`, `my_response` in the fetch); a shared calendar with any copy
+  that lacks them (an export from before them) is unclassified. Events of "not mine" calendars never count; of shared
+  ones only those he organised or made, or is invited to (accepted, tentative, or not answered yet), by his address; of
+  his own every one, so an invitation from anyone, one made from mail and the assistant's make his days busy at once
+  (busy releases nothing about them). Declined (his own answer), cancelled and shown-as-free timed events never count.
+  An event counts from the first run that reads it, and a change he has not looked at holds no day. A found trip's city
+  comes only from an event on his own calendar that he organised and made himself (`creator_me`: not one a delegate put
+  there).
 - **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least
   half of it, or any event he did not organise overlaps it; a day is busy when two of its three segments are, and
   `travel` only where the trip is released to this person at `free_busy_travel_day` or finer. Rows run from today
-  (home zone) to the calendar fetch's `until`, at most 366 days (today + 365). A flag statement's `flag` is true when the range
-  touches a run of three or more fully busy days caused by hidden events, a trip withheld from this person, or while
-  any calendar is unclassified.
+  (home zone) to the calendar fetch's `until`, at most 366 days (today + 365).
 
 ## 10. The card and the decision
 
@@ -723,10 +659,8 @@ release objects:
 { v, k: "card", id: "cd_…", ask: "ak_…", channel: "link", asker, person, circle, circles,
   question: { ask: {text, owner_only, lang, tz}, ask_sha256, assertion: Assertion },
   parse: {obj, sig, by} | null,
-  parts: [ { n, intent, range, slot, precision, status: "draft" | "no_draft", reason, rows: [ids], quotes: [ids] } ],
-  body: { kind: "template", text, lang, preview, preview_lang } | null,
-  flag: {obj, sig, by} | null,
-  hisdays: {obj, sig, by} | null, hisdays_sha256: hex | null,
+  parts: [ { n, intent, range: null, slot, precision: "none", status: "no_draft", reason, rows: [], quotes: [] } ],
+  body: null, flag: null, hisdays: null, hisdays_sha256: null,
   device: "pending" | "confirmed",
   first: bool,
   widen: Widen | null,
@@ -740,45 +674,44 @@ release objects:
 
 - `circles` are every circle the person is in, sorted; `circle` is the one when there is exactly one, else `null`
   (for apps that show one).
-- `suggestion` is the drafter's written reply for this question (§9 "Draft"). `null` where none is written: no
-  drafter, an owner's preview, an ask held or over its budget. `drafting`: not written yet (desk-core writes it after
-  the card, once the question is read). `ready`: `signed` is the proxy-signed draft. `failed` with `why`: `paused`
-  (the model or the subscription's allowance is not reachable now; desk-core asks again after 1, 5, 15 and 60 minutes,
-  then hourly, and the card is signed again when it comes), `no_ai` (the asker asked that no AI reads it), `blocked`
-  (the person is on a list that blocks: no model reads their question, and only the polite no goes), `changed`
-  (a ready draft withdrawn: a fact it was written from is no longer among the person's current rows as it was, and no
-  new draft replaced it; or those rows cannot be read now), `model` or `unsafe_text` (`signed` then carries the
-  proxy's draft with no text), `no_facts` (a question no template answers from his calendar, one about someone else
-  or of any other kind, that no fact of the parts the person's circles share touches, or that the writer could only
-  give a "holding" reply to: the card comes with no draft, and nothing goes to the model when no shared fact touches
-  it; never before desk-export has looked at the question's want, frontdesk/wants.py), `facts_late` (desk-export has
-  not looked at the question's want for 10 minutes: the draft still comes once it has). `quotes`, on a ready draft: the facts of his own (part rows, quotes) it tells, by row id and text, for the owner
-  to see under it. desk-core drafts only while the person's signed rows are there and fresh (not between
+- **No template answer.** A part is never drafted: `status` is `no_draft`, with no range, rows or quotes. `body`,
+  `flag`, `hisdays` and `hisdays_sha256` are always `null`; they held a template answer and the day signer's
+  statements over the days it told, which are gone. So `ready` is always `false`, and `ready_reason` says what the
+  owner can do now. What goes is his own words (the draft he sends or edits, or text he writes) or the polite no.
+- `suggestion` is the drafter's written reply for this question (§9 "Draft"). `null` where none is written: no drafter,
+  an owner's preview, an ask held or over its budget. `drafting`: not written yet (desk-core writes it after the card,
+  once the question is read). `ready`: `signed` is the proxy-signed draft. `failed` with `why`: `paused` (the model or
+  the subscription's allowance is not reachable now; desk-core asks again after 1, 5, 15 and 60 minutes, then hourly,
+  and the card is signed again when it comes), `no_ai` (the asker asked that no AI reads it), `blocked` (the person is
+  on a list that blocks: no model reads their question, and only the polite no goes), `changed` (a ready draft
+  withdrawn: a fact it was written from is no longer among the person's current rows as it was, and no new draft
+  replaced it; or those rows cannot be read now), `model` or `unsafe_text` (`signed` then carries the proxy's draft with
+  no text), `no_facts` (a question, about him, someone else or anything, that no fact of the parts the person's circles
+  share touches, or that the writer could only give a "holding" reply to: the card comes with no draft, and nothing goes
+  to the model when no shared fact touches it; never before desk-export has looked at the question's want,
+  frontdesk/wants.py), `facts_late` (desk-export has not looked at the question's want for 10 minutes: the draft still
+  comes once it has). `quotes`, on a ready draft: the facts of his own (part rows, quotes) it tells, by row id and text,
+  for the owner to see under it. desk-core drafts only while the person's signed rows are there and fresh (not between
   the owner's midnight and the day signer's next run), and again only when the facts say something new: a row it had
-  says something else, a trip or the owner's own words came or went, the his-days statement or the parts shared
-  changed. His days moving on at midnight are not new. At most 3 drafts per ask; a ready draft stays when a later one
-  fails, and is shown at all, only while every fact it was written from (not only those it cites) is still among the
-  person's current rows, passing the senders' row check and saying the same; a day that left the window at his
-  midnight is past, not withdrawn; otherwise it is withdrawn, also when no new draft can be written (the 3 are used,
-  or it was refused), and the card never shows it. desk-llm-proxy gives the same signed draft again for the same ask
-  and facts for 15 minutes (in memory only), so a draft desk-core did not receive is not lost. Its clear text lives
-  with the question in `desk-open/`, never in `circles.db`. **Send** is the owner's own words, `kind: "owner"`, with
-  `body.text` the draft's `text` (as he edited it, for **Edit**); **Decline** is quiet
-  (the unsigned dismiss: nothing is sent), and **Tell {person} no** on the declined card is `kind: "refusal"`. Both
-  signed ones are the decisions below, unchanged. An app that does not know the field ignores it.
+  says something else, a trip or the owner's own words came or went, or the parts shared changed. His days moving on at
+  midnight are not new. At most 3 drafts per ask; a ready draft stays when a later one fails, and is shown at all, only
+  while every fact it was written from (not only those it cites) is still among the person's current rows, passing the
+  senders' row check and saying the same; a day that left the window at his midnight is past, not withdrawn; otherwise
+  it is withdrawn, also when no new draft can be written (the 3 are used, or it was refused), and the card never shows
+  it. desk-llm-proxy gives the same signed draft again for the same ask and facts for 15 minutes (in memory only), so a
+  draft desk-core did not receive is not lost. Its clear text lives with the question in `desk-open/`, never in
+  `circles.db`. **Send** is the owner's own words, `kind: "owner"`, with `body.text` the draft's `text` (as he edited
+  it, for **Edit**); **Decline** is quiet (the unsigned dismiss: nothing is sent), and **Tell {person} no** on the
+  declined card is `kind: "refusal"`. Both signed ones are the decisions below, unchanged. An app that does not know the
+  field ignores it.
 
-- `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
-  `stale`, `no_calendar`, `beyond_calendar` (a day past the last the day signer has rows for), `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
-  `about_other` (old cards only), `other` (also a question about someone else: the drafter answers it from the parts
-  his circles share), `owner_only`, `suspended`; `over_budget` only on cards of old builds (there are no ask budgets:
-  only a burst far above the person's own rate, or a sweep across his days, holds questions, `hold`); for a part that tells days, also the his-days statement's
-  `night`, `two_days`, `other_day` and `away` (§9), `no_dates` (the part names no day) and `no_statement` (a
-  reading the owner substituted: there is no statement for it).
-- `hisdays` is the day signer's his-days statement a card that tells days was drafted from (§9), and
-  `hisdays_sha256` = dhash of its obj, so the card hash the owner signs binds it. desk-core drafts such a part only
-  from a statement made for this very ask, its `asked_at`, zone and reading; until one is there, the part waits
-  (`stale`) and the card is drafted again when it comes. An answer leaves with the statement of the day signer's
-  newest run, and only while it says what the card's said; otherwise the card goes back to the owner.
+- A part's `reason` is `hold`, `suspended` or `over_budget` when the ask is held, `unconfirmed` while the asker's
+  phone is not confirmed, else `other`. There are no ask budgets: only a burst far above the person's own rate, or a
+  sweep across his days, holds questions (`hold`), and `over_budget` comes only from holds of old builds. Cards that
+  older builds signed may carry reasons that are gone.
+- `ready_reason` is one of `blocked`, `hold`, `no_draft`, `over_budget`, `owner_only`, `stale` (the day signer's
+  manifest for the person, or its head, is not there), `suspended`, `unconfirmed`, `unread` and `unreadable`
+  (`Desk._ready_reason`).
 - **Someone on a list that blocks** (§4): `parts` is empty, `body` null and `ready_reason` is `blocked`,
   whether or not the question was read before they were put on it; nothing of it goes to a model and it is never
   urgent. The owner can still say no (or write his own words). Taken off that list, it is read and drafted as any.
@@ -790,21 +723,12 @@ release objects:
     that the asker asked for no AI. The owner can always answer in his own words.
 - **A suspended asker** (`asker.suspend` with `on: true`; one without a boolean `on` changes nothing, and a re-invite
   keeps a suspension) still asks: the ask is parsed and drafted, its devices stay confirmed. Only its answers wait: the
-  card is held with `ready_reason: "suspended"` and no body, a decision is refused with `asker_suspended`, and no
-  automatic answer goes. Lifting it (`on: false`) drafts that person's open asks again.
-- **The flag.** A card whose told days have no flag statement yet has `flag: null` and `ready_reason: "checking"`;
-  desk-core redrafts it as soon as the day signer writes the statement it asked for. At decision time the item's
-  flag (like its rows and manifest) is read from the store again; if what it says (`flag`, `auto`, `from`, `to`)
-  differs from the card's, or there is none, the decision answers `changed`. A decided link ask's text and card
-  stay in `desk-open/` until the answer is delivered (desk-gate's receipt, `{type: "sent", ask}`, §12), the ask closes,
-  or `ask_ttl` passes, whichever comes first (circles design §7.6). A refusal that comes later than the queued
-  copy (desk-gate down at the slot) still puts the card back in front of the owner; one after even the question has
-  gone closes the ask, and he is told. desk-core's own summary
-  of automatic answers (who got what, and what fell back) is never kept in clear: each release run's part,
-  dCBOR(`{v, k: "auto_summary", day, sent: [{ask, person, intent, body, preview}], fell_back: [{ask, person,
-  reason}]}`), is sealed (§6, purpose `digest`) to the newest effective audit key, and kept for two days beside its
-  counts. `preview` is the owner-language render of the same answer, the card's `body.preview` from the card the
-  bind was signed from; a reader shows the body alone when a part has none (written before it existed).
+  card is held with `ready_reason: "suspended"` and no body, and a decision is refused with `asker_suspended`.
+  Lifting it (`on: false`) drafts that person's open asks again.
+- **After a decision.** A decided link ask's text and card stay in `desk-open/` until the answer is delivered
+  (desk-gate's receipt, `{type: "sent", ask}`, §12), the ask closes, or `ask_ttl` passes, whichever comes first
+  (circles design §7.6). A refusal that comes later than the queued copy (desk-gate down at the slot) still puts the
+  card back in front of the owner; one after even the question has gone closes the ask, and he is told.
 - **Card words.** Risk lines and `ready_reason` are codes. The words for them, and for intents and precisions, are
   the app's (§15.2), from `vectors/words.json`.
 - **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.name`. A part's is
@@ -819,14 +743,16 @@ leaves:
 - **page:** `{t: "decision.page", salt, ask, ask_sha256, body_sha256, to: {channel, asker, person},
   heads_approvers}`. Its `ask`, `ask_sha256`, `body_sha256` and `to` equal the sender leaf's (`page_leaf_mismatch`),
   whose `ask` is the outbound item's (`wrong_ask`); desk-core refuses the decision as `bad_leaf` first.
-- **sender:** `{t: "decision.sender", salt, ask, ask_sha256, do: "send", kind: "template" | "owner" | "refusal",
-  card_sha256, to, body_sha256, preview_sha256, page_leaf, body?, check?, widen?, parts?, second?}`.
-  - `kind: "owner"` carries `body: {text}`.
+- **sender:** `{t: "decision.sender", salt, ask, ask_sha256, do: "send", kind: "owner" | "refusal", card_sha256,
+  to, body_sha256, preview_sha256, page_leaf, body?, check?, widen?, second?}`.
+  - `kind: "owner"` is the owner's own words, and carries `body: {text}`. It is signed only under `asks.decide1`.
+    `kind: "refusal"` is the polite no. desk-core refuses any other kind (`bad_leaf`); a sender refuses `template`
+    (`template`) and any kind it does not know (`bad_leaf`).
   - `check` and `second` are what old app builds still sign (a verdict's hash, and the second step of a held one).
     desk-core and every sender accept them and ignore them: no verdict is asked for on any send path, and the
-    decision the owner signed is the authority.
-  - `parts` is the list of part numbers sent ("Send the parts I can answer"), and any Adjust as `[{n, precision?,
-    range?}]`, which only narrows.
+    decision the owner signed is the authority. `parts` and `flagged`, which old builds signed for template answers,
+    mean nothing either: desk-core takes them (`flagged` only as `true` under `asks.decide1`, else `bad_leaf`), and
+    no sender reads them.
   - `widen` is the hash of a `policy.widen` change leaf in the same envelope (`asks.decide1` only). That widen is for
     the card's own person and names its ask as `from_ask`; a sender refuses a card whose envelope holds a widen it
     does not name, or one for another person or ask (`wrong_widen`). A `policy.widen` under `asks.decide1` with no
@@ -836,7 +762,7 @@ leaves:
 
 **Hashes the leaves bind:**
 
-- **Bodies.** `body_sha256` = `dhash({"text": T})` for every kind (template, owner and refusal), where `T` is the
+- **Bodies.** `body_sha256` = `dhash({"text": T})` for both kinds (owner and refusal), where `T` is the
   outgoing body exactly as sent. A sender refuses a body whose `T` is not already in canonical form (§11). Likewise,
   `preview_sha256` = `dhash({"text": P})` over the owner-language preview.
 - **`ask_sha256`.** For a link asker it is §7's canonical ask. For a peer it is `dhash(frame)` over the inbound MLS
@@ -852,11 +778,13 @@ leaves:
 ```
 { type: "answer", ask, decision: {C, env, page: {leaf, index, path}, sender: {leaf, index, path}, sig,
                                   substitute?: {leaf, index, path}},
-  rows: [{obj, sig, by}], manifest: {obj, sig, by}, flag: {obj, sig, by} | null, parse: {obj, sig, by} | null,
-  quotes: {"<n>": [quote row ids]} }
+  rows: [], manifest: null, flag: null, parse: {obj, sig, by} | null, hisdays: null, quotes: {} }
 ```
 
-It names no time: desk-gate sends it at once and says when (§12, `slot`).
+It names no time: desk-gate sends it at once and says when (§12, `slot`). His own words and the polite no are
+computed from no slice, so `rows`, `manifest`, `flag`, `hisdays` and `quotes` are empty, and the senders' check
+reads none of them.
+An item whose `type` is not `answer` is refused (`malformed`).
 
 - **The chains a sender compares.** `SenderState.chains` names the chains the sender verified itself, and desk-gate
   passes `GATE_CHAINS` = approvers, askers, release (it never mounts `changes`). Envelope heads and slice heads still
@@ -866,226 +794,51 @@ It names no time: desk-gate sends it at once and says when (§12, `slot`).
   refuses a second decision under the same envelope, whichever goes first (its ledger keeps `C`; `not_alone`). A
   decision that brings a change leaf (a `policy.widen` of Remember, or `substitute`, the owner's `parse.substitute`
   when "No AI reads this") must be one card's: under `asks.decide` the sender refuses it (`change_in_batch`).
-- **An owner-written body** (`kind: "owner"`) and a `flagged: true` card are valid only under `asks.decide1`
-  (`not_alone`, `flagged`).
+- **An owner-written body** (`kind: "owner"`) is valid only under `asks.decide1` (`not_alone`). Its `body.text` is
+  in canonical form for the owner's and the ask's languages (`not_canonical`), and hashes to both `body_sha256` and
+  `preview_sha256` (`body_hash_mismatch`).
+- **The polite no** (`kind: "refusal"`) is rendered by the sender itself from the owner's `wording.set` and name
+  (`render.render_refusal`), in canonical form; its text and preview must hash to the signed `body_sha256` and
+  `preview_sha256` (`rerender_mismatch`).
+- **Any other kind** is refused: `template` with `template`, one the sender does not know with `bad_leaf`.
 - **Batches.** Every decision of a batch shares the envelope's nonce and counter. A sender sends each once, by its ask
   id, and refuses a nonce or counter it has seen under another envelope (`replay`). Its ledger keeps
   `nonces` and `ctrs` as `{c: hex C, at}`.
 - **Recipients' devices.** The gate keeps which device credential sent the ask (`asks[ask].cred`). An
-  `asker.revoke` of that `cred_sha256` stops every answer to it (`device_revoked`), approved or automatic.
-  - **Only to a confirmed phone.** Every answer, owner-signed or automatic, goes only to a device the askers chain
-    confirms under that asker: an `asker.confirm` after its `asker.nonce`, the fold of `vectors/askers-fold.json`.
+  `asker.revoke` of that `cred_sha256` stops every answer to it (`device_revoked`).
+  - **Only to a confirmed phone.** Every answer goes only to a device the askers chain confirms under that asker: an
+    `asker.confirm` after its `asker.nonce`, the fold of `vectors/askers-fold.json`.
   - A device that is only pending, or whose code was sent, is refused as `unconfirmed`. So is one the chain never
-    named, or an ask whose `cred` is missing. This holds for every kind: a template, parts of one, his own words, the
-    polite no, and a card in a batch.
+    named, or an ask whose `cred` is missing. This holds for both kinds, his own words and the polite no, and for a
+    card in a batch.
   - The sender checks it at the fetch and again at the slot, on the chain as it is then.
   - `device_revoked` keeps its place before it, so a revoked device is still refused as before.
   - `unconfirmed` voids the decision, as the codes below do; it is not a hold. A decision signed for an unconfirmed
     phone never waits for the confirm and goes later by itself: once he confirms the phone, he decides again.
-  - desk-core refuses such a decision itself (`results[].code` `unconfirmed`, nothing queued). Its automatic answers
-    read the askers chain as it is at the release moment, never the card's copy.
+  - desk-core refuses such a decision itself (`results[].code` `unconfirmed`, nothing queued).
   - The question still reaches him as a card under "a phone to confirm", which offers confirming that phone and
     Decline (the quiet dismiss), and nothing that sends.
-- **Parts.** `n` is the part's index in the parse's `asks`. The sender leaf's `parts` (Adjust) is
-  `[{n, precision?, range?, meeting?: "accept" | "suggest"}]`: only those parts are sent, each only narrower than the
-  person's policy now and the parse's range. Ranges are clamped to the day manifest's `from` through `from` + 365, the
-  day signer's horizon (one constant, `render.HORIZON_DAYS`). A `meeting_request` part answers with availability on
-  the slot's day, `accept` ("That works"), or `suggest` (the slot's ISO week from tomorrow). `sender.resolve_parts` is the one resolution desk-core drafts with and senders recompute.
-- **`quotes`** is desk-core's ranked choice per quote part; the body hash binds it, and every quote must be marked for
-  this person.
-- **Flags.** The days a body tells are the days of every part with a range whose intent is `availability`, `plans`,
-  `meeting_request` or `whereabouts` (`render.told_days`). Such a body needs the day signer's flag statement: its
-  signature verifies, `person` is the card's, `from` to `to` covers every told day, and it is fresh. With
-  `flag: false` it goes. With `flag: true` it goes only if the sender leaf says `flagged: true` under
-  `asks.decide1` (the owner saw the flag line and signed that card alone). No statement: refused, also signed alone.
-  - The app follows the same rule on the statement itself, never on desk-core's `risk`. `flag: true`: it shows the
-    line, sends the card only alone, and signs `flagged: true`. `flag: false`: it leaves `flagged` out. No statement
-    that verifies, covers the days and has not expired (`not_after`): no Send for the draft, the card is still being
-    checked. The owner's own words and the polite no tell no days of the calendar and need no statement.
-  - A Remember can bring in days that the card doesn't tell. If one of them is flagged and the leaf doesn't say
-    `flagged: true`, desk-core answers `refused`, code `flagged`, and writes nothing, so the Remember isn't taken
-    either. The card still shows no line, and the same decision is refused again: an app offers no Remember that
-    changes the days an answer tells.
-  - `flagged: true` covers the days, not a reason: a second change on a day he was already warned about takes nothing
-    back.
-  - The statement says yes or no for the days asked about. It names neither the days that cause a flag nor the reason,
-    so the line the owner sees says no more than that.
-- **The released-days budget** counts every distinct day a part tells and every day of each trip the body names (the
-  whole trip, as its line shows it, even past the asked range), against
-  `days_per_ask`, and against the channel's share of `days_per_month` over 30 days in the sender's own ledger.
-- **Refusal codes** (never the body, the question or a name): `stopped`, `unknown_ask`, `no_envelope`, `wrong_op`,
-  `unknown_head`, `key_not_valid`, `decision_expired`, `bad_signature`, `bad_leaf`, `page_leaf_mismatch`, `wrong_ask`,
-  `replay`, `change_in_batch`, `wrong_channel`, `wrong_recipient`, `asker_revoked`, `no_owner_name`, `wrong_parse`,
-  `bad_parse`, `no_parse`, `no_template`, `no_range`, `past`, `bad_adjust`, `widens_policy`, `widens_range`,
-  `policy_intent`, `policy_contour`, `not_a_receiver`, `row_precision`, `wrong_row`, `wrong_signer`,
-  `unknown_signer`, `bad_component_signature`, `signed_shape`, `stale`, `older_than_head`, `below_heads_min`,
-  `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `trip_overridden`, `trip_lead`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
-  `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
-  `body_hash_mismatch`, `over_budget`, `render`, `malformed`, `not_alone`,
-  `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
-  `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
-  `one_of_two_days`, `passed`, `unconfirmed` (every answer, owner-signed or automatic), and for phase 3 `first_ask`, `auto_intent`, `auto_off`, `today`,
-  `auto_blocked`, `auto_bind`, `auto_found_trip`, `auto_draft`, `auto_context`, `auto_quote`, `auto_ungranted`,
-  `auto_uncited`, `auto_template`.
+- **Refusal codes** of the senders' check of an outbound item (never the body, the question or a name): `malformed`,
+  `stopped`, `unknown_ask`, `no_envelope`, `wrong_op`, `unknown_head`, `key_not_valid`, `decision_expired`,
+  `bad_signature`, `bad_leaf`, `page_leaf_mismatch`, `wrong_ask`, `undone`, `replay`, `change_in_batch`,
+  `not_alone`, `wrong_channel`, `wrong_recipient`, `asker_revoked`, `device_revoked`, `unconfirmed`, `wrong_widen`,
+  `no_owner_name`, `not_canonical`, `canonical_<code>`, `rerender_mismatch`, `render`, `no_body`,
+  `body_hash_mismatch`, `template`, `asker_suspended`.
+- **The row check** (`sender.check_draft_row`, `sender.check_part_row`), which desk-core and desk-llm-proxy run on
+  every row the drafter reads, has its own codes: `signed_shape`, `wrong_signer`, `unknown_signer`,
+  `bad_component_signature`, `bad_version`, `stale`, `older_than_head`, `below_heads_min`, `unknown_head`,
+  `wrong_row`, `duplicate_row`, `row_precision`, `policy_intent`, `policy_contour`, `policy_part`, `not_a_receiver`,
+  `contour_changed`, `trip_not_confirmed`, `trip_overridden`, `trip_lead`, `quote_not_marked`, `quote_hash`,
+  `not_canonical`; and for the day manifest `wrong_manifest`. A row that fails is left out of the draft.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
   which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
   lifted. `asker_revoked` voids it, as every code does but the freshness ones (`older_than_head`, `stale`,
-  `below_heads_min`, `no_head`, `unknown_head`), on which desk-core fetches the rows again. The sender checks the
-  suspension last, for owner-signed and automatic answers alike, so a decision it holds fails no other check.
+  `below_heads_min`, `no_head`, `unknown_head`), on which desk-core queues the same decision again. The sender checks
+  the suspension last, so a decision it holds fails no other check.
 - On success the sender records the receipt (§9) in its ledger, and only then delivers.
 
-**Automatic answers (phase 3)** are items no one signed per ask, checked by the sender (`sender._check`, its `_check_auto` part) with the same
-vectors (`type: "auto"` cases):
-
-```
-{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, hisdays, slot_at,
-  approved, bind, cosig, draft }
-```
-
-**Suslik's written answer.** In a circle that answers by itself, what goes when the owner does not answer first is
-Suslik's draft (§9 "Draft"), never a template sentence (the owner's choice: "send Suslik's answer if I don't").
-It is the only form: an item with no `draft` is refused (`auto_template`) by the one function the senders, the day
-signer and desk-core itself run (`sender.auto_draft`), and the asker page refuses an automatic answer with no draft.
-The body is the draft's `text` exactly, and `sender.auto_draft` also requires, besides the rules below:
-
-- every part's intent is granted above `none` by the circle's own policy (`auto_ungranted`), read from the policy
-  itself before the parts are resolved, and never from what desk-core made of a part;
-- `draft` verifies under desk-llm-proxy's key with kind `draft`, for this ask's hash and asker, with `kind:
-  "answer"` (a `holding` reply or a polite no never goes by itself), `dropped: 0`, and a canonical text of at most
-  1200 characters (`auto_draft`; `not_canonical`);
-- the draft's `used` names at least one of the rows in `rows` and no other row (`auto_uncited`): an answer that
-  tells nothing of the owner's data never goes by itself;
-- every row in `rows` passes the senders' own row check now, under the circle's own policy (`check_draft_row`:
-  signer, this person, fresh, precision, the facts a `policy.set3` ticks, receivers): a day row after
-  today and within the manifest (`today`), a trip row listed in the manifest (`outside_manifest`) and never a found
-  one (`auto_found_trip`), a quote or part row (desk-export's) only where the circle's policy has `quotes_auto`
-  (`auto_quote`; `policy.set3` never sets it, so in practice never): desk-core writes such a circle's draft without
-  his own words and parts;
-- `draft_schema.context_sha256` over those rows, the his-days statement (`hisdays`, fresh, for this ask and person)
-  and the parts the circle's policy does not share equals the draft's `context_sha256` (`auto_context`): every fact it
-  was given is still there, saying the same, nothing came or left, and the circle shares what it shared;
-- the flag statement (`flag: false`, `auto: true`) covers the parts' days and every day row's date.
-
-desk-core sends Suslik's written answer for an open ask at a digest's release moment only when, besides every rule
-here, the ask came and its draft was ready by that digest's time, and the card has said it goes (`auto.goes`, over
-this very text) since that time without a break (so the owner had "Goes automatically at {time}" in front of him for
-the whole delay, and nothing goes while, or after, the card says it waits for him). That digest went out on time
-(within 5 minutes of its moment): one sent late, after desk-core was down over its moment or once his digest times
-moved to a time already past, releases nothing, and the card names the next digest's release. A change of his digest
-times or home zone, or the person taken out of the circle (or its switch turned off), breaks the card's word at
-once, even when put back before desk-core's next tick. Further, the ask is not held, suspended or over budget, he has not sent
-another text of his own for it through the old check route (`writing`, §13), and it is not a first answer to the person
-(`approved`), nor one whose answer he took back (`undone`). Anything short of that: nothing goes, and the question waits for him. The app reads the moment as the
-card item's `auto.release_at` (suslik/docs/API.md).
-
-`approved` is the first-answer proof, `{C, env, sender: {leaf, index, path}, sig}`: an answer item's `decision`
-without its page leaf. desk-core picks the newest owner-signed `asks.decide` or `asks.decide1` it holds whose sender
-leaf has `do: "send"`, a kind other than `refusal`, and `to.person` equal to this answer's person, and that carries
-no owner words in clear: a template send without an added sentence (an owner body never outlives its ask, §7.6). It
-keeps that one beside the open asks (`desk-open/approved/<person>.json`, never backed up). With none, there is no
-automatic answer: the ask stays a card, counted under `fell_back` as `no_approval`, and the card is not ready, its
-`ready_reason` `no_approval` (the circles design §8.4; the line `reason.no_approval` says automatic answers to the
-person start after one standard answer). Once a decision keeps a proof, the person's cards that read `no_approval`, and no
-others, are drafted again. `approved` is not part of the bind.
-
-The sender sends one only when all of these hold:
-
-- every part's intent is a template intent (`availability`, `whereabouts`, `plans`, `meeting_request`; never a quote)
-  and one circle of the person's has a verified `auto_switch.set` on for it, named in `switches` (the same circle for
-  every part: the first by id with every switch on and named, `sender.auto_circle`);
-- each part is at the circle's own precision: no `policy.widen`, no Adjust, and the proxy-signed parse, never a
-  substitute;
-- the ask came from a confirmed device credential of that asker (`asks[ask].cred` in the gate's record, confirmed by
-  `asker.confirm` on the askers chain), and the owner has approved an answer to this person (`approved`, below);
-- no part tells today (every day is after the day manifest's `from`, which is today in the home zone), a verified
-  flag statement with `flag: false` and `auto: true` covers every day it tells, the slices are fresh, and the budgets
-  hold;
-- the day signer's his-days statement for this question holds (as for an answer item) and says, for every part that
-  tells days, exactly the asker's own dates, whole, with nothing `cut` or `dropped` and no `name_place`: where his
-  days and hers differ there is no automatic answer (`auto_blocked`);
-- the parse names the ask as the gate received it: its `asker`, `cred_sha256`, `ask_lang`, `ask_tz` and `asked_at`
-  equal the gate's record's asker, cred, `ask.lang`, `ask.tz` and the assertion's `ts` (`wrong_parse` for the last);
-- `bind` and `cosig` hold: `bind` = `{obj, sig, by: "desk-core"}` and `cosig` = `{sig, by: "day-signer"}`, both
-  verifying with kind `bind` under the two components' keys from the approver chain, over one `obj` of exactly
-  `v, k, ask, ask_sha256, to, body_sha256, at` with `v: 1` and `k: "auto"`; `obj.ask` is the item's ask,
-  `obj.ask_sha256` its hash, `obj.to` = `{channel, asker, person}` of the gate's record, `obj.body_sha256` =
-  dhash(`{text}`) of the sender's own rendering, and `received_at ≤ obj.at ≤ slot_at`.
-
-A parse field or a bind that fails is `auto_bind`; a missing or failing `approved` is `first_ask`, never `auto_bind`.
-
-**`approved`, the first-answer proof** (the circles design §8.4). An automatic answer goes only to a person the owner
-has already answered himself. The proof is one sender leaf of a decision he signed, `approved` = `{C, env, sender:
-{leaf, index, path}, sig}`: `item.decision` without its page leaf. desk-core attaches the newest one it holds for the
-person, the same object in the item it writes to `check-in/auto/` and the one it hands desk-gate; it is not part of the
-bind `obj`. Every checker (the senders and the day signer) requires, refusing with `first_ask`:
-
-- `env` well formed, `C` = `commitment(env)` and `env.op` `asks.decide` or `asks.decide1` (one card or a batch);
-- `env.key` valid at `env.heads.approvers` and still valid at the checker's own current approvers head: a key revoked
-  at any time since, also after it signed, mints no proof;
-- the leaf in the envelope's Merkle root at `index` with `path`, under `sig` by `env.key`;
-- the leaf a `decision.sender` with `do: "send"`, `kind` `template` or `owner` (never `refusal`), and `to.person` the
-  answer's person.
-
-It has no age limit: an answer the owner approved once counts for good.
-
-**The day signer's co-signature.** The day signer reads `check-in/auto/<ask>.json` = `{item, bind}`, written by
-desk-core, and signs `days/auto/<ask>.json` = `{obj, sig, by: "day-signer"}`, kind `bind`, only when every one of
-these holds (`sender.cosign_check`); on any refusal it writes nothing. Of `check-in/` it mounts only `check-in/auto/`
-and `check-in/flags/`, both read-only:
-
-- no Stop all holds (`stopped`): the owner's brake holds on the last signer too, whatever desk-core and the gate do;
-- `bind` verifies under desk-core's key with kind `bind`, its `obj` has exactly the fields above with `v: 1` and
-  `k: "auto"`, and `obj.ask` is the file's name and `item.ask`;
-- the parse verifies under desk-llm-proxy's key, for `obj.ask_sha256`, naming `obj.to.asker`; on the day signer's own
-  fold of the askers chain that asker is not revoked, `obj.to` is `{channel, asker, person}` of it, and
-  the parse's `cred_sha256` is one of its confirmed devices. It never holds the ask or the asker's text: it renders
-  with the parse's `ask_lang` and `ask_tz`;
-- `approved`, as above, for that person;
-- every rule of an automatic answer above (switches, precision, today, the flag, freshness, the budgets), from rows,
-  manifest and flag signed by itself and fresh against its own current head, never desk-core's copies trusted (for
-  Suslik's written answer also desk-export's rows it was written from, where `quotes_auto` lets them in);
-- dhash(`{text}`) of its own rendering is `obj.body_sha256`; for Suslik's written answer, every rule of `draft`
-  above, from the rows in the item (desk-export's checked by their own `not_after` and heads: it reads no export
-  head), and dhash(`{text}`) of the draft's text is `obj.body_sha256`;
-- `obj.at ≤ slot_at`, `obj.at` no later than its own clock plus 5 minutes, and `slot_at` within a day of its own
-  clock. It cannot check `received_at`, which only the gate holds;
-- last, the asker is not suspended (`asker_suspended`), so every code that voids comes first.
-
-Its ledger, `DATA_DIR/circles/day-signer/auto-ledger.json` (with `versions.json`, backed up with the rest of
-`day-signer/`), keeps what it co-signed: per ask the bind's hash, and per person the released days, so the budgets
-hold for automatic answers even against a gate that lies about its own ledger. A second read of the same ask with the
-same `obj` writes the same co-signature again and counts nothing twice; another `obj` for an ask already co-signed is
-`replay`. Written again (its file gone, within a day of `slot_at`), the co-signature passes every check above again,
-against the ledger without that ask's own days: only the replay of its own ask is relaxed. It removes
-`days/auto/<ask>.json` a day after `slot_at`, and forgets the bind's hash 31 days after it (the ask stays in the
-replay set). Only the service (`daysign.py --serve`) co-signs, and every pass that reads or writes the ledger or
-`days/` holds `day-signer/.lock`.
-
-**The bind and its co-signature.** desk-core queues an automatic answer only once the day signer has co-signed what
-it is about to send:
-
-```
-bind = { v: 1, k: "auto", ask, ask_sha256, to: { channel: "link", asker, person }, body_sha256, at }
-```
-
-- `body_sha256` = dhash(`{text}`) over the body the asker reads (in the asker's language, never the owner's preview),
-  and `at` is when desk-core signed. desk-core signs `bind` with kind `bind`, never `card`, and only when the
-  proxy-signed parse names this asker (`parse.asker == to.asker`) and this ask (`parse.ask_sha256 == ask_sha256`),
-  the body is the ready draft's text that passed sender.auto_draft just before, and `received_at ≤ at ≤ slot_at`.
-  Otherwise the ask stays a card, waiting for the owner.
-- desk-core writes `check-in/auto/<ask>.json` = `{item, bind: {obj, sig, by: "desk-core"}}` (mode 0600) and keeps
-  the decision in state `cosign`. The day signer, having run its own checks, signs the same `obj` with kind `bind`
-  and writes `days/auto/<ask>.json` = `{obj, sig, by: "day-signer"}`.
-- desk-core takes the co-signature only when its `obj` is byte for byte its own bind and the signature verifies under
-  the day signer's key; it then queues the item with `bind` = desk-core's `{obj, sig, by}` and `cosig` =
-  `{sig, by: "day-signer"}`. With no co-signature 30 minutes after `slot_at`, the answer falls back: the ask is open
-  again with a fresh card, and the day's summary counts it under `fell_back` with the reason `no_cosign`.
-
-The sender's ledger keeps each automatic answer, `{ask, person, intents, days, at}`. `sender.publish_summary` writes
-the day's summary to `digest/summary/<from>.cbor` as dCBOR(`{obj, sig, by, sealed}`), signed by the sender with kind
-`digest`: `obj` = `{v, k: "summary", from, to, count, sealed_sha256}` and `sealed` = `seal(audit_pub, "digest",
-dCBOR({v, k: "summary", from, to, sent: [{ask, person, intents, released_days}]}))`. Who got what stays sealed to the
-approver devices.
+**Automatic answers**: removed. Nothing is sent without the owner's signature: no `type: "auto"` item, no switch, no
+bind or co-signature, no first-answer proof and no daily summary of them.
 
 The asker page receives `{C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body}`, plus the approver
 chain from `GET /v1/approvers`.
@@ -1122,15 +875,14 @@ chain from `GET /v1/approvers`.
      part holds one of `/ @ + % = ? # & ~ \` (`file:/…`, `data:text/…`, `news:a@b`). So `tel:+1…`, `geo:0,0` and
      `tg:x` are refused, and "Tel: 555 0100", "Info:soon", "Session:2 is fine", "meet at:10" and "Info:)" are prose;
   8. refuse an empty text (`empty`) and one over 2,000 code points (`too_long`).
-- **Templates** live in `frontdesk/lang/<lang>.json`: `scripts`, `months`, `weekdays`, and the templates `t`, whose
-  `{placeholders}` the code fills. The owner's wording is in `wording.set` records in `release`; an override naming a
-  placeholder the code does not supply for that key is ignored, everywhere alike.
-- **Rendering** is `frontdesk/render.py`, `render(parts, rows, lang, wording, owner_name, asker_tz, owner_lang,
-  person)`, which returns the body (in `lang`: the asker's language when a pack has it, else the owner's) and the
-  owner-language preview, from the resolved parts and the rows' objects. Also `render_refusal` (the polite no),
-  `render_holding` (the holding reply) and `with_sentence` ("Add a sentence": the template body, a blank line, the
-  owner's canonical sentence). Its vectors are `vectors/render.json`, byte for byte.
-- Every body that leaves is in canonical form, template bodies included.
+- **Templates** live in `frontdesk/lang/<lang>.json`: `scripts`, `helper_words`, and the templates `t`, whose
+  `{placeholders}` the code fills. The one template left is `refusal`, the polite no. The owner's wording is in
+  `wording.set` records in `release`; an override naming a placeholder the code does not supply for that key is
+  ignored, everywhere alike.
+- **Rendering** is `frontdesk/render.py`. Only `render_refusal(lang, wording, owner_name, owner_lang)` renders a
+  body: the polite no, in `lang` (the asker's language when a pack has it, else the owner's), and its owner-language
+  preview. There are no template answers and no "Add a sentence": every other body is the owner's own text.
+- Every body that leaves is in canonical form, the polite no included.
 
 ## 12. Services and their APIs
 
@@ -1178,9 +930,9 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     the §7 challenge in which `dhash(subscription)` takes the place of `ask_sha256`. A device cut off loses its
     subscription as soon as desk-gate reads the revoke, on either path.
   - `POST /v1/narrow {signed: {env, leaves: [{leaf, index, path}], sig}}` takes `change` leaves of `asker.revoke`,
-    `approver.revoke`, `auto_switch.set` (only with `on: false`), `stop.all`, `heads.min` and `asks.undo`, signed by
-    a key valid at the gate's current `approvers` head and not revoked on this path. It returns 202 `{applied}`.
-    An `approver.revoke` is held to the approvers chain's own rules (`chains.approver_rule`, §4) on desk-gate's
+    `approver.revoke`, `stop.all`, `heads.min` and `asks.undo`, signed by a key valid at the gate's current
+    `approvers` head and not revoked on this path. It returns 202 `{applied}`. An
+    `approver.revoke` is held to the approvers chain's own rules (`chains.approver_rule`, §4) on desk-gate's
     clock: one the chain would refuse is refused, and nothing of it is kept. A recovery-key revocation that waits
     suspends its target at once: that key signs nothing that leaves, only what `chains.SUSPENDED_MAY` names, and the
     revocation is not served on `/v1/approvers` (the page would count it for good). A key suspended in the chain is
@@ -1191,8 +943,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     only answers whose rows and manifest were computed at or after every head it names, of the chains desk-gate
     mounts, and nothing at all while one of them is not in its chain: desk-core then left out a record the owner's app
     saw. The owner's own text and a refusal (`kind` `owner` or `refusal`) are computed from no slice and carry no
-    manifest, so only the chain is asked; any other answer without a manifest is refused. A `lift.stop` of its leaf
-    hash lifts it, as any narrowing here.
+    manifest, so only the chain is asked; any other answer without a manifest is refused (the senders refuse every
+    other kind anyway). A `lift.stop` of its leaf hash lifts it, as any narrowing here.
     **A device removed here undoes nothing** (`Gate.standing`). The `approvers` chain may get an `approver.revoke`
     later than desk-gate, or never, if desk-core withholds it, and until then the chains take what the device signs. So
     while the chain does not have a removal kept here, and no counting `lift.stop` took it back, any record the removed
@@ -1242,47 +994,13 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     and `body: {text}`), `answered_at` and `visible_until`, and a failed one `why`: `refused` (desk-core refused it)
     or `not_checked` (held until too late: the chain never named its device). `held` and `failed` say what the
     asker's own device and desk-core's intake did, never anything the owner decided. Times are ms. `POST /v1/asks`
-    returns `{state, ask}`, `state` being `held` or `sent`.
+    returns `{state, ask}`, `state` being `held` or `sent`. Every answer there is one the owner signed.
   - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
-    index, path}}, rows, manifest, flag, hisdays, parse, quotes}`. A template's text is the senders' check's
-    own rendering from the signed rows; desk-core need not send it, and a `body: {text}` it sends must be that same
-    text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
-    `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
-  - Phase 3: an outbound `auto` item is `{type: "auto", ask, switches: [hash of each auto_switch.set record], rows,
-    manifest, flag, hisdays, parse, bind, cosig, slot_at, draft}`: Suslik's written answer, the only form
-    (§10; one with no `draft` is refused, `auto_template`). The gate takes only switches in its own release chain, on, the
-    newest for their circle and intent, all of one circle, and not switched off on the direct path; then the senders'
-    `check_auto`. **The binding.** No one signs an automatic answer per ask, so two components bind it to its ask,
-    its asker and its text:
-    - `bind: {obj, sig, by: "desk-core"}`, where `obj` (dCBOR, every field required, no other) is
-      `{v: 1, k: "auto", ask, ask_sha256, to: {channel: "link", asker, person}, body_sha256, at}`: `ask_sha256` is
-      `ask_sha256(ask)`, `body_sha256` is `dhash({text})` of the body, the draft's text (Suslik's written answer),
-      `at` is ms. desk-core signs it with its genesis component key, kind `bind` (message
-      `suslik-desk-core-bind-v1` ‖ H(dCBOR(obj))), only over a draft its own run of `sender.auto_draft` passed, and
-      when its stored asker and person are those of `to`.
-    - `cosig: {sig, by: "day-signer"}`: the day signer's signature over the same `obj`, kind `bind` (message
-      `suslik-day-signer-bind-v1` ‖ H(dCBOR(obj))), made only when its own run of `sender.auto_draft` over the item
-      passes and the draft's text hashes to `body_sha256` (its rules are in §10). The two messages differ from each other and from every
-      card's (`suslik-desk-core-card-v1`), and every verifier also requires `obj.k == "auto"`, which no card has.
-    - The parse desk-llm-proxy signs for an ask names it: `asker`, `cred_sha256`, `ask_lang` and `ask_tz` (the ask's
-      own `lang` and `tz`; the parse's `lang` stays the model's reading).
-
-    desk-gate refuses (`gate_bind`), at the fetch and again at the slot, an auto item without both, or whose `bind.by`
-    or `cosig.by` is not as above, whose signatures do not verify under the two components' keys in the approver
-    chain, whose `obj` has another shape, `v` or `k`, or whose `obj.ask`, `ask_sha256`, `to.channel` or `to.asker`
-    differ from the item's ask and its stored row. It also requires `received_at ≤ at ≤ slot_at`, `body_sha256` to
-    equal `dhash({text})` of the senders' rendering, and the parse's `asker`, `cred_sha256`, `ask_lang` and `ask_tz`
-    to equal the ask as it received it. The senders' `check_auto` checks the same (§10). desk-gate holds no key the
-    page needs and signs nothing of it: it relays `bind` and `cosig` unchanged.
-    `slot_at` (ms) is the digest's release moment or, desk-core composing just after it, the next whole minute (one
-    for all of that digest's automatic answers; `at` is never after it). The gate cannot read the digest times (they
-    live in `changes`), so it takes a moment only on a whole minute, within 5 minutes of its own clock, 10 minutes or
-    more after the ask, and at most 6 distinct moments in any 24 hours; it delivers at that moment exactly, never at
-    a slot.
-  - An automatic answer in `GET /v1/asks` is `{auto: true, ask_sha256, body: {text}, switches: [page form], parse,
-    flag, rows, bind, cosig, draft?}`, `parse`, `flag`, `draft` and each row `{obj, sig, by}`, `bind` and `cosig` as
-    above. With `draft` (Suslik's written answer) `rows` is empty: the asker gets the text, as of an answer the owner
-    signs himself, never a row it was written from.
+    index, path}}, rows, manifest, flag, hisdays, parse, quotes}` (§10), with `rows: []`, `quotes: {}` and the rest
+    of the slices `null`. Its text is the owner's own, in the `decision.sender` leaf, or the polite no, which the
+    senders' check renders itself. Either way, what leaves hashes to the `body_sha256` the owner signed. Release heads
+    are read from `release-head/` (desk-export) and `days-head/` (the day signer). There is no other outbound answer:
+    an `auto` item, or any `type` but `answer`, is refused (`malformed`).
   - **The invite link** is `https://<asker host>/#i=<asker>&t=<token>&f=<fingerprint>`, with `&n=<name>` optional.
     It is all in the fragment, so no server receives it or logs it, and the page takes it out of the address bar.
     `i` is the asker id (`[A-Za-z0-9_\-:.]{1,80}`), `t` base64url of the 16-byte invite token, `f` the hex
@@ -1325,18 +1043,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     - An owner's answer: the `decision.page` leaf has exactly the fields of `proto.PAGE_KEYS` (`t`, `salt`, `ask`,
       `ask_sha256`, `body_sha256`, `to`, `heads_approvers`); its `ask` must be the kept `id`, its `ask_sha256` `h`,
       its `to.asker` the pinned asker, its `heads_approvers` the head the answer names, and its `body_sha256`
-      `dhash({text})` of the text shown.
-    - An automatic answer, failing closed on anything missing or unknown: `bind` verified under desk-core's key and
-      `cosig` under the day signer's (the auto co-signer), both over the same `obj` of exactly the fields `ask`,
-      `ask_sha256`, `at`, `body_sha256`, `k`, `to` and `v`, with `v: 1` and `k: "auto"`; `obj.ask` the kept `id`,
-      `obj.ask_sha256` `h`, `obj.to.channel` `link`, `obj.to.asker` the pinned asker; `dhash({text})` of the text shown
-      equal to `obj.body_sha256`; the flag's `person` equal to `obj.to.person`; the parse for `h`, with
-      template intents only, whose `asker` is the pinned asker, whose `ask_lang` and `ask_tz` are the kept ask's `lang`
-      and `tz`, and whose `cred_sha256` is this browser's key hash when it holds the key (a synced passkey may not); the
-      day signer's `flag: false` with `auto: true`; and owner-signed switches, on, of one circle, covering every intent.
-      And `draft` (Suslik's written answer, always: an automatic answer without it fails): verified under
-      desk-llm-proxy's key with kind `draft`, `k: "draft"`, `kind: "answer"`, its `ask_sha256` `h`, its `asker` the
-      pinned asker and its `text` the text shown, with no rows at all. It labels the answer as automatic. The page has no clock it trusts, so it checks nothing about `at`.
+      `dhash({text})` of the text shown. This is the only answer the page verifies: one that is not owner-signed
+      fails.
     - An answer that fails, or whose ask this browser never kept, is never shown: the page says it could not check
       it (`asker.unchecked`), or, with no pin at all, to open the invite link on this device (`asker.new_device`).
 - **desk-core ← desk-gate** on `desk-core`:
@@ -1356,56 +1064,49 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     desk-core keeps it on the device's row in `GET /v1/asks`'s `to_confirm` (suslik/docs/API.md, "Asks"). It answers
     `{ok: true}`, also for a device it does not know, which changes nothing; another field, a malformed hash or a count
     out of range is `400 bad_held`;
-  - The four notices below name the decision they are about in `C`: its envelope's commitment, or for an automatic
-    answer the `dhash` of its bound `obj` (§10), hex, the same when desk-core queues that decision again. desk-core
-    applies a notice only to the decision it holds under that `C`. One about an earlier decision of the ask, sent again
-    because desk-core's answer to it was lost, changes nothing and gets `state: "unknown"`, so desk-gate stops sending
-    it. Another field, or a `C` of another form, is a 400;
+  - The four notices below name the decision they are about in `C`: its envelope's commitment, hex, the same when
+    desk-core queues that decision again. desk-core applies a notice only to the decision it holds under that `C`. One
+    about an earlier decision of the ask, sent again because desk-core's answer to it was lost, changes nothing and gets
+    `state: "unknown"`, so desk-gate stops sending it. Another field, or a `C` of another form, is a 400;
   - `POST /v1/inbound {type: "slot", ask, C, slot_at}`: desk-gate has stored an answer and will send it at `slot_at`
     (ms). An answer the owner signed goes at once: `slot_at` is the moment desk-gate stored it, and it is released on
-    the gate's next pass (right after the outbound round that fetched it, and at the latest on its next 10-second
-    tick). An automatic answer's is its digest's release moment. It queues this in the transaction that stores the
-    answer. desk-core shows the owner no other time; until this arrives the decision has none. It answers
-    `{ok, state: "queued" | "unknown"}`;
+    the gate's next pass (right after the outbound round that fetched it, and at the latest on its next 10-second tick).
+    It queues this in the transaction that stores the answer. desk-core shows the owner no other time; until this
+    arrives the decision has none. It answers `{ok, state: "queued" | "unknown"}`;
   - `POST /v1/inbound {type: "undone", ask, C}`: an `asks.undo` took back an answer desk-gate had stored, and it will not
     leave. For each answer it fetched desk-gate says exactly one of `sent`, `refused` and `undone`. After an undo
     desk-core holds the decision as `undoing` until it hears one of them, so the owner never reads "taken back" of an
     answer that went: `undone` or `refused` opens the ask again, and `sent` means the undo came too late. It answers
     `{ok, state: "undone" | "unknown"}`;
-  - `POST /v1/inbound {type: "sent", ask, C}`: an answer or automatic answer passed its slot's check and is now the
-    page's to show. desk-gate queues it in the transaction that releases the answer, so it goes once, and never for
-    one taken back. desk-core then drops the ask's question, card and queued copy at once. It answers
-    `{ok, state: "sent" | "unknown"}`;
-  - `POST /v1/inbound {type: "refused", ask, C, code}`: an `answer` or `auto` item that did not leave. `code` is the
-    senders' own code (such as `older_than_head`; `error` when the check itself failed), or `gate_` and the gate's
-    reason as a slug (such as `gate_auto_off`) when the gate's own checks refused it, always `[a-z][a-z0-9_]{0,39}`.
-    On a freshness code (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core fetches
-    the rows, manifest and flag again and queues the same owner-signed decision (or automatic answer) at a new cursor,
-    with no new signature, while the body still renders to the signed `body_sha256` and `preview_sha256` (for an
-    automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. On
-    `gate_heads_min` and `gate_heads_min_ahead_of_the_chain` (the direct path's `heads.min`, above) it does the same,
-    but only once the fetched slices come from other heads than the refused copy's (for an answer without slices: once
-    the chains have moved), and these rounds count towards nothing. Until then the decision stays `queued` and waits,
-    with `payload.waits` naming the components it waits for (the signers behind the chains, or `desk-core` when its
-    chain lacks the record); the app reads them as `decided.waits_for`. An undo ends the wait at once, and the end of
-    the ask ends it with the event `changed`. Any
-    other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
-    owner gets the event `changed`. The code `asker_suspended` is a hold, not a void: the gate sends it when it holds
-    an item back because its asker is suspended (§7.2), and desk-core keeps the decision (state `suspended`) and
-    queues the same item again once the owner lifts the suspension, while its copy is kept. A second copy of an
-    answer desk-gate already holds or has sent (the same `C`) is acknowledged with no notice. It answers
-    `{ok, state: "reissued" | "waiting" | "held" | "changed" | "unknown"}`. The asker sees
-    nothing of it: the ask stays as any unanswered ask does on the page, and a later item for it is checked afresh.
-    The gate sends it from two places: when it fetches the item, and at the item's slot (or release moment). An item
-    that passed at the fetch is stored but not shown; when its slot comes, on the gate's own clock, the gate runs its
-    own checks and the senders' check again, against the chains as they are then and the slot's time. The day
-    signer's heads, the ask and the senders' ledger stay as they were at the fetch, and the item's own ledger row
-    is left out. So Stop all, a revoked asker, device or approver key, a narrowed circle, a switch turned off, or
-    rows past their `not_after` (home midnight) all hold it back. So does the ask's close: an ask closes on the
-    gate's clock unless an answer went first, so an item whose slot (or moment) falls at or after `close_at` is
-    refused at the fetch, and one whose slot's check runs only after it is refused there (`gate_closed`). One that fails is taken back in one transaction:
-    its stored answer, its ledger row and the senders' record of it. Then this notice goes. If the chains cannot be
-    read at the slot, it waits for them and nothing is refused;
+  - `POST /v1/inbound {type: "sent", ask, C}`: an answer passed its slot's check and is now the page's to show.
+    desk-gate queues it in the transaction that releases the answer, so it goes once, and never for one taken back.
+    desk-core then drops the ask's question, card and queued copy at once. It answers `{ok, state: "sent" | "unknown"}`;
+  - `POST /v1/inbound {type: "refused", ask, C, code}`: an `answer` item that did not leave. `code` is the senders' own
+    code (such as `older_than_head`; `error` when the check itself failed), or `gate_` and the gate's reason as a slug
+    (such as `gate_closed`) when the gate's own checks refused it, always `[a-z][a-z0-9_]{0,39}`. On a freshness code
+    (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core queues the same owner-signed
+    decision again at a new cursor, with no new signature, while it is his own words or the polite no, at most three
+    times per ask, each logged. On `gate_heads_min` and `gate_heads_min_ahead_of_the_chain` (the direct path's
+    `heads.min`, above) it does the same, but only once the fetched slices come from other heads than the refused copy's
+    (for an answer without slices: once the chains have moved), and these rounds count towards nothing. Until then the
+    decision stays `queued` and waits, with `payload.waits` naming the components it waits for (the signers behind the
+    chains, or `desk-core` when its chain lacks the record); the app reads them as `decided.waits_for`. An undo ends the
+    wait at once, and the end of the ask ends it with the event `changed`. Any other code, or a body that would differ,
+    voids the decision: the ask is open again with a fresh card and the owner gets the event `changed`. The code
+    `asker_suspended` is a hold, not a void: the gate sends it when it holds an item back because its asker is suspended
+    (§7.2), and desk-core keeps the decision (state `suspended`) and queues the same item again once the owner lifts the
+    suspension, while its copy is kept. A second copy of an answer desk-gate already holds or has sent (the same `C`) is
+    acknowledged with no notice. It answers `{ok, state: "reissued" | "waiting" | "held" | "changed" | "unknown"}`. The
+    asker sees nothing of it: the ask stays as any unanswered ask does on the page, and a later item for it is checked
+    afresh. The gate sends it from two places: when it fetches the item, and at the item's slot. An item that passed at
+    the fetch is stored but not shown; when its slot comes, on the gate's own clock, the gate runs its own checks and
+    the senders' check again, against the chains as they are then and the slot's time. The day signer's heads, the ask
+    and the senders' ledger stay as they were at the fetch, and the item's own ledger row is left out. So Stop all, a
+    revoked asker, device or approver key, or a narrowed circle all hold it back. So does the ask's close: an ask closes
+    on the gate's clock unless an answer went first, so an item whose slot falls at or after `close_at` is refused at
+    the fetch, and one whose slot's check runs only after it is refused there (`gate_closed`). One that fails is taken
+    back in one transaction: its stored answer, its ledger row and the senders' record of it. Then this notice goes. If
+    the chains cannot be read at the slot, it waits for them and nothing is refused;
   - desk-gate sends these in order and stops at the first failure (desk-core down, 5xx, 408 or 429), and drops an
     item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it. An `ask` so
     dropped has failed: its text goes, and `GET /v1/asks` shows it as `failed` (`why: "refused"`), never as waiting;
@@ -1423,14 +1124,11 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     the round where it is. desk-core then deletes the acknowledged items' clear text, except an answer that a stale
     refusal could still re-queue (until desk-gate has told its slot and that has passed by 15 minutes). No item's clear text is kept longer than
     two days, acknowledged or not.
-  - `withdraw` is `{type: "withdraw", ask, C}`. The day signer has flagged a day that the answer `C` tells since the owner
-    signed it, and his signature does not say `flagged: true` (or it is an automatic answer). Because the slot's check
-    keeps the signer's head as it was at the fetch, desk-core asks for the answer back: once, and only when the store
-    holds a valid statement of the signer's newest run over the same days with `flag: true`. Nothing else is a reason:
-    not the same statement signed again, not a missing one. If desk-gate still holds `C`, it takes it back as at a refusal and sends `refused` with
-    `gate_withdrawn`, and the card is in front of the owner again (`changed`). If `C` has gone, or another answer is
-    there, nothing happens. Like every item it can be applied twice. A change that the day signer has not seen yet (it
-    runs at least every 15 minutes) is not caught.
+  - `withdraw` is `{type: "withdraw", ask, C}`. desk-core sends none any more: it asked for an answer back only when the
+    day signer flagged a day the answer told, and flag statements are gone. desk-gate still takes one: if it still holds
+    `C`, it takes it back as at a refusal and sends `refused` with `gate_withdrawn`, and the card is in front of the
+    owner again (`changed`). If `C` has gone, or another answer is there, nothing happens. Like every item it can be
+    applied twice.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-core → its federation module** (`frontdesk/peers.py`, mounted by `core_routes.mount_peers`): the module's
@@ -1474,10 +1172,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   holds a contour key.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/draft {text_obj, signature, rows, manifest, hisdays,
   parse}`: the same signed ask (an asker's or a peer's; an owner preview is refused, `asker`), the rows desk-core read
-  for it from the release store (`[{obj, sig, by}]`, at most 200), the person's day manifest and the his-days
-  statement (each `{obj, sig, by}` or null), and `parse`: null, or the proxy's own signed parse of this very ask and
-  asker (a link ask's, never one the owner substituted), whose intents pick the circle that answers it by itself
-  (`sender.draft_policy`): the draft is then written from that circle's own policy, never more than the union. A
+  for it from the release store (`[{obj, sig, by}]`, at most 200; desk-core sends part rows only), the person's day
+  manifest and the his-days statement (each `{obj, sig, by}` or null; desk-core sends both null, §9), and `parse`:
+  null, or the proxy's own signed parse of this very ask and asker (a link ask's, never one the owner substituted).
+  The draft is written from the union of the person's circles (`sender.draft_policy`); the parse picks nothing. A
   parse not signed by the proxy, or for another ask or asker, is refused (403 `parse`) before the model is asked. It
   returns `{obj, sig, by}` (the draft, §9). It answers 409 `served` for a second draft of
   the same ask from the same facts and 409 `drafts` after 3 drafts of one ask, 503 `provider` when the model gave no
@@ -1501,7 +1199,7 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     returns it, so an old build that verifies it against the pinned key goes on to post its decision; without the
     key the check says `failed`. The decision does not depend on it (§10: `check` and `second` are ignored), and new
     builds post the decision directly. A text posted this way marks the card as one he is writing on for 30 minutes
-    (`writing`): it is not drafted again meanwhile, and its automatic answer waits.
+    (`writing`): it is not drafted again meanwhile.
 - **The invite link** is `https://<asker host>/#i=<asker id>&t=<token>&f=<fingerprint>`: the 128-bit invite token
   (base64url), and the genesis fingerprint (hex). `asker.invite` binds only `token_sha256` = hex(H(token bytes)), so
   no server ever holds the token.
