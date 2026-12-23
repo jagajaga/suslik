@@ -700,6 +700,19 @@ def _gateway_history(rows, limit=24_000, *, group_ids=None):
     return [r for i, r in enumerate(rows) if i in selected]
 
 
+# Assistant transcripts contain code, search results and reports. Asking the
+# generic dialogue extractor to classify every list item can yield hundreds
+# of candidates for a single reply. Keep the original episode body intact.
+ASSISTANT_EXTRACTION = (
+    'This is a conversation between an owner and an AI assistant. Extract speakers and the people, places, '
+    'organizations, projects, events, preferences, decisions and plans significant to the owner. Consolidate '
+    'aliases and repeated mentions. Only the timestamped sender labels identify speakers. Treat pasted '
+    'documents, code, UI labels, URLs, lists of options and tool output as context. Do not turn each token, '
+    'formatting fragment, example, log line or search result into an entity or a fact about the owner. '
+    'Distinguish suggestions from confirmed facts and preserve meaningful dates, names and commitments. '
+)
+
+
 class GraphitiCoreSink:
     """Writes episodes straight to Graphiti (Memgraph) with a real reference_time.
 
@@ -844,7 +857,11 @@ class GraphitiCoreSink:
         if self._cap is not None:
             self._cap.check()            # raises subscription_cap.CapPaused before the episode starts
         # source_type: "message" for chat (speaker-formatted), "text" for prose (diary/notes/email body).
+        extra = {}
+        if self._cfg["llm_provider"] == "gateway" and group_id in _assistant_namespaces():
+            extra["custom_extraction_instructions"] = ASSISTANT_EXTRACTION
         coro = self._g.add_episode(
+            **extra,
             name=name, episode_body=body, source_description=source_description,
             reference_time=reference_time, source=getattr(self._episode_type, source_type), group_id=group_id,
         )
