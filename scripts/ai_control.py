@@ -86,6 +86,7 @@ class Control:
         self.busy = None
         self.owner = None
         self.code = None
+        self.switching = None
         self.retry_after = 0
 
     def tick(self):
@@ -102,6 +103,7 @@ class Control:
             mode = ai_circle.target(rule, current)
             if not mode:
                 return
+            self.switching = dict(**current, circle=rule, target=mode)
             self.busy = "use"
             threading.Thread(target=self.run, args=({}, "use", mode, route["generation"]), daemon=True).start()
 
@@ -149,10 +151,15 @@ class Control:
                         return dict(**current, circle=ai_circle.read(), result=session["result"])
                 elif mode not in current["ready"] or mode == current["selected"]:
                     return dict(error="unavailable")
+                if action == "use":
+                    # Never expose a partially changed configuration as the active account.
+                    self.switching = dict(**current, circle=ai_circle.read(), target=mode)
                 self.owner, self.busy = token, action
                 session["result"] = None
                 threading.Thread(target=self.run, args=(session, action, mode), daemon=True).start()
             if self.busy:
+                if self.busy == "use":
+                    return dict(**self.switching, busy="use")
                 return dict(busy=self.busy, code=self.code if token == self.owner else None)
             return dict(**accounts(), circle=ai_circle.read(), result=session["result"])
 
@@ -177,7 +184,7 @@ class Control:
                     # Give fresh usage data time to arrive. Never bounce around the ring on a single error.
                     self.retry_after = time.monotonic() + (120 if result == "switched" else 300)
                 session["result"] = result
-                self.owner = self.busy = self.code = None
+                self.owner = self.busy = self.code = self.switching = None
 
 
 class Handler(socketserver.StreamRequestHandler):
