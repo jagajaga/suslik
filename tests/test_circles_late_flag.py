@@ -14,9 +14,9 @@ import core_decide as D
 import core_sched as S
 import gate as G
 import proto as P
-from test_circles_every_question import NEW
+from circles_every_question_kit import NEW
 from test_circles_e2e import CALENDAR, CIRCLE, PERSON, Front, _registered
-from test_circles_undo import answered, fetched, pass_the_slot, sign_undo, to_core, to_gate
+from circles_undo_kit import answered, fetched, pass_the_slot, sign_undo, to_core, to_gate
 
 
 @pytest.fixture

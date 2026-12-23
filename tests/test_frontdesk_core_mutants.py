@@ -626,7 +626,7 @@ MUTANTS = [
     ("desk-core trusts federation's co-signature", "core_desk.py",
      "            LP.check_peer_proof(self.state(),", "            (lambda *a: None)(self.state(),", REVIEW,
      "cosignature_itself"),
-    # an undo is settled by desk-gate, and an answer's time is the one it drew (tests/test_circles_undo.py runs both)
+    # an undo is settled by desk-gate, and an answer's time is the one it drew (tests/circles_undo_kit.py runs both)
     # older than his own newest change: the answer waits for the signers, says so, and is no failed try
     ("an answer from no slice goes to and fro", "core_decide.py", 'json.dumps(new), r["id"])\n    if not go',
      """json.dumps({k: x for k, x in new.items() if k != "from"}), r["id"])\n    if not go""", REVIEW, "from_no_slice"),

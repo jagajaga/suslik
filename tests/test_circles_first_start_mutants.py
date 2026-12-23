@@ -13,11 +13,11 @@ import mutant_scope
 
 COPIED = ("frontdesk/", "stack/public/asker/", "stack/compose.yml",
           "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
-EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late_flag.py", "test_circles_open_list.py",
+EVERY, FLAG, LIST, STAND = ("circles_every_question_kit.py", "test_circles_late_flag.py", "circles_open_list_kit.py",
                             "test_circles_standing.py")
 READ, KEYS, HOLD = "test_circles_reading.py", "test_circles_own_keys.py", "test_circles_release_hold.py"
 ASKS, PEERS = "test_frontdesk_llm.py", "test_frontdesk_core_peers.py"
-KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY,
+KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "circles_undo_kit.py", EVERY,
         LIST, ASKS, PEERS, "test_frontdesk_core.py")
 FAST = "test_a_set_up_from_a_device_with_a_fast_clock_is_taken_once_its_time_has_come[90000]"
 GONE = "test_a_reader_whose_marks_are_gone_waits_for_his_signature_however_its_clock_goes"

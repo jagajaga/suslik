@@ -22,7 +22,7 @@ import proto as P
 import reader as RD
 from core_desk import DAY_MS, Desk, NoReading
 from frontdesk_core_kit import HOST, NOW, Kit, _write_key
-from test_circles_open_list import front  # noqa: F401  (the fixture)
+from circles_open_list_kit import front  # noqa: F401  (the fixture)
 from test_frontdesk_core_peers import GROUP, PEER_ASKER, Peer, PeerCtx, bind
 from test_frontdesk_llm import GOOD
 

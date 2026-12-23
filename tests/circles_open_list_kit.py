@@ -8,7 +8,7 @@ import pytest
 
 import core_decide as D
 from test_circles_e2e import Front, _registered
-from test_circles_undo import answered, fetched, pass_the_slot, sign_undo, to_core
+from circles_undo_kit import answered, fetched, pass_the_slot, sign_undo, to_core
 
 
 @pytest.fixture

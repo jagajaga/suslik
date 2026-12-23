@@ -24,7 +24,7 @@ import proto as P
 import sender as SND
 from core_desk import Desk
 from frontdesk_core_kit import HOST, NOW, Kit, _write_key
-from test_circles_undo import decide, fetched, front, pass_the_slot  # noqa: F401
+from circles_undo_kit import decide, fetched, front, pass_the_slot  # noqa: F401
 
 MIN, HOUR = 60_000, 3600_000
 DAYS = {"today": 0, "tomorrow": 1}
