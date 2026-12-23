@@ -14,6 +14,7 @@ writes every secret it knows to stderr on every call (the provider must drop std
 Every invocation appends its arguments (never a value it returns) to `fake-calls.log` beside it,
 so a test can tell whether a password was ever asked for.
 """
+import argparse
 import base64
 import hashlib
 import hmac
@@ -70,8 +71,13 @@ if args[:2] == ["item", "list"]:
                                  "title": it["title"], "item_type": "login"} for it in vault["items"]
                                 if it.get("vault", vault["vault"]) == args[2]]}))
     sys.exit(0)
-if args[:2] == ["item", "view"] and "--share-id" in args:
-    it = item(args[args.index("--share-id") + 1], args[args.index("--item-id") + 1])
+if args[:2] == ["item", "view"] and not args[2].startswith("pass://"):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--share-id", required=True)
+    parser.add_argument("--item-id", required=True)
+    parser.add_argument("--output", choices=["json"], required=True)
+    parsed = parser.parse_args(args[2:])
+    it = item(parsed.share_id, parsed.item_id)
     login = {"email": "", "username": it["username"], "password": it["password"], "urls": it["urls"],
              "totp_uri": f"otpauth://totp/x?secret={it['totp_secret']}" if it.get("totp_secret") else ""}
     print(json.dumps({"item": {"id": it["id"], "share_id": it["share_id"],

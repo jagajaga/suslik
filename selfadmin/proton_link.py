@@ -262,7 +262,7 @@ class Login:
                     share = self.choose(job, rows)
                     if not share:
                         return
-                    target = ("--share-id", share)
+                    target = (f"--share-id={share}",)
                 except vaults.VaultNotFound as exc:
                     error = str(exc)
                     return
