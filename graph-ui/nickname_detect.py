@@ -278,10 +278,9 @@ Candidates (form — one or more real examples of how the owner used it):
 Respond with ONLY a JSON object: {{"nicknames": ["...", ...]}}  (empty list if none qualify)."""
 
 
-def _judge(prompt, model, url, key, timeout):
-    if os.getenv("SUSLIK_GLOBAL_AI_MODE"):
-        import ai_route
-        return ai_route.complete("/oc-state", prompt, "", {"type": "object"})["text"]
+def ai_extract(evidence: str, canonical: str, *, model: str, url: str, key: str, timeout: int) -> list[str]:
+    first = (canonical.split() or [canonical])[0]
+    prompt = _PROMPT.format(canonical=canonical, first=first, evidence=evidence)
     payload = json.dumps({
         "model": model, "max_tokens": 400,
         "messages": [{"role": "user", "content": prompt}],
@@ -292,13 +291,6 @@ def _judge(prompt, model, url, key, timeout):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     text = "".join(b.get("text", "") for b in (data.get("content") or []) if b.get("type") == "text")
-    return text
-
-
-def ai_extract(evidence: str, canonical: str, *, model: str, url: str, key: str, timeout: int) -> list[str]:
-    first = (canonical.split() or [canonical])[0]
-    prompt = _PROMPT.format(canonical=canonical, first=first, evidence=evidence)
-    text = _judge(prompt, model, url, key, timeout)
     m = re.search(r"\{.*\}", text, re.S)
     obj = json.loads(m.group(0)) if m else {}
     out = obj.get("nicknames", []) if isinstance(obj, dict) else []
@@ -352,7 +344,16 @@ def ai_verify(forms: list[str], cand: dict[str, dict], roots: set[str], canonica
         lines.append(f"{f} {tagstr}— {quoted}" if quoted else f"{f} {tagstr}")
     first = (canonical.split() or [canonical])[0]
     prompt = _VERIFY_PROMPT.format(canonical=canonical, first=first, evidence="\n".join(lines))
-    text = _judge(prompt, model, url, key, timeout)
+    payload = json.dumps({
+        "model": model, "max_tokens": 400,
+        "messages": [{"role": "user", "content": prompt}],
+    }).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, method="POST", headers={
+        "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    text = "".join(b.get("text", "") for b in (data.get("content") or []) if b.get("type") == "text")
     m = re.search(r"\{.*\}", text, re.S)
     obj = json.loads(m.group(0)) if m else {}
     keep = {str(x).strip().lower() for x in obj.get("keep", [])} if isinstance(obj, dict) else set()
@@ -437,7 +438,7 @@ def detect(messages: list[tuple[str, str]], canonical: str, aliases: list[str], 
     cand = gather_candidates(owner_msgs, roots, common, generic)
     if not cand:
         return {"nicknames": [], "scanned": len(owner_msgs), "candidates": 0, "note": "no address forms found"}
-    if not api_key and not os.getenv("SUSLIK_GLOBAL_AI_MODE"):
+    if not api_key:
         return {"nicknames": [], "scanned": len(owner_msgs), "candidates": len(cand),
                 "note": "AI key not configured (ANTHROPIC_API_KEY)"}
     evidence, shown = build_evidence(cand, roots, max_forms, char_budget)

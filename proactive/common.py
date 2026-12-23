@@ -169,8 +169,6 @@ def spent_today() -> float:
                 except ValueError:
                     continue
                 if str(r.get("at", "")).startswith(day):
-                    if r.get("unmetered"):
-                        return float("inf")
                     total += float(r.get("usd") or 0)
     except OSError:
         pass
@@ -254,25 +252,6 @@ def llm_json(purpose: str, system: str, user: str, schema: dict, max_tokens: int
     budget = float(config().get("llm_daily_budget_usd") or 0)
     if budget and spent_today() >= budget:
         raise LLMUnavailable("daily LLM budget reached")
-    if settings.get("GLOBAL_AI_MODE"):
-        sys.path.insert(0, str(Path(ROOT) / "graphiti-feeder"))
-        import ai_route
-        try:
-            result = ai_route.complete(HOME_DIR / "state", system, user, schema)
-            usage = result.get("usage") or {}
-            tin, tout = usage.get("input", 0), usage.get("output", 0)
-            usd = 0
-            if settings.get("GLOBAL_AI_MODE").endswith("-key"):
-                usd = (usage.get("cost") or {}).get("total")
-                # Hold further budgeted paid work if metering was unavailable.
-            STATE.mkdir(parents=True, exist_ok=True)
-            with open(STATE / "llm-usage.jsonl", "a", encoding="utf-8") as f:
-                f.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                                    "purpose": purpose, "model": result["model"],
-                                    "in": tin, "out": tout, "usd": usd, "unmetered": usd is None}) + "\n")
-            return json.loads(result["text"])
-        except (ValueError, KeyError, OSError, RuntimeError) as exc:
-            raise LLMUnavailable("Selected model unavailable") from exc
     keys = providers()
     if not keys:
         raise LLMUnavailable("no ANTHROPIC_API_KEY or OPENAI_API_KEY")

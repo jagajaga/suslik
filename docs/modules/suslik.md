@@ -83,40 +83,8 @@ a live call, and the owner is told each time. It is a host job (`anthropic-failo
 `config/instance.env` and run `python3 scripts/anthropic_failover.py run` every minute from a systemd user
 timer or cron on the host. `python3 scripts/anthropic_failover.py status` shows where it stands.
 
-### One AI account for the whole assistant
-
-On an existing hardened Linux install, the owner can switch the assistant from a private terminal.
-The web installer still offers Claude sign-in and API keys. The first Codex sign-in needs an interactive
-terminal. This feature is experimental. Use a test install first.
-
-| Mode | Account | Model |
-| --- | --- | --- |
-| `codex` | ChatGPT subscription, signed in through OpenClaw | GPT-5.5 with Codex |
-| `claude` | Existing Claude subscription | Claude Opus 5.5 |
-| `claude-key` | Anthropic API key | Claude Opus 5.5 |
-| `codex-key` | OpenAI API key | GPT-5.5 with OpenClaw |
-
-The selection covers the main assistant, subagents, scheduled assistant tasks, live text reasoning,
-chat organization, meeting summaries and memory work including mail classification, graph extraction,
-salience and consolidation. Speech, embeddings, image processing and other specialized services keep
-their own engines. The switch disables automatic Anthropic failover and removes previous per-chat
-model and account overrides. API modes can bill for background work as well as messages.
-
-1. Update the checkout and service images together. An old gateway or memory service will stop the
-   switch. Have the chosen API key configured in the gateway or use a subscription.
-2. As the deployment user in the live project directory, run `python3 scripts/ai_switch.py install-worker`
-   once. This starts a systemd user service for local text requests. The service uses a private Unix
-   socket and has no network listener. Keep the systemd user manager running after logout.
-3. Run `python3 scripts/ai_switch.py plan codex` to preview settings. Replace `codex` with any mode above.
-4. When no live call or import is running, run `python3 scripts/ai_switch.py use codex`.
-   **This stops the assistant during sign-in.** Follow the device prompt in your own browser.
-   Keep the terminal open. Never send a device code or key in chat. A saved matching profile is reused.
-5. Check `python3 scripts/ai_switch.py status` for the selection and job count.
-
-Each switch uses a model probe, checks the account order and updates scheduled jobs. On an error
-the command attempts to restore the previous settings and job bindings. If recovery fails, inspect
-the private backup under `~/.local/state/suslik/ai-switch/` on the host. A backup may contain
-credentials. Keep it private. A failed switch can leave a newly connected account saved.
+A ChatGPT Plus or Pro sign-in is not available in this version of the assistant: it can save a ChatGPT
+login only through an interactive terminal. Choose an OpenAI API key instead.
 
 ## No Google push
 

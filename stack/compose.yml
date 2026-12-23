@@ -570,7 +570,6 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       PANEL_DATA: /data
-      SUSLIK_GLOBAL_AI_MODE: ${GLOBAL_AI_MODE:-}
       PANEL_PORT: "8000"
       PANEL_TRUSTED_PROXY: edge   # the auth proxy: the page answers only requests that came through it
       PANEL_INSECURE_COOKIE: ${PANEL_INSECURE_COOKIE:-0}
@@ -599,16 +598,12 @@ services:
     environment:
       <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
-      SUSLIK_GLOBAL_AI_MODE: ${GLOBAL_AI_MODE:-}
       PANEL_PORT: "8000"
       ROSTER_FILE: /roster/roster.json
       TELEGRAM_DIR: /telegram
     volumes:
       - *config
       - ./graph-ui/data:/data
-      - ./graphiti-feeder/ai_route.py:/app/ai_route.py:ro
-      # Only the text socket and selection. Never mount the assistant's profile database here.
-      - ${SUSLIK_AI_DIR:-./graph-ui/data}:/oc-state/selected-ai:ro
       - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:rw
       - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
     cap_drop:
@@ -686,7 +681,6 @@ services:
     profiles: ["media"]
     restart: unless-stopped
     environment:
-      SUSLIK_GLOBAL_AI_MODE: ${GLOBAL_AI_MODE:-}
       PANEL_PORT: "8000"
       RCLONE_CONFIG: /config/rclone.conf
       MEDIA_REMOTE: ${MEDIA_REMOTE:-mediacrypt:}
@@ -719,7 +713,6 @@ services:
         required: false
     environment:
       DATA_DIR: /data
-      SUSLIK_GLOBAL_AI_MODE: ${GLOBAL_AI_MODE:-}
       MEETINGS_DIR: /vault/Real Meetings
       PEOPLE_DB: /people/people.db
       PEOPLE_REGISTRY_DIR: /opt/people-registry
@@ -829,9 +822,6 @@ services:
       SUSLIK_SETUP_FEATURES_OFF: ${SETUP_FEATURES_OFF:-}
       # the services the owner chose to finish in the app on the setup page: one Inbox item each opens its page
       SUSLIK_SETUP_CONNECT_IN_APP: ${SETUP_CONNECT_IN_APP:-}
-      SUSLIK_LIVE_MODEL: ${SUSLIK_LIVE_MODEL:-}
-      SUSLIK_LIVE_ROUTINE_MODEL: ${SUSLIK_LIVE_ROUTINE_MODEL:-}
-      SUSLIK_GLOBAL_AI_MODE: ${GLOBAL_AI_MODE:-}
       SUSLIK_AI_PROVIDER: ${AI_PROVIDER:-}
       # the small model setup found the key may use (scripts/ai_models.py); empty: the server's default
       SUSLIK_NAMING_MODEL: ${SUSLIK_NAMING_MODEL:-}

@@ -838,8 +838,6 @@ ANTHROPIC_KEY = SECRET_ENV.get("ANTHROPIC_API_KEY", "")
 
 
 def _llm_config():
-    if settings.get("GLOBAL_AI_MODE"):
-        return {"provider": "gateway", "key": "", "model": settings.get("BOT_MODEL")}
     env = {**SECRET_ENV, **os.environ}
     prov = (env.get("GMAIL_LLM_PROVIDER") or ("anthropic" if env.get("ANTHROPIC_API_KEY") else
                                               "openai" if (env.get("OPENAI_API_KEY") or env.get("GMAIL_LLM_API_KEY"))
@@ -856,17 +854,12 @@ def _llm_config():
 
 LLM_CFG = _llm_config()
 LLM_MODEL = LLM_CFG.get("model", "")
-LLM_AVAILABLE = (LLM_CFG["provider"] == "gateway" or bool(LLM_CFG["key"])) and os.environ.get("GMAIL_SENDER_LLM", "1") != "0"
+LLM_AVAILABLE = bool(LLM_CFG["key"]) and os.environ.get("GMAIL_SENDER_LLM", "1") != "0"
 
 
 def _llm(prompt, max_tokens=24, json_out=False):
     """One completion from the configured provider. Raises on any failure (callers fail safe)."""
     c = LLM_CFG
-    if c["provider"] == "gateway":
-        sys.path.insert(0, os.path.join(ROOT, "graphiti-feeder"))
-        import ai_route
-        state = os.path.join(settings.openclaw_home(ROOT), "state")
-        return ai_route.complete(state, prompt, "", {"type": "object"} if json_out else None)["text"].strip()
     if c["provider"] == "anthropic":
         body = {"model": c["model"], "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]}
         req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(body).encode(),

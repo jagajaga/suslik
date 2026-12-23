@@ -182,12 +182,6 @@ def infer(label: str, transcript: str, key: str) -> dict:
         "max_tokens": 800,
         "messages": [{"role": "user", "content": PROMPT.format(label=label, transcript=transcript, owner=OWNER, owner_forms=OWNER_FORMS)}],
     }).encode()
-    if settings.get("GLOBAL_AI_MODE"):
-        sys.path.insert(0, os.path.join(ROOT, "graphiti-feeder"))
-        import ai_route
-        state = os.path.join(settings.openclaw_home(ROOT), "state")
-        prompt = json.loads(body)["messages"][0]["content"]
-        return json.loads(ai_route.complete(state, prompt, "", {"type": "object"})["text"])
     last_err = None
     for attempt in range(2):                    # one retry: covers transient HTTP errors AND empty bodies
         try:
@@ -207,7 +201,7 @@ def infer(label: str, transcript: str, key: str) -> dict:
 
 
 def main() -> None:
-    key = "" if settings.get("GLOBAL_AI_MODE") else load_key()
+    key = load_key()
     cands = candidate_chats()
     print(f"{len(cands)} single-token candidate chats; querying {MODEL} (concurrency {CONCURRENCY})\n")
     results = {}

@@ -12,7 +12,6 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { postJson, postAnthropicStream, AiError } from './ai.js';
-import { selectedMessages } from './selected-ai.js';
 import { OWNER_ID } from './auth.js';
 
 export const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
@@ -86,7 +85,6 @@ export function noClaudeError (ai = {}, userId) {
 
 /** Whether a Claude call can be made for `userId` at all (a subscription token, or the API key for the owner). */
 export function hasClaude (ai = {}, userId) {
-  if (ai.selectedDir) return userId != null && Number(userId) === OWNER_ID;
   return !!(keyAllowed(ai, userId) || subscriptionToken(ai.claudeTokenDb));
 }
 
@@ -127,10 +125,6 @@ export function claudeRequest (cred, body, headers = {}) {
  * caller's log line.
  */
 export async function claudeMessages (fetchImpl, ai = {}, body, { timeoutMs = 60_000, stream = false, headers = {}, log = () => {}, label = 'claude', userId } = {}) {
-  if (ai.selectedDir) {
-    if (userId == null || Number(userId) !== OWNER_ID) throw new AiError('The selected account is owner-only');
-    return selectedMessages(ai.selectedDir, body);
-  }
   const creds = [];
   const token = subscriptionToken(ai.claudeTokenDb, { log });
   if (token) creds.push({ via: 'subscription', secret: token });
