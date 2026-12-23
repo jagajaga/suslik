@@ -43,9 +43,9 @@ class SortModel(L.Model):
         return [t for r in self.requests for t in re.findall(r"^\[[a-z]+\] (.*)$", r["user"], re.M)]
 
 
-def job(tmp, facts, sort_model=None, model=None, sorting="new"):
+def job(tmp, facts, sort_model=None, model=None, sorting="new", importance=True):
     return P.Job(FakeGraph(facts), model or FakeModel(), sources(), circles=tmp / "circles", state=tmp / "state",
-                 owner="Alex", vault=None, workers=2, sorting=sorting, sort_model=sort_model)
+                 owner="Alex", vault=None, workers=2, sorting=sorting, sort_model=sort_model, importance=importance)
 
 
 def noise_keys(facts):
@@ -218,3 +218,38 @@ def test_the_prompt_shares_importances_words_and_offers_the_answer_form():
     assert FS.schema(["abc"]) == {"type": "object", "additionalProperties": False, "required": ["abc"],
                                   "properties": {"abc": {"type": "string"}}}
     assert json.dumps(FS.topic_name(" Boats |  sails "), ensure_ascii=False) == '"Boats / sails"'
+
+
+def test_old_dates_no_date_no_text_and_a_long_text_are_sorted_without_a_failure(tmp_path):
+    """Real facts: some dated before 1970 (a time below 0), one with no date, one with no text, one very long."""
+    rng = np.random.default_rng(13)
+    facts = corpus(noise=2)
+    old = "Alex's grandfather was born in Eastport"
+    facts += [fact("o_single", "Alex's grandmother kept bees in Eastport", None, rng, ("e_o1", None),
+                   at="1931-05-02T00:00:00Z"),
+              fact("o_first", old, None, rng, ("e_o2", None), at="1912-03-01T00:00:00Z"),
+              fact("o_again", old, None, rng, ("e_o3", None), at="1950-03-01T00:00:00Z"),
+              dict(fact("o_nodate", "Alex once visited Northport", None, rng, ("e_o4", None)), at=None),
+              fact("o_empty", "   ", None, rng, ("e_o5", None)),
+              fact("o_long", "Alex wrote a very long note. " * 400, None, rng, ("e_o6", None))]
+    s = SortModel(answers={"grandfather": "none | 5 | none"})
+    # (the importance pass at the end is fixed for old dates on its own: fact_importance.todo)
+    st = job(tmp_path, facts, s, sorting="all", importance=False).run()
+    asked = s.asked()
+    assert asked.count(old) == 1 and "Alex's grandmother kept bees in Eastport" in asked
+    assert "Alex once visited Northport" in asked and not any(not t.strip() for t in asked)
+    assert all(len(t) <= FI.LINE_CHARS for t in asked)
+    rs = rows(tmp_path / "circles")
+    assert rs[("edge", "o_again")].importance == 5 and rs[("edge", "o_first")].importance == 1   # the newer is asked
+    assert ("edge", "o_empty") not in rs and ("edge", "o_long") in rs and ("edge", "o_nodate") in rs
+    assert st["sorting"]["left"] == 0
+
+
+def test_a_failed_run_says_only_the_exceptions_type_and_where(monkeypatch, capsys):
+    """Its container is removed with it: the run's last line is all that is left, and never a fact's text."""
+    def boom(argv):
+        {}["Dana's door code is 4821"]
+    monkeypatch.setattr(P, "main", boom)
+    assert L.main(["sort"]) == 1
+    out = capsys.readouterr().out
+    assert re.fullmatch(r"FAILED KeyError at contour_label\.py:\d+\n", out) and "4821" not in out

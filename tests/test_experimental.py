@@ -339,6 +339,11 @@ def test_sort_is_by_hand_on_the_key_alone_behind_parts_guards_and_never_in_cron(
     assert parting[1][-1] == "sort: 1200 sorted, 0 left, $2.10 of $3.50"
     assert exp.main(["sort", "--dry-run"]) == 0 and parting[1][-1] == "dry run: would run contour-label sort; guards fine"
     assert " sort" not in exp.cron_block("/srv/x", "/srv/x/data")
+    # a failed run (its container removed with it): the type and place it printed, never more
+    assert exp.sort(False, runner=_Ran(code=1, out="sorting: 3 asked\nFAILED KeyError at fact_sorting.py:200\n")) == 1
+    assert parting[1][-1] == "sort failed (exit 1): KeyError at fact_sorting.py:200"
+    assert exp.parts(False, runner=_Ran(code=137, out="")) == 1
+    assert parting[1][-1] == "parts failed (exit 137): it said nothing more"
     monkeypatch.setattr(exp, "live_call", lambda p: True)
     ran = _Ran()
     assert exp.sort(False, runner=ran) == 2 and ran.calls == []

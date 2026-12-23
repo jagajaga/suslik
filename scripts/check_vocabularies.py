@@ -67,6 +67,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("graph-tools/contours.py", "<module>"): "the protocol ids of why an item is unsorted (never shown; the gateway words them)",
     ("graph-tools/contours.py", "tally.per"): "the JSON field names of the per-contour counts",
     ("graph-tools/contour_label.py", "PROPOSE_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
+    ("graph-tools/contour_label.py", "JOBS"): "the service's own command names (its argparse choices), not words "
+                                             "matched against text",
     ("graph-tools/trip_detect.py", "SCHEMA"): "a JSON schema: its keywords and the answer's field names",
     ("graph-tools/contour_parts.py", "NAME_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
     ("graph-tools/fact_sorting.py", "SORT_PROMPT"): "instructions to a model: the form of its answer and examples of "

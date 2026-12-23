@@ -7,7 +7,7 @@ It runs inside the parts pass (contour_parts.Job), on that pass's facts, vectors
 of the graph and no second clustering:
 
 1. **Which facts.** A fact of the graph's that is current (expired_at unset) and in no part this pass. A call record
-   (fact_importance.call_record) is never asked: its score is 1 and it stays in no topic. A fact whose very text a newer
+   (fact_importance.call_record), or one with no text, is never asked and stays in no topic. A fact whose very text a newer
    current fact holds is not asked either: it takes what that one's answer says (its part and its private categories,
    by the text's sha256; from the parts' own check when that one is in a part) and the score 1, as importance's rule.
 2. **One call per BATCH facts** (SORT_PROMPT), each fact a short line after a random id of its own; the answer for an
@@ -193,12 +193,13 @@ class Sorter:
         """({fact number: (part id or "" for Everything else, [private category])} of every fact in no part that has
         an answer, a summary). `topics`: {part number: Topic} offered; `ask`: whether facts with no answer yet are
         asked now (else only the answers kept are read)."""
-        cur = np.flatnonzero((member < 0) & facts.current & ~facts.calls)
+        # a fact with no text says nothing to sort: it stays in no part
+        cur = [int(f) for f in np.flatnonzero((member < 0) & facts.current & ~facts.calls) if facts.texts[f].strip()]
         newest = {}
         for f in np.flatnonzero(facts.current):
-            sha = facts.shas[f]
-            if (int(facts.at[f]), facts.keys[f]) > newest.get(sha, (-1, "")):
-                newest[sha] = (int(facts.at[f]), facts.keys[f])
+            sha, at = facts.shas[f], (int(facts.at[f]), facts.keys[f])
+            if sha not in newest or at > newest[sha]:          # a time before 1970 is below 0
+                newest[sha] = at
         kept = {k: (s, p, json.loads(nv)) for k, s, p, nv in
                 self.work.db.execute("SELECT key, sha256, part, never FROM fact_sort")}
         got, todo, repeats = {}, [], []

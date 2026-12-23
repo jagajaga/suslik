@@ -657,6 +657,20 @@ def importance_env(table: dict | None = None) -> list:
     return out
 
 
+def said(what: str, r) -> int:
+    """A contour-label run's end, logged: its RESULT line, or where it failed. The run's container is removed with it
+    (--rm), so its last FAILED line (contour_label.failed: the exception's type, file and line, never its message) is
+    all that tells why."""
+    lines = (r.stdout or "").splitlines()
+    if r.returncode != 0:
+        why = [ln[7:] for ln in lines if ln.startswith("FAILED ")]
+        log(f"{what} failed (exit {r.returncode}): {why[-1] if why else 'it said nothing more'}")
+        return 1
+    result = [ln[7:] for ln in lines if ln.startswith("RESULT ")]
+    log(f"{what}: {result[-1] if result else 'done'}")
+    return 0
+
+
 def parts(dry_run: bool, runner=None) -> int:
     """One pass of the automatic parts (graph-tools/contour_parts.py) where circles and its front desk are on: behind
     trip-detect's guards (no live call, disk and memory, the graph loaded and checked), with the folders it writes in
@@ -670,12 +684,7 @@ def parts(dry_run: bool, runner=None) -> int:
         return 0
     r = (runner or stack)("run", "--rm", "--no-deps", *importance_env(), *importance_env(SORT_ENV), "contour-label",
                           "parts", check=False, capture=True)
-    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
-    if r.returncode != 0:
-        log(f"parts failed (exit {r.returncode}); see docker logs of the run")
-        return 1
-    log(f"parts: {result[-1][7:] if result else 'done'}")
-    return 0
+    return said("parts", r)
 
 
 def importance(first: str, dry_run: bool, runner=None) -> int:
@@ -690,12 +699,7 @@ def importance(first: str, dry_run: bool, runner=None) -> int:
         return 0
     r = (runner or stack)("run", "--rm", "--no-deps", *importance_env(), "contour-label", "importance",
                           *(["--first", first] if first else []), check=False, capture=True)
-    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
-    if r.returncode != 0:
-        log(f"importance failed (exit {r.returncode}); see docker logs of the run")
-        return 1
-    log(f"importance: {result[-1][7:] if result else 'done'}")
-    return 0
+    return said("importance", r)
 
 
 def sort(dry_run: bool, runner=None) -> int:
@@ -711,12 +715,7 @@ def sort(dry_run: bool, runner=None) -> int:
         return 0
     r = (runner or stack)("run", "--rm", "--no-deps", *importance_env(), *importance_env(SORT_ENV), "contour-label",
                           "sort", check=False, capture=True)
-    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
-    if r.returncode != 0:
-        log(f"sort failed (exit {r.returncode}); see docker logs of the run")
-        return 1
-    log(f"sort: {result[-1][7:] if result else 'done'}")
-    return 0
+    return said("sort", r)
 
 
 # ----------------------------------------------------------------------------- circles' scheduled jobs
