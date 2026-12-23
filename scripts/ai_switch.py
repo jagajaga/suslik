@@ -194,14 +194,63 @@ def reset_sessions(bot, backup):
         save(path, json.dumps(rows))
 
 
-def restore_job(system, job, model, prior_profile, default):
-    if prior_profile:
-        target = host.strip_profile(model or default) + "@" + prior_profile
-        if not system.job_edit(job, target)[0]:
-            return False
-        if model:
-            return True
-    return system.job_edit(job, model)[0]
+# Use the same cron.update RPC as "openclaw automations edit". Keep the
+# gateway's authorization and inference binding checks, but load its SDK once.
+EDIT_JOBS = """
+import { readFileSync } from 'node:fs';
+import { callGatewayFromCli } from '/app/dist/plugin-sdk/gateway-runtime.js';
+// A docker client timeout alone would leave the remote loop running.
+setTimeout(() => process.exit(1), 165000).unref();
+const edits = JSON.parse(readFileSync(0, 'utf8'));
+for (const [id, models] of edits) {
+  for (const model of models) {
+    await callGatewayFromCli('cron.update', { json: true },
+      { id, patch: { payload: { kind: 'agentTurn', model } } }, { timeoutMs: 30000 });
+  }
+}
+"""
+
+
+def edit_jobs(system, edits):
+    if not edits:
+        return True
+    if len(edits) == 1:
+        job, models = edits[0]
+        return all(system.job_edit(job, model)[0] for model in models)
+    try:
+        rpc = subprocess.run(["docker", "exec", "-i", host.OPENCLAW_CONTAINER,
+                              "node", "--input-type=module", "-e", EDIT_JOBS],
+                             input=json.dumps(edits), text=True, timeout=180,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return rpc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def restore_jobs(system, bot, changed, default):
+    if not changed:
+        return True
+    # A failed batch may have committed only a prefix, including the job
+    # whose reply timed out. Compare persisted bindings after gateway restart.
+    try:
+        current = {j: (m, p) for j, m, p in jobs(bot)}
+    except (RuntimeError, ValueError, sqlite3.Error):
+        current = {}
+    edits = []
+    for job, model, profile in reversed(changed):
+        if current.get(job) == (model, profile):
+            continue
+        models = [host.strip_profile(model or default) + "@" + profile]
+        if not model:
+            models.append(None)  # restore inheritance after rebinding the account
+        edits.append((job, models))
+    if edit_jobs(system, edits):
+        return True
+    # Keep restoring independent jobs if one RPC failed.
+    if len(edits) == 1:
+        return False
+    failures = [edit for edit in edits if not edit_jobs(system, [edit])]
+    return not failures
 
 
 def active_services():
@@ -300,11 +349,10 @@ def switch(mode):
         probe = ai_worker.call(host.OPENCLAW_CONTAINER, route, "Answer only SUSLIK_READY.")
         if probe["text"].strip() != "SUSLIK_READY":
             raise RuntimeError("The selected model did not complete its test.")
-        for job, old_model, old_profile in automations:
-            target = route["model"] + "@" + profile
-            changed.append((job, old_model, old_profile))
-            if not system.job_edit(job, target)[0]:
-                raise RuntimeError("Scheduled task switch failed.")
+        target = route["model"] + "@" + profile
+        changed = [(j, m, p) for j, m, p in automations if p != profile or m not in (target, route["model"])]
+        if not edit_jobs(system, [(j, [target]) for j, _, _ in changed]):
+            raise RuntimeError("Scheduled task switch failed.")
         actual = {j: (m, p) for j, m, p in jobs(bot)}
         if set(actual) != {j for j, _, _ in automations} or any(
                 p != profile or host.strip_profile(m or "") != route["model"] for m, p in actual.values()):
@@ -329,13 +377,10 @@ def switch(mode):
             save(SETTINGS, before)
         if not system.start_bot():
             raise RuntimeError("Rollback needs attention. Backup at " + str(backup))
-        errors = []
-        for job, model, prior_profile in reversed(changed):
-            default = original["agents"]["defaults"]["model"]["primary"]
-            if not restore_job(system, job, model, prior_profile, default):
-                errors.append(job)
+        default = original["agents"]["defaults"]["model"]
+        restored = restore_jobs(system, bot, changed, default["primary"] if isinstance(default, dict) else default)
         reload_services(services)
-        if errors:
+        if not restored:
             raise RuntimeError("Check scheduled jobs against the backup at " + str(backup))
         raise
     print("Active:", mode, route["model"], "Scheduled jobs:", len(automations))
