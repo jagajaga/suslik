@@ -70,7 +70,7 @@ def decide(desk: Desk, signed: dict) -> dict:
         # the padding hides a batch's size: a change leaf, an owner body, a flagged send ride only under decide1
         raise HttpError(422, "batch_change", "a change rides only with one card's decision (asks.decide1)")
     desk._replay_check(env, now + NONCE_KEEP_MS)
-    results, items = [], []
+    results = []
     batch = not one
     applied = None
     if checked["changes"]:
@@ -403,7 +403,7 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
     """The refused item again with the flag statement fetched afresh: his own words and the polite no tell no days,
     so nothing else of it changes. None for a template answer queued before templates went: it goes back to him."""
     if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] in ("owner", "refusal"):
-        return {**item, "flag": desk.fresh_flag(card)}
+        return {**item, "flag": None}
     return None
 
 
@@ -487,7 +487,7 @@ def _answer_item(desk, env, s, page, signed, card, checked) -> dict:
     if sub is not None:
         dec["substitute"] = {k: sub[k] for k in ("leaf", "index", "path")}
     return {"type": "answer", "ask": card["ask"], "decision": dec, "rows": [], "manifest": None,
-            "flag": desk.fresh_flag(card), "parse": card.get("parse"), "hisdays": None, "quotes": {}}
+            "flag": None, "parse": card.get("parse"), "hisdays": None, "quotes": {}}
 
 
 # ------------------------------------------------------------------------------------------------ other owner acts

@@ -561,11 +561,8 @@ def _fresh(obj: dict, rel: ReleaseState, head: dict | None, now: int, chains=P.C
         _need(isinstance(obj.get("export_seq"), int) and obj["export_seq"] >= head["export_seq"], "older_than_head")
 
 
-def _head(state: SenderState, signer: str):
-    """The newest signed head seen of this signer. None seen yet: nothing of it can be shown fresh, so refuse."""
-    h = state.heads.get(signer)
-    _need(h is not None, "no_head")
-    return _signed(h, "head", state.rel, signer)
+def _iso(d) -> bool:
+    return isinstance(d, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
 
 
 def check_parse(p) -> dict:
@@ -591,100 +588,6 @@ def check_parse(p) -> dict:
             isinstance(s, list) and len(s) == 2 and all(isinstance(x, int) and not isinstance(x, bool) for x in s)
             and 0 <= s[0] < s[1] and s[1] - s[0] <= 80 for s in t)), "bad_parse")
     return p
-
-
-def _clamp(rng: dict, today: dt.date) -> dict | None:
-    a, b = R._date(rng["from"]), R._date(rng["to"])
-    a, b = max(a, today), min(b, today + dt.timedelta(days=R.HORIZON_DAYS - 1))
-    return {"from": a.isoformat(), "to": b.isoformat()} if a <= b else None
-
-
-def _within(inner: dict, outer: dict) -> bool:
-    return R._date(outer["from"]) <= R._date(inner["from"]) <= R._date(inner["to"]) <= R._date(outer["to"])
-
-
-def _his_range(entry: dict) -> dict:
-    """The day signer's dates for one part as a range: they run on without a gap, or the statement is not one."""
-    ds = [R._date(d) for d in entry["dates"]]
-    _need(ds and all(b - a == dt.timedelta(days=1) for a, b in zip(ds, ds[1:])), "wrong_statement")
-    return {"from": entry["dates"][0], "to": entry["dates"][-1]}
-
-
-def resolve_parts(parse: dict, adjust, policy: dict, quotes: dict, today: str, his: dict | None = None) -> list[dict]:
-    """The parts a template body answers, from the signed parse, the person's policy now, and the owner's Adjust
-    (which only narrows). desk-core drafts with this and every sender recomputes it, so both render the same parts.
-
-    - `adjust`: None (every part), or [{n, precision?, range?, meeting?}] (only these parts: "Send the parts I can
-      answer"); `n` is the part's index in parse.asks.
-    - `quotes`: {str(n): [quote row ids]}, desk-core's ranked choice for quote parts (bound by the body hash).
-    - `today`: the first day the rows cover (the day manifest's `from`); ranges are clamped to the day
-      signer's horizon, today .. today + 365 (`render.HORIZON_DAYS` days).
-    - `his`: the day signer's his-days statement, {n: entry} (check_hisdays). With it a part that tells days answers
-      HIS dates, the entry's, and nothing else: no clamp at `today` (the statement fixed what is left when the card
-      was drafted), an Adjust's `range` in his dates (his_part_code), `cut` and `name_place` for render.
-    """
-    t0 = R._date(today)
-    if adjust is None:
-        adjust = [{"n": n} for n in range(len(parse["asks"]))]
-    _need(isinstance(adjust, list) and adjust, "bad_adjust")
-    seen = set()
-    parts = []
-    for adj in adjust:
-        _need(isinstance(adj, dict) and set(adj) <= {"n", "precision", "range", "meeting"}, "bad_adjust")
-        n = adj.get("n")
-        _need(isinstance(n, int) and 0 <= n < len(parse["asks"]) and n not in seen, "bad_adjust")
-        seen.add(n)
-        a = parse["asks"][n]
-        intent = a["intent"]
-        _need(intent != "other" and parse["about"] == "owner", "no_template")
-        allowed = policy["intents"].get(intent, "none")
-        precision = adj.get("precision", allowed)
-        _need(precision in R.LADDER[intent], "bad_adjust")
-        _need(R.rank(intent, precision) <= R.rank(intent, allowed), "widens_policy")
-        _need(R.rank(intent, precision) > 0, "policy_intent")
-        part = {"n": n, "intent": intent, "range": None, "slot": None, "precision": precision,
-                "where": policy["where"], "meeting": None, "quotes": [], "cut": {}, "name_place": False}
-        entry = his.get(n) if his is not None and day_bound(intent) else None
-        _need(his is None or not day_bound(intent) or entry is not None, "wrong_statement")
-        if entry is not None:
-            code = his_part_code(entry, adj.get("range"))
-            _need(code == "ok", code)
-            part["cut"], part["name_place"] = dict(entry["cut"]), entry["name_place"]
-            his_rng = adj.get("range", _his_range(entry))
-        if intent in R.QUOTE_INTENTS:
-            part["quotes"] = list(quotes.get(str(n)) or [])
-            _need("range" not in adj and "meeting" not in adj, "bad_adjust")
-        elif intent == "meeting_request":
-            _need(a["slot"] is not None and "range" not in adj, "bad_adjust")
-            part["slot"] = a["slot"]
-            mode = adj.get("meeting")
-            _need(mode in (None, "accept", "suggest"), "bad_adjust")
-            part["meeting"] = mode
-            if mode == "suggest":
-                part["range"] = _clamp(R.week_of(a["slot"]["start"]), t0 + dt.timedelta(days=1))   # never today
-                part["cut"], part["name_place"] = {}, False         # days of the slot's week, said as days
-            elif entry is not None:
-                part["range"] = his_rng                               # his date(s) of the slot
-            else:
-                part["range"] = _clamp({"from": a["slot"]["start"][:10], "to": a["slot"]["start"][:10]}, t0)
-            _need(part["range"] is not None, "past")
-        elif entry is not None:
-            _need(a["range"] is not None and "meeting" not in adj, "no_range")
-            part["range"] = his_rng
-        else:
-            _need(a["range"] is not None and "meeting" not in adj, "no_range")
-            rng = _clamp(a["range"], t0)
-            _need(rng is not None, "past")
-            if "range" in adj:
-                try:
-                    R.dates_of(adj["range"])
-                except R.RenderError as e:
-                    raise Refusal("bad_adjust") from e
-                _need(_within(adj["range"], rng), "widens_range")
-                rng = adj["range"]
-            part["range"] = rng
-        parts.append(part)
-    return sorted(parts, key=lambda p: p["n"])
 
 
 # ------------------------------------------------------------------------------------------------ the checks
@@ -802,55 +705,7 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
         _need(CN.canonical(text, (owner["lang"], asked["ask"]["lang"])) == text, "not_canonical")
         _need(CN.body_sha256(text) == snd["body_sha256"] == snd.get("preview_sha256"), "body_hash_mismatch")
         return _ok(base, text, 0, now)
-    # template
-    parse = _parse_of(item, dec, env, rel, ask_hash, asked)
-    policy = rel.policy_for(person, ask_id)
-    head_days, head_rel = _head(state, "day-signer"), _head(state, "desk-export")
-    manifest = _day_manifest(item, rel, person, head_days, now, state.chains)
-    rows = _rows(item.get("rows"), person, policy, manifest, rel, head_days, head_rel, now, state.chains)
-    his = None
-    if any(day_bound(a["intent"]) for a in parse["asks"]):
-        his = check_hisdays(item, dec, asked, ask_hash, person, [a["intent"] for a in parse["asks"]], rel,
-                            head_days, now, state.chains)
-    parts = resolve_parts(parse, snd.get("parts"), policy, item.get("quotes") or {}, manifest["from"], his)
-    for p in parts:
-        if day_bound(p["intent"]):
-            _need(not passed(asker_range(parse["asks"][p["n"]]), asked["ask"]["tz"], now), "passed")
-        if p["name_place"]:
-            for d in R.dates_of(p["range"]):
-                _need(R.day_row(rows, person, d).get("place") is not None, "no_place")
-    for p in parts:
-        if p["range"]:
-            for d in R.dates_of(p["range"]):
-                _need(in_manifest(manifest, d.isoformat(), now), "outside_manifest")
-    _check_flag(item.get("flag"), parts, snd, single, person, rel, head_days, now, state.chains)
-    lang = R.body_lang(parse["lang"], owner["lang"])
-    body, preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
-                             person)
-    extra = (snd.get("body") or {}).get("text") if snd.get("body") else None
-    if extra is not None:                                   # "Add a sentence": its own canonical form
-        _need(isinstance(extra, str) and CN.canonical(extra, (owner["lang"], asked["ask"]["lang"])) == extra,
-              "not_canonical")
-        body, preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
-    _need(CN.body_sha256(body) == snd["body_sha256"], "rerender_mismatch")
-    _need(CN.body_sha256(preview) == snd.get("preview_sha256"), "preview_mismatch")
-    _canonical(body, lang, owner, asked)
-    for p in parts:
-        if p["intent"] in R.QUOTE_INTENTS:
-            for q in p["quotes"]:
-                _need(q in rows, "quote_not_sent")
-    days = _within_budget(released_days(parts, rows, person), person, rel, ledger, now)
-    return _ok(base, body, days, now)
-
-
-def _within_budget(days: int, person: str, rel: ReleaseState, ledger: Ledger, now: int) -> int:
-    """The released days fit `days_ask`, and this channel's share of `days_month` over 30 days in its own ledger: the
-    budgets of the person's circles (ReleaseState.budget)."""
-    b = rel.budget(person)
-    _need(days <= int(b["days_ask"]), "over_budget")
-    share = int(b["gate_share"])
-    _need(ledger.days_since(person, now - MONTH_MS) + days <= int(b["days_month"]) * share // 100, "over_budget")
-    return days
+    raise Refusal("template")             # no template answer is drafted any more, so none is sent
 
 
 def _canonical(body: str, lang: str, owner: dict, asked: dict) -> None:
@@ -893,25 +748,6 @@ def _asked_at(asked: dict):
     return asked["received_at"] if asked.get("asked_at") is None else asked["asked_at"]
 
 
-def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str, asked: dict) -> dict:
-    """The proxy-signed parse of this ask, or the owner's substitute parse ("No AI reads this"), a change leaf
-    under the same signature."""
-    if item.get("parse") is not None:
-        obj = _signed(item["parse"], "parse", rel, "desk-llm-proxy")
-        _need(obj.get("k") == "parse" and obj.get("ask_sha256") == ask_hash, "wrong_parse")
-        _need(read_for(obj, _asked_at(asked)), "wrong_parse")
-        return check_parse(obj.get("parse"))
-    sub = dec.get("substitute")
-    _need(isinstance(sub, dict) and set(sub) == {"leaf", "index", "path"}, "no_parse")
-    leaf = sub["leaf"]
-    pub = rel.chains.approvers[env["key"]].pub
-    _need(P.verify_leaf(env, leaf, sub["index"], sub["path"], dec["sig"], pub), "bad_signature")
-    _need(leaf.get("t") == "change" and leaf.get("op") == "parse.substitute", "no_parse")
-    body = leaf.get("body") or {}
-    _need(body.get("ask_sha256") == ask_hash and body.get("ask") == item["ask"], "wrong_parse")
-    return check_parse(body.get("parse"))
-
-
 HISDAYS_REASONS = (None, "night", "two_days", "other_day", "away", "past", "no_range")
 HISDAYS_PART = frozenset({"n", "dates", "cut", "dropped", "name_place", "whole", "reason"})
 PASSED_AFTER_MS = 14 * 3600 * 1000       # the coarse "period over": the asker's last asked date, over in her zone, + 14 h
@@ -920,103 +756,6 @@ PASSED_AFTER_MS = 14 * 3600 * 1000       # the coarse "period over": the asker's
 def day_bound(intent) -> bool:
     """A part that tells days (render.told_days): the his-days statement has an entry for each, and only for these."""
     return intent in (*R.DAY_INTENTS, "whereabouts")
-
-
-def reading_of(item: dict, dec: dict) -> dict:
-    """What the his-days statement names as the reading of the question: the proxy-signed parse, or the owner's
-    substitute (PROTOCOL.md §9)."""
-    if item.get("parse") is not None:
-        return {"kind": "proxy", "sha256": P.dhash((item["parse"] or {}).get("obj"))}
-    try:
-        return {"kind": "substitute", "sha256": P.leaf_hash((dec.get("substitute") or {}).get("leaf")).hex()}
-    except (P.ProtoError, TypeError, ValueError):
-        return None                                 # no reading: no statement names it
-
-
-def _iso(d) -> bool:
-    return isinstance(d, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
-
-
-def _cut_ok(c) -> bool:
-    """[first, last] of his parts of one date, in order, and not all three (a date told whole is not in `cut`)."""
-    return isinstance(c, list) and len(c) == 2 and all(s in R.SEGMENTS for s in c) \
-        and R.SEGMENTS.index(c[0]) <= R.SEGMENTS.index(c[1]) and c != [R.SEGMENTS[0], R.SEGMENTS[-1]]
-
-
-def hisdays_code(obj, question: dict, person: str, reading: dict, intents: list) -> str:
-    """"ok", or why this his-days statement is not the one for this question, apart from its signature and freshness:
-    `question` is {ask, ask_sha256, asked_at, tz} as this sender received it, `intents` the parse's, in order. Every
-    reader takes the same answer (vectors/hisdays.json)."""
-    if not isinstance(obj, dict) or obj.get("k") != "hisdays" or obj.get("id") != f"h:{person}:{question['ask']}":
-        return "wrong_statement"
-    for k, want in (("ask", question["ask"]), ("ask_sha256", question["ask_sha256"]), ("asked_at", question["asked_at"]),
-                    ("asker_tz", question["tz"]), ("person", person), ("reading", reading)):
-        if obj.get(k) != want:
-            return "wrong_statement"
-    parts = obj.get("parts")
-    want_n = [n for n, i in enumerate(intents) if day_bound(i)]
-    if not isinstance(parts, list) or [p.get("n") if isinstance(p, dict) else None for p in parts] != want_n:
-        return "wrong_statement"
-    for p in parts:
-        if set(p) != HISDAYS_PART or not isinstance(p["dates"], list) or not all(map(_iso, p["dates"])) \
-                or p["dates"] != sorted(set(p["dates"])) or not isinstance(p["dropped"], list) \
-                or not all(map(_iso, p["dropped"])) or set(p["dropped"]) & set(p["dates"]) \
-                or not isinstance(p["cut"], dict) or not set(p["cut"]) <= set(p["dates"]) \
-                or not all(map(_cut_ok, p["cut"].values())) \
-                or not isinstance(p["name_place"], bool) or not isinstance(p["whole"], bool) \
-                or p["reason"] not in HISDAYS_REASONS or (p["reason"] is None and not p["dates"]):
-            return "wrong_statement"
-    return "ok"
-
-
-def check_hisdays(item: dict, dec: dict, asked: dict, ask_hash: str, person: str, intents: list, rel: ReleaseState,
-                  head_days, now: int, chains=P.CHAINS) -> dict:
-    """The day signer's his-days statement for this question and person, fresh: {n: entry}, an entry per part that
-    tells days. A day-bound answer goes only with it (`no_statement`)."""
-    st = item.get("hisdays")
-    _need(st is not None, "no_statement")
-    obj = _signed(st, "hisdays", rel, "day-signer")
-    question = {"ask": item["ask"], "ask_sha256": ask_hash, "asked_at": _asked_at(asked), "tz": asked["ask"]["tz"]}
-    code = hisdays_code(obj, question, person, reading_of(item, dec), intents)
-    _need(code == "ok", code)
-    _fresh(obj, rel, head_days, now, chains)
-    return {p["n"]: p for p in obj["parts"]}
-
-
-def his_part_code(entry: dict, adjusted) -> str:
-    """"ok", or why a day-bound part may not go: a reason the day signer gave (`not_answerable`), or an Adjust whose
-    `range` (his dates) leaves the statement's dates, or cuts one off where one asked day touches two of his."""
-    if entry["reason"] is not None:
-        return "not_answerable"
-    if adjusted is None:
-        return "ok"
-    if not isinstance(adjusted, dict) or not _iso(adjusted.get("from")) or not _iso(adjusted.get("to")):
-        return "bad_adjust"
-    try:
-        got = [d.isoformat() for d in R.dates_of(adjusted)]
-    except R.RenderError:
-        return "bad_adjust"
-    if not set(got) <= set(entry["dates"]):
-        return "widens_range"
-    return "one_of_two_days" if entry["whole"] and got != entry["dates"] else "ok"
-
-
-def asker_range(ask: dict):
-    """The asker's own dates of one part of the parse: its range, or a meeting's day (the slot is her local time)."""
-    if ask.get("range") is not None:
-        return ask["range"]
-    slot = ask.get("slot")
-    return {"from": slot["start"][:10], "to": slot["start"][:10]} if isinstance(slot, dict) else None
-
-
-def passed(asked_range, asker_tz: str, now: int) -> bool:
-    """The senders' coarse "period over": the last date the asker asked about has ended in her zone, and 14 hours more
-    have gone by. The precise one is desk-core's and the day signer's, in his parts of the day."""
-    tz = P.zone(asker_tz)
-    if tz is None or not isinstance(asked_range, dict) or not _iso(asked_range.get("to")):
-        return True
-    end = dt.datetime.combine(dt.date.fromisoformat(asked_range["to"]) + dt.timedelta(days=1), dt.time(), tz)
-    return now >= int(end.timestamp() * 1000) + PASSED_AFTER_MS
 
 
 def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseState, head_days, head_rel,
@@ -1167,29 +906,6 @@ def check_draft_row(s, person: str, policy: dict, rel: ReleaseState, head_days, 
     return obj
 
 
-def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:
-    """A body that tells days goes only with the day signer's fresh statement about this person over all of them: one
-    that says no flag, or one that says `flag: true` on a card the owner signed alone with that line shown
-    (`flagged: true` under `asks.decide1`, never in a batch, §7.6). With no statement nothing goes."""
-    days = R.told_days(parts)
-    if not days:
-        return None
-    obj = _flag_over(flag, days, person, rel, head_days, now, chains)
-    _need(obj.get("flag") is False or (obj.get("flag") is True and snd.get("flagged") is True and single), "flagged")
-    return obj
-
-
-def _flag_over(flag, days: list, person: str, rel: ReleaseState, head_days, now: int, chains=P.CHAINS) -> dict:
-    """The day signer's fresh flag statement about this person over every one of `days` (sorted, at least one)."""
-    _need(flag is not None and days, "flagged")
-    obj = _signed(flag, "flags", rel, "day-signer")
-    _need(obj.get("k") == "flags" and obj.get("person") == person, "flagged")
-    _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)
-          and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
-    _fresh(obj, rel, head_days, now, chains)
-    return obj
-
-
 def in_manifest(manifest: dict, date: str, now: int) -> bool:
     """A date the manifest covers: from his today (`from`) to `to`, or the date it keeps from his yesterday (`kept`,
     PROTOCOL.md §9) until `kept.until`, so an answer approved before his midnight still leaves at its slot after it."""
@@ -1216,21 +932,6 @@ def draft_policy(rel: ReleaseState, person: str, parse: dict | None = None) -> d
     and desk-llm-proxy (draft): the union of the person's circles (policy_for), for an answer he approves. Someone on
     a list that blocks gets the empty policy. `parse`, the proxy's reading of the ask, picks nothing any more."""
     return rel.policy_for(person)
-
-
-def released_days(parts: list, rows: dict, person: str) -> int:
-    """Distinct dates this answer tells: every day of a day part's range, and every day of each trip the body names,
-    whole: a trip line shows the trip's own dates, even past the asked range, so the budget counts what is shown."""
-    days: set = set()
-    for p in parts:
-        if p["intent"] in R.DAY_INTENTS and p["range"]:        # his dates: a meeting's are its range, never the
-            days.update(d.isoformat() for d in R.dates_of(p["range"]))      # asker's slot day
-        if p["intent"] in ("whereabouts", "plans") and p["range"] and \
-                R.rank("whereabouts", p["precision"] if p["intent"] == "whereabouts" else p["where"]) > 0:
-            for t in R.trips_in(rows, person, p["range"]):
-                a, b = R._date(t["from"]), R._date(t["to"])
-                days.update((a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1))
-    return len(days)
 
 
 def _ok(base: dict, body: str, days: int, now: int) -> Outcome:
