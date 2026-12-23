@@ -14,6 +14,7 @@ import threading
 import time
 
 import ai_switch as ai
+import ai_circle
 
 DIRECTORY = Path(ai.host.STATE_DIR) / "ai-control"
 SCRIPT = Path(__file__).resolve()
@@ -68,9 +69,12 @@ def pair(publish):
                 raise RuntimeError()
 
 
-def select(mode):
+def select(mode, generation=None):
     # The CLI owns validation, locking and rollback, including during app restarts.
-    subprocess.run([sys.executable, str(SCRIPT.with_name("ai_switch.py")), "use", mode],
+    args = [sys.executable, str(SCRIPT.with_name("ai_switch.py")), "use", mode]
+    if generation:
+        args.extend(["--from-generation", generation])
+    subprocess.run(args,
                    check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
 
@@ -82,6 +86,33 @@ class Control:
         self.busy = None
         self.owner = None
         self.code = None
+        self.retry_after = 0
+
+    def tick(self):
+        with self.lock:
+            if self.busy or time.monotonic() < self.retry_after:
+                return
+            rule = ai_circle.read()
+            if not ai_circle.valid(rule) or not rule["enabled"] or not ai.SELECTION.is_file():
+                return
+            route = json.loads(ai.SELECTION.read_text())
+            current = accounts()
+            if route.get("mode") != current["selected"] or not route.get("generation"):
+                return
+            mode = ai_circle.target(rule, current)
+            if not mode:
+                return
+            self.busy = "use"
+            threading.Thread(target=self.run, args=({}, "use", mode, route["generation"]), daemon=True).start()
+
+    def watch(self):
+        while True:
+            time.sleep(20)
+            try:
+                self.tick()
+            except Exception:
+                print("Switch circle check failed. Keeping the current account.", file=sys.stderr, flush=True)
+
 
     def request(self, data):
         with self.lock:
@@ -100,11 +131,16 @@ class Control:
                 token = secrets.token_urlsafe(32)
                 self.sessions[token] = dict(until=now + 1800, result=None)
                 return dict(ticket=token)
-            if token not in self.sessions or action not in ("status", "connect", "use"):
+            if token not in self.sessions or action not in ("status", "connect", "use", "circle"):
                 return dict(error="expired")
             session = self.sessions[token]
             if action != "status" and not self.busy:
                 current = accounts()
+                if action == "circle":
+                    if not ai_circle.save(data.get("circle"), current):
+                        return dict(error="invalid_circle")
+                    session["result"] = "saved"
+                    return dict(**current, circle=ai_circle.read(), result="saved")
                 mode = data.get("mode")
                 if action == "connect":
                     if "codex" in current["ready"]:
@@ -116,25 +152,28 @@ class Control:
                 threading.Thread(target=self.run, args=(session, action, mode), daemon=True).start()
             if self.busy:
                 return dict(busy=self.busy, code=self.code if token == self.owner else None)
-            return dict(**accounts(), result=session["result"])
+            return dict(**accounts(), circle=ai_circle.read(), result=session["result"])
 
     def publish(self, code):
         with self.lock:
             self.code = code
 
-    def run(self, session, action, mode):
+    def run(self, session, action, mode, generation=None):
         result = "failed"
         try:
             if action == "connect":
                 pair(self.publish)
                 result = "connected"
             else:
-                select(mode)
+                select(mode, generation)
                 result = "switched"
         except Exception:
             pass  # do not send provider output, keys or host details to the browser
         finally:
             with self.lock:
+                if action == "use":
+                    # Give fresh usage data time to arrive. Never bounce around the ring on a single error.
+                    self.retry_after = time.monotonic() + (120 if result == "switched" else 300)
                 session["result"] = result
                 self.owner = self.busy = self.code = None
 
@@ -173,4 +212,5 @@ if __name__ == "__main__":
         address.unlink(missing_ok=True)
         with socketserver.UnixStreamServer(str(address), Handler) as server:
             server.control = Control()
+            threading.Thread(target=server.control.watch, daemon=True).start()
             server.serve_forever()

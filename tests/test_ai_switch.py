@@ -220,3 +220,74 @@ def test_control_tickets_isolate_signin_and_serialize_switches(monkeypatch):
     change.assert_not_called()
     api.sessions[first]["until"] = 0
     assert api.request(dict(action="use", ticket=first, mode="claude"))["error"] == "expired"
+
+
+def test_circle_opt_in_order_skip_and_wrap(tmp_path, monkeypatch):
+    import ai_circle as c
+    monkeypatch.setattr(c, "FILE", tmp_path / "rule.json")
+    assert not c.read()["enabled"]
+    state = dict(ready=list(ai.MODES), selected="claude")
+    rule = dict(order=["codex", "claude", "codex-key"], enabled=True, limits=True, outages=False, paid=False)
+    assert not c.save(rule, state)
+    rule["paid"] = True
+    assert c.save(rule, state)
+    assert c.read() == rule
+    for changes in (dict(order=["claude", "claude"]), dict(order=["codex", "codex-key"]),
+                    dict(order=["claude", "fake"]), dict(enabled=1), dict(limits=False)):
+        assert not c.save(dict(rule, **changes), state)
+    now = 1800000000
+    limit = dict(cooldownReason="rate_limit", cooldownUntil=(now + 10)*1000)
+    unavailable = dict(disabledReason="billing", disabledUntil=(now + 10)*1000)
+    usage = {"claude": limit}
+    assert c.next_mode(rule, state, usage, now) == "codex-key"
+    assert c.next_mode(rule, state, usage, now+11) is None
+    assert c.next_mode(dict(rule, enabled=False), state, usage, now) is None
+    usage["codex-key"] = unavailable
+    assert c.next_mode(rule, state, usage, now) == "codex"
+    usage["codex"] = limit
+    assert c.next_mode(rule, state, usage, now) is None
+    assert c.next_mode(rule, state, {"claude": unavailable}, now) is None
+    outage = {"claude": dict(limit, cooldownReason="overloaded")}
+    assert c.next_mode(rule, state, outage, now) is None
+    assert c.next_mode(dict(rule, outages=True), state, outage, now) == "codex-key"
+    last = dict(state, selected="codex-key")
+    assert c.next_mode(rule, last, {"codex-key": limit}, now) == "codex"
+    assert c.next_mode(rule, dict(last, ready=["claude"]), {"codex-key": limit}, now) == "claude"
+
+
+def test_circle_stale_switch_cannot_override_new_choice(rig, monkeypatch):
+    ai.SELECTION.write_text(json.dumps(dict(generation="new")))
+    monkeypatch.setattr(ai, "STATE", ai.BACKUPS.parent)
+    monkeypatch.setattr(sys, "argv", ["ai_switch", "use", "codex", "--from-generation", "old"])
+    with pytest.raises(RuntimeError, match="Account changed"):
+        ai.main()
+    ai.offline.assert_not_called()
+
+
+def test_circle_watcher_respects_active_switch_and_generation(tmp_path, monkeypatch):
+    import ai_circle as c
+    import ai_control as control
+    api = control.Control()
+    monkeypatch.setattr(c, "FILE", tmp_path / "rule.json")
+    monkeypatch.setattr(ai, "SELECTION", tmp_path / "selected.json")
+    status = dict(ready=["codex", "claude"], selected="claude")
+    ai.SELECTION.write_text(json.dumps(dict(mode="claude", generation="active")))
+    monkeypatch.setattr(control, "accounts", lambda: status)
+    assert c.save(dict(enabled=True, limits=True, outages=False, paid=False, order=["claude", "codex"]), status)
+    monkeypatch.setattr(c, "target", lambda *args: "codex")
+    started = threading.Event()
+    calls = []
+
+    def select(mode, generation):
+        calls.append((mode, generation))
+        started.set()
+
+    monkeypatch.setattr(control, "select", select)
+    api.busy = "connect"
+    api.tick()
+    assert not calls
+    api.busy = None
+    api.tick()
+    assert started.wait(2)
+    api.tick()
+    assert calls == [("codex", "active")]

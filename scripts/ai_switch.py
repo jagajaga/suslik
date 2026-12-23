@@ -347,7 +347,10 @@ def main():
     cmd.add_parser("status")
     cmd.add_parser("install-worker", help="enable the owner service for background tasks")
     for action in ("plan", "use"):
-        cmd.add_parser(action).add_argument("mode", choices=MODES)
+        sub = cmd.add_parser(action)
+        sub.add_argument("mode", choices=MODES)
+        if action == "use":
+            sub.add_argument("--from-generation", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.action == "plan":
         print(json.dumps(settings_for(args.mode), indent=2))
@@ -363,6 +366,8 @@ def main():
         with (STATE / ".ai-switch.lock").open("a") as lock, (BACKUPS.parent / "anthropic-failover.lock").open("a") as auto:
             fcntl.flock(auto, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.from_generation and json.loads(SELECTION.read_text()).get("generation") != args.from_generation:
+                raise RuntimeError("Account changed while checking the switch circle.")
             switch(args.mode)
 
 

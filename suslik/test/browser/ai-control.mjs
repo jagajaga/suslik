@@ -16,13 +16,15 @@ try {
   for (const width of [360, 412, 900]) {
     const page = await browser.newPage({ viewport: { width, height: 1000 }, colorScheme: width === 412 ? 'dark' : 'light' });
     const actions = [];
+    let rule = { order: [], enabled: false, limits: true, outages: false, paid: false };
     if (!live) await page.route('**/api/v1/connect/ai', async route => {
       if (route.request().method() === 'GET') return route.continue();
       const { action } = route.request().postDataJSON();
       actions.push(action);
+      if (action === 'circle') rule = route.request().postDataJSON().circle;
       const json = action === 'open' ? { ticket: 'y'.repeat(43) } :
         action === 'connect' ? { busy: 'connect', code: 'TEST-CODE' } :
-          { ready: ['claude', 'claude-key', 'codex-key'], chat: 'claude-key', selected: null };
+          { ready: ['claude', 'claude-key', 'codex-key'], chat: 'claude-key', selected: 'claude-key', circle: rule };
       await route.fulfill({ json });
     });
     const ticket = live ? tickets[[360, 412, 900].indexOf(width)] : 'x'.repeat(43);
@@ -42,7 +44,22 @@ try {
       }));
     }
     await page.screenshot({ path: 'ai-' + width + '.png', fullPage: true });
-    if (!live) {
+    await page.click('#edit-circle');
+    await page.waitForSelector('#circle');
+    await page.screenshot({ path: 'circle-' + width + '.png', fullPage: true });
+    if (live) {
+      await page.click('#close-circle');
+    } else {
+      await page.check('#enabled');
+      assert(await page.isDisabled('#save-circle'));
+      await page.getByLabel('Add Claude', { exact: true }).click();
+      await page.getByLabel('Move Claude up').click();
+      assert(await page.isDisabled('#save-circle'));
+      await page.check('#paid');
+      await page.click('#save-circle');
+      await page.waitForSelector('#options');
+      assert.deepEqual(rule.order, ['claude', 'claude-key']);
+      assert(rule.enabled && rule.paid);
       await page.click('[data-testid=ai-choice-claude]');
       await page.click('#continue');
       assert(await page.isVisible('#confirm'));
@@ -50,7 +67,7 @@ try {
       await page.click('[data-testid=ai-choice-codex]');
       await page.click('#continue');
       await page.waitForSelector('#pair');
-      assert.deepEqual(actions, ['open', 'status', 'status', 'connect']);
+      assert.deepEqual(actions, ['open', 'status', 'circle', 'status', 'connect']);
     }
     console.log(width, 'ok');
     await page.close();

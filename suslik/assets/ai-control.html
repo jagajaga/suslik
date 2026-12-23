@@ -11,6 +11,22 @@
 <div id="choices"></div>
 <p id="hint"></p>
 <button class="button" id="continue">Continue</button>
+<button class="button quiet" id="edit-circle">Switch circle</button>
+</section>
+<section id="circle" hidden>
+<h2>Switch circle</h2>
+<p>When a rule applies, Suslik moves to the next available account. After the last one, it starts again at the first.</p>
+<label><input type="checkbox" id="enabled"> Switch automatically</label>
+<h3>Account order</h3>
+<div id="order"></div>
+<div id="available"></div>
+<h3>Switch when</h3>
+<label><input type="checkbox" id="limits"> The current account hits a usage limit</label>
+<label><input type="checkbox" id="outages"> The provider reports a service outage</label>
+<label id="paid-option"><input id="paid" type="checkbox"> Allow automatic billing to the API keys in this circle</label>
+<p id="circle-note" role="status"></p>
+<button class="button" id="save-circle">Save circle</button>
+<button class="button quiet" id="close-circle">Back</button>
 </section>
 <section id="pair" hidden>
 <h2>Connect Codex</h2>
