@@ -1107,32 +1107,15 @@ def test_the_card_and_digest_words_read_as_agreed():
                                                              "peer.refused.stopped")] == [
         "Questions", "Pause all answers", "Resume answers", "all answers are paused",
         "Вопросы", "Приостановить все ответы", "Возобновить ответы", "все ответы приостановлены"]
-    assert {k: v for k, v in core["en"].items() if k.startswith(("summary.fell_back#", "lines.review#"))} == {
-        "summary.fell_back#one": "{n} question came back to you instead:",
-        "summary.fell_back#other": "{n} questions came back to you instead:",
+    assert {k: v for k, v in core["en"].items() if k.startswith("lines.review#")} == {
         "lines.review#one": "{n} to review", "lines.review#other": "{n} to review"}
-    assert {k: v for k, v in core["ru"].items() if k.startswith(("summary.fell_back#", "lines.review#"))} == {
-        "summary.fell_back#one": "{n} вопрос вернулся к вам:", "summary.fell_back#few": "{n} вопроса вернулись к вам:",
-        "summary.fell_back#many": "{n} вопросов вернулись к вам:",
-        "summary.fell_back#other": "{n} вопроса вернулись к вам:",
-        **{f"lines.review#{f}": "Проверить: {n}" for f in ("one", "few", "many", "other")}}
-    assert {k: v for k, v in core["en"].items() if k.startswith("summary.line#")} == {
-        "summary.line#one": "{n} answer went automatically", "summary.line#other": "{n} answers went automatically"}
-    assert {k: v for k, v in core["ru"].items() if k.startswith("summary.line#")} == {
-        "summary.line#one": "Автоматически ушёл {n} ответ", "summary.line#few": "Автоматически ушло {n} ответа",
-        "summary.line#many": "Автоматически ушло {n} ответов", "summary.line#other": "Автоматически ушло {n} ответа"}
+    assert {k: v for k, v in core["ru"].items() if k.startswith("lines.review#")} == {
+        f"lines.review#{f}": "Проверить: {n}" for f in ("one", "few", "many", "other")}
     assert [apps[lang][k] for lang in ("en", "ru") for k in ("widen.intent", "widen.contour", "widen.once")] == [
         "Share more: {intent} as “{precision}” instead of “{was}”", "Share more: also things from “{contour}”",
         "Only this once: {intent} as “{precision}”",
         "Делиться подробнее: {intent} — «{precision}» вместо «{was}»", "Делиться подробнее: ещё и из «{contour}»",
         "Только в этот раз: {intent} — «{precision}»"]
-    assert [apps[lang]["ready.first_ask"] for lang in ("en", "ru")] == [
-        "First question: check it before it goes", "Первый вопрос: проверьте перед отправкой"]
-    # a fell-back line's reason says why: the senders sign an automatic answer only for days after his today
-    # (sender.py, manifest["from"] < date), so one about today always comes back to him
-    assert [apps[lang]["reason.today"] for lang in ("en", "ru")] == [
-        "It's about today: automatic answers only cover the days after today.",
-        "Это про сегодня: автоматические ответы бывают только про дни после сегодняшнего."]
     # the 422 `clock` refusal: {minutes} is rounded, at least 1; "мин." needs no plural forms
     assert [apps[lang][k] for lang in ("en", "ru") for k in ("clock.ahead", "clock.behind")] == [
         "This device's clock is {minutes} min ahead of the server's. Set the time automatically, then sign again.",
@@ -1344,12 +1327,10 @@ def test_the_apps_pending_words_read_as_agreed():
     assert pin(core, "confirm.line.none") == [
         "Confirm that the phone that opened {person}'s invite is {person}'s.",
         "{person}: подтвердите, что приглашение открыто с телефона этого человека."]
-    # the Questions tab's intro: nothing goes without Send, but a circle set to answer automatically sends by itself
+    # the Questions tab's intro: nothing goes without Send
     assert pin(core, "asks.intro") == [
-        "Suslik wrote an answer to each question. Nothing goes out until you tap Send, except in circles you set to "
-        "answer automatically: there it goes at the time shown unless you answer first.",
-        "Суслик написал ответ на каждый вопрос. Ничего не уйдёт, пока вы не нажмёте «Отправить», кроме кругов с "
-        "автоответами: там ответ уйдёт в указанное время, если вы не ответите раньше."]
+        "Suslik wrote an answer to each question. Nothing goes out until you tap Send.",
+        "Суслик написал ответ на каждый вопрос. Ничего не уйдёт, пока вы не нажмёте «Отправить»."]
     # nor "их" or a plural verb for one person whose gender it doesn't know
     for k in ("confirm.foot", "confirm.removed.note", "confirm.line.none"):
         assert not re.search(r"(?i)\b(их|могли)\b", core["ru"][k]), f"ru {k}: {core['ru'][k]}"

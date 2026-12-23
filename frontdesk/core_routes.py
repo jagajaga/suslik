@@ -848,7 +848,7 @@ def _waits(w: dict, card: dict, held_by: list, unset: list, now: int) -> dict:
     """What a card waits for, and the line that says so: `unset`, what the owner has not set and its draft needs;
     `waits_for`, the readers it needs that hold it back now (core_readers), and the day signer while the card has no
     fresh rows or its flag statement has ended, whatever its marks say: it may have stopped."""
-    days = card["ready_reason"] in ("stale", "checking", "no_draft")
+    days = card["ready_reason"] in ("stale", "no_draft")
     lacks = [x for x in unset if x["id"] == "owner_name" or days] if card["body"] is None else []
     needs = {"desk-gate"} if card["channel"] == "link" else set()
     if days:

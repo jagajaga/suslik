@@ -381,9 +381,9 @@ MUTANTS = [
     ("the set-up number's note is missing in Russian", "vectors/words.json",
      '   "setupNumber.note": "Ваш сервер показывает для кругов тот же номер. Другой номер значит, что круги первым '
      'настроил кто-то другой.",\n', "", REVIEW, "as_agreed"),
-    ("the questions intro says nothing goes without Send again", "core_words.json",
-     "Nothing goes out until you tap Send, except in circles you set to answer automatically: there it goes at the time "
-     "shown unless you answer first.", "Nothing goes out until you tap Send.", REVIEW, "as_agreed"),
+    ("the questions intro speaks of automatic answers again", "core_words.json",
+     "Nothing goes out until you tap Send.\"",
+     "Nothing goes out until you tap Send, except in circles you set to answer automatically.\"", REVIEW, "as_agreed"),
     ("the ru phone to confirm is theirs again", "core_words.json",
      "подтвердите, что приглашение открыто с телефона этого человека.",
      "подтвердите, что телефон, открывший приглашение, — их.", REVIEW, "as_agreed"),
@@ -754,8 +754,8 @@ MUTANTS = [
     ("a revoke leaves the copied flag", "core_desk.py", '                    self.db.x("DELETE FROM copied WHERE cred_sha=?", c)',
      "                    pass", REVIEW, "may_have_been_copied or reinvite_clears"),
     ("a line under the card title names the person again", "vectors/words.json",
-     '"ready.first_ask": "First question: check it before it goes"',
-     '"ready.first_ask": "{person}\'s first question: check it before it goes"', REVIEW, "repeat_the_name"),
+     '"ready.no_draft": "Write the answer yourself, or say no"',
+     '"ready.no_draft": "{person}: write the answer yourself, or say no"', REVIEW, "repeat_the_name"),
     ("a Russian widen row names the person", "vectors/words.json",
      '"widen.contour": "Делиться подробнее: ещё и из «{contour}»"', '"widen.contour": "{person}: ещё и из «{contour}»"',
      REVIEW, "repeat_the_name"),
@@ -846,14 +846,14 @@ MUTANTS = [
     ("the chains start from the raw genesis", "chains.py", "    gh = P.fingerprint(graw)", "    gh = P.hx(graw)", REVIEW,
      "committed_genesis or without_when"),
     # counted words: every CLDR form of their language and no other, no bare key, the map's own language; the rules
-    ("a ru counted word without its few", "core_words.json", '  "summary.line#few": "Автоматически ушло {n} ответа",\n',
+    ("a ru counted word without its few", "core_words.json", '  "line.asks#few": "{n} вопроса ждут вас",\n',
      "", CORE, "plural_form"),
     ("a bare counted key", "core_words.json", '  "sendReady#one": "Send {n} ready",',
      '  "sendReady": "Send {n} ready",\n  "sendReady#one": "Send {n} ready",', CORE, "plural_form"),
     ("an en counted word with a form en lacks", "core_words.json",
-     '  "summary.line#one": "{n} answer went automatically",',
-     '  "summary.line#few": "{n} answers went automatically",\n'
-     '  "summary.line#one": "{n} answer went automatically",', CORE, "plural_form"),
+     '  "line.asks#one": "{n} waiting for you",',
+     '  "line.asks#few": "{n} waiting for you",\n'
+     '  "line.asks#one": "{n} waiting for you",', CORE, "plural_form"),
     ("the ru words say they are en", "core_words.json", '  "lang": "ru",', '  "lang": "en",', CORE, "plural_form"),
     ("an app word with a bare count", "vectors/words.json",
      '"risk.told_changed#one": "{n} day changed since {person} was last told",',
