@@ -120,7 +120,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/daysign.py", "Interval.__slots__"): "a class's attribute names",
     ("frontdesk/desk_digest.py", "KINDS"): "protocol ids: the kinds of digest question (PROTOCOL.md §9)",
     ("frontdesk/core_decide.py", "UNDOABLE"): "the states of a decision that an undo is taken in",
-    ("frontdesk/core_decide.py", "OUTBOUND_KEYS"): "a wire format's field names: desk-core's outbound items (frontdesk/PROTOCOL.md §10)",
     ("frontdesk/core_decide.py", "_decide_one.need"): "a wire format's field names: the decision.sender leaf",
     ("frontdesk/core_decide.py", "_decide_one"): "a wire format's field names: the decision.sender leaf's optional fields",
     ("frontdesk/core_decide.py", "digest"): "protocol ids: the digest directories and the components that write them",

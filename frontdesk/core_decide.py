@@ -21,10 +21,6 @@ import wants as WN
 from core_desk import DAY_MS, DECISION_VALID_MS, NONCE_KEEP_MS, Desk, channel_of, unconfirmed
 from fdhttp import HttpError
 
-OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "quotes", "slot_at",
-                 "switches", "signed", "asker", "nonce", "bind", "cosig", "approved", "draft"}
-
-
 def body_sha256(text: str) -> str:
     """PROTOCOL.md §10: dhash({"text": T}) over the canonical body (the same for the preview)."""
     return P.dhash({"text": text})
