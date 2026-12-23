@@ -630,6 +630,9 @@ def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, a
             per_day = min(per_day, throughput)
             seconds = int(left / per_day * 86400) if per_day > 0 else None
     going, wake = loops_now(d, on, now, live_now)
+    if sub and not paused_until:
+        # A previous account or a lower share may have left a sleeping loop behind.
+        wake = None
     if paused_until and wake:            # a waiting loop starts again the moment the cap allows, not at a fixed time
         paused_until = wake
     if graph_off:
@@ -671,14 +674,15 @@ def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, a
 
 
 def write_status(s: dict[str, str], d: Path, now: float) -> dict:
-    sub = subscription_cap_state() if s.get("GRAPH_LLM_PROVIDER") == "claude-subscription" else None
+    sub = subscription_cap_state(s) if subscription(s) else None
     out = status(s, d, now, sub, assistant_month_usd(s, now) if s.get("AI_MONTHLY_LIMIT_USD") else 0.0, live_view(d, now))
     _save_json(d / "status.json", out)
     return out
 
 
-def subscription_cap_state() -> dict:
-    return _load_json(Path(os.environ.get("SUBSCRIPTION_CAP_STATE") or SUBCAP_STATE))
+def subscription_cap_state(s) -> dict:
+    path = Path(os.environ.get("SUBSCRIPTION_CAP_STATE") or SUBCAP_STATE)
+    return _load_json(path.with_name("codex.json") if s.get("GLOBAL_AI_MODE") == "codex" else path)
 
 
 # ----------------------------------------------------------------------------- CLI
@@ -747,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001 - broken settings never stop a feeder (feeder-guard.sh source_on)
             held = None
         sent = int(a.sent) if a.sent.strip().isdigit() else None
-        dec = next_pass(s, d, a.source, now, sent, subscription_cap_state() if s.get("GRAPH_LLM_PROVIDER") == "claude-subscription" else None,
+        dec = next_pass(s, d, a.source, now, sent, subscription_cap_state(s) if subscription(s) else None,
                         assistant_month_usd(s, now) if s.get("AI_MONTHLY_LIMIT_USD") else 0.0, held)
         record_loop(d, a.source, dec, now)
         write_status(s, d, now)
@@ -762,7 +766,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(e["id"], e["source"])
     else:
         out = write_status(s, d, now) if a.write else status(
-            s, d, now, subscription_cap_state() if s.get("GRAPH_LLM_PROVIDER") == "claude-subscription" else None, live_now=live_view(d, now))
+            s, d, now, subscription_cap_state(s) if subscription(s) else None, live_now=live_view(d, now))
         print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 

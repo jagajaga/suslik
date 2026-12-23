@@ -13,6 +13,26 @@ import time
 SLOTS = threading.BoundedSemaphore(2)
 
 
+# Only expose the selected subscription's weekly meter to importers.
+USAGE = """
+import { callGatewayFromCli } from '/app/dist/plugin-sdk/gateway-runtime.js';
+const usage = await callGatewayFromCli('usage.status', {json:true}, {}, {timeoutMs:15000});
+const account = usage.providers.find(p => p.provider === 'openai' && !p.error);
+const week = account?.windows?.find(w => w.label === '168h');
+if (!week) process.exit(1);
+process.stdout.write(JSON.stringify([week.usedPercent, week.resetAt]));
+"""
+
+
+def weekly_usage(container):
+    result = subprocess.run(["docker", "exec", container, "node", "--input-type=module", "-e", USAGE],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=22, check=True)
+    percent, reset_ms = json.loads(result.stdout)
+    if not (0 <= percent <= 100 and time.time() < reset_ms / 1000 <= time.time() + 8 * 86400):
+        raise ValueError("Invalid weekly usage")
+    return {"used": percent / 100, "reset": reset_ms / 1000}
+
+
 def call(container, route, prompt):
     data = {"prompt": prompt, "model": route["model"], "runtime": route["runtime"]}
     cmd = ["docker", "exec", "-i", container, "node", "/home/node/.openclaw/bin/selected-model.mjs"]
@@ -40,6 +60,14 @@ class Worker(socketserver.StreamRequestHandler):
             with SLOTS, self.server.lock_path.open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_SH)
                 route = json.loads(self.server.route.read_text())
+                if request.get("weekly") is True:
+                    if route["mode"] == "codex" and route["generation"] == request.get("generation"):
+                        try:
+                            answer = weekly_usage(self.server.container)
+                        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+                            pass
+                    self.wfile.write(json.dumps(answer).encode() + b"\n")
+                    return
                 prompt = request["prompt"]
                 if (self.server.paused_until < time.monotonic() and route["generation"] == request["generation"]
                         and isinstance(prompt, str) and prompt):

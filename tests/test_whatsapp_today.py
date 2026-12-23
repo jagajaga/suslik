@@ -215,3 +215,16 @@ def test_memory_follows_the_import_and_never_reads_notes_it_rewrites():
     resume = re.search(r'RESUME_AT="\$\{WA_GRAPH_RESUME_AT:-(\d+):(\d+)\}"', sh)
     stop, resume = (int(m[1]) * 60 + int(m[2]) for m in (stop, resume))
     assert stop < start and resume == first_after
+
+
+def test_meta_passes_each_backup_as_a_separate_option(tmp_path):
+    import subprocess
+    sh = (ROOT / "whatsapp-graph-incremental.sh").read_text()
+    script = sh[sh.index("stores=()"):sh.index("  --people-db")].replace(
+        "nice -n 19 python3 graphiti-feeder/whatsapp_feeder.py", "printf '%s\\n'")
+    backups = [tmp_path / "backups" / f"phone {i}-decrypted/Databases/msgstore.db" for i in range(2)]
+    for db in backups:
+        db.parent.mkdir(parents=True)
+        db.touch()
+    args = subprocess.check_output(["bash", "-c", 'WA_DATA=$1; META=meta; ' + script, "bash", str(tmp_path)], text=True)
+    assert args.splitlines() == ["--write-meta", "meta", "--msgstore", str(backups[0]), "--msgstore", str(backups[1])]

@@ -412,6 +412,8 @@ def test_the_status_says_continuous_while_a_loop_goes_on_and_when_a_waiting_one_
     s = mi.status(SUB, tmp_path, NOON, subcap={"window": window, "share": 0.2, "episodes": 900, "total": 0.5})
     assert s["state"] == "paused" and s["continuous"] is False
     assert s["paused_until"] == int(window) and s["next_run"] == int(window)
+    resumed = mi.status(SUB, tmp_path, NOON, subcap={"window": window, "share": 0, "total": 0.1})
+    assert resumed["state"] == "importing" and resumed["next_run"] == int(mi.next_run(SUB, NOON))
     mi.record_loop(tmp_path, "telegram", {"action": "idle", "until": None}, NOON)
     assert mi._load_json(tmp_path / "loop.json") == {}
 
