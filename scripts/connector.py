@@ -1230,6 +1230,10 @@ class Connector:
                          "Finish signing in at Proton, then return to Suslik. No code to copy."]}
         if primary:
             way["steps"] = ["Sign in at Proton, then return here and tap Choose a vault."]
+        if primary and connected:
+            way.update(label="Change vault", steps=[
+                "Sign in again at Proton, then return here and tap Choose a vault.",
+                "Your current vault stays connected until the new one is verified."])
         if choosing:
             way.update(label="Choose a vault", steps=["Select one vault and confirm read-only access."])
         row = {"id": PROTON_ID, "title": "Proton Pass", "state": state, "on": connected,
