@@ -49,6 +49,25 @@ def test_one_account_everywhere(mode, provider, kind, runtime):
                                     settings)["settings"].get("BOT_MODEL")
 
 
+def test_astra_uses_subscription_transport_without_changing_api_key_route():
+    other = {"id": "gpt-5.5", "name": "API", "api": "openai-responses"}
+    original = {"agents": {"defaults": {}}, "plugins": {"entries": {}},
+                "models": {"providers": {"openai": {"models": [other]}}}}
+    switched = ai.configure(original, "codex", "openai:subscription")
+    repeated = ai.configure(switched, "codex", "openai:subscription")
+    provider = repeated["models"]["providers"]["openai"]
+    assert provider.keys() == {"models"}
+    key, astra = provider["models"]
+    assert key == other
+    assert astra["id"] == "gpt-6.3-astra"
+    assert astra["api"] == "openai-chatgpt-responses"
+    assert astra["baseUrl"] == "https://chatgpt.com/backend-api/codex"
+    assert original["models"]["providers"]["openai"]["models"] == [other]
+    restored = ai.configure(repeated, "codex-key", "openai:key")
+    assert restored["agents"]["defaults"]["model"]["primary"] == "openai/gpt-5.5"
+    assert restored["models"] == repeated["models"]
+
+
 def test_wrong_or_ambiguous_account():
     profiles = {"a": {"provider": "openai", "type": "api_key"}}
     assert ai.choose_profile(profiles, "codex") is None

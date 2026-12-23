@@ -94,6 +94,16 @@ def configure(original, mode, profile):
             plugins["allow"].append(plugin)
         plugins.setdefault("entries", {}).setdefault(plugin, {})["enabled"] = True
     if mode == "codex":
+        # Older OpenClaw catalogs infer API-key auth for unknown OpenAI
+        # models, even with agentRuntime=codex. Scope the transport to Astra.
+        openai = cfg.setdefault("models", {}).setdefault("providers", {}).setdefault("openai", {})
+        rows = openai.setdefault("models", [])
+        short = model.partition("/")[2]
+        row = next((item for item in rows if item["id"] == short), None)
+        if row is None:
+            row = dict(id=short, name="GPT-6.3-Astra", reasoning=True, input=["text", "image"])
+            rows.append(row)
+        row.update(api="openai-chatgpt-responses", baseUrl="https://chatgpt.com/backend-api/codex")
         codex = cfg["plugins"]["entries"]["codex"].setdefault("config", {})
         codex["appServer"] = {"transport": "stdio", "command": CODEX_COMMAND}
     return cfg
