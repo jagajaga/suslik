@@ -485,9 +485,9 @@ with open(os.path.join(os.path.dirname(os.path.abspath(D.__file__)), "core_words
     CORE_WORDS = json.load(_f)
 
 
-def _contours(*ids, deleted=(), kinds=None):
+def _contours(*ids, deleted=()):
     return {"contours": [{"id": i, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
-                          "deleted": i in deleted, **({"kind": kinds[i]} if i in (kinds or {}) else {})} for i in ids]}
+                          "deleted": i in deleted} for i in ids]}
 
 
 def _name_contours(kit, names: dict, contours=None, key=None, wrong=None):
@@ -525,19 +525,13 @@ def test_contour_names_are_signed_several_in_one_save_and_the_rest_later(kit):
                                                                  "ct_club": "Rowing club"}
 
 
-def test_one_confirm_signs_the_found_parts_names_and_kinds_and_their_proposals_come_out(kit):
-    """The owner: "no-one will label anything, do that automatically". His one Confirm on Circles signs each part's
-    name and the contours.set that adds them with the kind the parts job gave each: one envelope, one fingerprint.
-    Then every part has its kind, and Suslik proposes a circle for each, with nothing more to do."""
-    kinds = {"ct_tennis": "interests", "ct_budgets": "work", "ct_family": "personal_life"}
-    s, out, h = _name_contours(kit, {"ct_tennis": "Tennis", "ct_budgets": "Company budgets", "ct_family": "Family"},
-                               _contours(*kinds, kinds=kinds))
+def test_one_confirm_signs_the_found_parts_names_with_the_contours_that_add_them(kit):
+    """The owner: "no-one will label anything, do that automatically". His one Confirm signs each part's name and the
+    contours.set that adds them: one envelope, one fingerprint. Then every part has its name."""
+    names = {"ct_tennis": "Tennis", "ct_budgets": "Company budgets", "ct_family": "Family"}
+    s, out, h = _name_contours(kit, names, _contours(*names))
     assert s == 200, out
-    s, out = kit.call("GET", "/v1/trust-circles")
-    assert {c["id"]: (c["kind"], c["name_sha"]) for c in out["contours"]} == {c: (k, h[c]) for c, k in kinds.items()}
-    s, out = kit.call("GET", "/v1/trust-circles/proposals")
-    assert s == 200, out
-    assert sorted(p["part"] for p in out["proposals"]) == sorted(kinds)
+    assert _contour_list(kit) == h
 
 
 def test_a_contour_name_stays_until_the_rename_is_signed(kit):
@@ -826,7 +820,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
-@pytest.mark.parametrize("where, counted", [("core_words.json", 25), ("vectors/words.json", 1)])
+@pytest.mark.parametrize("where, counted", [("core_words.json", 24), ("vectors/words.json", 1)])
 def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
     """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare
     key, only "<key>#<form>" for exactly its language's CLDR forms, each with the count in it; each language's map
