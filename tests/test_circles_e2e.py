@@ -604,11 +604,3 @@ def test_switched_off_on_the_direct_path_the_automatic_answer_is_refused_and_loo
         seen[ask_id] = seq
     assert seen[auto_id] == seen[no_id]
     assert seen[no_id][-1][1] == "closed"
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

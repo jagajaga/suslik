@@ -260,11 +260,3 @@ def test_a_flag_elsewhere_in_the_calendar_takes_nothing_back(front):
     assert relayed(front) == []
     pass_the_slot(front, slot)
     assert answered(front, a)
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

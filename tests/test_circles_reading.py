@@ -426,11 +426,3 @@ def test_the_day_signer_answers_a_new_question_at_its_next_look_and_then_rests(f
     for a in asks:
         card = front.kit.card(a)[0]
         assert card["flag"] is not None and card["body"] is not None and card["ready_reason"] != "checking"
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

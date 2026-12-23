@@ -681,11 +681,3 @@ def _run_with_real_check(copy):
         return SC.run_pass(str(copy.cdir / "sealed"), copy.driver)
     finally:
         SC.ephemeral_problems = saved
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

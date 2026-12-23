@@ -273,11 +273,3 @@ def test_a_card_he_is_writing_on_is_renewed_only_after_he_stopped(kit):
     card, sha = kit.card(ask_id)
     assert sha != was and card["flag"]["obj"]["not_after"] > kit.clock.t
     assert kit.call("GET", f"/v1/asks/{ask_id}/check") == his and his[1]["body_sha256"] == out["body_sha256"]
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

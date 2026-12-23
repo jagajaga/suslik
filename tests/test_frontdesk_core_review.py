@@ -3548,11 +3548,3 @@ def test_the_second_of_two_changes_signed_at_one_version_is_stale(kit, what, fir
         s, out = post(kit.signed([leaf(False)]))
         assert s == 200, out
     assert narrowed()
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

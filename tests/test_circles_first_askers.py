@@ -507,11 +507,3 @@ def test_the_closed_list_has_no_to_dos(kit):
     assert len(page["to_confirm"]) == 1 and len(page["first_asks"]) == 1    # on the open list
     s, out = kit.call("GET", "/v1/asks", query={"state": "closed"})
     assert s == 200 and (out["to_confirm"], out["first_asks"], out["registry_circles"]) == ([], [], {})
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

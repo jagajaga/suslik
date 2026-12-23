@@ -688,11 +688,3 @@ def test_between_a_digest_and_its_release_the_app_is_told_that_release(kit, monk
     kit.clock.t = m + 60_000                                        # a minute after the digest he had it at
     it, _ = card_item(kit, a)
     assert it["auto"] == {"goes": True, "release_at": m + S.RELEASE_DELAY_MS, "why": None}
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

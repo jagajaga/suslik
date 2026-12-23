@@ -1302,11 +1302,3 @@ def test_an_answer_whose_his_days_moved_since_the_card_goes_back_to_him(his_kit)
     (st, out), _ = kit.decide(leaves)
     assert out["results"][0]["state"] == "changed", out
     assert answers(kit, a) == []
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

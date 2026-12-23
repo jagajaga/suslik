@@ -574,11 +574,3 @@ def test_a_stale_refusal_heard_twice_still_sends_the_answer_once(front):
     leaves_once(front, ask_id)
     far_past_any_slot(front)
     assert shown(front, ask_id)["state"] == "sent" and not front.desk.db.q("SELECT 1 FROM events WHERE kind='changed'")
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)
