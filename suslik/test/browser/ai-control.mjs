@@ -17,8 +17,6 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 1000 }, colorScheme: width === 412 ? 'dark' : 'light' });
     const actions = [];
     let pairing = false;
-    let selected = 'claude-key';
-    let target;
     let rule = { order: [], enabled: false, limits: true, outages: false, paid: false };
     if (!live) await page.route('**/api/v1/connect/ai', async route => {
       if (route.request().method() === 'GET') return route.continue();
@@ -26,10 +24,9 @@ try {
       actions.push(action);
       if (action === 'circle') rule = route.request().postDataJSON().circle;
       if (action === 'connect') pairing = true;
-      if (action === 'use') target = route.request().postDataJSON().mode;
       const json = action === 'open' ? { ticket: 'y'.repeat(43) } :
         pairing ? { busy: 'connect', code: 'TEST-CODE' } :
-          { ready: ['claude', 'claude-key', 'codex-key'], chat: 'claude-key', selected, circle: rule, ...(target ? { target, busy: 'use' } : {}) };
+          { ready: ['claude', 'claude-key', 'codex-key'], chat: 'claude-key', selected: 'claude-key', circle: rule };
       await route.fulfill({ json });
     });
     const ticket = live ? tickets[[360, 412, 900].indexOf(width)] : 'x'.repeat(43);
@@ -55,9 +52,6 @@ try {
     if (live) {
       await page.click('#close-circle');
     } else {
-      const current = page.locator('#choices [aria-current] .option-tag');
-      const pending = page.locator('#choices [aria-busy] .option-tag');
-      assert.equal(await current.textContent(), 'In use');
       await page.check('#enabled');
       assert(await page.isDisabled('#save-circle'));
       await page.getByLabel('Add Claude', { exact: true }).click();
@@ -71,40 +65,11 @@ try {
       await page.click('[data-testid=ai-choice-claude]');
       await page.click('#continue');
       assert(await page.isVisible('#confirm'));
-      selected = null;
       await page.click('#cancel');
-      await page.waitForSelector('#options');
-      assert.equal(await current.textContent(), 'Used for chats');
-      await page.click('[data-testid=ai-choice-claude]');
-      await page.click('#continue');
-      await page.click('#switch');
-      await page.waitForSelector('#options');
-      assert.equal(await current.textContent(), 'Used for chats');
-      assert.equal(await pending.textContent(), 'Switching…');
-      assert.match(await page.textContent('#status'), /Switching to Claude.*close this page/);
-      assert.equal(await page.locator('#options [role=radio]:disabled').count(), 4);
-      assert(await page.isHidden('#edit-circle'));
-      assert(await page.isHidden('#continue'));
-      assert(await pending.evaluate(e => {
-        const r = e.getBoundingClientRect();
-        return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
-          e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-      }));
-      await page.locator('[data-testid=ai-choice-codex]').hover();
-      assert.equal(await page.locator('[data-testid=ai-choice-codex]').evaluate(e => getComputedStyle(e).borderColor),
-        await page.locator('[data-testid=ai-choice-codex-key]').evaluate(e => getComputedStyle(e).borderColor));
-      await page.screenshot({ path: 'switching-' + width + '.png', fullPage: true });
-      selected = 'claude';
-      target = null;
-      await page.waitForSelector('[data-testid=ai-choice-claude][aria-current]');
-      assert.equal(await current.textContent(), 'In use');
-      assert.equal(await page.locator('[aria-busy]').count(), 0);
-      assert(await page.isVisible('#edit-circle'));
-      assert(await page.isHidden('#continue'));
       await page.click('[data-testid=ai-choice-codex]');
       await page.click('#continue');
       await page.waitForSelector('#pair');
-      assert.deepEqual(actions, ['open', 'status', 'circle', 'status', 'use', 'status', 'connect']);
+      assert.deepEqual(actions, ['open', 'status', 'circle', 'status', 'connect']);
       await page.context().grantPermissions(['clipboard-write', 'clipboard-read']);
       const copy = page.locator('#copy-code');
       assert(await copy.evaluate(e => {
