@@ -57,13 +57,11 @@ export function registerAiControl (app, connectors) {
     .type('text/html; charset=utf-8').send(page));
   app.post('/api/v1/connect/ai', { bodyLimit: 256 }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const { action, ticket, mode, circle } = req.body || {};
-    if (!connectors?.enabled || !valid(ticket) || !['open', 'status', 'connect', 'use', 'circle'].includes(action) ||
+    const { action, ticket, mode } = req.body || {};
+    if (!connectors?.enabled || !valid(ticket) || !['open', 'status', 'connect', 'use'].includes(action) ||
         (action === 'use' && !modes.includes(mode))) return { error: 'expired' };
     if (connectors.limiter.take('ai:' + req.ip, 90, 60000)) return reply.code(429).send({ error: 'busy' });
-    if (action === 'circle' && (!Array.isArray(circle?.order) || circle.order.length > modes.length ||
-        circle.order.some(id => !modes.includes(id)))) return { error: 'invalid_circle' };
-    try { return await host({ action, ticket, circle: action === 'circle' ? circle : undefined, mode: action === 'use' ? mode : undefined }); }
+    try { return await host({ action, ticket, mode: action === 'use' ? mode : undefined }); }
     catch { return reply.code(503).send({ error: 'unavailable' }); }
   });
 }
