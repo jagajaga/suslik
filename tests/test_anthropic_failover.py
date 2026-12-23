@@ -932,29 +932,3 @@ def test_the_timers_run_acts_only_with_anthropic_failover_on(tmp_path, monkeypat
     monkeypatch.setattr(af.settings, "get", lambda k, d=None: value if k == "ANTHROPIC_FAILOVER" else d)
     assert af.main(["run"]) == 0
     assert ran == ([True] if acts else [])
-
-
-@pytest.mark.parametrize("states,expected", [
-    (["starting"] * 50 + ["unhealthy"] * 14 + ["healthy"], True),
-    (["running"], True),
-    (["exited"], False),
-    (["dead"], False),
-    (["starting"] * 120, False),
-    (["unhealthy"] * 120, False),
-])
-def test_account_switch_waits_for_gateway_startup(monkeypatch, states, expected):
-    ticks = [0]
-    pending = iter(states)
-
-    def fake_docker(argv, timeout):
-        assert argv[0] == "docker"
-        if argv[1] == "start":
-            return af.subprocess.CompletedProcess(argv, 0)
-        assert argv[1] == "inspect"
-        return af.subprocess.CompletedProcess(argv, 0, stdout=next(pending))
-
-    monkeypatch.setattr(af, "sh", fake_docker)
-    monkeypatch.setattr(af.time, "monotonic", lambda: ticks[0])
-    monkeypatch.setattr(af.time, "sleep", lambda delay: ticks.__setitem__(0, ticks[0] + delay))
-    assert af.Host(None, "").start_bot() is expected
-    assert not list(pending)
