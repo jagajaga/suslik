@@ -629,7 +629,7 @@ def ai_plan(provider: str, secrets_set: set[str], settings: dict[str, str]) -> d
     if key and key not in secrets_set:
         out["errors"].append(f"AI_PROVIDER={provider} needs {key}")
     if provider == "chatgpt-subscription" and settings.get("GLOBAL_AI_MODE") == "codex":
-        model = "openai/gpt-5.5"
+        model = "openai/gpt-6.3-astra"
     if not settings.get("BOT_MODEL", "").startswith(model.split("/")[0] + "/"):
         out["settings"]["BOT_MODEL"] = model
     out["notes"] += graph_notes(secrets_set, settings, copy=True)

@@ -90,7 +90,7 @@ The web installer still offers Claude sign-in and API keys. This feature is expe
 
 | Mode | Account | Model |
 | --- | --- | --- |
-| `codex` | ChatGPT subscription, signed in through OpenClaw | GPT-5.5 with Codex |
+| `codex` | ChatGPT subscription, signed in through OpenClaw | GPT-6.3 Astra with Codex |
 | `claude` | Existing Claude subscription | Claude Opus 5.5 |
 | `claude-key` | Anthropic API key | Claude Opus 5.5 |
 | `codex-key` | OpenAI API key | GPT-5.5 with OpenClaw |
