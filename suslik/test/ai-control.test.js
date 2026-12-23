@@ -42,6 +42,10 @@ test('only an owner device issues the private link and the browser cannot issue 
     assert.equal(row.link.url, base + 'ai#' + ticket);
   }
   assert.deepEqual(calls, [{ action: 'issue' }, { action: 'issue' }]);
+  assert.equal((await post({ action: 'circle', ticket, circle: { order: ['other'] } })).json().error, 'invalid_circle');
+  const circle = { order: ['claude', 'codex'], enabled: true, limits: true, outages: false, paid: false };
+  await post({ action: 'circle', ticket, circle, mode: 'extra' });
+  assert.deepEqual(calls.at(-1), { action: 'circle', ticket, circle });
   await post({ action: 'use', mode: 'codex', ticket, extra: true });
   assert.deepEqual(calls.at(-1), { action: 'use', mode: 'codex', ticket });
 });
