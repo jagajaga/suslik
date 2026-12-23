@@ -119,3 +119,10 @@ def test_the_dropbox_mirror_is_capped_inside_the_jobs_timeout():
     timeout = re.fullmatch(r"(\d+)h", job["timeout"]).group(1)
     # the run before the mirror took under 30 min on 2026-11-28..30; the mirror's cap leaves room for it
     assert int(cap.group(1)) + 1 < int(timeout)
+
+
+def test_the_dropbox_mirror_never_asks_for_each_files_date():
+    """Dates cost one S3 request per file: 3 hours a day for tens of thousands of files that had not changed."""
+    daily = (BIN / "daily.sh").read_text(encoding="utf-8")
+    mirror = daily[daily.index('"$RCLONE" copy "$MEDIA_DEST" "$DROPBOX"'):]
+    assert "--size-only" in mirror[:mirror.index("||")]
