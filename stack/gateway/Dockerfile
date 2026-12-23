@@ -42,7 +42,4 @@ RUN apt-get update \
  && apt-get purge -y --auto-remove python3-pip \
  && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt \
  && python3 -c "import anyascii, openpyxl, docx, PIL.Image, reportlab, defusedxml, numpy, onnxruntime"
-# OpenClaw's bundled 0.164 client omits Astra from ChatGPT model discovery.
-RUN npm install --prefix /opt/suslik-codex --ignore-scripts --no-audit --no-fund @openai/codex@0.180.0 \
- && /opt/suslik-codex/node_modules/.bin/codex --version
 USER node
