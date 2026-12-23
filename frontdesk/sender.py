@@ -7,7 +7,7 @@ sender verified itself, the policy is recomputed from log/release/, the body is 
 and the released-days budget is counted in the sender's own ledger.
 
     release_state(chains_state) -> ReleaseState     the release chain folded: policies, members, widenings, wording,
-                                                    budgets, marks, trips, auto switches, stops, heads.min, and the
+                                                    budgets, marks, trips, stops, heads.min, and the
                                                     askers chain's bindings. desk-core, desk-export, the day signer
                                                     and the senders all use it.
     check_outbound(item, state, ledger, now_ms) -> Outcome      pure; the caller records the outcome in its ledger
@@ -20,13 +20,11 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
-import os
 import re
 from dataclasses import dataclass, field
 
 import canonical as CN
 import chains as CH
-import compkey
 import proto as P
 import render as R
 import ticks as TK
@@ -80,7 +78,6 @@ class ReleaseState:
     trip_shas: list = field(default_factory=list)       # the content of every trip.confirm ever signed, moved
                                                         # and deleted ones too (the day signer reads their dates)
     current: dict = field(default_factory=dict)         # obj -> record hash of its newest record
-    auto: dict = field(default_factory=dict)            # (circle, intent) -> {on, seq, hash}
     stops: dict = field(default_factory=dict)           # stop record hash -> seq (not lifted)
     heads_min: dict = field(default_factory=dict)       # chain -> seq
     askers: dict = field(default_factory=dict)          # asker -> {person, channel, creds, revoked, suspended}
@@ -106,9 +103,9 @@ class ReleaseState:
         carrying the signed marker `blocked`, as Blocked signs it, or an old-form policy.set that shares nothing, until
         he saves it again). A policy.set3 that shares nothing with no marker is no block: it adds nothing, and its
         people get what their other circles allow. A list that blocks is not a circle that adds nothing: anyone
-        on it gets nothing from ANY circle, however many others they are in. No data, no automatic answer and no
-        widening; only the polite no. The day signer, the senders and desk-core all ask this through `policy_for` and
-        `auto_circle`, and desk-core shows the owner each such person in several circles (`several`)."""
+        on it gets nothing from ANY circle, however many others they are in. No data and no widening; only the polite
+        no. The day signer, the senders and desk-core all ask this through `policy_for`, and desk-core shows the owner
+        each such person in several circles (`several`)."""
         return [c for c in self.circles_of(person) if (self.policies.get(c) or {}).get("blocks")]
 
     def _one(self, person: str, circle: str, extra: list, joined: int) -> dict:
@@ -197,8 +194,7 @@ class ReleaseState:
 
     def budget(self, person: str, circle: str | None = None) -> dict:
         """Each budget the largest any of the person's circles has (the default where a circle sets none), then the
-        person's own. An automatic answer goes through one circle (`circle`, auto_circle's) and takes that circle's
-        own budgets, never a larger one of another circle the person is also in, then the person's own."""
+        person's own; `circle`: that circle's own budgets alone, then the person's own."""
         base = dict(DEFAULT_BUDGET)
         base.update({k: v for k, v in self.budgets.get("default", {}).items() if k in DEFAULT_BUDGET})
         circles = self.circles_of(person) if circle is None else [circle]
@@ -212,14 +208,10 @@ class ReleaseState:
     def stopped(self) -> bool:
         return bool(self.stops)
 
-    def auto_on(self, circle: str, intent: str) -> dict | None:
-        a = self.auto.get((circle, intent))
-        return a if a and a["on"] else None
-
 
 def each(policy: dict) -> list:
     """The policies to check something of his parts against, one at a time: policy_for's `each` (one per circle the
-    person is in), or the policy itself where it is one circle's (auto_policy) or the person is in none (it allows
+    person is in), or the policy itself where the person is in none (it allows
     nothing, so the check refuses with the code it always had)."""
     return policy.get("each") or [policy]
 
@@ -378,8 +370,6 @@ def release_state(st: CH.State) -> ReleaseState:
                     rs.trips[rec.hash] = {"trip": b["trip"], "sha": b.get("sha"), "obj": obj, "seq": seq,
                                           "contours": _ids(b.get("contours")),
                                           "receivers": _receivers(b["receivers"]) if "receivers" in b else None}
-            elif op == "auto_switch.set":
-                rs.auto[(b["circle"], b["intent"])] = {"on": bool(b.get("on")), "seq": seq, "hash": rec.hash}
             elif op == "stop.all":
                 rs.stops[rec.hash] = seq
             elif op == "lift.stop":
@@ -460,13 +450,12 @@ def _fold_asker(askers: dict, named: dict, rec) -> None:
 @dataclass
 class Ledger:
     """The sender's own ledger: released days per person, nonces, counters, decided asks, envelopes that carried a
-    change leaf, automatic answers. Plain data, saved by the sender as JSON."""
+    change leaf. Plain data, saved by the sender as JSON."""
     released: list = field(default_factory=list)        # [{person, days, at}]
     nonces: dict = field(default_factory=dict)          # nonce -> {c: hex C, at}: one nonce, one envelope
     ctrs: dict = field(default_factory=dict)            # "key:ctr" -> {c: hex C, at}: one counter, one envelope
     asks: dict = field(default_factory=dict)            # ask -> at
     envs: dict = field(default_factory=dict)            # hex C -> ask: an asks.decide1 envelope sends one ask only
-    auto: list = field(default_factory=list)            # [{ask, person, intents, days, at}]: the daily summary
 
     def days_since(self, person: str, since: int) -> int:
         return sum(r["days"] for r in self.released if r["person"] == person and r["at"] >= since)
@@ -480,10 +469,6 @@ class Ledger:
             self.ctrs[out.ctr_key] = {"c": out.c_hex, "at": now}
             self.envs[out.c_hex] = out.ask
         self.asks[out.ask] = now
-        if out.auto:
-            self.auto.append({"ask": out.ask, "person": out.person, "intents": out.intents, "days": out.released_days,
-                              "at": now})
-            self.auto = [a for a in self.auto if a["at"] >= now - 2 * DAY_MS]
         cut = now - max(NONCE_TTL_MS, MONTH_MS)
         self.released = [r for r in self.released if r["at"] >= now - MONTH_MS]
         self.nonces = {k: v for k, v in self.nonces.items() if v["at"] >= now - NONCE_TTL_MS}
@@ -534,9 +519,6 @@ class Outcome:
     nonce: str = ""
     ctr_key: str = ""
     c_hex: str = ""
-    auto: bool = False
-    intents: list = field(default_factory=list)
-    bind: dict | None = None
 
 
 def _need(cond, code: str) -> None:
@@ -707,8 +689,7 @@ def resolve_parts(parse: dict, adjust, policy: dict, quotes: dict, today: str, h
 
 # ------------------------------------------------------------------------------------------------ the checks
 
-def check_decision(dec: dict, rel: ReleaseState, now: int, auto: bool = False,
-                   chains=P.CHAINS) -> tuple[dict, dict, dict]:
+def check_decision(dec: dict, rel: ReleaseState, now: int, chains=P.CHAINS) -> tuple[dict, dict, dict]:
     """The decision envelope: (env, page leaf, sender leaf), or a Refusal. The key must be a valid approver at the
     head the owner signed against and at the sender's current head. Only the heads of the `chains` this sender
     verified are looked up; the envelope still names all four, and the approver's signature covers them."""
@@ -768,16 +749,13 @@ def check_outbound(item: dict, state: SenderState, ledger: Ledger, now: int) -> 
 
 def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     rel = state.rel
-    _need(isinstance(item, dict) and item.get("type") in ("answer", "auto"), "malformed")
+    _need(isinstance(item, dict) and item.get("type") == "answer", "malformed")
     _need(not rel.stopped(), "stopped")
     ask_id = item.get("ask")
     asked = state.asks.get(ask_id)
     _need(asked is not None, "unknown_ask")
     ask_hash = P.ask_sha256(asked["ask"])
-    if item["type"] == "auto":
-        out = _check_auto(item, state, ledger, now, ask_hash)
-    else:
-        out = _check_answer(item, state, ledger, now, asked, ask_hash)
+    out = _check_answer(item, state, ledger, now, asked, ask_hash)
     # last, after every check that voids: a suspension holds the decision until the lift (PROTOCOL.md §10)
     _need(not rel.askers[asked["asker"]]["suspended"], "asker_suspended")
     return out
@@ -865,11 +843,10 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
     return _ok(base, body, days, now)
 
 
-def _within_budget(days: int, person: str, rel: ReleaseState, ledger: Ledger, now: int,
-                   circle: str | None = None) -> int:
+def _within_budget(days: int, person: str, rel: ReleaseState, ledger: Ledger, now: int) -> int:
     """The released days fit `days_ask`, and this channel's share of `days_month` over 30 days in its own ledger: the
-    budgets of the person's circles, or of `circle` alone for an automatic answer (ReleaseState.budget)."""
-    b = rel.budget(person, circle)
+    budgets of the person's circles (ReleaseState.budget)."""
+    b = rel.budget(person)
     _need(days <= int(b["days_ask"]), "over_budget")
     share = int(b["gate_share"])
     _need(ledger.days_since(person, now - MONTH_MS) + days <= int(b["days_month"]) * share // 100, "over_budget")
@@ -1105,7 +1082,7 @@ def _check_found_trip(obj: dict, policy: dict, manifest: dict, rel: ReleaseState
     id or those days (a `trip.confirm` naming it, edited or deleted, or one whose body names days it meets: "Not
     right?" signs its dates, as the id changes with the evidence; `trip_overridden`), at his whereabouts
     precision, within the policy's contours, and never inside the circle's lead time (`trip_lead`): during a trip
-    "where are you?" stays "busy". Never in an automatic answer: auto_draft refuses one among its rows."""
+    "where are you?" stays "busy"."""
     tid, a, b = obj.get("trip"), obj.get("from"), obj.get("to")
     _need(isinstance(tid, str) and FOUND_TRIP.match(tid) is not None and obj["detected"] == tid
           and obj.get("record") is None and _iso(a) and _iso(b) and a <= b, "wrong_row")
@@ -1215,8 +1192,7 @@ def _flag_over(flag, days: list, person: str, rel: ReleaseState, head_days, now:
 
 def in_manifest(manifest: dict, date: str, now: int) -> bool:
     """A date the manifest covers: from his today (`from`) to `to`, or the date it keeps from his yesterday (`kept`,
-    PROTOCOL.md §9) until `kept.until`, so an answer approved before his midnight still leaves at its slot after it.
-    An automatic answer takes nothing before `from`."""
+    PROTOCOL.md §9) until `kept.until`, so an answer approved before his midnight still leaves at its slot after it."""
     if manifest["from"] <= date <= manifest["to"]:
         return True
     kept = manifest.get("kept")
@@ -1235,302 +1211,11 @@ def _day_manifest(item: dict, rel: ReleaseState, person: str, head_days, now: in
     return manifest
 
 
-AUTO_INTENTS = ("availability", "whereabouts", "plans", "meeting_request")
-AUTO_SKEW_MS = 5 * 60 * 1000              # the day signer takes a bind signed at most this far past its own clock
-
-
-def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_hash: str) -> Outcome:
-    """Phase 3 (§19, §7.2): an answer no one signed per ask, released only where every one of these holds:
-
-    - every part's intent is a template intent (never a quote) with a verified `auto_switch.set` on for the person's
-      circle, named by the item (`switches`: the switch records' hashes, which the asker page also verifies);
-    - each part at the circle's own precision (no widening, no Adjust), from the proxy-signed parse (never a
-      substitute) of a question about the owner, the parse naming this ask's asker, credential, language and zone;
-    - to a confirmed device of the asker who sent the ask, and the owner has approved an answer to this person
-      (`approved`, check_approved);
-    - no part about today, a verified "no flag" over every day, fresh slices, and the budgets;
-    - desk-core's bind and the day signer's co-signature over this ask, recipient and body (check_bind).
-
-    The item: {type: "auto", ask, switches: [record hash], rows, manifest, flag, parse, slot_at, approved, bind,
-    cosig, draft}: Suslik's written answer (auto_draft), its body the draft's text. One with no `draft` is
-    refused (`auto_template`): an automatic answer is never a template. The Outcome carries the verified bind obj
-    (`bind`).
-
-    Only through _check: Stop all (first) and the suspension (last) are checked there, not here."""
-    rel = state.rel
-    asked = state.asks[item["ask"]]
-    a = rel.askers.get(asked["asker"])
-    _need(a is not None and not a["revoked"] and a["channel"] == state.channel, "asker_revoked")
-    person = a["person"]
-    _need(a["creds"].get(asked.get("cred")) == "confirmed", "unconfirmed")
-    _need(item["ask"] not in ledger.asks and item["ask"] not in rel.undone, "replay")
-    parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
-    _need(parse.get("k") == "parse" and parse.get("ask_sha256") == ask_hash, "wrong_parse")
-    _need(read_for(parse, _asked_at(asked), before_field=False), "wrong_parse")
-    _need(parse.get("asker") == asked["asker"] and parse.get("cred_sha256") == asked.get("cred")
-          and parse.get("ask_lang") == asked["ask"]["lang"] and parse.get("ask_tz") == asked["ask"]["tz"], "auto_bind")
-    check_approved(item.get("approved"), rel, person)
-    asks = check_parse(parse.get("parse"))["asks"]
-    his = check_hisdays(item, {}, asked, ask_hash, person, [a.get("intent") for a in asks], rel,
-                        _head(state, "day-signer"), now, state.chains)
-    for n, entry in his.items():           # only where his days are the asker's, whole, and need no naming (D13)
-        _need(entry["reason"] is None and not entry["name_place"] and not entry["cut"] and not entry["dropped"]
-              and asker_range(asks[n]) is not None
-              and entry["dates"] == [d.isoformat() for d in R.dates_of(asker_range(asks[n]))], "auto_blocked")
-    # Suslik's own written answer, the owner's choice for automatic circles, and nothing else: never a template
-    body, days, parts = auto_draft(item, rel, person, parse, asked["ask"]["lang"], ask_hash, asked["asker"],
-                                   _head(state, "day-signer"), _head(state, "desk-export"), ledger, now, state.chains)
-    to = {"channel": state.channel, "asker": asked["asker"], "person": person}
-    obj = check_bind(item, rel, ask_hash, to, body, asked["received_at"])
-    out = _ok({"ask": item["ask"], "person": person, "asker": asked["asker"], "nonce": "", "ctr_key": "",
-               "c_hex": ""}, body, days, now, auto=True)
-    out.intents = sorted({part["intent"] for part in parts})
-    out.bind = obj
-    return out
-
-
-def _auto_policy(item: dict, rel: ReleaseState, person: str, parse: dict) -> tuple[dict, dict, list]:
-    """(owner, parse, policy) of an automatic answer: every part's intent a template intent with a verified switch on
-    for the person's circle, named by the item; the circle's own policy, never a widening (an automatic answer is at
-    the circle's own level), with the parts of a policy.set3 the drafter reads from. The circle is auto_circle's, one
-    of the person's with every switch the item names on, never the union of their circles, and none for someone on a
-    list that blocks."""
-    _need(any(c in rel.policies for c in rel.circles_of(person)), "policy_intent")
-    owner = rel.owner
-    _need(owner.get("name") and owner.get("lang"), "no_owner_name")
-    p = check_parse(parse.get("parse"))
-    switches = set(item.get("switches") or [])
-    for part in p["asks"]:
-        _need(part["intent"] in AUTO_INTENTS, "auto_intent")
-    circle = auto_circle(rel, person, [part["intent"] for part in p["asks"]], switches)
-    _need(circle is not None, "auto_off")
-    return owner, p, auto_policy(rel, circle)
-
-
-def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang: str, ask_hash: str, asker: str,
-               head_days, head_rel, ledger: Ledger, now: int, chains=P.CHAINS) -> tuple[str, int, list]:
-    """Suslik's written answer going by itself (the owner's choice: "send Suslik's answer if I don't"), as every
-    checker checks it: the senders from what the gate received, the day signer from the item alone, and desk-core
-    before it binds one. Its body is the draft's text, exactly; it goes only where every one of these holds, besides
-    the rules of every automatic answer (_check_auto):
-
-    - the switches and the circle's own policy (_auto_policy), every part with a range and none about today;
-    - every part's intent granted above `none` at the circle's own level (`auto_ungranted`), read here from the
-      policy alone, never from what desk-core made of the part (its status) nor left to resolve_parts;
-    - `draft`: desk-llm-proxy's signed draft for this ask and asker, a real answer (`kind: "answer"`, never a
-      holding reply or a polite no), written from every row it was given (`dropped: 0`), its text canonical, and
-      citing at least one of the rows it was given and no other (`used`: `auto_uncited`), so an answer that shares
-      nothing of his data never goes by itself;
-    - `rows`: each passes the senders' own row check now under that policy (check_draft_row: signer, person,
-      freshness, precision, parts, receivers), a day row within the manifest after today, a trip row listed in it
-      and never a found one, a quote or part row only where the circle lets quotes go by themselves (`quotes_auto`,
-      which policy.set3 never sets: `auto_quote`); and together with `hisdays` and the parts not shared they say exactly what the draft
-      was written from (its `context_sha256`), so not one fact changed, left or came since;
-    - the day signer's flag statement, `flag: false` and `auto: true`, over every day it may tell (the parts' and
-      the rows'), and the budgets.
-
-    Returns (body, released days, parts)."""
-    import draft_schema as DS
-    _need(item.get("draft") is not None, "auto_template")      # never the template: a checked draft or nothing
-    owner, p, pol = _auto_policy(item, rel, person, parse)
-    for a in p["asks"]:                              # nothing granted, nothing goes: before the parts are made
-        _need(R.granted(pol["intents"], a["intent"]), "auto_ungranted")
-    quotes_auto = rel.policies[pol["circle"]].get("quotes_auto") is True
-    manifest = _day_manifest(item, rel, person, head_days, now, chains)
-    parts = resolve_parts(p, None, pol, {}, manifest["from"])
-    for part in parts:
-        _need(part["range"] is not None, "no_range")
-        for d in R.dates_of(part["range"]):
-            _need(manifest["from"] < d.isoformat() <= manifest["to"], "today")
-    d = _signed(item.get("draft"), "draft", rel, "desk-llm-proxy")
-    _need(d.get("k") == "draft" and d.get("ask_sha256") == ask_hash and d.get("asker") == asker, "auto_draft")
-    _need(d.get("kind") == "answer" and d.get("dropped") == 0, "auto_draft")
-    text, lang = d.get("text"), d.get("lang")
-    _need(isinstance(text, str) and text and len(text) <= DS.MAX_TEXT and isinstance(lang, str), "auto_draft")
-    _canonical(text, lang, owner, {"ask": {"lang": ask_lang}})
-    rows = item.get("rows")
-    _need(isinstance(rows, list) and len(rows) <= 1000, "malformed")
-    objs, ids = [], set()
-    for s in rows:
-        # his own words and parts never go by themselves unless the circle says so (refused on the kind it claims,
-        # before anything else is read of it)
-        _need(quotes_auto or not (isinstance(s, dict) and isinstance(s.get("obj"), dict)
-                                  and s["obj"].get("k") in ("quote", "part")), "auto_quote")
-        obj = check_draft_row(s, person, pol, rel, head_days, head_rel, now, chains,
-                              manifest={"trips": [], "from": manifest["from"]})
-        _need(obj["id"] not in ids, "duplicate_row")
-        ids.add(obj["id"])
-        if obj["k"] == "day":
-            _need(manifest["from"] < obj["date"] <= manifest["to"], "today")
-        elif obj["k"] == "trip":
-            _need(obj["id"] in (manifest.get("trips") or []), "outside_manifest")
-            _need(obj.get("detected") is None, "auto_found_trip")    # a found trip goes only in a draft he approves
-        objs.append(obj)
-    his = None
-    if item.get("hisdays") is not None:
-        his = _signed(item["hisdays"], "hisdays", rel, "day-signer")
-        _need(his.get("k") == "hisdays" and his.get("person") == person and his.get("ask_sha256") == ask_hash,
-              "wrong_statement")
-        _fresh(his, rel, head_days, now, chains)
-    _need(DS.context_sha256(objs, his, DS.not_ticked(pol)) == d.get("context_sha256"), "auto_context")
-    used = d.get("used")                             # it tells something of what it was given, and nothing else
-    _need(isinstance(used, list) and used and all(isinstance(u, str) for u in used) and set(used) <= ids,
-          "auto_uncited")
-    told = sorted(set(R.told_days(parts)) | {o["date"] for o in objs if o["k"] == "day"})
-    fobj = _flag_over(item.get("flag"), told, person, rel, head_days, now, chains)
-    _need(fobj.get("flag") is False and fobj.get("auto") is True, "auto_blocked")
-    shown = set(told)
-    for o in objs:                                   # a trip shows its own dates, whole (released_days)
-        if o["k"] == "trip":
-            a, b = R._date(o["from"]), R._date(o["to"])
-            shown.update((a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1))
-    days = _within_budget(len(shown), person, rel, ledger, now, circle=pol["circle"])    # that circle's own budget
-    return text, days, parts
-
-
-def auto_policy(rel: ReleaseState, circle: str) -> dict:
-    """What an automatic answer through `circle` may tell: that circle's own policy alone (no widening, never the
-    union of the person's circles), and the parts of a policy.set3 the drafter reads from. Every row of the answer is
-    checked against it (auto_draft): a day row carrying another circle's whereabouts (its country) or clock hours is
-    refused, and desk-core runs auto_draft itself before it hands the answer on."""
-    own = rel.policies[circle]
-    return {"intents": {i: x for i, x in own["intents"].items()}, "contours": {c for c in own["contours"]
-                                                                              if rel.contour_ok(c)},
-            "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days"),
-            "registry": own.get("registry"), "circle": circle,
-            "parts": {c: n for c, n in (own.get("parts") or {}).items() if rel.contour_ok(c)},
-            "facts_off": own.get("facts_off") or frozenset(), "facts_on": own.get("facts_on") or frozenset()}
-
-
 def draft_policy(rel: ReleaseState, person: str, parse: dict | None = None) -> dict:
     """What Suslik's draft for an ask is written from, read the same way by desk-core (context_rows, the context hash)
-    and desk-llm-proxy (draft): where one of the person's circles answers the ask by itself (auto_circle over the
-    intents of `parse`, the proxy's reading of it), that circle's own policy alone (auto_policy), which is what
-    auto_draft checks the draft against, so a draft for someone in two circles can go by itself; else the union of
-    the person's circles (policy_for), for an answer he approves. Either is narrower than or the same as the union, and
-    someone on a list that blocks gets the empty policy either way."""
-    asks = parse.get("asks") if isinstance(parse, dict) else None
-    intents = [a.get("intent") for a in asks if isinstance(a, dict)] if isinstance(asks, list) else []
-    circle = auto_circle(rel, person, intents) if intents else None
-    return auto_policy(rel, circle) if circle is not None else rel.policy_for(person)
-
-
-def auto_circle(rel: ReleaseState, person: str, intents: list, switches=None) -> str | None:
-    """The circle an automatic answer goes through: the first of the person's circles (sorted) with a policy and a
-    switch on for every intent, each switch named in `switches` when given (an item's switches are all of one
-    circle). The answer is that circle's own: its policy alone, never the union of the person's circles. None for
-    someone on a list that blocks (blocked_by), whatever switch another circle of theirs has on."""
-    if rel.blocked_by(person):
-        return None
-    for c in rel.circles_of(person):
-        sw = [rel.auto_on(c, i) for i in intents]
-        if c in rel.policies and intents and all(x is not None and (switches is None or x["hash"] in switches)
-                                                 for x in sw):
-            return c
-    return None
-
-
-def check_approved(ap, rel: ReleaseState, person: str) -> str:
-    """The owner has approved an answer to this person (CIRCLES.md §8.4): one sender leaf of a decision he signed,
-    `{C, env, sender: {leaf, index, path}, sig}`, under asks.decide or asks.decide1, whose `do` is `send`, whose kind
-    is not a refusal and whose `to.person` is this person. Its key is checked at the envelope's approvers head and at
-    the checker's current approvers head, so a key revoked since cannot mint one. No age limit. Returns C (hex)."""
-    _need(isinstance(ap, dict) and len(ap) == 4, "first_ask")
-    try:
-        env, it, sig, c = ap["env"], ap["sender"], ap["sig"], ap["C"]     # these four and no other
-        c_hex = P.commitment(env).hex()
-    except (KeyError, P.ProtoError) as e:
-        raise Refusal("first_ask") from e
-    _need(c == c_hex and env["op"] in P.DECIDE_OPS, "first_ask")
-    st = rel.chains
-    at = st.positions["approvers"].get(env["heads"]["approvers"])
-    _need(at is not None and st.key_valid(env["key"], at) and st.key_valid(env["key"]), "first_ask")
-    _need(isinstance(it, dict) and set(it) == {"leaf", "index", "path"}, "first_ask")
-    _need(P.verify_leaf(env, it["leaf"], it["index"], it["path"], sig, st.approvers[env["key"]].pub),
-          "first_ask")
-    leaf = it["leaf"]
-    _need(isinstance(leaf, dict) and leaf.get("t") == "decision.sender" and leaf.get("do") == "send"
-          and leaf.get("kind") in ("template", "owner") and isinstance(leaf.get("to"), dict)
-          and leaf["to"].get("person") == person, "first_ask")
-    return c_hex
-
-
-def bind_obj(o) -> dict:
-    """The bound obj of PROTOCOL.md §10, exactly: every field of P.BIND_FIELDS and no other, v 1, k "auto"."""
-    _need(isinstance(o, dict) and set(o) == P.BIND_FIELDS and o["v"] == P.VERSION and o["k"] == "auto"
-          and isinstance(o["at"], int) and not isinstance(o["at"], bool) and isinstance(o["to"], dict), "auto_bind")
-    return o
-
-
-def check_bind(item: dict, rel: ReleaseState, ask_hash: str, to: dict, body: str, received_at: int) -> dict:
-    """desk-core's `bind` and the day signer's `cosig`, both kind `bind`, over one obj naming this ask, its hash, this
-    recipient and this body, signed between the ask's arrival and its release moment. Returns the obj."""
-    b, c = item.get("bind"), item.get("cosig")
-    _need(isinstance(b, dict) and set(b) == {"obj", "sig", "by"} and b["by"] == "desk-core", "auto_bind")
-    _need(isinstance(c, dict) and set(c) == {"sig", "by"} and c["by"] == "day-signer", "auto_bind")
-    obj = bind_obj(b["obj"])
-    for name, sig in (("desk-core", b["sig"]), ("day-signer", c["sig"])):
-        pub = rel.chains.components.get(name)
-        _need(pub is not None and isinstance(sig, str) and P.component_verify(pub, name, "bind", obj, sig),
-              "auto_bind")
-    _need(obj["ask"] == item["ask"] and obj["ask_sha256"] == ask_hash and obj["to"] == to, "auto_bind")
-    _need(obj["body_sha256"] == CN.body_sha256(body), "auto_bind")
-    slot_at = item.get("slot_at")
-    _need(isinstance(slot_at, int) and received_at <= obj["at"] <= slot_at, "auto_bind")
-    return obj
-
-
-def cosign_check(entry, rel: ReleaseState, head_days: dict, ledger: Ledger, name: str,
-                 now: int, resign: bool = False) -> tuple[dict, Outcome]:
-    """What the day signer checks before it co-signs `check-in/auto/<name>.json` = {item, bind} (PROTOCOL.md §10):
-    desk-core's bind; the proxy-signed parse naming the bind's ask and asker, that asker live, on the bind's channel,
-    the bind's person and with a confirmed credential; `approved`; every rule of an automatic answer, from its own
-    fresh rows; its own rendering's hash; the times; its own ledger. It never sees the ask or the asker's text.
-    Returns the obj to sign with kind `bind` and the Outcome its ledger records; the caller signs and records.
-    `resign`: the same bind again, already in the ledger; every check holds as before but the replay of its own ask
-    (the caller passes a ledger without that ask's days)."""
-    _need(not rel.stopped(), "stopped")                  # Stop all is the owner's brake, also on the last signer
-    _need(isinstance(entry, dict) and set(entry) == {"item", "bind"}, "auto_bind")
-    item, b = entry["item"], entry["bind"]
-    _need(isinstance(item, dict) and item.get("type") == "auto" and item.get("ask") == name, "auto_bind")
-    obj = bind_obj(_signed(b, "bind", rel, "desk-core"))
-    _need(obj["ask"] == name, "auto_bind")
-    parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
-    _need(parse.get("k") == "parse" and parse.get("ask_sha256") == obj["ask_sha256"]
-          and parse.get("asker") == obj["to"].get("asker"), "auto_bind")
-    a = rel.askers.get(parse["asker"])
-    _need(a is not None and not a["revoked"], "asker_revoked")
-    _need(isinstance(obj["to"], dict) and obj["to"] == {"channel": a["channel"], "asker": parse["asker"],
-                                                       "person": a["person"]}, "auto_bind")
-    _need(a["creds"].get(parse.get("cred_sha256")) == "confirmed", "unconfirmed")
-    _need(isinstance(parse.get("ask_lang"), str) and isinstance(parse.get("ask_tz"), str), "auto_bind")
-    person = a["person"]
-    check_approved(item.get("approved"), rel, person)
-    _need((resign or name not in ledger.asks) and name not in rel.undone, "replay")
-    # Suslik's written answer and nothing else (auto_draft refuses a template, `auto_template`); also desk-export's
-    # rows it was written from, whose freshness it checks by their own not_after and heads (it reads no export head)
-    _need(isinstance(item.get("rows"), list) and all(
-        isinstance(r, dict) and r.get("by") in ("day-signer", "desk-export") for r in item["rows"]), "wrong_signer")
-    body, days, parts = auto_draft(item, rel, person, parse, parse["ask_lang"], obj["ask_sha256"],
-                                   parse["asker"], head_days, None, ledger, now)
-    _need(obj["body_sha256"] == CN.body_sha256(body), "auto_bind")
-    slot_at = item.get("slot_at")
-    _need(isinstance(slot_at, int) and obj["at"] <= slot_at and obj["at"] <= now + AUTO_SKEW_MS
-          and abs(slot_at - now) <= DAY_MS, "auto_bind")
-    _need(not a["suspended"], "asker_suspended")         # last, after every check that voids
-    out = _ok({"ask": name, "person": person, "asker": parse["asker"], "nonce": "", "ctr_key": "", "c_hex": ""},
-              body, days, now, auto=True)
-    out.intents, out.bind = sorted({part["intent"] for part in parts}), obj
-    return obj, out
-
-
-def auto_summary(ledger: Ledger, day_start_ms: int) -> dict:
-    """The daily summary's data (phase 3): what went automatically in the 24 hours from day_start_ms. The sender
-    signs it (kind `digest`) and hands it to desk-core, which relays it into the digest."""
-    sent = [a for a in ledger.auto if day_start_ms <= a["at"] < day_start_ms + DAY_MS]
-    return {"v": P.VERSION, "k": "summary", "from": day_start_ms, "to": day_start_ms + DAY_MS,
-            "sent": [{"ask": a["ask"], "person": a["person"], "intents": a["intents"], "released_days": a["days"]}
-                     for a in sorted(sent, key=lambda a: a["at"])]}
+    and desk-llm-proxy (draft): the union of the person's circles (policy_for), for an answer he approves. Someone on
+    a list that blocks gets the empty policy. `parse`, the proxy's reading of the ask, picks nothing any more."""
+    return rel.policy_for(person)
 
 
 def released_days(parts: list, rows: dict, person: str) -> int:
@@ -1548,22 +1233,7 @@ def released_days(parts: list, rows: dict, person: str) -> int:
     return len(days)
 
 
-def _ok(base: dict, body: str, days: int, now: int, auto: bool = False) -> Outcome:
+def _ok(base: dict, body: str, days: int, now: int) -> Outcome:
     receipt = {"v": P.VERSION, "k": "receipt", "ask": base["ask"], "person": base["person"], "asker": base["asker"],
                "released_days": days, "at": now}
-    return Outcome(True, "ok", body=body, released_days=days, receipt=receipt, auto=auto, **base)
-
-
-def publish_summary(circles_dir: str, signer: str, priv, st, ledger: Ledger, day_start_ms: int) -> str:
-    """Write the day's summary to digest/summary/<day_start_ms>.cbor: dCBOR({obj, sig, by, sealed}), where `sealed`
-    = seal(audit_pub, "digest", dCBOR(auto_summary(...))) to the newest effective audit key and `obj` =
-    {v, k: "summary", from, to, count, sealed_sha256} signed with kind `digest` (PROTOCOL.md §9). Returns the path."""
-    import desk_digest as DG                      # desk_digest imports this module
-    data = auto_summary(ledger, day_start_ms)
-    sealed = P.seal(DG.audit_pub(st, day_start_ms + DAY_MS), "digest", P.dcbor(data))
-    obj = {"v": P.VERSION, "k": "summary", "from": data["from"], "to": data["to"], "count": len(data["sent"]),
-           "sealed_sha256": P.hx(sealed.encode("ascii"))}
-    path = os.path.join(circles_dir, "digest", "summary", f"{day_start_ms}.cbor")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    CH.write_atomic(path, P.dcbor({**compkey.sign_obj(priv, signer, "digest", obj), "sealed": sealed}))
-    return path
+    return Outcome(True, "ok", body=body, released_days=days, receipt=receipt, **base)

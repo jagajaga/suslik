@@ -10,8 +10,6 @@ writes, signed with its own key (PROTOCOL.md §9):
   days/flags/<person>_<from>_<to>.json a flag statement, for each range desk-core asked about
   days/head.json                       the signed head every sender checks freshness against, also written
                                        byte for byte to days-head/head.json (the only part desk-gate mounts)
-  days/auto/<ask>.json                 its co-signature of desk-core's bind of an automatic answer (phase 3),
-                                       for each `check-in/auto/<ask>.json` that passes every check (PROTOCOL.md §10)
   digest/horizon/<id>.cbor             calendar questions, sealed to the owner's audit key, and their head
 
 The rules, each fail-closed:
@@ -53,15 +51,11 @@ The rules, each fail-closed:
   trip read and not dropped is listed in `days/found.json`, signed or held, for Settings' "Not right?".
 - **Blocking flags** fire on a run of three or more fully busy days caused by hidden events, and while any
   calendar is unclassified.
-- **Automatic answers** (phase 3) are co-signed only after the day signer renders the answer itself from its own
-  fresh rows and the proxy-signed parse, and finds the owner's approval, the asker and the budgets in order. It
-  never sees the ask or the asker's text, and it writes nothing for an answer it refuses.
 
-`--serve` is how it runs (a service, the circles design §7.4): it looks at `check-in/auto/` every few seconds, signs
-everything afresh every 15 minutes and at once when `log/` or `calendar/` changes, and touches the `--heartbeat`
-file on every pass; `--check FILE` exits 0 while that file is younger than 120 seconds. Only `--serve` co-signs;
-run with no arguments it signs the rows, flags and head once (for tests and by hand). Every pass that writes holds
-`day-signer/.lock`, so two of them never interleave.
+`--serve` is how it runs (a service, the circles design §7.4): it signs everything afresh every 15 minutes and at
+once when `log/` or `calendar/` changes, and touches the `--heartbeat` file on every pass; `--check FILE` exits 0
+while that file is younger than 120 seconds. Run with no arguments it signs the rows, flags and head once (for tests
+and by hand). Every pass that writes holds `day-signer/.lock`, so two of them never interleave.
 """
 from __future__ import annotations
 
@@ -81,7 +75,6 @@ import time
 import unicodedata
 from zoneinfo import ZoneInfo
 
-import canonical as CN
 import chains as CH
 import compkey
 import hisdays as HD
@@ -99,7 +92,7 @@ SMOOTH_MIN = 3
 RUN_DAYS = 3
 SURE = 0.7
 _SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-POLL_S = 5                         # check-in/auto/ is read this often
+POLL_S = 5                         # the logs and desk-core's requests are looked at this often
 RECOMPUTE_S = 15 * 60              # and every row, flag and head signed afresh this often, or at once on a change
 HEARTBEAT_MAX_S = 120              # --check passes while the heartbeat is younger: a full recompute can take a while
 FOUND_MAX_AGE_MS = 2 * 24 * 3600 * 1000   # trips-found/candidates.json older than this is not used (trip_detect runs
@@ -108,7 +101,6 @@ FOUND_MAX_DAYS = 62                       # daily); and a found trip longer than
 # most CITY_WORDS words and CITY_CHARS characters (no digits, no commas: no address, no sentence). Else none.
 CITY = re.compile(r"[^\W\d_]+(?:[ .'’-]+[^\W\d_]+)*\.?")
 CITY_WORDS, CITY_CHARS = 4, 40
-AUTO_KEEP_MS = 24 * 3600 * 1000    # days/auto/<ask>.json goes a day after its release moment
 KEPT_MS = 35 * 60 * 1000           # his yesterday's row stays this long after his midnight: one slot, and some
 LEDGER_KEEP_MS = 31 * 24 * 3600 * 1000
 
@@ -1011,7 +1003,7 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
         put(os.path.join("flags", f"{person}_{a}_{b}.json"), "flags",
             {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag), "auto": auto})
         flags += 1
-    RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")} | _files(os.path.join(days_dir, "auto")))
+    RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")})
     publish_head(circles_dir, compkey.sign_obj(priv, NAME, "head", {
         "v": 1, "k": "head", "signer": NAME, "export_seq": seq, "heads": dict(st.heads), "at": now,
         "not_after": not_after}))
@@ -1036,129 +1028,6 @@ def _locked(state_dir: str):
 
 def _files(d: str) -> set:
     return {os.path.join(d, n) for n in os.listdir(d)} if os.path.isdir(d) else set()
-
-
-# ------------------------------------------------------------------------------------------------ automatic answers
-
-class AutoLedger:
-    """`day-signer/auto-ledger.json` (PROTOCOL.md §10): what this signer co-signed, its own budgets and replay set,
-    so a gate that lies about its ledger cannot stretch automatic answers. `binds`: ask -> {h: hex H(dCBOR(obj)),
-    slot_at, person, days, at}. Private to the day signer and backed up with the rest of day-signer/."""
-
-    def __init__(self, state_dir: str):
-        self.path = os.path.join(state_dir, "auto-ledger.json")
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                raw = json.load(f)
-            self.ledger, self.binds = S.Ledger.from_json(json.dumps(raw["ledger"])), dict(raw["binds"])
-        except FileNotFoundError:
-            self.ledger, self.binds = S.Ledger(), {}
-
-    def save(self) -> None:
-        CH.write_atomic(self.path, json.dumps({"ledger": json.loads(self.ledger.to_json()), "binds": self.binds},
-                                              sort_keys=True).encode(), mode=0o600)
-
-
-def bind_hash(obj: dict) -> str:
-    return P.H(P.dcbor(obj)).hex()
-
-
-def auto_requests(circles_dir: str) -> list[tuple[str, str]]:
-    d = os.path.join(circles_dir, "check-in", "auto")
-    out = []
-    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-        if n.endswith(".json") and _SAFE.match(n[:-5]):
-            out.append((n[:-5], os.path.join(d, n)))
-    return out
-
-
-def cosign(circles_dir: str, now: int | None = None, state_dir: str | None = None) -> dict:
-    """One pass over `check-in/auto/`, under `day-signer/.lock`: co-sign each bind that passes `sender.cosign_check`,
-    against the chains and this signer's own head as they are now, and drop co-signatures a day past their release
-    moment. Returns counts (no asks, no names): {signed, refused: {code: n}, expired}."""
-    state_dir = state_dir or os.path.join(circles_dir, "day-signer")
-    with _locked(state_dir):
-        return _cosign(circles_dir, now or RD.now_ms(), state_dir)
-
-
-def _refusal_code(e: Exception) -> str:
-    if isinstance(e, S.Refusal):
-        return e.code
-    if isinstance(e, CN.Refused):
-        return f"canonical_{e.code}"
-    if isinstance(e, R.RenderError):
-        return "render"
-    return "io" if isinstance(e, OSError) else "malformed"
-
-
-def _without(led: "AutoLedger", done: dict) -> S.Ledger:
-    """The ledger as it was before this bind was counted: a re-sign is checked against the budgets once, not twice."""
-    copy = S.Ledger.from_json(led.ledger.to_json())
-    spent = {"person": done.get("person"), "days": done.get("days"), "at": done.get("at")}
-    if spent in copy.released:
-        copy.released.remove(spent)
-    return copy
-
-
-def _cosign(circles_dir: str, now: int, state_dir: str) -> dict:
-    priv = compkey.load_or_make(circles_dir, NAME)
-    st = RD.open_logs(circles_dir, NAME, now)
-    if st.components.get(NAME) != P.pub_of(priv):
-        raise RD.NotReady("the day signer's key is not enrolled")
-    rel = S.release_state(st)
-    out_dir = os.path.join(circles_dir, "days", "auto")
-    led = AutoLedger(state_dir)
-    signed, refused, changed = 0, {}, False
-    try:
-        with open(os.path.join(circles_dir, "days", "head.json"), encoding="utf-8") as f:
-            head = S._signed(json.load(f), "head", rel, NAME)
-    except (FileNotFoundError, ValueError, S.Refusal):
-        head = None                                  # nothing signed yet: nothing can be fresh
-    for name, path in auto_requests(circles_dir) if head is not None else []:
-        target = os.path.join(out_dir, f"{name}.json")
-        try:
-            try:
-                with open(path, encoding="utf-8") as f:
-                    entry = json.load(f)
-            except FileNotFoundError:
-                continue                             # desk-core took it back between the listing and the read
-            b = entry.get("bind") if isinstance(entry, dict) else None
-            done = led.binds.get(name)
-            if done is not None:
-                # the same bind read again: counted once, and co-signed again only if its file is gone, within its
-                # keep window and after every check again; another bind for the ask is a replay
-                S._need(isinstance(b, dict) and isinstance(b.get("obj"), dict) and
-                        bind_hash(b["obj"]) == done["h"], "replay")
-                if os.path.exists(target) or now > done["slot_at"] + AUTO_KEEP_MS:
-                    continue
-                obj, _ = S.cosign_check(entry, rel, head, _without(led, done), name, now, resign=True)
-                RD.write_json(target, compkey.sign_obj(priv, NAME, "bind", obj))
-                continue
-            obj, outcome = S.cosign_check(entry, rel, head, led.ledger, name, now)
-            led.ledger.record(outcome, now)
-            led.binds[name] = {"h": bind_hash(obj), "slot_at": entry["item"]["slot_at"], "person": outcome.person,
-                               "days": outcome.released_days, "at": now}
-            led.save()                               # the budget is spent before the co-signature exists
-            RD.write_json(target, compkey.sign_obj(priv, NAME, "bind", obj))
-            signed += 1
-        except (S.Refusal, CN.Refused, R.RenderError, OSError, IndexError, CH.ChainError, ValueError, KeyError,
-                TypeError, AttributeError, RecursionError) as e:   # P.ProtoError is a ValueError; one entry, not the pass
-            code = _refusal_code(e)
-            refused[code] = refused.get(code, 0) + 1
-    expired = 0
-    for path in sorted(_files(out_dir)):
-        n = os.path.basename(path)[:-5] if path.endswith(".json") else None
-        done = led.binds.get(n) if n else None
-        if done is None or now > done["slot_at"] + AUTO_KEEP_MS:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(path)
-            expired += 1
-    for n in [n for n, v in led.binds.items() if now > v["slot_at"] + LEDGER_KEEP_MS]:
-        del led.binds[n]
-        changed = True
-    if changed:
-        led.save()
-    return {"signed": signed, "refused": refused, "expired": expired}
 
 
 # ------------------------------------------------------------------------------------------------ the service
@@ -1202,8 +1071,8 @@ def heartbeat_ok(heartbeat: str, now_s: float | None = None) -> bool:
 
 def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.sleep, clock=time.monotonic,
           poll_s: float = POLL_S, recompute_s: float = RECOMPUTE_S) -> None:
-    """The day signer as a service: co-sign automatic answers every `poll_s`, and sign rows, flags and the head
-    every `recompute_s` or at once when `log/` or `calendar/` changed or desk-core asks for a flag. A set-up dated a moment ahead of this clock is
+    """The day signer as a service: look every `poll_s`, and sign rows, flags and the head every `recompute_s` or at
+    once when `log/` or `calendar/` changed or desk-core asks for a flag. A set-up dated a moment ahead of this clock is
     tried again at every poll: nothing changes when its time comes. `stop()` ends it (SIGTERM in main)."""
     stop = stop or (lambda: False)
     last_full, last_key, early = None, None, False
@@ -1222,17 +1091,6 @@ def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.
             except RD.NotReady as e:
                 print(f"day-signer: nothing signed: {e}", flush=True)
             last_full, last_key = clock(), key
-            if early:
-                beat(heartbeat)
-                sleep(poll_s)
-                continue                             # and nothing to co-sign before the first look
-        try:
-            r = cosign(circles_dir)
-            if r["signed"] or r["refused"] or r["expired"]:
-                print(f"day-signer: co-signed {r['signed']}, refused {r['refused']}, expired {r['expired']}",
-                      flush=True)
-        except RD.NotReady as e:
-            print(f"day-signer: nothing co-signed: {e}", flush=True)
         beat(heartbeat)
         sleep(poll_s)
 
@@ -1249,7 +1107,7 @@ def publish_head(circles_dir: str, head: dict) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="daysign", description="The day signer: sign the day table, trips and flags.")
     ap.add_argument("--circles", default=os.environ.get("CIRCLES_DIR", "/circles"))
-    ap.add_argument("--serve", action="store_true", help="keep running: co-sign, recompute, beat")
+    ap.add_argument("--serve", action="store_true", help="keep running: recompute, beat")
     ap.add_argument("--heartbeat", help="the file --serve touches on every pass")
     ap.add_argument("--check", metavar="HEARTBEAT", help="exit 0 while HEARTBEAT is younger than 120 seconds")
     a = ap.parse_args(argv)
@@ -1261,7 +1119,7 @@ def main(argv=None) -> int:
         serve(a.circles, a.heartbeat, stop=lambda: bool(stopping))
         return 0
     try:
-        r = run(a.circles)                            # only --serve co-signs
+        r = run(a.circles)
     except RD.NotReady as e:
         print(f"day-signer: nothing signed: {e}")
         return 0
