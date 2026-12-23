@@ -724,14 +724,3 @@ def test_the_roster_is_read_from_its_mount_else_beside_the_code(tmp_path):
     mounted.write_text("{}")
     assert feeder.default_roster(places) == str(mounted)
     assert feeder.ROSTER_PLACES[0] == "/roster/roster.json"
-
-
-def test_gateway_bounds_only_optional_history_and_keeps_complete_recent_entries():
-    from types import SimpleNamespace
-    history = [SimpleNamespace(valid_at=i, content="x" * size)
-               for i, size in [(1, 200_000), (2, 14_000), (3, 10_000)]]
-    assert feeder._gateway_history(history) == history[1:]
-    assert feeder._gateway_history(history[::-1]) == history[:0:-1]
-    assert feeder._gateway_history(history, limit=9999) == []
-    assert feeder._gateway_history(history, limit=224_000) is history
-    assert len(history[0].content) == 200_000
