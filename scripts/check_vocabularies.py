@@ -413,6 +413,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/personal-agents.js", "command.card.options"): "button ids and labels for a draft action",
     ("suslik/src/cards.js", "KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/cards.js", "FIELD_TYPES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/cards.js", "spec.options"): "button fields for requesting a new PandaDoc sign-in link",
     ("suslik/src/cards.js", "LIMITS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/chat-merge.js", "DIGEST_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/memory-gate.js", "SENSITIVE_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
