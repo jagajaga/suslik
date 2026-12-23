@@ -30,6 +30,7 @@ import proto as P
 import render as R
 import sender as SND
 import ticks as TK
+import wants as WN
 from core_db import DB, Audit
 from core_release import ReleaseStore
 from fdhttp import HttpError
@@ -49,6 +50,10 @@ CONTEXT_DAYS, CONTEXT_FIRST_DAYS, CONTEXT_QUOTES = 14, 7, 20
 SUGGEST_LOOK_MS = 60_000
 DRAFTS_PER_ASK = 3
 FACTS_WAIT_MS = 5 * 60_000          # a person's rows not there now (his midnight, a signer down): look again after this
+# a question's facts are picked by its words (wants.py): desk-export looks at its want within a minute or two (desk-dirty
+# runs each minute and finds it due); desk-core looks every WANT_LOOK_MS meanwhile, the card saying the draft is being
+# written. After WANT_WAIT_MS with no run, the card says the facts are late (never "no answer"), and it still looks.
+WANT_LOOK_MS, WANT_WAIT_MS = 15_000, 10 * 60_000
 WRITING_MS = 30 * 60_000            # his own words posted this recently (POST /check, old builds): he is writing on it
 RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
@@ -739,6 +744,7 @@ class Desk:
                 os.unlink(p)
             except FileNotFoundError:
                 pass
+        WN.drop(self.dir, ask_id)                   # what it wanted from his memory goes with it
 
     def load_card(self, ask_id: str):
         """(card, sig, sha) of an open ask's current card, or None once the ask is decided or closed."""
@@ -1383,12 +1389,19 @@ class Desk:
         if not named:
             days = {first + dt.timedelta(days=i) for i in range(CONTEXT_FIRST_DAYS)}
         days = sorted(days)[:CONTEXT_DAYS]
+        late = False
         if not CALENDAR:
-            # one circle of ticked facts (policy.set3): only the facts the person's circles tick, as desk-export
-            # signed them for this person; no day row, no trip, no his-days statement, no quote
+            # circles of ticked facts (policy.set3): only the facts the person's circles tick that desk-export picked
+            # for this person's questions by their words (wants.py), as it signed them; no day row, no trip, no
+            # his-days statement, no quote. Current once desk-export has looked at this question's want: before that
+            # no draft, and never "no answer in what you share". Nothing ticked: nothing to wait for.
             manifest, his, days = None, None, []
             rows = self._nearest(store.parts(person), o)
-            current = store.export_head is not None
+            want = WN.read(self.dir, r["id"]) if policy.get("parts") else None
+            asked = (((store.manifest(person) or {}).get("obj") or {}).get("asked") or {}) if want else {}
+            current = store.export_head is not None and (not policy.get("parts")
+                                                         or (want is not None and asked.get(r["id"]) == want["at"]))
+            late = not current and want is not None and self.clock() - want["at"] >= WANT_WAIT_MS
         else:
             rows = [x for x in (store.day(person, d.isoformat()) for d in days) if x is not None]
             if days:
@@ -1412,7 +1425,7 @@ class Desk:
             except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
                 continue
         return {"rows": rows, "manifest": manifest, "hisdays": his, "parse": reading, "current": current,
-                "unticked": unticked, "checked": checked,
+                "unticked": unticked, "checked": checked, "late": late,
                 "window": [days[0].isoformat(), days[-1].isoformat()] if days else None,
                 "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
 
@@ -1478,6 +1491,19 @@ class Desk:
         sub = self.view().substitutes.get(r["id"])
         return sub if sub is not None else ((o.get("parse") or {}).get("obj") or {}).get("parse")
 
+    def want(self, r, o: dict) -> dict | None:
+        """This open ask's want (wants.py) where its person has some part ticked: the words of the question and of its
+        translations, for desk-export to pick that person's facts by. None where nothing is ticked."""
+        if not (SND.release_state(self.state()).policy_for(r["person"]).get("parts")):
+            return None
+        tr = ((o.get("parse") or {}).get("obj") or {}).get("translations") or []
+        text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
+        words = WN.words_of([text] + [t.get("text", "") for t in tr if isinstance(t, dict)])
+        try:
+            return WN.write(self.dir, r["id"], r["person"], words, self.clock())
+        except (OSError, ValueError):
+            return None
+
     def suggest(self, ask_id: str) -> bool:
         """Draft one written answer for an open ask, through desk-llm and desk-llm-proxy, from context_rows. Run by
         the reader beside the worker (suggest_again), never inside a card's drafting, so a slow model delays no card.
@@ -1489,15 +1515,25 @@ class Desk:
         o = self.read_open(ask_id)
         if r is None or o is None or r["state"] != "open" or not self._drafts(r):
             return False
+        if not CALENDAR:
+            self.want(r, o)
         ctx = self.context_rows(r, o, self._parse_of_open(r, o))
         if not ctx["current"]:                                     # wait for the signers; no try is spent
+            waiting = WN.read(self.dir, ask_id) is not None        # for desk-export to pick its facts
             with self.person_lock(r["person"]):
                 o = self.read_open(ask_id)
                 if o is None:
                     return False
-                o["suggestion"] = {**(o.get("suggestion") or {"n": 0, "tries": 0}),
-                                   "next_at": self.clock() + FACTS_WAIT_MS}
+                sug = {**(o.get("suggestion") or {"n": 0, "tries": 0}),
+                       "next_at": self.clock() + (WANT_LOOK_MS if waiting else FACTS_WAIT_MS)}
+                late = ctx["late"] and sug.get("state") is None
+                if late:                                           # the card says so; it still looks
+                    sug.update(state="failed", why="facts_late", signed=None)
+                o["suggestion"] = sug
                 self._write_open(ask_id, o)
+                if late and not self._writing(ask_id) and \
+                        self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", ask_id):
+                    self.draft_and_sign(ask_id)
             return False
         key, facts = self._context_key(ctx), self._facts_of(ctx)
         # any question, of any kind: only the facts his circles tick answer it (no template, no calendar). None of
@@ -1616,6 +1652,9 @@ class Desk:
         look = now - self._suggest_looked >= SUGGEST_LOOK_MS
         if look:
             self._suggest_looked = now
+            for ask in WN.asks(self.dir):                   # a want whose ask closed (drop_open removes it at once)
+                if not self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", ask):
+                    WN.drop(self.dir, ask)
         v = self.view()
         for r in self.db.q("SELECT * FROM asks WHERE state='open' AND owner_only=0 ORDER BY received_at, id"):
             o = self.read_open(r["id"])

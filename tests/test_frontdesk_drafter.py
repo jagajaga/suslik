@@ -480,7 +480,7 @@ def part_facts(kit, monkeypatch, facts=None):
     class Graph(K._NoGraph):
         def run(self, q, **kw):
             if "RELATES_TO" in q:
-                return [{"uuid": k, "fact": facts[k][0], "envelope": None} for k in kw["keys"] if k in facts]
+                return K.facts_answer(q, kw, {k: f[0] for k, f in facts.items()})
             return []
     monkeypatch.setattr(K, "_NoGraph", Graph)
     C = EX.contours_rule()

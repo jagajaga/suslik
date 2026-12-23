@@ -71,7 +71,7 @@ circles design §7.4 "Two signers". Nothing starts it through `docker-proxy`.
 |---|---|
 | networks | `graph` (Bolt) |
 | env | `<<: *graph-env`, `CIRCLES_DIR=/circles`; phase 5: `KEYRING_SOCK=/keyring/kr.sock` |
-| read-only | `C/anchor`, `C/log`, `C/registry`, `C/defs`, `C/labels`; phase 5: `C/keyring-sock/desk-export`; code the image does not carry: `openclaw/skills/people-registry/people_names.py` at `/people-registry/` (desk_people folds names with it; anyascii is in the image) |
+| read-only | `C/anchor`, `C/log`, `C/registry`, `C/defs`, `C/labels`, `C/desk-open/wants` (the open questions' words, frontdesk/wants.py); phase 5: `C/keyring-sock/desk-export`; code the image does not carry: `openclaw/skills/people-registry/people_names.py` at `/people-registry/` (desk_people folds names with it; anyascii is in the image) |
 | read-write | `C/release`, `C/release-head`, `C/digest/export`, `C/keys/desk-export`, `C/pub/desk-export`, `C/marks/desk-export`, `C/desk-export` (its private state) |
 | limits | 256 MB, 1 CPU |
 | when | every 15 minutes, and within a minute of a signed change (`desk-dirty`) |

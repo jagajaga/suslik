@@ -45,7 +45,7 @@ def p(d, monkeypatch):
     class Graph(K._NoGraph):
         def run(self, q, **kw):
             if "RELATES_TO" in q:
-                return [{"uuid": k, "fact": FACTS[k][0], "envelope": None} for k in kw["keys"] if k in FACTS]
+                return K.facts_answer(q, kw, {k: f[0] for k, f in FACTS.items()})
             return []
     monkeypatch.setattr(K, "_NoGraph", Graph)
     # the registry names Rafa: the old people check would have kept the tennis fact from every circle

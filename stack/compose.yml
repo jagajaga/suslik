@@ -1469,6 +1469,9 @@ services:
       - ${DATA_DIR}/circles/release:/circles/release
       - ${DATA_DIR}/circles/release-head:/circles/release-head
       - ${DATA_DIR}/circles/digest/export:/circles/digest/export
+      # of desk-core's desk-open/, only the open questions' wants (frontdesk/wants.py): the words their facts are picked
+      # by. Never backed up, as all of desk-open/
+      - ${DATA_DIR}/circles/desk-open/wants:/circles/desk-open/wants:ro
       # its own state: export_seq.json and digest_seq.json, counters that must never go back (backed up)
       - ${DATA_DIR}/circles/desk-export:/circles/desk-export
       # code from the checkout the image does not carry: frontdesk/desk_people.py folds names with the first,

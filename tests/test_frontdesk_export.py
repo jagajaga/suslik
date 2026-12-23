@@ -38,7 +38,8 @@ class FakeDriver:
 
     def run(self, q, **kw):
         if "RELATES_TO" in q:
-            return [{"uuid": k, "fact": self.facts[k], "envelope": None} for k in kw["keys"] if k in self.facts]
+            import frontdesk_core_kit as K
+            return K.facts_answer(q, kw, self.facts)
         return [{"name": n, "cid": cid, "pid": pid} for n, cid, pid in self.entities]
 
 
@@ -275,6 +276,11 @@ def _set3(shop, parts, circle=CIRCLE):
         "circle": circle, "parts": sorted(parts), "facts_off": None, "facts_on": None})
 
 
+def _want(words=("alex",), person=None, ask="ak_AAAAAAAAAAAAAAAA", at=1):
+    """desk-core's want for one open question of the person (frontdesk/wants.py): its words pick his facts."""
+    return [{"v": 1, "ask": ask, "person": person or PERSON, "words": list(words), "at": at}]
+
+
 def _labels(C, items):
     """The labeller's snapshot as export.part_labels reads it: the owner's definitions and one row per fact."""
     defs = C.defs_from({"seq": 1, "floors": {"chats": []}, "contours": [
@@ -309,7 +315,7 @@ def test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_st
     check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
     _set3(shop, ["ct_open"])
     rel = S.release_state(shop.w.state())
-    got = [r["text"] for r in EX.compute_parts(rel, C, (defs, rows, at), facts, check, set()).get(PERSON, [])]
+    got = [r["text"] for r in EX.compute_parts(rel, C, (defs, rows, at), facts, check, set(), _want()).get(PERSON, [])]
     assert got == [WORK]
 
 
@@ -337,17 +343,18 @@ def test_part_rows_are_his_sorted_facts_in_a_part_his_circle_ticks_and_never_a_p
 
     def texts():
         rel = S.release_state(shop.w.state())
-        out = EX.compute_parts(rel, C, labels, facts, check, set())
-        return [r["text"] for r in out.get(PERSON, [])]
+        out = EX.compute_parts(rel, C, labels, facts, check, set(), _want())
+        return sorted(r["text"] for r in out.get(PERSON, []))
 
     assert texts() == []                                           # policy.set: no part rows
     _set3(shop, ["ct_hobby"])
     assert texts() == ["Alex rows on the river."]                  # one of its parts ticked is enough
     _set3(shop, ["ct_open"])
-    assert texts() == ["Alex rows on the river.", "Alex works with Dana.", "Alex works with a friend.",
-                       "Alex leads the night shift this month.", WORK]
+    assert texts() == sorted(["Alex rows on the river.", "Alex works with Dana.", "Alex works with a friend.",
+                              "Alex leads the night shift this month.", WORK])
     rel = S.release_state(shop.w.state())
-    [row] = [r for r in EX.compute_parts(rel, C, labels, facts, check, set())[PERSON] if r["text"] == WORK]
+    [row] = [r for r in EX.compute_parts(rel, C, labels, facts, check, set(), _want())[PERSON]
+             if r["text"] == WORK]
     assert row == {"v": 1, "k": "part", "id": f"p:{PERSON}:edge:u-general", "person": PERSON, "key": "edge:u-general",
                    "contours": ["ct_open"], "tier": 1, "never": [], "private": False, "text": WORK,
                    "sha256": C.sha256(WORK)}
@@ -367,7 +374,8 @@ def test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separate_stora
 
     def texts(rel=None, labels=labels, separate=frozenset()):
         rel = rel or S.release_state(shop.w.state())
-        return sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set(separate)).get(PERSON, []))
+        return sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set(separate), _want())
+                      .get(PERSON, []))
 
     assert texts() == sorted([WORK, "Alex keeps the ward keys."])
     assert texts(separate={"ct_vault"}) == [WORK]                  # separate storage: the keyring's, never a part row
@@ -407,10 +415,15 @@ def test_a_run_signs_part_rows_the_drafters_check_accepts(shop, tmp_path):
     RD.write_json(os.path.join(shop.dir, "defs", "defs.json"), {"seq": 1, "floors": {"chats": []}, "contours": [
         {"id": "ct_open", "name": "Work", "version": 1}]})
     r = EX.run(shop.dir, FakeDriver({UUID: FACT, "u-general": WORK}), NOW, shop.state)
+    assert r["parts"] == 0                                         # no open question: no part row
+    import wants as WN
+    WN.write(shop.dir, "ak_AAAAAAAAAAAAAAAA", PERSON, ["what", "nurse"], NOW - 5)
+    r = EX.run(shop.dir, FakeDriver({UUID: FACT, "u-general": WORK}), NOW, shop.state)
     assert r["parts"] == 1
     rel = S.release_state(shop.w.state())
     man = S._signed(json.load(open(os.path.join(shop.dir, "release", PERSON, "manifest.json"))), "manifest", rel,
                     "desk-export")
+    assert man["asked"] == {"ak_AAAAAAAAAAAAAAAA": NOW - 5}       # what desk-core waits for before it drafts
     head = S._signed(json.load(open(os.path.join(shop.dir, "release-head", "head.json"))), "head", rel, "desk-export")
     assert man["parts"] == [f"p:{PERSON}:edge:u-general"]
     name = hashlib.sha256(man["parts"][0].encode()).hexdigest()
@@ -445,5 +458,5 @@ def test_rows_for_someone_in_two_circles_go_through_each_circle_that_ticks_them(
     _set3(shop, ["ct_hobby"], circle="tc_rowing")
     check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
     rel = S.release_state(w.state())
-    got = sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set())[PERSON])
+    got = sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set(), _want())[PERSON])
     assert got == ["Alex rows on the river.", "Alex rows with the night shift.", WORK]

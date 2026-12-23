@@ -765,7 +765,8 @@ release objects:
   proxy's draft with no text), `no_facts` (a question no template answers from his calendar, one about someone else
   or of any other kind, that no fact of the parts the person's circles share touches, or that the writer could only
   give a "holding" reply to: the card comes with no draft, and nothing goes to the model when no shared fact touches
-  it). `quotes`, on a ready draft: the facts of his own (part rows, quotes) it tells, by row id and text, for the owner
+  it; never before desk-export has looked at the question's want, frontdesk/wants.py), `facts_late` (desk-export has
+  not looked at the question's want for 10 minutes: the draft still comes once it has). `quotes`, on a ready draft: the facts of his own (part rows, quotes) it tells, by row id and text, for the owner
   to see under it. desk-core drafts only while the person's signed rows are there and fresh (not between
   the owner's midnight and the day signer's next run), and again only when the facts say something new: a row it had
   says something else, a trip or the owner's own words came or went, the his-days statement or the parts shared

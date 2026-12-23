@@ -752,6 +752,8 @@ CIRCLES_DIRS = (
     # the devices' key-agreement keys and the wrapped audit keys: desk-core, and the genesis login once
     ("devices", 0o700, True),
     (OPEN_DIR, 0o700, False),                            # desk-core: open asks' clear text (§7.6)
+    (f"{OPEN_DIR}/wants", 0o700, False),                 # desk-core -> desk-export: the words a question's facts
+                                                         # are picked by (frontdesk/wants.py; its bind)
     ("check-in", 0o700, False),
     ("check-in/auto", 0o700, False), ("check-in/flags", 0o700, False),   # desk-core -> the day signer (its binds)
     ("check-in/hisdays", 0o700, False),

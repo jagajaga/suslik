@@ -1668,7 +1668,10 @@ key desk-export signs its part row under. A fact of several parts is in when one
 circles gets the union of their circles' facts; a list that blocks wins. A question from someone placed in a circle,
 from a phone he confirmed, is drafted by the model from exactly those facts, whatever it asks: when none of them may be
 told to that person the card has no draft (`suggestion` `failed`, `why: "no_facts"`, worded "No answer in what you
-share. Write your own or decline."), and so does a reply the model could only hold.
+share. Write your own or decline."), and so does a reply the model could only hold. The facts are picked by the
+question's words (desk-export, within a minute or two): until then the card says `drafting`; after 10 minutes without
+them it says `failed`, `why: "facts_late"` ("Still looking for the facts to answer from. Write your own or wait."),
+and the draft still comes when they do. Never `no_facts` before the facts were looked for.
 
 ```json
 GET /api/v1/trust-circles → {
