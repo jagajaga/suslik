@@ -140,7 +140,7 @@ def dates_of(rng: dict) -> list[dt.date]:
 def hours_ok(where: str) -> bool:
     """Whether someone told `where` he is may be told clock hours of his day. Beside the asker's own clock they tell
     his time zone, and in a country with several zones that is finer than the country: so only with "city". The one
-    rule for the day signer (which rows carry hours), the senders (which rows they take) and the words here."""
+    rule for the day signer (which rows carry hours) and the row check a draft is read with (sender.hours_allowed)."""
     return rank("whereabouts", where) >= rank("whereabouts", "city")
 
 

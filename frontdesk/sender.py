@@ -3,11 +3,12 @@
 
 desk-gate (and, in phase 4, federation and fed-signer) runs check_outbound on every answer desk-core hands it, and
 sends nothing that fails. It trusts nothing desk-core says: the decision is checked against the approver chain the
-sender verified itself, the policy is recomputed from log/release/, the body is rendered again from the signed rows,
-and the released-days budget is counted in the sender's own ledger.
+sender verified itself, the recipient against the askers chain, and the body is the owner's own words or the polite
+no rendered again from his wording. The rows a draft is written from are checked here too (check_draft_row), by
+desk-llm-proxy and desk-core, with the policy recomputed from log/release/.
 
     release_state(chains_state) -> ReleaseState     the release chain folded: policies, members, widenings, wording,
-                                                    budgets, marks, trips, stops, heads.min, and the
+                                                    marks, trips, stops, heads.min, and the
                                                     askers chain's bindings. desk-core, desk-export, the day signer
                                                     and the senders all use it.
     check_outbound(item, state, ledger, now_ms) -> Outcome      pure; the caller records the outcome in its ledger
@@ -34,9 +35,7 @@ DECISION_TTL_MS = DAY_MS                   # a decision is valid for 24 hours (Â
 NONCE_TTL_MS = 2 * DAY_MS                  # nonces are kept 48 hours
 CLOCK_SKEW_MS = 5 * 60 * 1000
 MONTH_MS = 30 * DAY_MS
-DEFAULT_BUDGET = {"days_ask": 120, "days_month": 180, "gate_share": 100}      # suslik/docs/API.md "Budgets"
-ROW_SIGNER = {"day": "day-signer", "trip": "day-signer", "flags": "day-signer", "quote": "desk-export",
-              "part": "desk-export"}
+ROW_SIGNER = {"day": "day-signer", "trip": "day-signer", "quote": "desk-export", "part": "desk-export"}
 FOUND_TRIP = re.compile(r"^tf_[0-9a-f]{32}$")  # a found trip's id: graph-tools/trip_detect.py's evidence hash
 PARSE_KEYS = {"asks", "about", "lang"}
 PART_KEYS = {"intent", "range", "slot", "topic"}
@@ -65,7 +64,6 @@ class ReleaseState:
     once: dict = field(default_factory=dict)            # ask -> {obj: {person, intents, contours, seq}}
     undone: dict = field(default_factory=dict)          # ask the owner took back -> its newest asks.undo's seq
     wording: dict = field(default_factory=dict)         # lang -> {key: text}
-    budgets: dict = field(default_factory=dict)         # scope -> body
     owner: dict = field(default_factory=dict)           # {name, lang}
     statements: dict = field(default_factory=dict)      # record hash -> {sha, contours, receivers, seq, obj}
     quotes: dict = field(default_factory=dict)          # record hash -> {key, sha256, contours, receivers, seq, obj}
@@ -191,19 +189,6 @@ class ReleaseState:
             return True
         return inside and circle in (receivers.get("circles") or []) \
             and self.joined.get((person, circle), 1 << 60) < mark_seq
-
-    def budget(self, person: str, circle: str | None = None) -> dict:
-        """Each budget the largest any of the person's circles has (the default where a circle sets none), then the
-        person's own; `circle`: that circle's own budgets alone, then the person's own."""
-        base = dict(DEFAULT_BUDGET)
-        base.update({k: v for k, v in self.budgets.get("default", {}).items() if k in DEFAULT_BUDGET})
-        circles = self.circles_of(person) if circle is None else [circle]
-        b = dict(base)
-        for i, c in enumerate(circles):
-            mine = {**base, **{k: v for k, v in self.budgets.get(c, {}).items() if k in DEFAULT_BUDGET}}
-            b = mine if i == 0 else {k: max(b[k], mine[k]) for k in DEFAULT_BUDGET}
-        b.update({k: v for k, v in self.budgets.get(person, {}).items() if k in DEFAULT_BUDGET})
-        return b
 
     def stopped(self) -> bool:
         return bool(self.stops)
@@ -343,9 +328,6 @@ def release_state(st: CH.State) -> ReleaseState:
             elif op == "wording.set":
                 rs.wording[b["lang"]] = {k: v for k, v in (b.get("templates") or {}).items()
                                          if isinstance(k, str) and isinstance(v, str)}
-            elif op == "budgets.set":
-                scope = obj.split(":", 1)[1]
-                rs.budgets[scope] = {k: v for k, v in b.items() if k in DEFAULT_BUDGET and isinstance(v, int)}
             elif op == "owner.name":
                 rs.owner = {"name": str(b["name"]), "lang": str(b["lang"])}
             elif op == "statement.mark":
@@ -456,9 +438,6 @@ class Ledger:
     ctrs: dict = field(default_factory=dict)            # "key:ctr" -> {c: hex C, at}: one counter, one envelope
     asks: dict = field(default_factory=dict)            # ask -> at
     envs: dict = field(default_factory=dict)            # hex C -> ask: an asks.decide1 envelope sends one ask only
-
-    def days_since(self, person: str, since: int) -> int:
-        return sum(r["days"] for r in self.released if r["person"] == person and r["at"] >= since)
 
     def record(self, out: "Outcome", now: int) -> None:
         if not out.ok:
@@ -743,11 +722,6 @@ def read_for(parse: dict, asked_at, before_field: bool = True) -> bool:
     return before_field and CH.is_int(parse.get("at")) and parse["at"] >= asked_at - READ_SKEW_MS
 
 
-def _asked_at(asked: dict):
-    """The time signed with an ask, as this sender received it; one it kept before it kept that time has its arrival."""
-    return asked["received_at"] if asked.get("asked_at") is None else asked["asked_at"]
-
-
 def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseState, head_days, head_rel,
           now: int, chains=P.CHAINS) -> dict:
     """Every row: signed by its signer, for this person, fresh, and allowed by the policy recomputed from
@@ -785,8 +759,6 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
         else:
             raise Refusal("wrong_row")
         out[obj["id"]] = obj
-    for tid in manifest.get("trips") or []:          # a left-out trip shows: every listed trip must come along
-        _need(tid in out, "left_out_row")
     return out
 
 

@@ -40,7 +40,7 @@ def words(lang: str) -> dict:
 def format_date(lang: str, d, form: str = "day") -> str:
     """A date as the apps write it into a word's {date} (frontdesk/vectors/dates.json): `day` ("14 Jan"), `day_year`
     ("14 Jan 2027"), `weekday` ("Thu 14 Jan", the cards' form). Month and weekday names and the forms are the words
-    pack's `date.*`, the same as the language pack the cards render with."""
+    pack's `date.*`."""
     w = words(lang)
     vals = {"day": d.day, "month": w[f"date.month.{d.month}"], "weekday": w[f"date.weekday.{d.isoweekday()}"],
             "year": d.year}
