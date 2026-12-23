@@ -310,8 +310,7 @@ class Kit:
         if not ch.get("home"):
             self.owner.commit("changes", "home.set", "home", {"sha": self._content(json.dumps({"tz": self.home_zone,
                                                                                                  "days": {}}))})
-        # contour-label's snapshot: the owner himself put each event in an open contour, so no pattern holds back
-        # an automatic answer (daysign.model_labelled)
+        # contour-label's snapshot: the owner himself put each event in an open contour
         if "ct_open" not in SND.release_state(self.owner.state()).contours:
             self.owner.commit("release", "contours.set", "contours", {"contours": [
                 {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,

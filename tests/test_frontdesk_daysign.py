@@ -9,14 +9,13 @@ from pathlib import Path
 
 import pytest
 
-import canonical as CN
 import chains as CH
 import daysign as DS
 import desk_digest as DG
 import proto as P
 import reader as RD
 import sender as S
-from release_world import HOUR, NOW, World, det
+from release_world import HOUR, NOW, World
 
 PERSON, OTHER, CIRCLE, CIRCLE2 = "pe_dana", "pe_eve", "tc_friends", "tc_work"
 MINE, SHARED, NOTMINE, NEW = "cal-mine@example.test", "cal-family@example.test", "cal-club@example.test", \
@@ -72,6 +71,11 @@ class Cal:
         return DS.compute(self.w.state(), self.dir, self.cals, self.events, labels or {}, now,
                           until=(TODAY + dt.timedelta(days=120)).isoformat(), found=found)
 
+    def unknown(self) -> bool:
+        """Whether a calendar of the fetch is unknown (calendar_class None): its events then count as plain busy."""
+        ch = DS.changes_state(self.w.state(), self.dir)
+        return any(c is None for c in DS.classes(self.cals, ch, self.events).values())
+
     def day(self, out, person, date):
         return next(r for r in out["people"][person]["days"] if r["date"] == date)
 
@@ -94,11 +98,11 @@ def segs(out, person, date):
 
 def test_rows_from_the_first_run_with_no_answer_of_his(cal):
     """The owner is never asked "Is this your calendar?" nor to look at what changed: the first run signs rows. The
-    test calendars carry no data owner, so their own classes are ambiguous: every range is flagged (fail-closed)."""
+    test calendars carry no data owner, so their own classes are ambiguous (fail-closed: their events plain busy)."""
     out = cal.compute()
-    assert out["people"] and out["unclassified"]
+    assert out["people"] and cal.unknown()
     cal.ready()                                        # his word, where an older app signed it
-    assert not cal.compute()["unclassified"]
+    assert not cal.unknown()
 
 
 def _asked(cal, now=NOW) -> list:
@@ -165,16 +169,15 @@ def test_past_days_are_never_released(cal):
 
 def test_an_event_counts_as_the_calendar_is_now_and_a_change_holds_no_day(cal):
     """The owner no longer looks at what changed: an added event counts at once, a moved one where it is now, a
-    deleted one not at all, and none of it flags a day."""
+    deleted one not at all."""
     cal.ready()
     meeting = ev("m", "2027-01-18T08:00:00Z", "2027-01-18T13:00:00Z")
     cal.events = [meeting]
     out = cal.compute()
-    assert segs(out, PERSON, "2027-01-18")["morning"] == "busy" and not out["people"][PERSON]["block"]
+    assert segs(out, PERSON, "2027-01-18")["morning"] == "busy"
     cal.events = [{**meeting, "start": "2027-01-19T08:00:00Z", "end": "2027-01-19T13:00:00Z", "updated": "2"}]
     out = cal.compute()
     assert segs(out, PERSON, "2027-01-18")["morning"] == "free" and segs(out, PERSON, "2027-01-19")["morning"] == "busy"
-    assert not out["people"][PERSON]["block"]
     cal.events = []
     assert segs(cal.compute(), PERSON, "2027-01-19")["morning"] == "free"
 
@@ -204,11 +207,11 @@ def test_calendar_classes(cal):
     assert cal.day(out, PERSON, "2027-01-22")["state"] == "free"          # someone else's appointment
     assert segs(out, PERSON, "2027-01-23")["evening"] == "busy"           # the owner's, on a shared calendar
     assert segs(out, PERSON, "2027-01-25")["morning"] == "busy"           # he is invited to it
-    assert not out["unclassified"]
+    assert not cal.unknown()
     cal.cals.append({"account": "personal", "id": NEW, "name": "New", "access_role": "writer"})
     cal.events.append(ev("n", "2027-01-24T08:00:00Z", "2027-01-24T09:00:00Z", cal=NEW))
     out = cal.compute()
-    assert out["unclassified"] and segs(out, PERSON, "2027-01-24")["morning"] == "busy"
+    assert cal.unknown() and segs(out, PERSON, "2027-01-24")["morning"] == "busy"
 
 
 def test_whose_calendar_it_is_is_decided_from_the_fetch():
@@ -280,7 +283,7 @@ def test_on_a_shared_calendar_only_what_he_takes_part_in_counts():
 def test_on_kims_calendar_her_self_flags_say_nothing_about_him(cal):
     """Google's organizer.self and attendees[].self are about the calendar a copy is on: on Kim's family calendar her
     own events, and her answers, read as "self". The reviewer's probes: Kim's all-day event, an event Kim accepted, and
-    one Kim organised that HE declined, each made his day busy, unflagged. Only his address tells what is his."""
+    one Kim organised that HE declined, each made his day busy. Only his address tells what is his."""
     cal.cals = [{"account": "personal", "id": MINE, "name": "Mine", "access_role": "owner", "primary": True},
                 {"account": "personal", "id": SHARED, "name": "Family", "access_role": "writer",
                  "data_owner": "kim@example.test"}]
@@ -295,7 +298,7 @@ def test_on_kims_calendar_her_self_flags_say_nothing_about_him(cal):
                   ev("yes", "2027-01-26T08:00:00Z", "2027-01-26T23:00:00Z",
                      **{**kim, "resp": "accepted", "my_response": "accepted"})]
     out = cal.compute()
-    assert not out["unclassified"]
+    assert not cal.unknown()
     for day in ("2027-01-21", "2027-01-22", "2027-01-25"):
         assert cal.day(out, PERSON, day)["state"] == "free", day
     assert cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
@@ -319,7 +322,7 @@ def test_an_event_a_delegate_made_on_his_calendar_is_not_his_own(cal):
 def test_an_export_that_does_not_name_him_by_address_leaves_a_shared_calendar_unknown(cal, missing):
     """The host's hourly export may stay old after the container is new: a copy on a shared calendar that does not
     say by address whether it is his cannot be read by its self flags (Kim's). That calendar is unknown: its events
-    plain busy, every range flagged, never a day signed free from it."""
+    plain busy, never a day signed free from it."""
     cal.cals = [{"account": "personal", "id": MINE, "name": "Mine", "access_role": "owner", "primary": True},
                 {"account": "personal", "id": SHARED, "name": "Family", "access_role": "writer",
                  "data_owner": "kim@example.test"}]
@@ -327,17 +330,17 @@ def test_an_export_that_does_not_name_him_by_address_leaves_a_shared_calendar_un
            my_response="")
     cal.events = [e]
     out = cal.compute()
-    assert not out["unclassified"] and cal.day(out, PERSON, "2027-01-21")["state"] == "free"
+    assert not cal.unknown() and cal.day(out, PERSON, "2027-01-21")["state"] == "free"
     cal.events = [{k: v for k, v in e.items() if k not in missing}]
     out = cal.compute()
-    assert out["unclassified"] and cal.day(out, PERSON, "2027-01-21")["state"] == "busy"
+    assert cal.unknown() and cal.day(out, PERSON, "2027-01-21")["state"] == "busy"
     assert DS.classes(cal.cals, {"classes": {}}, cal.events)[SHARED] is None
     assert DS.classes(cal.cals, {"classes": {}}, [{**cal.events[0], "calendar_id": MINE}])[MINE] == "mine"   # his own
 
 @pytest.mark.parametrize("order", ["reader last", "reader first"])
 def test_one_calendar_listed_under_two_accounts_is_his_if_any_listing_proves_it(order):
     """His personal primary, shared read-only into his work account: listed twice, once "mine" and once "not mine".
-    Whichever comes last, it is his. Listings that disagree any other way leave it unknown (flagged)."""
+    Whichever comes last, it is his. Listings that disagree any other way leave it unknown."""
     own = {"account": "personal", "id": "dana@example.test", "access_role": "owner", "primary": True}
     read = {"account": "work", "id": "dana@example.test", "access_role": "reader"}
     work = {"account": "work", "id": "dana@work.example", "access_role": "owner", "primary": True}
@@ -544,7 +547,6 @@ def test_his_own_word_overrides_a_found_trip(cal):
                                                               "deleted": True})
     out = cal.compute(found=found)
     assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "free"
-    assert not {dt.date(2027, 1, 26)} & out["people"][PERSON]["auto_block"]
     sha = cal.w.content(json.dumps({"from": "2027-02-01", "to": "2027-02-03", "country": "Freedonia"}))
     cal.w.commit("release", "trip.confirm", f"trip:{FOUND}", {"trip": FOUND, "sha": sha, "contours": ["ct_open"],
                                                               "deleted": False})
@@ -666,14 +668,6 @@ def test_a_trip_he_moved_or_deleted_keeps_found_ones_off_its_old_days(cal):
     _found(cal, frm="2027-02-16", to="2027-02-18")
     DS.run(cal.dir, NOW, state_dir=cal.state_dir)
     assert _listed(cal) == []
-
-
-def test_a_found_trip_never_clears_an_automatic_answer(cal):
-    cal.ready()
-    out = cal.compute(found=_found(cal))
-    assert {dt.date(2027, 1, d) for d in (25, 26, 27)} <= out["people"][PERSON]["auto_block"]
-    assert dt.date(2027, 1, 24) not in out["people"][PERSON]["auto_block"]
-    assert not {dt.date(2027, 1, d) for d in (25, 26, 27)} & out["people"][PERSON]["block"]   # no flag: a draft
 
 
 def test_a_found_trip_inside_the_lead_time_is_plain_busy(cal):
@@ -833,15 +827,6 @@ def test_hidden_weekly_patterns_are_smoothed(cal):
         assert segs(out, PERSON, d)["evening"] == "busy", d
 
 
-def test_a_run_of_hidden_busy_days_flags(cal):
-    cal.ready()
-    cal.events = [ev(f"r{i}", f"2027-02-0{i}", f"2027-02-0{i + 1}", all_day=True) for i in (1, 2, 3)]
-    out = cal.compute()                                                       # no labels: every event unsorted
-    assert {dt.date(2027, 2, i) for i in (1, 2, 3)} <= out["people"][PERSON]["block"]
-    labels = {f"r{i}": {"contours": ["ct_open"], "conf": 0.9, "mentions_others": False} for i in (1, 2, 3)}
-    assert not {dt.date(2027, 2, i) for i in (1, 2, 3)} & cal.compute(labels)["people"][PERSON]["block"]
-
-
 def test_property_more_events_never_free_a_segment(cal):
     """Monotonic: adding a counted, seen event never turns a busy segment free."""
     import random
@@ -862,7 +847,7 @@ def test_property_more_events_never_free_a_segment(cal):
         prev = now
 
 
-def test_a_run_signs_rows_a_sender_accepts_and_answers_flag_requests(cal, tmp_path):
+def test_a_run_signs_rows_a_sender_accepts(cal, tmp_path):
     cal.ready()
     cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
     cal.write_calendar()
@@ -871,10 +856,8 @@ def test_a_run_signs_rows_a_sender_accepts_and_answers_flag_requests(cal, tmp_pa
     st = cal.w.state()
     cal.w.commit("release", "heads.accept", "heads.accept",
                  {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
-    os.makedirs(os.path.join(cal.dir, "check-in", "flags"), exist_ok=True)
-    open(os.path.join(cal.dir, "check-in", "flags", f"{PERSON}_2027-01-12_2027-01-14"), "w").close()
     r = DS.run(cal.dir, NOW, state_dir=cal.state_dir)
-    assert r["people"] == 2 and r["flags"] == 1
+    assert r["people"] == 2
     rel = S.release_state(cal.w.state())
     head = json.load(open(os.path.join(cal.dir, "days", "head.json")))
     assert S._signed(head, "head", rel, "day-signer")["export_seq"] == r["export_seq"]
@@ -884,9 +867,6 @@ def test_a_run_signs_rows_a_sender_accepts_and_answers_flag_requests(cal, tmp_pa
     assert obj["segs"]["morning"] == "busy"
     man = json.load(open(os.path.join(cal.dir, "days", PERSON, "manifest.json")))
     assert S._signed(man, "manifest", rel, "day-signer")["from"] == "2027-01-11"
-    flag = json.load(open(os.path.join(cal.dir, "days", "flags", f"{PERSON}_2027-01-12_2027-01-14.json")))
-    assert S._signed(flag, "flags", rel, "day-signer")["flag"] is False
-    assert S._signed(flag, "flags", rel, "day-signer")["auto"] is False   # e1 has no owner label: never automatic
     assert "tz" not in S._signed(man, "manifest", rel, "day-signer")
     # a person who leaves every circle loses every row at the next run
     cal.w.commit("release", "circle.members", f"members:{CIRCLE2}", {"circle": CIRCLE2, "people": []})
@@ -915,27 +895,6 @@ def test_a_never_out_event_holds_a_trip_back_where_it_is_now(cal):
     assert not cal.compute(never)["people"][PERSON]["trips"]
     cal.events = [ev("n", "2027-02-09T09:00:00Z", "2027-02-09T12:00:00Z", updated="2")]   # moved off the trip
     assert cal.compute(never)["people"][PERSON]["trips"]
-
-
-def test_a_hidden_run_that_began_before_today_still_flags(cal):
-    cal.ready()
-    cal.events = [ev(f"r{i}", f"2027-01-{i:02d}", f"2027-01-{i + 1:02d}", all_day=True) for i in (9, 10, 11, 12)]
-    block = cal.compute()["people"][PERSON]["block"]
-    assert {TODAY, TODAY + dt.timedelta(days=1)} <= block and all(d >= TODAY for d in block)
-
-
-def test_unsorted_or_model_labelled_patterns_block_automatic_answers(cal):
-    """§7.6 phase 3: busy from events the owner has not labelled himself, or their weekly pattern, keeps a range from
-    going out automatically; owner-labelled events do not."""
-    cal.ready()
-    weeks = ("2027-01-13", "2027-01-27", "2027-02-10")
-    cal.events = [ev(f"w{k}", f"{d}T18:00:00Z", f"{d}T19:00:00Z") for k, d in enumerate(weeks)]
-    model = {f"w{k}": {**OWNER_OPEN, "by": "model"} for k in range(3)}
-    block = cal.compute(model)["people"][PERSON]["auto_block"]
-    assert {dt.date(2027, 1, 13), dt.date(2027, 1, 20)} <= block          # the event and its smoothed pattern
-    assert dt.date(2027, 1, 14) not in block
-    assert not cal.compute({f"w{k}": OWNER_OPEN for k in range(3)})["people"][PERSON]["auto_block"]
-    assert dt.date(2027, 1, 13) in cal.compute({})["people"][PERSON]["auto_block"]       # unsorted
 
 
 def test_rows_never_outlive_the_home_zone_day(cal):
@@ -994,29 +953,24 @@ def test_the_head_is_published_where_desk_gate_reads_it(cal):
     rel = S.release_state(CH.verify(cal.dir, chains=S.GATE_CHAINS))
     state = S.SenderState(rel=rel, heads={"day-signer": json.loads(raw)}, channel="link", asks={},
                           chains=S.GATE_CHAINS)
-    head = S._head(state, "day-signer")
+    head = S._signed(state.heads["day-signer"], "head", rel, "day-signer")
     row = S._signed(json.load(open(os.path.join(cal.dir, "days", PERSON, "2027-01-12.json"))), "row", rel,
                     "day-signer")
     S._fresh(row, rel, head, NOW, chains=S.GATE_CHAINS)
     assert head["export_seq"] == row["export_seq"]
 
 
-def test_a_question_to_the_horizons_last_day_is_clamped_to_it(cal):
-    """The day signer's last day and the senders' clamp are one constant: a range running past the horizon ends on
-    the last day the rows cover, never the day after (which no row covers)."""
+def test_the_rows_run_to_the_horizons_last_day(cal):
+    """The day signer's last day is the shared constant (render.HORIZON_DAYS): rows from today to today + 365."""
     cal.ready()
     st = cal.w.state()
     out = DS.compute(st, cal.dir, cal.cals, cal.events, {}, NOW)
     assert out["last"] == TODAY + dt.timedelta(days=365)
     days = [r["date"] for r in out["people"][PERSON]["days"]]
     assert days[0] == TODAY.isoformat() and days[-1] == out["last"].isoformat()
-    parse = {"asks": [{"intent": "availability", "range": {"from": "2028-01-05", "to": "2028-02-20"}, "slot": None,
-                       "topic": None}], "about": "owner", "lang": "en"}
-    parts = S.resolve_parts(parse, None, S.release_state(st).policy_for(PERSON), {}, TODAY.isoformat())
-    assert parts[0]["range"] == {"from": "2028-01-05", "to": out["last"].isoformat()}
 
 
-def test_no_row_manifest_flag_or_head_names_the_home_zone(cal):
+def test_no_row_manifest_or_head_names_the_home_zone(cal):
     """§8.2, §22: the home zone stays in log/content for the day signer alone; desk-core and the senders never see
     it. Reykjavik is UTC all year, so only the name could show."""
     cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": "Atlantic/Reykjavik",
@@ -1025,8 +979,6 @@ def test_no_row_manifest_flag_or_head_names_the_home_zone(cal):
     cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
     cal.write_calendar()
     _accept(cal)
-    os.makedirs(os.path.join(cal.dir, "check-in", "flags"), exist_ok=True)
-    open(os.path.join(cal.dir, "check-in", "flags", f"{PERSON}_2027-01-12_2027-01-14"), "w").close()
     DS.run(cal.dir, NOW, state_dir=cal.state_dir)
 
     def keys(o):
@@ -1042,19 +994,14 @@ def test_no_row_manifest_flag_or_head_names_the_home_zone(cal):
                 assert b"Reykjavik" not in raw and b"Atlantic" not in raw, p.name
                 assert "tz" not in keys(json.loads(raw)), p.name
                 seen += 1
-    assert seen >= 5                                      # rows, manifests, a flag statement and both heads
+    assert seen >= 5                                      # rows, manifests and both heads
 
 
-def test_an_unclassified_calendar_flags_every_range_and_a_stale_fetch_signs_nothing(cal):
+def test_a_stale_fetch_signs_nothing(cal):
     cal.ready()
-    cal.cals.append({"account": "personal", "id": NEW, "name": "New", "access_role": "owner"})
     cal.write_calendar()
     _accept(cal)
-    os.makedirs(os.path.join(cal.dir, "check-in", "flags"), exist_ok=True)
-    open(os.path.join(cal.dir, "check-in", "flags", f"{PERSON}_2027-01-20_2027-01-21"), "w").close()
     DS.run(cal.dir, NOW, state_dir=cal.state_dir)
-    flag = json.load(open(os.path.join(cal.dir, "days", "flags", f"{PERSON}_2027-01-20_2027-01-21.json")))["obj"]
-    assert flag["flag"] is True and flag["auto"] is False
     cal.write_calendar(now=NOW - 4 * HOUR)                                  # a fetch older than three hours
     with pytest.raises(RD.NotReady):
         DS.run(cal.dir, NOW, state_dir=cal.state_dir)
@@ -1083,7 +1030,7 @@ def test_times_need_whereabouts_and_travel_needs_travel_precision(cal):
     assert cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
 
 
-def test_a_trip_goes_only_to_its_receivers_and_a_withheld_trip_blocks_its_days(cal):
+def test_a_trip_goes_only_to_its_receivers_and_a_withheld_trip_is_plain_busy(cal):
     cal.ready()
     sha = cal.w.content(json.dumps({"from": "2027-01-25", "to": "2027-01-27", "country": "Freedonia"}))
     cal.w.commit("release", "trip.confirm", "trip:tr_r", {"trip": "tr_r", "sha": sha, "contours": ["ct_open"],
@@ -1091,7 +1038,6 @@ def test_a_trip_goes_only_to_its_receivers_and_a_withheld_trip_blocks_its_days(c
                                                           "receivers": {"circles": [], "people": [OTHER]}})
     out = cal.compute()
     assert not out["people"][PERSON]["trips"]
-    assert {dt.date(2027, 1, 25), dt.date(2027, 1, 26), dt.date(2027, 1, 27)} <= out["people"][PERSON]["block"]
     assert cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
 
 
@@ -1110,448 +1056,44 @@ def test_a_calendar_class_signed_in_a_batch_never_counts(cal):
     assert DS.changes_state(w.state(), cal.dir)["classes"][h] == "mine"
 
 
-# ------------------------------------------------------------------------------------------------ automatic answers
-
-ASKER, CRED = "as_kim", "c1" * 32
-ASK = {"text": "Is Alex around this week?", "owner_only": False, "lang": "en", "tz": "UTC"}
-TO = {"channel": "link", "asker": ASKER, "person": PERSON}
-RANGE = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
-          "topic": None}]
-
-
-def _auto(cal):
-    """A circle with automatic availability answers on, a confirmed device of Kim (Dana's asker), the owner's
-    earlier answer to Dana, a run of the day signer and its flag statement over the asked range."""
-    w = cal.w
-    cal.ready()
-    cal.write_calendar()
-    w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
-                                               "expires_at": NOW + 24 * HOUR, "fingerprint": "bb" * 32})
-    w.confirm_device(ASKER, CRED)
-    w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
-             {"circle": CIRCLE, "intent": "availability", "on": True})
-    _accept(cal)
-    os.makedirs(os.path.join(cal.dir, "check-in", "flags"), exist_ok=True)
-    open(os.path.join(cal.dir, "check-in", "flags", f"{PERSON}_2027-01-12_2027-01-14"), "w").close()
-    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
-
-
-def _days(cal, *parts):
-    with open(os.path.join(cal.dir, "days", *parts), encoding="utf-8") as f:
-        return json.load(f)
-
-
-DRAFT = "Alex is free on Tuesday, Wednesday and Thursday."
-
-
-def _drafted(w, rel, item, text=DRAFT) -> dict:
-    """{draft}: desk-llm-proxy's draft written from the item's rows and his-days statement, citing its first row."""
-    import draft_schema as DSC
-    own = rel.policies[CIRCLE]
-    pol = {"intents": own["intents"], "where": own["intents"].get("whereabouts", "none"),
-           "contours": {c for c in own["contours"] if rel.contour_ok(c)}}
-    his = (item.get("hisdays") or {}).get("obj")
-    obj = {"v": 1, "k": "draft", "ask_sha256": P.ask_sha256(ASK), "asker": ASKER,
-           "context_sha256": DSC.context_sha256([r["obj"] for r in item["rows"]], his, DSC.not_ticked(pol)),
-           "dropped": 0, "kind": "answer", "why": None, "text": text, "preview": None, "lang": "en",
-           "used": [item["rows"][0]["obj"]["id"]], "missing": [], "model": "stand-in", "at": NOW - HOUR}
-    return {"draft": w.signed("desk-llm-proxy", "draft", obj)}
-
-
-def _entry(cal, item_over=None, obj_over=None, parse_kw=None, body=None):
-    """desk-core's `check-in/auto/<ask>.json`: the item, built from the day signer's own files with Suslik's draft,
-    and its bind over the draft's text (`body` instead: a bind over another text)."""
-    w = cal.w
-    rel = S.release_state(w.state())
-    item = {"type": "auto", "ask": "ak_1",
-            "switches": [r.hash for r in w.state().records["release"] if r.op == "auto_switch.set"],
-            "rows": [_days(cal, PERSON, f"2027-01-1{d}.json") for d in (2, 3, 4)],
-            "manifest": _days(cal, PERSON, "manifest.json"),
-            "flag": _days(cal, "flags", f"{PERSON}_2027-01-12_2027-01-14.json"),
-            "parse": w.parse(P.ask_sha256(ASK), RANGE, **{"asker": ASKER, "cred_sha256": CRED, "ask_lang": "en",
-                                                          "ask_tz": "UTC", **(parse_kw or {})}),
-            "slot_at": NOW + HOUR, "approved": w.approved(TO)}
-    head = _days(cal, "head.json")
-    asked = {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR, "received_at": NOW - HOUR, "cred": CRED}
-    item["hisdays"] = w.plain_hisdays(PERSON, "ak_1", P.ask_sha256(ASK), S._asked_at(asked), ASK["tz"], item["parse"],
-                                      item["manifest"]["obj"]["from"], export_seq=head["obj"]["export_seq"],
-                                      heads=head["obj"]["heads"])
-    item.update(_drafted(w, rel, item))                      # Suslik's written answer: the only automatic one
-    item.update(item_over or {})
-    body = item["draft"]["obj"]["text"] if body is None else body
-    obj = {"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": P.ask_sha256(ASK), "to": TO,
-           "body_sha256": CN.body_sha256(body), "at": NOW, **(obj_over or {})}
-    return {"item": item, "bind": w.signed("desk-core", "bind", obj)}
-
-
-def _put(cal, entry, name="ak_1"):
-    d = os.path.join(cal.dir, "check-in", "auto")
-    os.makedirs(d, exist_ok=True)
-    RD.write_json(os.path.join(d, f"{name}.json"), entry)
-
-
-def _out(cal, name="ak_1"):
-    p = os.path.join(cal.dir, "days", "auto", f"{name}.json")
-    return _days(cal, "auto", f"{name}.json") if os.path.exists(p) else None
-
-
-def test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take(cal):
-    """PROTOCOL.md §10: the day signer checks Suslik's draft itself and signs desk-core's bind obj with kind
-    `bind`; the senders take the item with both signatures. A full run never prunes the co-signature."""
-    _auto(cal)
-    entry = _entry(cal)
-    _put(cal, entry)
-    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir) == {"signed": 1, "refused": {}, "expired": 0}
-    cos = _out(cal)
-    assert cos["obj"] == entry["bind"]["obj"] and cos["by"] == "day-signer"
-    rel = S.release_state(cal.w.state())
-    assert S._signed(cos, "bind", rel, "day-signer") == entry["bind"]["obj"]
-    item = {**entry["item"], "bind": entry["bind"], "cosig": {"sig": cos["sig"], "by": "day-signer"}}
-    head = _days(cal, "head.json")
-    asked = {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR, "received_at": NOW - HOUR, "cred": CRED}
-    item["hisdays"] = cal.w.plain_hisdays(PERSON, "ak_1", P.ask_sha256(ASK), S._asked_at(asked), ASK["tz"],
-                                          item["parse"], item["manifest"]["obj"]["from"],
-                                          export_seq=head["obj"]["export_seq"], heads=head["obj"]["heads"])
-    state = S.SenderState(rel=rel, heads={"day-signer": head, "desk-export": cal.w.head("desk-export")},
-                          channel="link", asks={"ak_1": asked})
-    out = S.check_outbound(item, state, S.Ledger(), NOW + HOUR)
-    assert out.ok and out.auto and out.bind == entry["bind"]["obj"], out.code
-    DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)               # a full run keeps days/auto/
-    assert _out(cal) == cos
-    led = json.load(open(os.path.join(cal.state_dir, "auto-ledger.json"), encoding="utf-8"))
-    assert led["binds"]["ak_1"]["h"] == DS.bind_hash(entry["bind"]["obj"])
-    assert led["ledger"]["released"] == [{"person": PERSON, "days": 3, "at": NOW}]
-    assert os.stat(os.path.join(cal.state_dir, "auto-ledger.json")).st_mode & 0o077 == 0
-
-
-def test_the_same_bind_read_again_is_signed_once_and_another_bind_for_the_ask_is_a_replay(cal):
-    _auto(cal)
-    entry = _entry(cal)
-    _put(cal, entry)
-    DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
-    os.unlink(os.path.join(cal.dir, "days", "auto", "ak_1.json"))
-    assert DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir) == {"signed": 0, "refused": {}, "expired": 0}
-    assert _out(cal)["obj"] == entry["bind"]["obj"]                       # written again, counted once
-    led = json.load(open(os.path.join(cal.state_dir, "auto-ledger.json"), encoding="utf-8"))
-    assert len(led["ledger"]["released"]) == 1
-    _put(cal, _entry(cal, obj_over={"at": NOW + 1}))
-    assert DS.cosign(cal.dir, NOW + 2000, state_dir=cal.state_dir)["refused"] == {"replay": 1}
-    assert _out(cal)["obj"] == entry["bind"]["obj"]
-
-
-def test_a_co_signature_goes_a_day_after_its_release_moment(cal):
-    _auto(cal)
-    _put(cal, _entry(cal))
-    DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
-    os.unlink(os.path.join(cal.dir, "check-in", "auto", "ak_1.json"))
-    stray = os.path.join(cal.dir, "days", "auto", "ak_x.json")
-    RD.write_json(stray, {"obj": {}, "sig": "", "by": "day-signer"})     # nothing in the ledger signed it
-    later = NOW + HOUR + 24 * HOUR
-    assert DS.cosign(cal.dir, later, state_dir=cal.state_dir)["expired"] == 1 and _out(cal) is not None
-    assert not os.path.exists(stray)
-    assert DS.cosign(cal.dir, later + 1, state_dir=cal.state_dir)["expired"] == 1 and _out(cal) is None
-
-
-def _revoked(cal):
-    cal.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": None})
-
-
-def _flip(entry, path, value):
-    e = json.loads(json.dumps(entry))
-    o = e
-    for k in path[:-1]:
-        o = o[k]
-    o[path[-1]] = value
-    return e
-
-
-REFUSALS = ["extra_field", "another_ask_name", "card_kind", "bind_by_day_signer", "obj_extra_field", "obj_other_ask",
-            "parse_other_ask", "parse_other_asker", "to_other_person", "to_other_channel", "unconfirmed_cred",
-            "no_ask_lang", "no_approved", "row_by_another", "other_body", "at_after_slot", "at_in_the_future",
-            "slot_far_off", "slot_long_past", "stale_rows", "not_json",
-            # these change the chains, so they come last; once suspended, every voiding code still wins
-            "asker_suspended", "suspended_other_body", "undone", "asker_revoked", "stopped"]
-
-
-def _refusal(cal, good, case):
-    w = cal.w
-    obj = good["bind"]["obj"]
-    now, code = NOW, "auto_bind"
-    if case == "extra_field":
-        e = {**good, "note": 1}
-    elif case == "another_ask_name":
-        e = _flip(good, ("item", "ask"), "ak_2")
-    elif case == "card_kind":
-        e, code = {**good, "bind": w.signed("desk-core", "card", obj)}, "bad_component_signature"
-    elif case == "bind_by_day_signer":
-        e, code = {**good, "bind": w.signed("day-signer", "bind", obj)}, "wrong_signer"
-    elif case == "obj_extra_field":
-        e = {**good, "bind": w.signed("desk-core", "bind", {**obj, "note": 1})}
-    elif case == "obj_other_ask":
-        e = {**good, "bind": w.signed("desk-core", "bind", {**obj, "ask": "ak_2"})}
-    elif case == "parse_other_ask":
-        e = _entry(cal, item_over={"parse": w.parse("ab" * 32, RANGE, asker=ASKER, cred_sha256=CRED,
-                                                    ask_lang="en", ask_tz="UTC")})
-    elif case == "parse_other_asker":
-        e = _entry(cal, parse_kw={"asker": "as_lee"})
-    elif case == "to_other_person":
-        e = _entry(cal, obj_over={"to": {**TO, "person": OTHER}})
-    elif case == "to_other_channel":
-        e = _entry(cal, obj_over={"to": {**TO, "channel": "group"}})
-    elif case == "unconfirmed_cred":
-        e, code = _entry(cal, parse_kw={"cred_sha256": "c9" * 32}), "unconfirmed"
-    elif case == "no_ask_lang":
-        e = _entry(cal, parse_kw={"ask_lang": None})
-    elif case == "no_approved":
-        e, code = _entry(cal, item_over={"approved": None}), "first_ask"
-    elif case == "row_by_another":
-        rows = [dict(r) for r in good["item"]["rows"]]
-        rows[0] = w.signed("desk-core", "row", rows[0]["obj"])           # neither the day signer nor desk-export
-        e, code = _flip(good, ("item", "rows"), rows), "wrong_signer"
-    elif case == "other_body":
-        e = _entry(cal, body="Alex is free all week.")
-    elif case == "at_after_slot":
-        e = _entry(cal, item_over={"slot_at": NOW + 60_000}, obj_over={"at": NOW + 120_000})   # within the skew
-    elif case == "at_in_the_future":
-        e = _entry(cal, item_over={"slot_at": NOW + 2 * HOUR}, obj_over={"at": NOW + 6 * 60 * 1000})
-    elif case == "slot_far_off":
-        e = _entry(cal, item_over={"slot_at": NOW + 25 * HOUR})
-    elif case == "slot_long_past":
-        e = _entry(cal, item_over={"slot_at": NOW - 25 * HOUR}, obj_over={"at": NOW - 26 * HOUR})
-    elif case == "stale_rows":
-        e, code, now = good, "stale", NOW + 3 * HOUR
-    elif case == "not_json":
-        e, code = None, "malformed"
-    elif case == "asker_suspended":
-        e, code = good, "asker_suspended"
-        w.commit("askers", "asker.suspend", ASKER, {"asker": ASKER, "on": True})
-    elif case == "suspended_other_body":
-        e = _entry(cal, body="Alex is free all week.")
-    elif case == "undone":
-        e, code = good, "replay"
-        w.commit("release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
-    elif case == "asker_revoked":
-        e, code = good, "asker_revoked"
-        _revoked(cal)
-    else:
-        e, code = good, "stopped"
-        w.commit("release", "stop.all", "stop", {"on": True})
-    return e, code, now
-
-
-def test_the_day_signer_writes_nothing_for_an_answer_it_refuses(cal):
-    """One refusal per thing it checks (PROTOCOL.md §10 "The day signer's co-signature"); none spends a budget."""
-    _auto(cal)
-    good = _entry(cal)
-    path = os.path.join(cal.dir, "check-in", "auto", "ak_1.json")
-    for case in REFUSALS:
-        e, code, now = _refusal(cal, good, case)
-        if e is None:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            open(path, "w").write("{not json")
-        else:
-            _put(cal, e)
-        got = DS.cosign(cal.dir, now, state_dir=cal.state_dir)
-        assert got == {"signed": 0, "refused": {code: 1}, "expired": 0}, case
-        assert _out(cal) is None and not os.path.exists(os.path.join(cal.state_dir, "auto-ledger.json")), case
-
-
-def test_a_day_signer_whose_key_the_owner_did_not_enrol_co_signs_nothing(cal):
-    """A new key (the old one lost, or a stranger's) is not the enrolled day signer: no pass runs at all."""
-    _auto(cal)
-    _put(cal, _entry(cal))
-    os.unlink(os.path.join(cal.dir, "keys", DS.NAME, "key"))
-    with pytest.raises(RD.NotReady):
-        DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
-    assert _out(cal) is None and not os.path.exists(os.path.join(cal.state_dir, "auto-ledger.json"))
-
-
-def test_the_day_signer_trusts_its_own_head_only_under_its_enrolled_key(cal):
-    """cosign reads days/head.json back from disk, so it verifies it as any reader would: a head under another key,
-    or one whose signature no longer matches its obj, is no head, and nothing is fresh against it."""
-    import compkey
-    _auto(cal)
-    _put(cal, _entry(cal))
-    p = os.path.join(cal.dir, "days", "head.json")
-    good = json.load(open(p, encoding="utf-8"))
-    forged = compkey.sign_obj(P.new_key(), DS.NAME, "head", good["obj"])  # the same head, a key never enrolled
-    sig = bytearray(P.unb64u(good["sig"]))
-    sig[-1] ^= 1
-    flipped = {**good, "sig": P.b64u(bytes(sig))}                          # the enrolled key's head, one bit off
-    for bad in (forged, flipped):
-        RD.write_json(p, bad)
-        assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir) == {"signed": 0, "refused": {}, "expired": 0}
-        assert _out(cal) is None and not os.path.exists(os.path.join(cal.state_dir, "auto-ledger.json"))
-    RD.write_json(p, good)
-    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)["signed"] == 1
-
-
-def _ledger(cal):
-    return json.load(open(os.path.join(cal.state_dir, "auto-ledger.json"), encoding="utf-8"))
-
-
-def test_an_ask_the_ledger_already_counted_is_a_replay_even_after_its_bind_was_pruned(cal):
-    _auto(cal)
-    led = DS.AutoLedger(cal.state_dir)
-    led.ledger.asks["ak_1"] = NOW - HOUR
-    led.save()
-    _put(cal, _entry(cal))
-    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)["refused"] == {"replay": 1} and _out(cal) is None
-
-
-def test_the_ledger_forgets_a_bind_a_month_after_its_release_moment_and_never_re_signs_past_its_window(cal):
-    _auto(cal)
-    _put(cal, _entry(cal))
-    DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
-    os.unlink(os.path.join(cal.dir, "days", "auto", "ak_1.json"))
-    past = NOW + HOUR + DS.AUTO_KEEP_MS + 1                              # the same bind, past its keep window
-    assert DS.cosign(cal.dir, past, state_dir=cal.state_dir)["refused"] == {} and _out(cal) is None
-    assert "ak_1" in _ledger(cal)["binds"]
-    os.unlink(os.path.join(cal.dir, "check-in", "auto", "ak_1.json"))
-    DS.cosign(cal.dir, NOW + HOUR + DS.LEDGER_KEEP_MS + 1, state_dir=cal.state_dir)
-    assert _ledger(cal)["binds"] == {}
-
-
-def test_the_budget_is_spent_before_the_co_signature_is_written(cal, monkeypatch):
-    """A crash between the two leaves the days counted and no co-signature; the next pass writes it, counted once."""
-    _auto(cal)
-    _put(cal, _entry(cal))
-    real = DS.RD.write_json
-
-    def fail(path, obj):
-        if path.endswith(os.path.join("auto", "ak_1.json")):
-            raise OSError("disk full")
-        real(path, obj)
-    monkeypatch.setattr(DS.RD, "write_json", fail)
-    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir) == {"signed": 0, "refused": {"io": 1}, "expired": 0}
-    assert "ak_1" in _ledger(cal)["binds"] and len(_ledger(cal)["ledger"]["released"]) == 1 and _out(cal) is None
-    monkeypatch.setattr(DS.RD, "write_json", real)
-    assert DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir)["refused"] == {}
-    assert _out(cal) is not None and len(_ledger(cal)["ledger"]["released"]) == 1
-
-
-def test_a_co_signature_written_again_passes_every_check_again(cal):
-    """The re-sign path (the co-signature's file gone, the same bind) relaxes only the replay of its own ask: a
-    suspension or a revoked approval key since blocks it."""
-    from release_world import key
-    _auto(cal)
-    w = cal.w
-    tablet = key("w:tablet")
-    kid = P.key_id(P.pub_of(tablet))
-    w.commit("approvers", "approver.add", kid, {"key": kid, "pub": P.pub_of(tablet), "kind": "hardware"})
-    _accept(cal)
-    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
-    entry = _entry(cal, item_over={"approved": w.approved(TO, signer=tablet)})
-    _put(cal, entry)
-    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)["signed"] == 1
-    target = os.path.join(cal.dir, "days", "auto", "ak_1.json")
-    os.unlink(target)
-    w.commit("askers", "asker.suspend", ASKER, {"asker": ASKER, "on": True})
-    assert DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir)["refused"] == {"asker_suspended": 1}
-    assert _out(cal) is None
-    w.commit("askers", "asker.suspend", ASKER, {"asker": ASKER, "on": False})
-    w.commit("approvers", "approver.revoke", kid, {"key": kid})
-    assert DS.cosign(cal.dir, NOW + 2000, state_dir=cal.state_dir)["refused"] == {"first_ask": 1}
-    assert _out(cal) is None and len(_ledger(cal)["ledger"]["released"]) == 1
-
-
-def test_a_check_in_file_taken_back_mid_pass_is_skipped_and_the_pass_goes_on(cal, monkeypatch):
-    _auto(cal)
-    _put(cal, _entry(cal))
-    real = DS.auto_requests
-    monkeypatch.setattr(DS, "auto_requests", lambda d: [("ak_0", os.path.join(d, "check-in", "auto", "ak_0.json"))]
-                        + real(d))
-    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir) == {"signed": 1, "refused": {}, "expired": 0}
-
-
-def test_one_writer_at_a_time_and_only_the_service_co_signs(cal, monkeypatch):
-    """M2: the ledger is read and written whole, so cosign and run hold day-signer/.lock, exclusively; and only
-    --serve co-signs: a one-shot run beside the service never does. No timing: each pass stops inside the lock on an
-    Event the test holds, and while it is there no other taker, exclusive or shared, gets the lock."""
+def test_one_writer_at_a_time(cal, monkeypatch):
+    """M2: a run holds day-signer/.lock, exclusively. No timing: the run stops inside the lock on an Event the test
+    holds, and while it is there no other taker, exclusive or shared, gets the lock."""
     import fcntl
     import threading
-    _auto(cal)
-    _put(cal, _entry(cal))
+    cal.ready()
     lock = os.path.join(cal.state_dir, ".lock")
-    for inner, outer in (("_cosign", lambda: DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)),
-                         ("_run", lambda: DS.run(cal.dir, NOW, state_dir=cal.state_dir))):
-        inside, release, done = threading.Event(), threading.Event(), []
-        monkeypatch.setattr(DS, inner, lambda *a, **k: (inside.set(), release.wait(60), done.append(1)))
-        t = threading.Thread(target=outer)
-        t.start()
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            assert inside.wait(60), inner                          # the pass is inside the lock now
-            for mode in (fcntl.LOCK_EX, fcntl.LOCK_SH):
-                with pytest.raises(BlockingIOError):
-                    fcntl.flock(fd, mode | fcntl.LOCK_NB)           # a second pass cannot get in, nor a reader
-        finally:
-            release.set()
-            t.join(60)
-        assert done == [1] and not t.is_alive(), inner
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)              # and the pass let go of it when it ended
-        os.close(fd)
-    calls = []
-    monkeypatch.setattr(DS, "run", lambda *a, **k: {"people": 0, "flags": 0, "export_seq": 0})
-    monkeypatch.setattr(DS, "cosign", lambda *a, **k: calls.append(1))
-    assert DS.main(["--circles", cal.dir]) == 0 and calls == []
+    inside, release, done = threading.Event(), threading.Event(), []
+    monkeypatch.setattr(DS, "_run", lambda *a, **k: (inside.set(), release.wait(60), done.append(1)))
+    t = threading.Thread(target=lambda: DS.run(cal.dir, NOW, state_dir=cal.state_dir))
+    t.start()
+    os.makedirs(cal.state_dir, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        assert inside.wait(60)                                 # the run is inside the lock now
+        for mode in (fcntl.LOCK_EX, fcntl.LOCK_SH):
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)           # a second pass cannot get in, nor a reader
+    finally:
+        release.set()
+        t.join(60)
+    assert done == [1] and not t.is_alive()
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)              # and the run let go of it when it ended
+    os.close(fd)
 
 
-def _resign_setup(cal):
-    _auto(cal)
-    _put(cal, _entry(cal))
-    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)["signed"] == 1
-    os.unlink(os.path.join(cal.dir, "days", "auto", "ak_1.json"))
-
-
-def test_a_re_sign_counts_its_own_days_once_so_a_budget_it_filled_exactly_still_holds(cal, monkeypatch):
-    """The re-sign is checked against the ledger without its own bind (_without), not against the ledger that
-    already counts it."""
-    _resign_setup(cal)
-    led = DS.AutoLedger(cal.state_dir)
-    days = led.binds["ak_1"]["days"]
-    assert len(led.ledger.released) == 1 and DS._without(led, led.binds["ak_1"]).released == []
-    assert len(led.ledger.released) == 1                                   # a copy, not the ledger
-    real = S.ReleaseState.budget
-    monkeypatch.setattr(S.ReleaseState, "budget", lambda self, p, circle=None: {**real(self, p, circle),
-                                                                                  "days_month": days, "gate_share": 100})
-    r = DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir)
-    assert r["refused"] == {} and _out(cal) is not None
-
-
-def test_a_re_sign_of_an_ask_the_owner_took_back_since_is_refused(cal):
-    """Only the ledger half of the replay rule is relaxed for a re-sign: asks.undo still holds."""
-    _resign_setup(cal)
-    cal.w.commit("release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
-    r = DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir)
-    assert r["refused"] == {"replay": 1} and _out(cal) is None
-
-
-def test_a_deeply_nested_check_in_file_costs_one_entry_not_the_pass(cal):
-    """json raises RecursionError on deep nesting: counted as malformed, and the other entries still go."""
-    _auto(cal)
-    _put(cal, _entry(cal))
-    with open(os.path.join(cal.dir, "check-in", "auto", "ak_0.json"), "w") as f:
-        f.write("[" * 200000 + "]" * 200000)
-    r = DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
-    assert r["signed"] == 1 and r["refused"] == {"malformed": 1} and _out(cal) is not None
-
-
-def test_the_service_beats_co_signs_and_recomputes_on_a_change(cal, tmp_path, monkeypatch):
-    """`--serve`: a pass co-signs and touches the heartbeat; a full run comes first, again after RECOMPUTE_S, and at
-    once when log/ changes. `--check` passes only while the heartbeat is younger than HEARTBEAT_MAX_S."""
-    _auto(cal)
-    _put(cal, _entry(cal))
+def test_the_service_beats_and_recomputes_on_a_change(cal, tmp_path, monkeypatch):
+    """`--serve`: every pass touches the heartbeat; a full run comes first, again after RECOMPUTE_S, and at once when
+    log/ changes. `--check` passes only while the heartbeat is younger than HEARTBEAT_MAX_S."""
+    cal.ready()
     runs, passes = [], []
-    monkeypatch.setattr(DS, "run", lambda d, *a, **k: runs.append(1) or
-                        {"people": 0, "flags": 0, "export_seq": 0})
-    monkeypatch.setattr(DS, "cosign", lambda d, *a, **k: passes.append(1) or
-                        {"signed": 0, "refused": {}, "expired": 0})
+    monkeypatch.setattr(DS, "run", lambda d, *a, **k: runs.append(1) or {"people": 0, "export_seq": 0})
     t = [0.0]
     beat = str(tmp_path / "heartbeat")
     script = {2: lambda: cal.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "de"})}
 
     def sleep(s):
+        passes.append(1)
         t[0] += s
         script.get(len(passes), lambda: None)()
     DS.serve(cal.dir, beat, stop=lambda: len(passes) >= 7 or t[0] > 100, sleep=sleep, clock=lambda: t[0],
@@ -1563,6 +1105,27 @@ def test_the_service_beats_co_signs_and_recomputes_on_a_change(cal, tmp_path, mo
     os.utime(beat, (old, old))
     assert not DS.heartbeat_ok(beat) and DS.main(["--check", beat]) == 1
     assert DS.main(["--check", str(tmp_path / "none")]) == 1
+
+
+def test_a_day_signer_whose_key_the_owner_did_not_enrol_signs_nothing(cal):
+    """A new key (the old one lost, or a stranger's) is not the enrolled day signer: a run signs no row, no head."""
+    cal.ready()
+    cal.write_calendar()
+    _accept(cal)
+    os.unlink(os.path.join(cal.dir, "keys", DS.NAME, "key"))
+    with pytest.raises(RD.NotReady):
+        DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert not os.path.exists(os.path.join(cal.dir, "days", "head.json"))
+    assert not os.path.exists(os.path.join(cal.dir, "days", PERSON))
+
+
+def test_the_genesis_wakes_the_day_signer(cal):
+    """A service started before the genesis takes its first marks at the next poll after it, not a quarter of an
+    hour on."""
+    key = DS._watch_key(cal.dir)
+    g = os.path.join(cal.dir, "anchor", "genesis.cbor")
+    os.utime(g, ns=(os.stat(g).st_mtime_ns + 10**9,) * 2)
+    assert DS._watch_key(cal.dir) != key
 
 
 @pytest.mark.parametrize("tz,fetched,last,evening", [
@@ -1618,14 +1181,6 @@ def test_a_run_signs_no_day_past_the_fetch_s_own_end(cal):
 
 
 # ------------------------------------------------------------------------------------------------ his days
-# the his-days statement (frontdesk/hisdays.py; tests/test_circles_his_days.py has the decided cases)
-
-ASK_ID, TOKYO_ASK = "ak_tokyo", {"text": "Is Alex free on Wednesday?", "owner_only": False, "lang": "en",
-                                 "tz": "Asia/Tokyo"}
-MIN = 60_000
-WEDNESDAY = [{"intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"}, "slot": None,
-              "topic": None}]
-
 
 def _home(cal, tz):
     cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": tz, "days": {}}))})
@@ -1641,150 +1196,6 @@ def _run(cal, now=NOW) -> dict:
     """A run of the day signer once the owner has signed the current heads."""
     _accept(cal)
     return DS.run(cal.dir, now, state_dir=cal.state_dir)
-
-
-def _parse(cal, asks=WEDNESDAY, signer="desk-llm-proxy", **kw):
-    p = cal.w.parse(P.ask_sha256(TOKYO_ASK), asks, **{"asker": "as_kim", "cred_sha256": "c1" * 32, "ask_lang": "en",
-                                                      "ask_tz": "Asia/Tokyo", **kw})
-    return cal.w.signed(signer, "parse", p["obj"]) if signer != "desk-llm-proxy" else p
-
-
-def _request(cal, parse, ask=ASK_ID, **over):
-    d = os.path.join(cal.dir, "check-in", "hisdays")
-    os.makedirs(d, exist_ok=True)
-    RD.write_json(os.path.join(d, f"{ask}.json"), {"person": PERSON, "ask": ask, "asked_at": NOW - 2 * HOUR,
-                                                    "reading": {"parse": parse}, **over})
-
-
-def _statement(cal, ask=ASK_ID, person=PERSON):
-    p = os.path.join(cal.dir, "days", "hisdays", f"{person}_{ask}.json")
-    if not os.path.exists(p):
-        return None
-    with open(p, encoding="utf-8") as f:
-        signed = json.load(f)
-    return S._signed(signed, "hisdays", S.release_state(cal.w.state()), "day-signer")
-
-
-def test_the_day_signer_states_his_days_from_the_reading_it_verified(cal):
-    """A question from Tokyo about Wednesday: his Wednesday in Berlin, said as his, his Tuesday left out. The
-    statement is the one every sender takes for this question (hisdays_code), and it goes when the request goes."""
-    _ready(cal)
-    parse = _parse(cal)
-    _request(cal, parse)
-    assert _run(cal)["statements"] == 1
-    obj = _statement(cal)
-    assert obj["parts"] == [{"n": 0, "dates": ["2027-01-13"], "cut": {}, "dropped": ["2027-01-12"],
-                             "name_place": True, "whole": False, "reason": None}]
-    question = {"ask": ASK_ID, "ask_sha256": P.ask_sha256(TOKYO_ASK), "asked_at": NOW - 2 * HOUR, "tz": "Asia/Tokyo"}
-    reading = {"kind": "proxy", "sha256": P.dhash(parse["obj"])}
-    assert S.hisdays_code(obj, question, PERSON, reading, ["availability"]) == "ok"
-    os.unlink(os.path.join(cal.dir, "check-in", "hisdays", f"{ASK_ID}.json"))
-    _run(cal)
-    assert _statement(cal) is None
-
-
-@pytest.mark.parametrize("asked, tz", [
-    ({"intent": "availability", "range": {"from": "9999-12-30", "to": "9999-12-31"}, "slot": None, "topic": None},
-     "Asia/Tokyo"),
-    ({"intent": "meeting_request", "range": None, "slot": {"start": "9999-12-31T10:00", "minutes": 60},
-      "topic": None}, "Asia/Tokyo"),
-    ({"intent": "availability", "range": {"from": "0001-01-01", "to": "0001-01-01"}, "slot": None, "topic": None},
-     "America/New_York")])                       # his first date is then the very first one, and he has a country
-def test_a_question_at_the_calendar_s_end_stops_no_statement(cal, asked, tz):
-    """A reading about the first or last days Python can hold (one the proxy no longer signs, signed before it
-    refused them): the day signer refuses that one request and states the others, run after run."""
-    _ready(cal)
-    edge = _parse(cal, [asked], ask_tz=tz)
-    with pytest.raises(S.Refusal, match="bad_parse"):           # refused as a reading, before any of his days
-        S.check_parse(edge["obj"]["parse"])
-    _request(cal, edge, ask="ak_edge")
-    _request(cal, _parse(cal))
-    for _ in range(2):
-        assert _run(cal)["statements"] == 1
-        assert _statement(cal, "ak_edge") is None and _statement(cal)["parts"][0]["dates"] == ["2027-01-13"]
-
-
-def test_desk_core_cannot_tell_the_day_signer_another_zone_or_time(cal):
-    """The zone and the time come from the signed reading alone: a request that names others changes nothing."""
-    _ready(cal)
-    _request(cal, _parse(cal), asked_at=NOW - 30 * HOUR, asker_tz="Europe/Berlin", tz="Europe/Berlin")
-    _run(cal)
-    obj = _statement(cal)
-    assert obj["asked_at"] == NOW - 2 * HOUR and obj["asker_tz"] == "Asia/Tokyo"
-    assert obj["parts"][0]["name_place"] is True
-
-
-@pytest.mark.parametrize("how", ["another signer", "changed after signing", "another question", "for another person"])
-def test_no_statement_from_a_reading_the_proxy_did_not_sign_for_it(cal, how):
-    _ready(cal)
-    parse = _parse(cal, signer="desk-core") if how == "another signer" else _parse(cal)
-    if how == "changed after signing":
-        parse = {**parse, "obj": {**parse["obj"], "ask_tz": "Europe/Berlin"}}
-    if how == "another question":
-        _request(cal, parse, ask="ak_other")
-        os.rename(os.path.join(cal.dir, "check-in", "hisdays", "ak_other.json"),
-                  os.path.join(cal.dir, "check-in", "hisdays", f"{ASK_ID}.json"))
-    elif how == "for another person":
-        _request(cal, parse, person="pe_nobody")
-    else:
-        _request(cal, parse)
-    assert _run(cal)["statements"] == 0
-    assert _statement(cal) is None and _statement(cal, person="pe_nobody") is None
-
-
-def test_a_reading_made_before_the_update_counts_for_its_own_question_only(cal):
-    """A reading with no `asked_at` (made before the field came) stands for desk-core's time of the question when it
-    was made at most 5 minutes before it, as the senders take it; an older one stands for no question."""
-    _ready(cal)
-    parse = _parse(cal)
-    old = cal.w.signed("desk-llm-proxy", "parse", {k: v for k, v in parse["obj"].items() if k != "asked_at"})
-    _request(cal, old, asked_at=NOW + 4 * MIN)
-    _run(cal)
-    assert _statement(cal)["asked_at"] == NOW + 4 * MIN
-    _request(cal, old, asked_at=NOW + 6 * MIN)
-    _run(cal)
-    assert _statement(cal) is None
-
-
-def test_every_part_that_tells_days_has_an_entry_in_order(cal):
-    """A meeting is all in his parts of the day or not answered; a part with no dates has no draft; a part that
-    tells no days has no entry (the senders check exactly these)."""
-    _ready(cal)
-    asks = [{"intent": "recommendation", "range": None, "slot": None, "topic": None},
-            {"intent": "meeting_request", "range": None, "slot": {"start": "2027-01-14T03:00", "minutes": 60},
-             "topic": None},                                           # 19:00 his Wednesday
-            {"intent": "whereabouts", "range": None, "slot": None, "topic": None}]
-    _request(cal, _parse(cal, asks))
-    _run(cal)
-    parts = _statement(cal)["parts"]
-    assert [p["n"] for p in parts] == [1, 2]
-    assert parts[0]["dates"] == ["2027-01-13"] and parts[0]["reason"] is None and parts[0]["name_place"] is False
-    assert parts[1]["reason"] == "no_range" and parts[1]["dates"] == []
-    asks[1]["slot"] = {"start": "2027-01-14T06:30", "minutes": 60}     # 22:30 his time: half of it at night
-    _request(cal, _parse(cal, asks))
-    _run(cal)
-    assert _statement(cal)["parts"][0]["reason"] == "night"
-
-
-def test_no_place_is_named_where_his_country_has_several_clocks_or_none(cal):
-    """Home in Madrid (the Canaries an hour behind) or in UTC (no country): the Tokyo Wednesday can't be told as his."""
-    for tz in ("Europe/Madrid", "UTC"):
-        _ready(cal, tz)
-        _request(cal, _parse(cal))
-        _run(cal)
-        assert _statement(cal)["parts"][0]["reason"] == "two_days", tz
-
-
-@pytest.mark.parametrize("contours", [("ct_open",), ("ct_never",)])
-def test_a_day_he_is_away_is_not_told_as_his(cal, contours):
-    """A trip the circle sees, or one it may not see: either way the day is not said to be in Germany."""
-    _ready(cal)
-    _trip(cal, "2027-01-25", "2027-01-27", contours=contours)
-    asks = [{"intent": "availability", "range": {"from": "2027-01-26", "to": "2027-01-26"}, "slot": None,
-             "topic": None}]
-    _request(cal, _parse(cal, asks))
-    _run(cal)
-    assert _statement(cal)["parts"][0]["reason"] == "away"
 
 
 def test_a_day_row_names_his_country_only_where_it_may(cal):
@@ -1826,25 +1237,6 @@ def test_the_kept_slot_counts_from_his_midnight_after_a_short_day(cal):
     assert out["people"][PERSON]["days"][1]["date"] == "2027-03-29"
 
 
-def test_the_statement_is_signed_fresh_like_every_row(cal):
-    _ready(cal)
-    _request(cal, _parse(cal))
-    _run(cal)
-    obj = _statement(cal)
-    with open(os.path.join(cal.dir, "days", PERSON, "manifest.json"), encoding="utf-8") as f:
-        m = json.load(f)["obj"]
-    assert {k: obj[k] for k in ("export_seq", "heads", "not_after")} == {k: m[k] for k in
-                                                                         ("export_seq", "heads", "not_after")}
-    assert obj["id"] == f"h:{PERSON}:{ASK_ID}" and obj["at"] == NOW
-
-
-def test_a_his_days_request_wakes_the_day_signer(cal):
-    """desk-core's request is answered at the next poll, not at the next recompute a quarter of an hour on."""
-    key = DS._watch_key(cal.dir)
-    _request(cal, _parse(cal))
-    assert DS._watch_key(cal.dir) != key
-
-
 def test_a_trip_goes_through_one_circle_that_has_its_part_on_at_that_circles_whereabouts(cal):
     """Circles are independent sets. Someone in a circle that tells where he is but has the trip's part off, and in
     one that has the part on but tells nothing of where he is, gets no trip: its days are plain busy. Once a circle
@@ -1859,7 +1251,6 @@ def test_a_trip_goes_through_one_circle_that_has_its_part_on_at_that_circles_whe
         "intents": {"availability": "free_busy_travel_day"}})
     cal.w.commit("release", "circle.members", f"members:{CIRCLE2}", {"circle": CIRCLE2, "people": [OTHER, PERSON]})
     out = cal.compute()
-    assert out["people"][PERSON]["pol"]["where"] == "country" and "ct_work" in out["people"][PERSON]["pol"]["contours"]
     assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
     cal.w.commit("release", "policy.set", f"policy:{CIRCLE}", {
         "circle": CIRCLE, "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False,

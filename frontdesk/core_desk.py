@@ -1198,8 +1198,8 @@ class Desk:
         store = ReleaseStore(self.dir, st.components, self.clock())
         person = r["person"]
         rel = SND.release_state(st)
-        # the proxy's own reading, where an automatic circle may answer the ask: the draft is then written from that
-        # circle's own policy, as the senders check it, and the proxy picks the same (sender.draft_policy)
+        # the proxy's own reading, handed to the drafter; the policy is the union of the person's circles either way
+        # (sender.draft_policy), as the proxy picks it
         reading = self._auto_reading(r, o)
         policy = SND.draft_policy(rel, person, ((reading or {}).get("obj") or {}).get("parse"))
         unticked = DS.not_ticked(policy)
@@ -1232,9 +1232,8 @@ class Desk:
                 "policy": P.dhash(json.loads(json.dumps(policy, sort_keys=True, default=sorted)))}
 
     def _auto_reading(self, r, o: dict) -> dict | None:
-        """The proxy-signed parse an automatic answer is read from (sender.check_auto takes no other), handed to the
-        drafter with the rows: a link ask's, never one he substituted a reading for (that one never goes by itself);
-        else None, and the draft is written from the union of the person's circles."""
+        """The proxy-signed parse handed to the drafter with the rows: a link ask's, never one he substituted a
+        reading for; else None. The draft is written from the union of the person's circles either way."""
         if channel_of(r) != "link" or self.view().substitutes.get(r["id"]) is not None:
             return None
         return o.get("parse")

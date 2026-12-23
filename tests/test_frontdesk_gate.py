@@ -505,10 +505,9 @@ def test_minimum_heads_refuse_older_slices(w):
 def test_the_narrowing_path_takes_only_narrowings_signed_by_a_valid_approver(w):
     with pytest.raises(G.Refuse):
         w.gate.narrow(w.narrow("policy.widen", {"circle": "ci_friends"}))
-    with pytest.raises(G.Refuse):
-        w.gate.narrow(w.narrow("auto_switch.set", {"circle": "ci_friends", "intent": "availability", "on": True}))
-    assert w.gate.narrow(w.narrow("auto_switch.set", {"circle": "ci_friends", "intent": "availability",
-                                                      "on": False})) == 1
+    for on in (True, False):                     # the automatic switch is gone: neither form is a narrowing now
+        with pytest.raises(G.Refuse):
+            w.gate.narrow(w.narrow("auto_switch.set", {"circle": "ci_friends", "intent": "availability", "on": on}))
     with pytest.raises(G.Refuse):
         w.gate.narrow(w.narrow("stop.all", {}, key=P.new_key()))
     s = w.narrow("stop.all", {})

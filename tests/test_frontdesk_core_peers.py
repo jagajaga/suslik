@@ -49,7 +49,6 @@ def bind(kit, peer, ours="ab" * 32):
     """The owner's peer binding and our own root pin, as the peers module appends them."""
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
-    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
     kit.owner.commit("askers", "root.pin", ours, {})
     kit.owner.commit("askers", "asker.peer", PEER_ASKER, {"person": kit.person, "root": peer.fp})
     return ours

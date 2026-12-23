@@ -47,8 +47,8 @@ The rules, each fail-closed:
   and not dropped is listed in `days/found.json`, signed or held, for Settings' "Not right?".
 
 `--serve` is how it runs (a service, the circles design §7.4): it signs everything afresh every 15 minutes and at
-once when `log/` or `calendar/` changes, and touches the `--heartbeat` file on every pass; `--check FILE` exits 0
-while that file is younger than 120 seconds. Run with no arguments it signs the rows and head once (for tests
+once when the genesis, `log/` or `calendar/` changes, and touches the `--heartbeat` file on every pass; `--check FILE`
+exits 0 while that file is younger than 120 seconds. Run with no arguments it signs the rows and head once (for tests
 and by hand). Every pass that writes holds `day-signer/.lock`, so two of them never interleave.
 """
 from __future__ import annotations
@@ -304,13 +304,6 @@ def blocks_trip(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
     return False
 
 
-def model_labelled(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
-    """Unsorted, or labelled by the floor or the model rather than by the owner himself: a pattern of these blocks
-    automatic sending until he marks the series "may show" (§7.6, phase 3; no such mark exists yet, so it blocks)."""
-    lab = labels.get(e.get("id"))
-    return lab is None or lab.get("by") != "owner" or blocks_trip(e, labels, rel)
-
-
 def load_labels(labels_dir: str) -> dict:
     """labels/labels.db rows of kind `event`, by event id (contour-label's snapshot, opened read-only)."""
     path = os.path.join(labels_dir, "labels.db")
@@ -334,11 +327,11 @@ def load_labels(labels_dir: str) -> dict:
 
 
 class Interval:
-    __slots__ = ("a", "b", "own", "hidden", "all_day", "trip_block", "model")
+    __slots__ = ("a", "b", "own", "hidden", "all_day", "trip_block")
 
-    def __init__(self, a, b, own, hidden, all_day, trip_block=False, model=False):
+    def __init__(self, a, b, own, hidden, all_day, trip_block=False):
         self.a, self.b, self.own, self.hidden, self.all_day = a, b, own, hidden, all_day
-        self.trip_block, self.model = trip_block, model
+        self.trip_block = trip_block
 
 
 def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseState, tz: ZoneInfo) -> list[Interval]:
@@ -362,8 +355,7 @@ def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseSt
         own = all(by_him(c, cls_of.get(c.get("calendar_id"))) for c in cnt) \
             and not (e.get("others") or 0) and not shared
         hidden = not own or hidden_by_label(e, labels, rel)
-        out.append(Interval(a, b, own, hidden, bool(e.get("all_day")), trip_block=blocks_trip(e, labels, rel),
-                            model=model_labelled(e, labels, rel)))
+        out.append(Interval(a, b, own, hidden, bool(e.get("all_day")), trip_block=blocks_trip(e, labels, rel)))
     for s in ch["slots"]:
         try:
             start = dt.datetime.fromisoformat(s["start"]).replace(tzinfo=ZoneInfo(s.get("tz") or str(tz)))
@@ -921,9 +913,10 @@ def _files(d: str) -> set:
 # ------------------------------------------------------------------------------------------------ the service
 
 def _watch_key(circles_dir: str, cal_dir: str | None = None) -> tuple:
-    """What a change in `log/` or `calendar/` changes: each file's name, size and mtime."""
+    """What a change in `anchor/` (the genesis), `log/` or `calendar/` changes: each file's name, size and mtime."""
     key = []
-    for d in (os.path.join(circles_dir, "log"), cal_dir or os.path.join(circles_dir, "calendar")):
+    for d in (os.path.join(circles_dir, "anchor"), os.path.join(circles_dir, "log"),
+              cal_dir or os.path.join(circles_dir, "calendar")):
         key += _stats(d)
     return tuple(sorted(key))
 
@@ -957,7 +950,7 @@ def heartbeat_ok(heartbeat: str, now_s: float | None = None) -> bool:
 def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.sleep, clock=time.monotonic,
           poll_s: float = POLL_S, recompute_s: float = RECOMPUTE_S) -> None:
     """The day signer as a service: look every `poll_s`, and sign rows and the head every `recompute_s` or at
-    once when `log/` or `calendar/` changed. A set-up dated a moment ahead of this clock is
+    once when the genesis, `log/` or `calendar/` changed. A set-up dated a moment ahead of this clock is
     tried again at every poll: nothing changes when its time comes. `stop()` ends it (SIGTERM in main)."""
     stop = stop or (lambda: False)
     last_full, last_key, early = None, None, False

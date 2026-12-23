@@ -596,7 +596,6 @@ def test_a_hold_lifted_while_a_new_ask_is_held_releases_that_ask_too(kit):
     import threading
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
-    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
     kit.desk._alert(kit.person, "sweep")
     first = kit.ask()[0]
     kit.desk.process_pending()

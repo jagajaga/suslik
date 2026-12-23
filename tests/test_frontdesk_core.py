@@ -24,7 +24,6 @@ def kit(tmp_path):
 def ready_ask(kit, **kw):
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
-    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
     ask_id, s, out = kit.ask(**kw)
     assert s == 200, out
     kit.desk.process_pending()

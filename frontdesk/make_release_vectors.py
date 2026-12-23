@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Writes the release path's shared vectors: frontdesk/vectors/canonical.json (the body canonical form),
-render.json (template bodies, byte for byte), sender-checks.json (what a sender accepts and refuses) and
-askers-fold.json (the askers chain's fold every reader shares), approvers-fold.json (the approvers chain's
-72-hour rules every chain reader applies), hisdays.json (the day signer's his-days statement as the senders check it)
-and ticks.json (a circle's ticks and the records they sign, by frontdesk/circle_parts.json).
+sender-checks.json (what a sender accepts and refuses), askers-fold.json (the askers chain's fold every reader
+shares), approvers-fold.json (the approvers chain's 72-hour rules every chain reader applies), hisdays.json (a home
+zone's country and the days a manifest holds) and ticks.json (a circle's ticks and the records they sign, by frontdesk/circle_parts.json).
 
     python3 frontdesk/make_release_vectors.py [--check]
 
