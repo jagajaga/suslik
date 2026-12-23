@@ -859,7 +859,7 @@ export class Bridge extends EventEmitter {
    * A finished run's rows read again a moment later: OpenClaw sends a reply's transcript row first and adds
    * its files (managed media) to the row afterwards, without another event, so they would never arrive.
    */
-  recheckRun (chatId, runId) {
+  recheckRun (chatId, runId, finished) {
     for (const ms of this.config?.filesRecheckMs || []) {
       const t = setTimeout(async () => {
         const chat = this.store.chatById(chatId);
@@ -868,6 +868,10 @@ export class Bridge extends EventEmitter {
           const r = await this.oc.request('chat.history', { sessionKey: chat.session_key, agentId: this.agentId, limit: 30 });
           for (const row of r?.messages || []) {
             if (row?.role === 'assistant' && row.__openclaw?.runId === runId) this.ingestRow(this.store.chatById(chatId), row);
+          }
+          // Some runtimes omit tool details on the socket. Only recheck the run that just finished.
+          if (finished) for (const row of r?.messages || []) {
+            if (row?.role === 'toolResult' && row.__openclaw?.runId === runId) this.cards?.attachMcpConnect(chat, runId, row);
           }
         } catch (e) {
           this.log(`recheck ${chatId}: ${e.message}`);
@@ -964,6 +968,11 @@ export class Bridge extends EventEmitter {
           this.onActivityRow(chat, p);
           const msg = this.ingestRow(chat, p.message);
           const run = p.message?.__openclaw?.runId && this.runs.get(p.message.__openclaw.runId);
+          if (run?.chatId === chat.id && p.message.role === 'toolResult' && p.message.details?.mcpConnect &&
+              !p.isHeartbeat && (!p.runId || p.runId === p.message.__openclaw.runId)) {
+            const { toolName, toolCallId, isError, details } = p.message;
+            (run.connect ||= new Map()).set(toolCallId, { toolName, toolCallId, isError, details: { mcpConnect: details.mcpConnect } });
+          }
           if (run && msg && p.message.role === 'assistant' && run.msgId === msg.id) {
             run.msgId = null; // the transcript owns this text now; more text means a new bubble
           }
@@ -1157,11 +1166,14 @@ export class Bridge extends EventEmitter {
         this.cards?.attachPending(chat.id, p.runId);
         this.widgets?.attachPending(chat.id, p.runId);
         this.macTools?.attachPending(chat.id, p.runId);
+        if (p.state === 'final' && run.chatId === chat.id && run.connect) {
+          for (const row of run.connect.values()) this.cards?.attachMcpConnect(chat, p.runId, row);
+        }
         // The steps belong to the run's first reply bubble ("Thought for N s" above it).
         const reply = this.store.db.prepare('SELECT id FROM messages WHERE chat_id = ? AND run_id = ? AND role = \'assistant\' AND hidden = 0 ORDER BY id LIMIT 1').get(chat.id, p.runId);
         this.activity.finish(p.runId, { messageId: reply?.id ?? null });
         this.mirror?.runFinished(chat.id, p.runId);
-        if (p.state !== 'error') this.recheckRun(chat.id, p.runId);
+        if (p.state !== 'error') this.recheckRun(chat.id, p.runId, p.state === 'final');
         this.emitTyping(chat.id, false);
         this.emitChat(this.store.chatById(chat.id));
         break;

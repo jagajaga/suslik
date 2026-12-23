@@ -508,6 +508,29 @@ export class Cards {
     return id;
   }
 
+  /**
+   * OpenClaw delivers MCP sign-in as a structured tool result. Use the existing link button
+   * on the owner's reply only. No answer is expected, so keep it out of the bot's lookup
+   * table, answer prompts, and Telegram's mirrored cards.
+   */
+  attachMcpConnect (chat, runId, row) {
+    if (chat.origin !== 'app' || chat.deleted || !runId || row.isError || !row.toolCallId || row.__openclaw?.isHeartbeat) return;
+    const { serverName, authorizationUrl } = row.details?.mcpConnect || {};
+    if (typeof serverName !== 'string' || !/^[a-zA-Z0-9._-]{1,48}$/.test(serverName) || row.toolName !== serverName + '__connect') return;
+    if (typeof authorizationUrl !== 'string' || authorizationUrl.length > 8192 || /[\\\s]/.test(authorizationUrl)) return;
+    const url = URL.parse(authorizationUrl);
+    if (!url || url.protocol !== 'https:' || url.username || url.password) return;
+
+    const id = 'c_' + crypto.createHash('sha256').update(JSON.stringify([chat.id, runId, serverName])).digest('hex').slice(0, 12);
+    const replies = this.db.prepare("SELECT id, card FROM messages WHERE chat_id = ? AND run_id = ? AND role = 'assistant' AND hidden = 0 AND streaming = 0 ORDER BY id DESC").all(chat.id, runId);
+    if (!replies.length || replies.some((m) => m.card && JSON.parse(m.card).id === id)) return;
+
+    const label = 'Connect ' + (serverName === 'pandadoc' ? 'PandaDoc' : serverName);
+    const card = { id, kind: 'buttons', title: label, state: 'open', options: [{ id: 'connect', label, style: 'primary', url: authorizationUrl }] };
+    const target = replies[0].card ? this.store.addMessage(chat.id, { role: 'assistant', text: label, runId }) : replies[0];
+    this.bridge.emitMessage(this.store.updateMessage(chat.id, target.id, { card: JSON.stringify(card) }));
+  }
+
   /** A run ended: its waiting cards go onto its last reply (a card-only message when it wrote none). */
   attachPending (chatId, runId, { force = false } = {}) {
     const pending = this.db.prepare('SELECT * FROM cards WHERE chat_id = ? AND message_id IS NULL ORDER BY created_at, rowid').all(chatId)

@@ -511,3 +511,83 @@ test('reject malformed galleries before attachment', () => {
   }
   assert.equal(normalizeCard({ ...DRAFT, media: Array(20).fill(image) }).media.length, 20);
 });
+
+const signIn = 'https://app.pandadoc.com/oauth2/authorize?state=synthetic-state&redirect_uri=https%3A%2F%2Fexample.test';
+const connectRow = (overrides = {}) => ({
+  role: 'toolResult', toolName: 'pandadoc__connect', toolCallId: 'p1', isError: false,
+  content: [{ type: 'text', text: 'Private tool response' }],
+  details: { mcpConnect: { serverName: 'pandadoc', authorizationUrl: signIn } },
+  __openclaw: { runId: 'r1' }, ...overrides,
+});
+
+async function liveSignIn () {
+  const env = setup();
+  const { oc, bridge, store } = env;
+  oc.connect();
+  await settle();
+  const { id } = await bridge.createChat('');
+  await bridge.sendText(id, { clientId: 'r1', text: 'Open my document' });
+  const chat = store.chatById(id);
+  const turn = { runId: 'r1', sessionKey: chat.session_key };
+  oc.push('chat', { ...turn, state: 'status' });
+  const live = (message) => oc.push('session.message', { ...turn, message });
+  const end = (state = 'final') => oc.push('chat', { ...turn, state, message: { role: 'assistant', content: [{ type: 'text', text: 'Please connect.' }] } });
+  const rows = () => store.messagesBefore(id, 0, 20).filter((row) => row.card);
+  return { ...env, turn, chat, live, end, rows };
+}
+
+test('live MCP sign-in uses a single app URL button, private to the reply', async () => {
+  const { live, end, done, rows, cards, tg, events, bridge, chat } = await liveSignIn();
+  live(connectRow());
+  live(connectRow());
+  end();
+  await done();
+  const replies = rows();
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].text, 'Please connect.');
+  const card = JSON.parse(replies[0].card);
+  assert.equal(card.options[0].url, signIn);
+  assert.equal(card.options[0].label, 'Connect PandaDoc');
+  assert.equal(card.kind, 'buttons');
+  assert.equal(cards.lookup(card.id), null);
+  assert.ok(events.some((e) => e.card?.id === card.id));
+  assert.doesNotMatch(JSON.stringify(tg.calls), /synthetic-state|Private tool response/);
+  assert.doesNotMatch(JSON.stringify(events.map((e) => e.text)), /synthetic-state|Private tool response/);
+  assert.equal((await bridge.history(chat.id, 0, 20, chat.user_id)).messages.at(-1).card.id, card.id);
+});
+
+test('same-run MCP recheck keeps an existing interactive card and does not replay earlier links', async () => {
+  const { bridge, chat, turn, oc, cards, end, done, rows } = await liveSignIn();
+  cards.create({ sessionKey: turn.sessionKey, card: TRIAGE });
+  bridge.config.filesRecheckMs = [1, 4];
+  oc.histories.set(turn.sessionKey, [
+    connectRow({ __openclaw: { runId: 'previous' } }),
+    connectRow(), connectRow(),
+  ]);
+  end();
+  await done();
+  assert.deepEqual(rows().map((row) => JSON.parse(row.card).kind), ['checklist', 'buttons']);
+  await bridge.syncChat(chat);
+  assert.equal(rows().length, 2);
+});
+
+test('unrelated tools, bad URLs, non-app chats, errors and stale or aborted runs cannot add sign-in buttons', async () => {
+  const { chat, live, end, done, cards, rows, oc, bridge, turn } = await liveSignIn();
+  live(connectRow({ toolName: 'exec' }));
+  live(connectRow({ isError: true }));
+  live(connectRow({ __openclaw: { runId: 'other' } }));
+  for (const authorizationUrl of ['http://example.test', 'https://user@example.test', 'javascript:alert(1)', null]) {
+    live(connectRow({ details: { mcpConnect: { serverName: 'pandadoc', authorizationUrl } } }));
+  }
+  end();
+  await done();
+  cards.attachMcpConnect({ ...chat, origin: 'telegram' }, 'r1', connectRow());
+  oc.histories.set(turn.sessionKey, [connectRow()]);
+  await bridge.syncChat(chat);
+  assert.equal(rows().length, 0);
+  const again = await liveSignIn();
+  again.live(connectRow());
+  again.end('aborted');
+  await again.done();
+  assert.equal(again.rows().length, 0);
+});
