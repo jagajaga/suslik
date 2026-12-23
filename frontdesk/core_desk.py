@@ -1587,7 +1587,10 @@ class Desk:
 
     def _new_facts(self, r, o: dict, sug: dict) -> bool:
         """The facts for this ask say something new since its last draft (facts_changed), and the signers' word for
-        the person is there now."""
+        the person is there now. Or nothing has looked for them yet (no want, though some part is
+        ticked): a question that came before its circle ticked anything is drafted once it does."""
+        if WN.read(self.dir, r["id"]) is None and SND.release_state(self.state()).policy_for(r["person"]).get("parts"):
+            return True
         ctx = self.context_rows(r, o, self._parse_of_open(r, o))
         return ctx["current"] and facts_changed(sug.get("facts"), self._facts_of(ctx))
 
