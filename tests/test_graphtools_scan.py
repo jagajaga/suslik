@@ -31,7 +31,8 @@ class _Session:
     def __exit__(self, *a):
         return False
 
-    def run(self, cy, terms, cap):
+    def run(self, cy, terms, cap, emb):
+        assert emb is False and "CASE WHEN $emb THEN e.fact_embedding" in cy     # no vector is read for nothing
         assert "LIMIT $cap" in cy and gb.lower_contains("e.fact", "terms") in cy
         self.log.append(cap)
         out = []

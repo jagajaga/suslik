@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+import fact_scores
 import rawindex as _rawindex
 import vault_search as _vs
 
@@ -1047,24 +1048,26 @@ class Asker:
             return []
         linked = ("MATCH (a:Entity {person_id: $pid})-[e:RELATES_TO]-(:Entity) WHERE e.fact_embedding IS NOT NULL "
                   "RETURN DISTINCT e.uuid AS uuid, e.fact AS fact, e.valid_at AS valid_at, e.invalid_at AS invalid_at, "
+                  "e.importance AS importance, "
                   "vector_search.cosine_similarity(e.fact_embedding, $v) AS s ORDER BY s DESC LIMIT $k")
         # their own chats can hold tens of thousands of facts: the edge index, kept to those chats
         own = ('CALL vector_search.search_edges("edge_fact_embedding", $n, $v) YIELD edge, similarity '
                "WITH edge, similarity WHERE edge.group_id IN $ns "
                "RETURN edge.uuid AS uuid, edge.fact AS fact, edge.valid_at AS valid_at, edge.invalid_at AS invalid_at, "
-               "similarity AS s ORDER BY s DESC LIMIT $k")
+               "edge.importance AS importance, similarity AS s ORDER BY s DESC LIMIT $k")
         rows: dict = {}
+        pool = limit * fact_scores.IMPORTANT_POOL
         try:
             with eng.driver.session() as s:
-                found = s.run(linked, v=list(vector), k=limit, pid=p.id).data()
+                found = s.run(linked, v=list(vector), k=pool, pid=p.id).data()
                 if p.namespaces:
-                    found += s.run(own, v=list(vector), k=limit, n=400, ns=p.namespaces).data()
+                    found += s.run(own, v=list(vector), k=pool, n=400, ns=p.namespaces).data()
                 for r in found:
                     if r["uuid"] not in rows or rows[r["uuid"]]["s"] < r["s"]:
                         rows[r["uuid"]] = r
         except Exception:
             return []
-        best = sorted(rows.values(), key=lambda r: -r["s"])[:limit]
+        best = fact_scores.important_first(sorted(rows.values(), key=lambda r: -r["s"]), limit)
         out = []
         for r in sorted(best, key=lambda r: str(r.get("valid_at") or "")):
             when = str(r.get("valid_at") or "")[:10] or "undated"
@@ -1081,19 +1084,17 @@ class Asker:
             with eng.driver.session() as s:
                 rows = s.run('CALL vector_search.search_edges("edge_fact_embedding", $k, $v) YIELD edge, similarity '
                              "WHERE similarity >= $floor RETURN edge.fact AS fact, edge.valid_at AS valid_at, "
-                             "edge.group_id AS g, similarity AS s ORDER BY s DESC",
+                             "edge.group_id AS g, edge.importance AS importance, similarity AS s ORDER BY s DESC",
                              k=40, v=list(vector), floor=FACT_NEAR).data()
         except Exception:
             return []
+        if years:
+            rows = [r for r in rows if str(r.get("valid_at") or "")[:4] in {str(y) for y in years}]
         out = []
-        for r in rows:
+        for r in fact_scores.important_first(rows, limit):
             when = str(r.get("valid_at") or "")[:10]
-            if years and when[:4] not in {str(y) for y in years}:
-                continue
             label = eng.label_ns(r.get("g")) if hasattr(eng, "label_ns") else r.get("g")
             out.append(f"- {when or 'undated'} [{label}] {(r.get('fact') or '').strip()[:240]}")
-            if len(out) >= limit:
-                break
         return out
 
     def _by_identifier(self, ident: str):

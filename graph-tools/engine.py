@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 
 from neo4j import GraphDatabase
 
+import fact_scores
 import graph_view as _gv
 import network as _nw
 import people_link as _pl
@@ -390,11 +391,13 @@ class Engine:
     # ── recall (fulltext, with CONTAINS fallback) ───────────────────────────────────────────────
     # Dates come back as values and are formatted in Python (gb.iso): Memgraph's toString() of a
     # datetime is not the ISO form the readers expect.
+    # $emb: a fact's vector (1024 numbers, most of a row's size) only where the re-rank reads it
     _ROW_PROJECTION = (
         "RETURN a.name AS a, b.name AS b, e.fact AS fact, e.group_id AS g, "
         "e.valid_at AS valid, e.invalid_at AS invalid, "
         "coalesce(e.uuid, '') AS uuid, 1.0 AS score, "
-        "e.fact_embedding AS fact_embedding, a.person_id AS a_pid, b.person_id AS b_pid"
+        "CASE WHEN $emb THEN e.fact_embedding ELSE null END AS fact_embedding, a.person_id AS a_pid, b.person_id AS b_pid, "
+        "e.importance AS importance"
     )
 
     def _fulltext_rows(self, terms: list[str], limit: int) -> list[dict]:
@@ -404,12 +407,12 @@ class Engine:
         cypher = call + """
         RETURN startNode(e).name AS a, endNode(e).name AS b, e.fact AS fact, e.group_id AS g,
                e.valid_at AS valid, e.invalid_at AS invalid,
-               coalesce(e.uuid, '') AS uuid, score, e.fact_embedding AS fact_embedding,
-               startNode(e).person_id AS a_pid, endNode(e).person_id AS b_pid
+               coalesce(e.uuid, '') AS uuid, score, CASE WHEN $emb THEN e.fact_embedding ELSE null END AS fact_embedding,
+               startNode(e).person_id AS a_pid, endNode(e).person_id AS b_pid, e.importance AS importance
         ORDER BY score DESC LIMIT $lim"""
         try:
             with self.driver.session() as s:
-                return gb.iso_rows([r.data() for r in s.run(cypher, q=q, lim=limit)], "valid", "invalid")
+                return gb.iso_rows([r.data() for r in s.run(cypher, q=q, lim=limit, emb=_should_rerank())], "valid", "invalid")
         except Exception:                                  # fulltext parse error → scan still runs
             return []
 
@@ -438,7 +441,8 @@ class Engine:
         try:
             with self.driver.session() as s:
                 while True:
-                    got = [r.data() for r in s.run(cy, terms=gb.lower_contains_value(terms), cap=cap)]
+                    got = [r.data() for r in s.run(cy, terms=gb.lower_contains_value(terms), cap=cap,
+                                                      emb=_should_rerank())]
                     rows = [r for r in got if any(w.search(r["fact"]) for w in words)][:limit]
                     if len(rows) >= limit or len(got) < cap:
                         break
@@ -455,20 +459,23 @@ class Engine:
         6 rows (non-empty → scan skipped) while the scan finds 9 across 4 namespaces — including the
         only `Musterhof.example` facts, which are the sole Trailgear→MUSTERHOF bridge in the graph. A non-empty
         fulltext result does not mean a COMPLETE one.
+
+        More are read than are asked for, and the facts that matter come first (important_first).
         """
         terms = [t for t in (terms or []) if t and t.strip()]
         if not terms:
             return []
-        rows = self._fulltext_rows(terms, limit)           # score-ordered; keep these first
+        pool = max(limit, min(limit * fact_scores.IMPORTANT_POOL, fact_scores.POOL_MAX))
+        rows = self._fulltext_rows(terms, pool)            # score-ordered; keep these first
         seen = {r["uuid"] for r in rows if r.get("uuid")}
-        for r in self._scan_rows(terms, limit):
+        for r in self._scan_rows(terms, pool):
             uuid = r.get("uuid")
             if uuid and uuid in seen:
                 continue
             if uuid:
                 seen.add(uuid)
             rows.append(r)
-        return rows[:limit]
+        return fact_scores.important_first(rows, limit)
 
     # ── tools ───────────────────────────────────────────────────────────────────────────────────
     def people_for(self, terms, limit: int = 15, scan: int = 400) -> str:
@@ -578,7 +585,7 @@ class Engine:
     _REL_RET = ("RETURN e.fact AS fact, e.group_id AS g, e.valid_at AS valid, "
                 "e.invalid_at AS invalid, coalesce(e.uuid, '') AS uuid, "
                 "startNode(e).name AS xn, endNode(e).name AS yn, "
-                "startNode(e).person_id AS xp, endNode(e).person_id AS yp")
+                "startNode(e).person_id AS xp, endNode(e).person_id AS yp, e.importance AS importance")
 
     def _relationship_people(self, a: str, b: str, pa, pb, note: str, limit: int) -> str:
         """Node-driven for each registry side (indexed: person_id / own-namespace partner), plus the
@@ -608,7 +615,7 @@ class Engine:
                 continue
             seen.add(k)
             hits.append(r)
-        hits = hits[:limit]
+        hits = fact_scores.important_first(hits, limit)
         la = pa.label() if pa is not None else a
         lb = pb.label() if pb is not None else b
         if not hits:
@@ -659,7 +666,7 @@ class Engine:
                     "MATCH (a:Entity {group_id:$g})-[e:RELATES_TO]->(b:Entity {group_id:$g}) "
                     "RETURN e.fact AS fact, e.invalid_at AS invalid, e.valid_at AS valid, "
                     "coalesce(e.uuid, '') AS uuid "
-                    "ORDER BY e.valid_at DESC LIMIT $lim", g=ns, lim=limit)], "valid")
+                    "ORDER BY " + fact_scores.LITTLE_LAST + ", e.valid_at DESC LIMIT $lim", g=ns, lim=limit)], "valid")
             xref = [r.data() for r in s.run(
                 "MATCH (a:Entity)-[e:RELATES_TO]->(b:Entity) "
                 "WHERE (a.name CONTAINS $p OR b.name CONTAINS $p) AND e.group_id <> coalesce($ns,'') "
@@ -712,14 +719,14 @@ class Engine:
             own = gb.iso_rows([r.data() for r in s.run(
                 self._OWN_EDGES
                 + "RETURN e.fact AS fact, e.group_id AS g, e.invalid_at AS invalid, e.valid_at AS valid, "
-                "coalesce(e.uuid, '') AS uuid ORDER BY e.valid_at DESC LIMIT $lim", ns=ns, lim=limit)],
+                "coalesce(e.uuid, '') AS uuid ORDER BY " + fact_scores.LITTLE_LAST + ", e.valid_at DESC LIMIT $lim", ns=ns, lim=limit)],
                 "valid") if ns else []
             xref = [r.data() for r in s.run(
                 "MATCH (n:Entity) WHERE (n.person_id = $pid OR " + gb.lower_in("n.name", "multi") + ") "
                 "AND NOT n.group_id IN $ns "
                 "MATCH (n)-[e:RELATES_TO]-(:Entity) "
-                "RETURN DISTINCT e.fact AS fact, e.group_id AS g, e.invalid_at AS invalid, "
-                "coalesce(e.uuid, '') AS uuid LIMIT $lim", pid=p.id, multi=gb.lower_in_value(p.multi_lower), ns=ns,
+                "WITH DISTINCT e RETURN e.fact AS fact, e.group_id AS g, e.invalid_at AS invalid, "
+                "coalesce(e.uuid, '') AS uuid ORDER BY " + fact_scores.LITTLE_LAST + " LIMIT $lim", pid=p.id, multi=gb.lower_in_value(p.multi_lower), ns=ns,
                 lim=limit)]
         multi_ns = len({r["g"] for r in own}) > 1
         out = [f"# About {p.name}", *self._person_header(p, note)]
@@ -948,7 +955,9 @@ class Engine:
         rows = self._fact_rows(terms, candidate_limit)
         if not rows:
             return f"No facts found for {terms}."
-        rows = _rerank_rows(rows, terms, limit, query=query) if _rerank_on else rows[:limit]
+        if _rerank_on:
+            rows = _rerank_rows(rows, terms, candidate_limit, query=query)
+        rows = fact_scores.important_first(rows, limit)
         mine, others = [], []
         for r in rows:
             line = _clean(r["fact"]) + ("" if r["invalid"] is None else " (superseded)") + _cite(r.get("uuid", ""))
