@@ -1047,9 +1047,7 @@ reads come from the cache).
   nobody), `circle.blocked.hint` (under the Blocked switch), `circle.blocks` and `circle.blocks.line` (a circle signed
   with the Blocked marker), `circle.alsoIn` ("Also in {circles}: gets what each circle shares"), `members.edit`), a
   person's (`person.circles`, `person.together` over what all their circles give together, `person.blocked` ("…they
-  are in {circles}, which blocks"), `person.noCircle`, `person.nothingOn`) and a part's kind (`part.kind`,
-  `part.kind.work`, `part.kind.interests`, `part.kind.personal_life`, `part.kind.none` and its `part.kind.none.line`,
-  and `part.kind.unsigned` for a part whose name is not confirmed yet),
+  are in {circles}, which blocks"), `person.noCircle`, `person.nothingOn`),
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `askerHost`,

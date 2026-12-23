@@ -473,7 +473,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
             "wording.noPlaceholders", "narrow.waiting", "narrow.no_page", "grant.unnamed", "grant.unshown",
             "name.unsigned", "sign.cancelled", "sign.keyGone", "withdrawQuote", "yourData", "answers.approve",
             "circle.oldForm", "date.month.1", "date.day", "date.range", "circle.count", "circle.empty",
-            "circle.blocks", "person.blocked", "part.kind.none.line", "members.edit", "circle.blocks.old",
+            "circle.blocks", "person.blocked", "members.edit", "circle.blocks.old",
             "circle.unblocked.line", "members.takeOut", "confirm.call.note", "ago.d"} <= keys
 
     def base(w):                                                   # a counted word is listed by its bare key

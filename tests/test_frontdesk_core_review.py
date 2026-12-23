@@ -1268,10 +1268,10 @@ def test_the_card_and_digest_words_read_as_agreed():
         "Приостановлено до {date}: его удаляют по коду восстановления"]
 
 
-# the circle editor's words (a circle, a person, a part's kind), agreed with the apps; {circles} is the app's list of
+# the circle editor's words (a circle, a person), agreed with the apps; {circles} is the app's list of
 # circle names, {n} a count
 CIRCLE_EDITOR = ("circle.alsoIn", "circle.blocked.hint", "circle.blocks", "circle.count#", "circle.empty",
-                 "part.kind", "person.", "members.edit")
+                 "person.", "members.edit")
 
 
 def test_the_circle_editor_words_read_as_agreed():
@@ -1295,10 +1295,6 @@ def test_the_circle_editor_words_read_as_agreed():
         "circle.count#one": "{n}\u00a0person", "circle.count#other": "{n}\u00a0people",
         "circle.empty": "Shares nothing yet. Tick what this circle may get.",
         "circle.empty.line": "Shares nothing yet",
-        "part.kind": "What it is", "part.kind.interests": "A hobby", "part.kind.none": "Not set",
-        "part.kind.none.line": "Not set: Suslik proposes no circle for it",
-        "part.kind.personal_life": "Personal life", "part.kind.unsigned": "Confirm this part's name first",
-        "part.kind.work": "A job",
         "person.blocked": "Gets nothing from any circle: they are in {circles}, which blocks. Their questions still "
                           "come to you.",
         "person.circles": "Circles",
@@ -1321,10 +1317,6 @@ def test_the_circle_editor_words_read_as_agreed():
         "circle.count#many": "{n}\u00a0человек", "circle.count#other": "{n}\u00a0человека",
         "circle.empty": "Пока ничем не делится. Отметьте, что может получать этот круг.",
         "circle.empty.line": "Пока ничем не делится",
-        "part.kind": "Что это", "part.kind.interests": "Увлечение", "part.kind.none": "Не указано",
-        "part.kind.none.line": "Не указано: Суслик не предлагает для неё круг",
-        "part.kind.personal_life": "Личная жизнь", "part.kind.unsigned": "Сначала подтвердите название этой части",
-        "part.kind.work": "Работа",
         "person.blocked": "Ничего не получает ни из одного круга: состоит в круге «{circles}», который блокирует. "
                           "Вопросы всё равно приходят вам.",
         "person.circles": "Круги",
@@ -1337,7 +1329,7 @@ def test_the_circle_editor_words_read_as_agreed():
         "Blocked: only the polite no goes", "В круге, который блокирует: уходит только вежливый отказ"]
     blocked = {(lang, k): v for lang in ("en", "ru") for words in (core, apps) for k, v in words[lang].items()
                if "blocked" in k or "blocks" in k}
-    assert len(blocked) == 40, sorted(blocked)
+    assert len(blocked) == 38, sorted(blocked)
     for (lang, k), v in blocked.items():
         assert not re.search(r"(?i)shares nothing|\blist\b|списк|ничего не открывает,", v), f"{lang} {k}: {v}"
     # a count stays on the line of its noun (the Android review saw "пришёл 1 / вопрос" split at 360dp)
