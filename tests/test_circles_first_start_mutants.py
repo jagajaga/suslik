@@ -35,15 +35,34 @@ STAYS = "test_a_set_up_done_again_leaves_every_mounted_folder_where_it_is"
 ASKED = "test_a_question_still_open_is_asked_again_under_the_new_set_up"
 LATE_RUN = "test_a_run_that_outlives_the_old_set_up_leaves_nothing_for_the_new"
 HALF = "test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login"
-FIVE = "test_five_in_an_hour_raise_a_hold_and_once_lifted_only_five_more_do"
 DOCTOR = "test_the_doctor_names_a_part_that_signs_with_another_key"
 DAY = "test_circles_asked_day.py"
 OVER = "test_no_draft_once_the_day_is_over_for_the_asker_and_an_open_card_says_so"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
+SEND = "test_circles_set3_send.py"
+UNDONE = "test_an_answer_taken_back_before_it_left_never_arrives_and_his_next_one_leaves_once"
+REMOVED = "test_an_answer_a_removed_device_sent_never_leaves_and_the_other_device_sends_his"
+FIVE = "test_five_in_an_hour_hold_the_fifth_and_one_lift_lets_five_more_through_once"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
 MUTANTS = [
-    # an answer that a device approved which he has removed since
+    # an answer that a device approved which he has removed since, in a circle of ticked facts
+    ("a removed device still approves at desk-core", "core_desk.py",
+     """        if signer is None or not st.key_valid(env["key"], narrowing=True) \\
+                or not st.key_valid(env["key"], ap, narrowing=True):""", "        if signer is None:", SEND, REMOVED),
+    ("a refused answer does not bring the question back", "core_decide.py",
+     '        _back_to_owner(desk, r)\n        return {"ok": True, "state": "changed"}',
+     '        return {"ok": True, "state": "changed"}', SEND, REMOVED),
+    # an undo before the answer leaves
+    ("an answer desk-gate took back leaves the ask decided", "core_decide.py",
+     '    _back_to_owner(desk, r, "undone")\n    return {"ok": True, "state": "undone"}',
+     '    return {"ok": True, "state": "undone"}', SEND, UNDONE),
+    # "Release hold": what raised a hold raises no other, and one signature lifts one hold
+    ("a lifted hold comes back with the same hour", "core_desk.py",
+     "        since = self._counts_from(person, now - 3600_000)", "        since = now - 3600_000", SEND, FIVE),
+    ("a refused lift ends the hold", "core_decide.py",
+     "        recs = desk.append(signed, checked)          # his signature, once: refused, it changes nothing here\n"
+     "        with desk.db.tx() as db:\n", "        recs = None\n        with desk.db.tx() as db:\n", SEND, FIVE),
     # each part's own key is the one the set-up pins
     ("desk-gate signs with a key of its own", "gate.py", "        self.key = compkey.load_or_make(cfg.circles_dir, READER)",
      "        self.key = load_or_make_vapid(cfg.key_dir)", KEYS, f"{PINS}[desk-gate-the part]"),
