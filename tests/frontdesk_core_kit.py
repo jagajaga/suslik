@@ -129,12 +129,7 @@ class Kit:
                                          "slot": None, "topic": None}], "about": "owner", "lang": "en"}
         self.llm_calls = []
         self.cred_id = "Y3JlZA"                    # the WebAuthn credential id the asker's assertions name
-        # the day signer looks at check-in/hisdays/ every few seconds: here it answers a request at once, so a card
-        # is drafted from its statement as soon as there is one (his_days_waits keeps the request unanswered). A desk
-        # made again (a restart) gets the same (the setter below)
-        self.his_days_waits = False
-        self.flags_wait = False                    # True: the flag statement that run makes too is not there yet
-        self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock, auto_answers=True)     # as no deployment
+        self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock)
         self.router = R.owner_router(self.desk)
         self.gate = R.gate_router(self.desk)
         self.state = str(tmp / "state")
@@ -410,22 +405,7 @@ class Kit:
     def budget(self, scope, **limits):
         self.owner.commit("release", "budgets.set", f"budgets:{scope}", {"scope": scope, **limits})
 
-    def cosign(self, mutate=None):
-        """The day signer's half of each automatic answer waiting in check-in/auto/ (§12): it signs desk-core's bind
-        object as it is (or as `mutate` returns it) under kind "bind" into days/auto/, and desk-core collects it."""
-        import core_sched as S
-        d = os.path.join(self.dir, "check-in", "auto")
-        for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-            with open(os.path.join(d, n), encoding="utf-8") as f:
-                entry = json.load(f)
-            assert set(entry) == {"item", "bind"}, sorted(entry)     # the day signer refuses any other key (§10)
-            obj = entry["bind"]["obj"]
-            obj = mutate(obj) if mutate else obj
-            CH.write_atomic(os.path.join(self.dir, "days", "auto", n), json.dumps(
-                compkey.sign_obj(self.owner.comp_keys["day-signer"], "day-signer", "bind", obj)).encode())
-        S.collect_cosigns(self.desk, self.clock())
-
-    # -- Suslik's draft, and what lets it go by itself (an automatic circle)
+    # -- Suslik's draft
     def drafting(self, answer=None):
         """The drafter through the real desk-llm-proxy, its model a stand-in that writes `answer` (DRAFT by default:
         an answer citing the first fact given), or each of `self.model.answers` in turn."""
@@ -443,29 +423,6 @@ class Kit:
                 raise NoReading(e.code, final=e.code != "provider") from e
         self.desk.drafter = drafter
         return proxy
-
-    def auto_ready(self, ask_id):
-        """Suslik's draft for the ask written now, and desk-core's next look at the ask (core_sched.auto_now, as its
-        tick takes): from now its card says whether it goes. Returns the draft's text."""
-        import core_sched as S
-        if self.desk.drafter is None:
-            self.drafting()
-        self.desk.suggest(ask_id)
-        o = self.desk.read_open(ask_id)
-        sug = o.get("suggestion") or {}
-        if sug.get("state") != "ready":
-            return None                       # held, over budget, or the model wrote no answer
-        text = sug["signed"]["obj"]["text"]
-        r, lc = self.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id), self.desk.load_card(ask_id)
-        o = self.desk.read_open(ask_id) if lc is not None else None
-        if r is not None and o is not None and r["state"] == "open":
-            S.auto_now(self.desk, r, lc[0], o)
-        return text
-
-    def flag(self, person, rng, at=None):
-        """desk-core's flag request for a range, and the day signer's next run answering it (`flag`, `auto`)."""
-        CH.write_atomic(os.path.join(self.dir, "check-in", "flags", f"{person}_{rng['from']}_{rng['to']}"), b"")
-        self.release_run(at)
 
     def card(self, ask_id):
         card, _, sha = self.desk.load_card(ask_id)

@@ -341,12 +341,9 @@ def commitment(env: dict) -> bytes:
 
 
 def item_commitment(item: dict) -> str | None:
-    """Which decision an outbound answer is (PROTOCOL.md §12, hex): its envelope's C, or for an automatic answer,
-    which no one signs per ask, the hash of its bound obj. The same when desk-core queues it again with fresh rows.
-    None for an item with neither."""
+    """Which decision an outbound answer is (PROTOCOL.md §12, hex): its envelope's C. The same when desk-core queues
+    it again. None for an item without one."""
     try:
-        if item.get("type") == "auto":
-            return dhash(item["bind"]["obj"])
         return commitment(item["decision"]["env"]).hex()
     except (ProtoError, KeyError, TypeError, AttributeError):
         return None
