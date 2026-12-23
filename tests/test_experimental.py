@@ -320,8 +320,8 @@ KEY_ENV = ("-e", "FACT_IMPORTANCE_KEY=1", "-e", "FACT_IMPORTANCE_TOTAL_USD=4.59"
 
 def test_importance_runs_on_the_key_alone_with_the_parts_he_named_first_behind_parts_guards(parting, monkeypatch):
     ran = _Ran(out="RESULT 1200 fact\n")
-    assert exp.importance("Cars,Boats", False, runner=ran) == 0
-    assert ran.calls == [("run", "--rm", "--no-deps", *KEY_ENV, "contour-label", "importance", "--first", "Cars,Boats")]
+    assert exp.importance("Kites,Boats", False, runner=ran) == 0
+    assert ran.calls == [("run", "--rm", "--no-deps", *KEY_ENV, "contour-label", "importance", "--first", "Kites,Boats")]
     assert parting[1][-1] == "importance: 1200 fact"
     assert exp.main(["importance", "--dry-run"]) == 0
     assert parting[1][-1] == "dry run: would run contour-label importance; guards fine"

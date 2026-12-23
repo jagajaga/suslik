@@ -79,12 +79,12 @@ def test_a_score_is_read_by_its_facts_id_and_a_fact_left_out_is_asked_again_alon
 def test_the_parts_he_names_go_first(tmp_path):
     facts = [fact(f"f{i}", f"Alex said thing {i}", at=f"2026-11-{10 + i:02d}T10:00:00Z") for i in range(4)]
     w = work(tmp_path, facts[:3])
-    w.put("edge", "f3", C.sha256(facts[3]["text"]), [["ct_cars", 1.0]], {}, 0, False, False, False, "chats", [], 0,
+    w.put("edge", "f3", C.sha256(facts[3]["text"]), [["ct_kites", 1.0]], {}, 0, False, False, False, "chats", [], 0,
           1, [])
     (tmp_path / "labels").mkdir()
-    (tmp_path / "labels" / "parts.json").write_text('{"parts": [{"id": "ct_cars", "name": "Cars owned"}]}')
+    (tmp_path / "labels" / "parts.json").write_text('{"parts": [{"id": "ct_kites", "name": "Kite flying"}]}')
     m = Model()
-    FI.Job(Graph(facts), m, w, first=FI.part_ids(tmp_path, [" cars OWNED", "No such part"])).run()
+    FI.Job(Graph(facts), m, w, first=FI.part_ids(tmp_path, [" kite FLYING", "No such part"])).run()
     assert m.batches[0] == ["Alex said thing 3", "Alex said thing 2", "Alex said thing 1", "Alex said thing 0"]
 
 
