@@ -39,10 +39,10 @@ if args == ["login"]:
         time.sleep(0.01)
 elif args == ["vault", "list", "--output", "json"]:
     if (here / "granted").exists():
-        print('{"vaults":[{"name":"Personal test vault","share_id":"mine"}]}')
+        print('{"vaults":[{"name":"Personal test vault","share_id":"-mine"}]}')
     else:
-        print('{"vaults":[{"name":"Work","share_id":"work"},{"name":"Personal test vault","share_id":"mine"}]}')
-elif args[:4] == ["item", "list", "--share-id", "mine"]:
+        print('{"vaults":[{"name":"Work","share_id":"work"},{"name":"Personal test vault","share_id":"-mine"}]}')
+elif args[:3] == ["item", "list", "--share-id=-mine"]:
     assert (here / "granted").exists()
     print('{"items": []}')
 elif args[:3] == ["item", "list", "Bot"]:
@@ -51,7 +51,7 @@ elif args[:2] == ["pat", "create"] and args[-2:] == ["--expiration","3m"]:
     print("PROTON_PASS_PERSONAL_ACCESS_TOKEN=pst_mock::secret")
 elif args[:3] == ["pat", "access", "grant"]:
     if (here / "primary").exists():
-        assert args[-4:] == ["--share-id","mine","--role","viewer"]
+        assert args[-3:] == ["--share-id=-mine","--role","viewer"]
         (here / "granted").touch()
     else:
         assert args[-4:] == ["--vault-name","Bot","--role","viewer"]
@@ -188,7 +188,7 @@ def test_main_account_scope(api, host, tmp_path, monkeypatch):
     choices = pick()["vaults"]
     assert [v["name"] for v in choices] == ["Work", "Personal test vault"]
     assert "mine" not in str(choices)
-    assert pick(choice="mine")["state"] == "invalid"
+    assert pick(choice="-mine")["state"] == "invalid"
     assert not (tmp_path / "granted").exists()
     assert pick(choice=choices[1]["key"])["state"] == "checking"
     assert "vaults" not in pick()
@@ -308,7 +308,7 @@ def test_item_counts_and_login_state(monkeypatch):
             for n, (state, kind) in enumerate([("Active", "login"), ("active", "note"), ("Trashed", "login")])]
 
     def cli(*args, **kwargs):
-        assert args[:4] == ("item", "list", "--share-id", "mine") and "--show-secrets" not in args
+        assert args[:3] == ("item", "list", "--share-id=mine") and "--show-secrets" not in args
         return 0, json.dumps({"items": rows})
 
     monkeypatch.setattr(provider, "vault_choices", lambda env, scoped: [("mine", "Personal")])

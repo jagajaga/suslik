@@ -115,6 +115,20 @@ class ProtonHarness(Harness):
         return [os.path.join(self.dir, n) for n in ("fake-vault.json", "pat")]
 
 
+def test_proton_hyphenated_ids_do_not_interrupt_site_index(env, monkeypatch):
+    harness = ProtonHarness(monkeypatch)
+    harness.write()
+    path = harness.fixtures()[0]
+    with open(path) as f:
+        data = json.load(f)
+    data["items"][0].update(share_id="-share", id="-login")
+    with open(path, "w") as f:
+        json.dump(data, f)
+    sites = P().list_sites("Bot")
+    assert [site["item_id"] for site in sites] == ["-share:-login", "s1:i2"]
+    assert sites[0]["urls"] == REC["urls"]
+
+
 class FakeHarness(Harness):
     name = "fake"
 

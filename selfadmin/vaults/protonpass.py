@@ -102,7 +102,7 @@ class ProtonPass(Provider):
             if not scoped and (row.get("is_owner") is False or row.get("owner") is False):
                 continue
             share = row.get("share_id")
-            if not isinstance(share, str) or not ID.fullmatch(share) or share.startswith("-"):
+            if not isinstance(share, str) or not ID.fullmatch(share):
                 raise ProviderError("Proton returned an invalid vault ID.")
             label = row.get("name")
             if not isinstance(label, str) or not label.strip():
@@ -224,7 +224,8 @@ class ProtonPass(Provider):
 
     # -- the vault
     def _item_rows(self, vault, extra_env, *filters):
-        target = ("--share-id", self.vault_choices(extra_env, scoped=True)[0][0]) if self.primary_mode() else (vault,)
+        share = self.vault_choices(extra_env, scoped=True)[0][0] if self.primary_mode() else None
+        target = (f"--share-id={share}",) if share is not None else (vault,)
         rc, out = self.cli("item", "list", *target, *filters, "--output", "json", extra_env=extra_env)
         if rc != 0:
             raise VaultNotFound(f"the vault \"{vault}\" cannot be listed (not shared with this account, or renamed?)")
@@ -240,7 +241,7 @@ class ProtonPass(Provider):
         for item in items:
             if not isinstance(item, dict):
                 raise ProviderError("Invalid Proton Pass item metadata.")
-            if len(target) == 2 and target[1] != item.get("share_id"):
+            if share is not None and share != item.get("share_id"):
                 raise ProviderError("An item does not belong to the selected vault.")
         return items
 
@@ -270,9 +271,11 @@ class ProtonPass(Provider):
         return keep
 
     def _view(self, share: str, item: str) -> dict:
-        rc, out = self.cli("item", "view", "--share-id", share, "--item-id", item, "--output", "json")
+        # Proton IDs can begin with a dash. Bind each value to its option so the
+        # CLI cannot interpret it as another flag and abort the entire site index.
+        rc, out = self.cli("item", "view", f"--share-id={share}", f"--item-id={item}", "--output", "json")
         if rc != 0:
-            raise ProviderError("an item of the vault could not be read")
+            raise ProviderError("Proton Pass listed the vault but could not read one login. The login list is incomplete.")
         try:
             return json.loads(out)
         except ValueError:
