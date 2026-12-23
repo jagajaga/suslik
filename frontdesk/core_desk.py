@@ -1401,7 +1401,9 @@ class Desk:
             asked = (((store.manifest(person) or {}).get("obj") or {}).get("asked") or {}) if want else {}
             current = store.export_head is not None and (not policy.get("parts")
                                                          or (want is not None and asked.get(r["id"]) == want["at"]))
-            late = not current and want is not None and self.clock() - want["at"] >= WANT_WAIT_MS
+            # late: no run for WANT_WAIT_MS, or a want that could not be written (its folder not writable)
+            late = not current and bool(policy.get("parts")) and \
+                (want is None or self.clock() - want["at"] >= WANT_WAIT_MS)
         else:
             rows = [x for x in (store.day(person, d.isoformat()) for d in days) if x is not None]
             if days:

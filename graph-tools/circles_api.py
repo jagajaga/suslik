@@ -141,6 +141,7 @@ class CirclesApi:
         self.texts, self.people = texts, people or People()
         self.sources = sources
         self._snap, self._snap_key = None, None
+        self._pf, self._pf_key = None, None            # _part_facts of that snapshot and those definitions
         self._lock = threading.Lock()
 
     # files
@@ -316,7 +317,17 @@ class CirclesApi:
     def _part_facts(self) -> list:
         """[(at, key, parts, private)] of every fact desk-export releases to a circle that ticks one of its parts
         (contours.part_fact, the rule export.py reads by), newest first, then by key."""
-        defs, rows = self.defs(), self.rows()
+        rows = self.rows()
+        try:
+            st = os.stat(self.dir / "defs" / "defs.json")
+            dk = (st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            dk = None
+        ck = (self._snap_key, dk)
+        with self._lock:
+            if ck == self._pf_key and self._pf is not None:
+                return self._pf          # the app's circles page asks on every open: worked out once a snapshot
+        defs = self.defs()
         eps = {k: r for (kind, k), (r, _) in rows.items() if kind == "episode"}
         auto = C.release_defs(defs, (r for r, _ in rows.values()))
         out = []
@@ -325,6 +336,8 @@ class CirclesApi:
             if got is not None:
                 out.append((int(at or 0), key, got[0], got[1]))
         out.sort(key=lambda x: (-x[0], x[1]))
+        with self._lock:
+            self._pf, self._pf_key = out, ck
         return out
 
     def part_facts(self, contour: str, cursor: str = "", limit: int = PART_FACTS_LIMIT) -> dict:
