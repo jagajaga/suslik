@@ -125,6 +125,7 @@ def test_an_old_form_policy_with_the_marker_is_refused_and_one_appended_anyway_b
     kit.owner.commit("release", "circle.members", f"members:{OTHER}", {"circle": OTHER, "people": [kit.person]})
     rel = SND.release_state(kit.desk.state())
     assert rel.blocked_by(kit.person) == [OTHER] and rel.policy_for(kit.person)["intents"] == {}
+    assert kit.desk.view().circles[OTHER]["policy"]["blocked"] is True       # desk-core's own fold keeps it too
 
 
 def test_one_save_signs_the_name_ticked_facts_and_people_together(kit):

@@ -924,7 +924,7 @@ MUTANTS = [
      "substitute or widening"),
     ("the item's rows ignore the decision's widening", "core_decide.py",
      '        policy, parse = desk.with_pending(rel, policy, parse, pending, card["person"], card["ask"])',
-     "        pass", REVIEW, "widening"),
+     "        pass", REVIEW, "substitute or widening"),       # with_pending: a substitute reading and a widening
     ("a polite no is recorded as told", "core_decide.py", '    if kind == "refusal":\n        return []\n', "", REVIEW,
      "polite"),
     ("a group decision may name any roots", "core_decide.py",

@@ -823,12 +823,18 @@ SET3_QUESTION = "What does Alex do on Sundays?"
 @pytest.fixture
 def fk(tmp_path, monkeypatch):
     """The person's circle ticks Tennis (policy.set3), the drafter writes through the real desk-llm-proxy."""
+    kit = Kit(tmp_path)
+    kit.setup_person()
+    return ticked_facts(kit, monkeypatch)
+
+
+def ticked_facts(kit, monkeypatch):
+    """Two facts of his sorted into Tennis, the person's circle ticking Tennis (policy.set3), the signers' run, and
+    the drafter through the real desk-llm-proxy."""
     import sqlite3
 
     import export as EX
     import frontdesk_core_kit as K
-    kit = Kit(tmp_path)
-    kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
     facts = {"f1": SUNDAYS, "f2": BOOKED}
 
@@ -968,6 +974,21 @@ def test_a_change_leaf_in_a_batch_is_refused(fk):
     (s, out), _ = fk.decide(his_leaves(fk, a1) + his_leaves(fk, a2) + [widen])
     assert s == 422 and out["code"] == "batch_change"
     assert answers(fk, a1) == answers(fk, a2) == []
+
+
+def test_tell_them_no_after_a_decline_sends_the_polite_no_and_nothing_else(fk):
+    """A card he declined just now takes "Tell {person} no" (the polite no, under his signature) and nothing else:
+    not his words, nor Suslik's draft."""
+    a = asked(fk)
+    s, out = fk.call("POST", "/v1/asks/dismiss", {"asks": [a]})
+    assert s == 200 and out["dismissed"] == [a]
+    (s, out), _ = fk.decide(his_leaves(fk, a))
+    assert out["results"][0]["code"] == "declined" and answers(fk, a) == []
+    rb = fk.desk.refusal_body(fk.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+    (s, out), _ = fk.decide(fk.decision_leaves(a, kind="refusal", body_text=rb["text"], preview_text=rb["preview"]))
+    assert out["results"][0]["state"] == "queued", out
+    (it,) = answers(fk, a)
+    assert it["decision"]["sender"]["leaf"]["kind"] == "refusal" and it["rows"] == []
 
 
 def test_a_refusal_after_a_signer_run_reissues_the_same_decision(fk):

@@ -181,23 +181,51 @@ def test_no_model_drafts_a_question_read_before_its_person_left_every_circle(kit
     assert [r["asks"] for r in asks_page(kit)["first_asks"]] == [[a]]
 
 
+def test_no_model_reads_or_drafts_a_question_from_a_phone_he_has_not_confirmed(kit, monkeypatch):
+    """Her circle ticks facts that answer it, but she asked from a phone he has not confirmed: the question waits on
+    him (a to-do), and no model reads or drafts it until he confirms the phone; then it is read and drafted."""
+    from test_frontdesk_core import SET3_QUESTION, ticked_facts
+    kit.setup_person(confirm=False)
+    ticked_facts(kit, monkeypatch)
+    a, _, _ = kit.ask(text=SET3_QUESTION)
+    kit.desk.process_pending()
+    for _ in range(2):
+        worker(kit, 1)
+        kit.release_run()
+        kit.clock.t += 10 * 60_000
+    assert kit.model.calls == 0 and kit.llm_calls == []
+    assert (kit.desk.read_open(a).get("suggestion") or {}).get("state") != "ready"
+    assert not kit.desk._drafts(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))      # it waits on him
+    confirm(kit)
+    assert kit.desk._drafts(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+    worker(kit, 1)                                                           # read now
+    kit.release_run()                                                        # its facts picked
+    worker(kit)
+    assert kit.model.calls == 1 and kit.card(a)[0]["suggestion"]["state"] == "ready"
+
+
 BLOCKED = "tc_CCCCCCCC"
 
 
-@pytest.mark.parametrize("marker", [True, False])
+@pytest.mark.parametrize("marker", [True, "set2", False])
 def test_desk_core_blocks_by_the_signed_marker_never_by_a_circle_that_shares_nothing(kit, marker):
     """The owner's rule for Blocked: a policy.set3 blocks by its signed marker alone. Signed as Blocked
     (`blocked: true`), her question gets only the polite no (no model reads it, not urgent, `ready_reason`
     `blocked`); a circle saved with nothing ticked and no marker simply shares nothing, and her question is read and
-    marked urgent as her other circle says, as if that circle were not there."""
+    marked urgent as her other circle says, as if that circle were not there. An old Blocked record (policy.set2 with
+    the marker, signed before policy.set3) keeps blocking until he saves that list again."""
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
     kit.owner.commit("changes", "circle.name", f"circle:{kit.circle}", {
         "circle": kit.circle, "name_sha": kit.desk.view().circles[kit.circle]["name_sha"], "urgent": True})
-    s, out = kit.call("PUT", f"/v1/trust-circles/{BLOCKED}/policy", kit.signed([
-        ("release", "policy.set3", f"policy:{BLOCKED}", {"circle": BLOCKED, "parts": [], "facts_off": None,
-                                                         "facts_on": None, **({"blocked": True} if marker else {})})]))
-    assert s == 200, out
+    if marker == "set2":
+        kit.owner.commit("release", "policy.set2", f"policy:{BLOCKED}", {"circle": BLOCKED, "kinds": {}, "parts": {},
+                                                                   "registry": 3, "blocked": True})
+    else:
+        s, out = kit.call("PUT", f"/v1/trust-circles/{BLOCKED}/policy", kit.signed([
+            ("release", "policy.set3", f"policy:{BLOCKED}", {"circle": BLOCKED, "parts": [], "facts_off": None,
+                                                             "facts_on": None, **({"blocked": True} if marker else {})})]))
+        assert s == 200, out
     assert members(kit, BLOCKED, [kit.person])[0] == 200
     kit.llm_calls.clear()
     a, _, _ = kit.ask(text="Free on the 21st?")
