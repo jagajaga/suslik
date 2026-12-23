@@ -8,7 +8,6 @@ import json
 import os
 import re
 import time
-import unicodedata
 
 import chains as CH
 import core_decide as D
@@ -29,8 +28,6 @@ from fdhttp import HttpError, Router
 
 _WORDS = None
 LONG_POLL_S = 25
-PROPOSALS_META = "circle_proposals"    # {proposal id: {state: accepted | deleted, name, circle}}
-PROPOSAL_NAME_MAX = 80
 
 
 def words(lang: str) -> dict:
@@ -421,11 +418,9 @@ def owner_router(desk: Desk) -> Router:
         for cid, c in v.circles.items():
             if c.get("deleted"):
                 continue
-            auto = {i: on for (tc, i), on in v.auto.items() if tc == cid}
             members = c.get("members") or []
             # `policy`: its policy.set3 body as signed, or null (none yet, or an old form, which shares no fact);
             # `blocks`: its list blocks (a policy.set3 with `blocked`, or an old Blocked record still its newest)
-            old = None if c.get("set3") else c.get("policy")
             out.append({"id": cid, "members": members, "policy": c.get("policy") if c.get("set3") else None,
                         "blocks": bool((rel.policies.get(cid) or {}).get("blocks")),
                         # `blocked`: those of its people on a list that blocks (sender.blocked_by), who get
@@ -433,15 +428,12 @@ def owner_router(desk: Desk) -> Router:
                         # `circle.member.blocked` ({circle}: the blocking lists' names) instead of as a member
                         "blocked": _blocked_members(rel, members, cid),
                         "urgent": bool(c.get("urgent")), "budgets": v.budgets.get(cid),
-                        "auto": S.auto_rows(desk, cid), "ticks": TK.ticks_of(old, auto),
-                        "form": TK.form_of(old, auto, v.contours)})
+                        "auto": S.auto_rows(desk, cid)})
         named = [{"id": k, "never_out": bool(c.get("never_out")), "quotable_ok": bool(c.get("quotable_ok")),
-                  "kind": TK.part_kind(k, v.contours),
                   "name_sha": v.contour_names.get(k)}      # his signed name's hash (op contour.name); null: none yet
                  for k, c in v.contours.items() if not c.get("deleted")]
         out = page(desk, "circles", {
-            # `contours`: his parts (and `never_out`, which can't be on); `intents`: for apps that still show the old
-            # form, until they read `ticks`
+            # `contours`: his parts (and `never_out`, which can't be ticked)
             "circles": out, "contours": named,
             # `several`: everyone in more than one circle (each gets what every circle of theirs allows), for the app
             # to show the owner under `circle.several`, so a person placed twice by older records is never missed.
@@ -449,9 +441,8 @@ def owner_router(desk: Desk) -> Router:
             # such a list blocks, so they get nothing from any circle, and the app says so once (circle.several.blocked)
             "several": [{"person": p, "circles": cs, "blocked": rel.blocked_by(p)} for p in sorted(v.person_circles)
                         if len(cs := v.circles_of(p)) > 1],
-            "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()],
             "versions": {f"{c}:{o}": n for (c, o), n in st.versions.items()}})
-        out["words"] = {**out["words"], **TK.words(_lang(desk))}       # the registry's own: circles, kinds, levels
+        out["words"] = {**out["words"], **TK.words(_lang(desk))}       # the registry's own: circles, the never list
         return 200, out
     add("GET", "/v1/trust-circles", circles)
 
@@ -492,8 +483,8 @@ def owner_router(desk: Desk) -> Router:
                 continue
             if i["leaf"]["op"] == "policy.set":
                 pol = {"intents": dict(b.get("intents") or {})}
-            elif i["leaf"]["op"] == "policy.set2":
-                pol = TK.derive(b, v.contours) if TK.readable(b, v.contours) else {}
+            elif i["leaf"]["op"] in ("policy.set2", "policy.set3"):
+                pol = {}                 # tells no intent
         return pol.get("intents") or {}
 
     def _set3_ok(checked) -> None:
@@ -517,14 +508,9 @@ def owner_router(desk: Desk) -> Router:
 
     def _apply_with_auto(b, checked) -> dict:
         _set3_ok(checked)
-        # a policy.set2 every reader reads as signed, or none: one it cannot read would release nothing
-        set2 = [i["leaf"]["body"] for i in checked["changes"] if i["leaf"]["op"] == "policy.set2"]
-        if set2 and not all(TK.readable(b2, desk.view().contours) for b2 in set2):
-            raise HttpError(422, "bad_policy", "a policy.set2 body is {circle, kinds, parts, registry} of levels, "
-                            "with `blocked: true` only when every kind is ask, off or never and no part is on")
         # the old form has no marker: a policy.set carrying `blocked` is refused, as a marker beside a tick is
         if any(i["leaf"]["op"] == "policy.set" and "blocked" in (i["leaf"]["body"] or {}) for i in checked["changes"]):
-            raise HttpError(422, "bad_policy", "a policy.set never carries `blocked`: Blocked is a policy.set2")
+            raise HttpError(422, "bad_policy", "a policy.set never carries `blocked`: Blocked is a policy.set3")
         out = desk.apply(b, checked)
         last = {i["leaf"]["obj"]: i for i in checked["changes"] if i["leaf"]["op"] == "auto_switch.set"}
         # a switch off goes on the direct path too; a switch off, then on again, is on
@@ -578,92 +564,6 @@ def owner_router(desk: Desk) -> Router:
         _auto_leaves(checked, {req["params"]["id"]})
         return 200, {"applied": _apply_with_auto(b, checked)}
     add("PUT", "/v1/trust-circles/:id/auto", auto_put)
-
-    # -- proposed circles: one per job, per hobby, per family group, from his own parts (ticks.proposals). What he did
-    # with each (renamed, deleted, accepted) is kept in circles.db's meta; nothing is shared until he signs one.
-    def _proposals_done() -> dict:
-        got = desk.db.meta(PROPOSALS_META, {})
-        return got if isinstance(got, dict) else {}
-
-    def _offered(v) -> list:
-        done = _proposals_done()
-        # a part some circle has on alone already has its circle; a circle of several parts (Work, Friends) does
-        # not stop a part from getting one of its own
-        alone = set()
-        for c in v.circles.values():
-            on = (c.get("policy") or {}).get("contours") or []
-            if not c.get("deleted") and len(on) == 1:
-                alone.add(on[0])
-        out = TK.proposals(v.contours, alone, [k for k, x in done.items() if x.get("state") in ("accepted", "deleted")])
-        for p in out:
-            p["name"]["text"] = (done.get(p["id"]) or {}).get("name")       # his rename, or null: the part's name
-        return out
-
-    def _proposal(v, pid: str) -> dict:
-        got = next((p for p in _offered(v) if p["id"] == pid), None)
-        if got is None:
-            raise HttpError(404, "no_proposal", "no such proposal")
-        return got
-
-    def _mark_proposal(pid: str, **kv) -> None:
-        with desk.db.tx() as db:
-            done = db.meta(PROPOSALS_META, {})
-            done = done if isinstance(done, dict) else {}
-            done[pid] = {**(done.get(pid) or {}), **kv}
-            db.set_meta(PROPOSALS_META, done)
-
-    def proposals_get(req):
-        w = TK.words(_lang(desk))
-        return 200, {"title": w["proposal.title"], "empty": w["proposal.none"], "words": w,
-                     "proposals": _offered(desk.view())}
-    add("GET", "/v1/trust-circles/proposals", proposals_get)
-
-    def proposal_accept(req):
-        """Accept a proposal: one new circle, its name, the proposal's ticks exactly as offered and the people he
-        keeps, under his signature. Edited ticks are a Save on the circle afterwards, or a circle of his own."""
-        pid = req["params"]["id"]
-        b = _body(req)
-        checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set2", "circle.members"}))
-        v = desk.view()
-        pr = _proposal(v, pid)
-        named = [i["leaf"]["body"].get("circle") for i in checked["changes"] if i["leaf"]["op"] == "circle.name"]
-        if len(named) != 1 or named[0] in v.circles:
-            raise HttpError(400, "bad_leaf", "a proposal becomes one new circle: one circle.name")
-        cid = named[0]
-        if any(i["leaf"]["body"].get("circle") != cid for i in checked["changes"]):
-            raise HttpError(400, "bad_leaf", "a leaf names another circle")
-        set2 = [i["leaf"]["body"] for i in checked["changes"] if i["leaf"]["op"] == "policy.set2"]
-        if set2 != [TK.set2_body(cid, pr["ticks"], v.contours)]:
-            raise HttpError(409, "proposal_changed", "sign the proposal's ticks as they are offered now")
-        # someone on a list that blocks would get nothing in the new circle either, while its reason says
-        # what it shares: refused, nothing appended, and the app shows who and why (circle.member.blocked)
-        people = [p for i in checked["changes"] if i["leaf"]["op"] == "circle.members"
-                  for p in (i["leaf"]["body"].get("people") or []) if isinstance(p, str)]
-        blocked = _blocked_members(SND.release_state(desk.state()), people)
-        if blocked:
-            raise HttpError(409, "blocked_member", words(_lang(desk))["circle.member.blocked.accept"], blocked=blocked)
-        out = _apply_with_auto(b, checked)
-        _mark_proposal(pid, state="accepted", circle=cid)
-        return 200, {"applied": out, "circle": cid}
-    add("POST", "/v1/trust-circles/proposals/:id/accept", proposal_accept)
-
-    def proposal_rename(req):
-        pid = req["params"]["id"]
-        name = _body(req).get("name")
-        if not isinstance(name, str) or not name.strip() or len(name) > PROPOSAL_NAME_MAX \
-                or unicodedata.normalize("NFC", name) != name or any(unicodedata.category(c)[0] == "C" for c in name):
-            raise HttpError(422, "bad_name", f"a name of 1 to {PROPOSAL_NAME_MAX} characters, no hidden ones")
-        _proposal(desk.view(), pid)
-        _mark_proposal(pid, name=name.strip())
-        return 200, {"renamed": pid}
-    add("POST", "/v1/trust-circles/proposals/:id/rename", proposal_rename)
-
-    def proposal_delete(req):
-        pid = req["params"]["id"]
-        _proposal(desk.view(), pid)
-        _mark_proposal(pid, state="deleted")
-        return 200, {"deleted": pid}
-    add("POST", "/v1/trust-circles/proposals/:id/delete", proposal_delete)
 
     # -- people and askers
     add("POST", "/v1/circles/people", lambda q: (200, {"applied": _signed_change(

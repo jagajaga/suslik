@@ -148,11 +148,6 @@ def fold(st) -> View:
             continue
         for p in c.get("members") or []:
             v.person_circles.setdefault(p, []).append(cid)
-    # a policy.set2's levels mean what the registry says, by the parts as the newest contours.set has them
-    for c in v.circles.values():
-        if "set2" in (c.get("policy") or {}):
-            body = c["policy"]["set2"]
-            c["policy"] = {**TK.derive(body, v.contours), "set2": body}
     # moving a person voids their widenings (§6.1): only widenings signed after their newest move count
     for p, ws in v.widenings.items():
         moved = v.people.get(p, {}).get("moved_seq", 0)
@@ -251,7 +246,7 @@ def _release(v: View, rec) -> None:
         c.pop("set3", None)
     elif op == "policy.set2":
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
-        c["policy"] = {"set2": b}
+        c["policy"] = {}                 # read by a registry that is gone: it releases nothing (ticks.blocks: its marker)
         c.pop("set3", None)
     elif op == "policy.set3":
         # the body as signed: {circle, parts, facts_off, facts_on} (ticks.set3_read says what it releases); it tells

@@ -3340,14 +3340,13 @@ BLOCKED = "tc_CCCCCCCC"
 
 
 def _blocked_circle(kit) -> None:
-    """Blocked as the registry makes it (its template's policy.set2, named "Blocked"), with nobody on it yet."""
+    """Blocked as the app makes it (a policy.set3 with the marker, named "Blocked"), with nobody on it yet."""
     import chains as CH
-    import ticks as TK
     h, row = CH.content_row("Blocked")
-    [(_, choice)] = TK.template("blocked")
     s, out = kit.call("POST", "/v1/trust-circles", kit.signed([
         ("changes", "circle.name", f"circle:{BLOCKED}", {"circle": BLOCKED, "name_sha": h, "urgent": False}),
-        ("release", "policy.set2", f"policy:{BLOCKED}", TK.set2_body(BLOCKED, choice, {}))],
+        ("release", "policy.set3", f"policy:{BLOCKED}", {"circle": BLOCKED, "parts": [], "facts_off": None,
+                                                         "facts_on": None, "blocked": True})],
         content={h: P.dcbor_decode(row)}))
     assert s == 200, out
 
@@ -3406,9 +3405,8 @@ def test_the_owner_s_lists_say_who_a_list_that_shares_nothing_blocks(kit):
     circles, mine, _ = lists()
     assert circles == {kit.circle: [], BLOCKED: []} and mine == []
     # the same list saved with nothing ticked and no marker simply shares nothing: nobody on it is blocked
-    import ticks as TK
-    kit.owner.commit("release", "policy.set2", f"policy:{BLOCKED}",
-                     TK.set2_body(BLOCKED, {"levels": {}, "parts": {}}, {}))
+    kit.owner.commit("release", "policy.set3", f"policy:{BLOCKED}",
+                     {"circle": BLOCKED, "parts": [], "facts_off": None, "facts_on": None})
     kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [kit.person]})
     circles, mine, _ = lists()
     assert circles == {kit.circle: [], BLOCKED: []} and mine == []

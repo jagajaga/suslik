@@ -29,7 +29,6 @@ NOT_AUTO = "test_an_ask_of_a_circle_that_does_not_answer_by_itself_says_nothing"
 CHECKERS = "test_the_senders_and_the_day_signer_refuse_a_draft_item_desk_core_changed"
 REISSUE = "test_a_refused_draft_goes_again_only_while_what_it_was_written_from_holds"
 REPLAY = "test_sender_check_vectors"
-PARTS = "test_an_automatic_circles_draft_is_written_without_his_own_words_and_parts"
 UNDONE = "test_an_answer_he_took_back_never_goes_by_itself"
 SUBSTITUTE = "test_a_reading_he_picked_waits_for_him"
 NO_APPROVAL = "test_without_an_answer_he_sent_this_person_nothing_goes"
@@ -105,11 +104,6 @@ MUTANTS = [
     # the review of #270: what reaches the page, his own parts, a taken-back answer, every rule of auto_draft
     ("the page gets the rows a draft was written from", "gate.py",
      '"rows": [] if item.get("draft") is not None else [', '"rows": [', GATE, PAGE),
-    ("an automatic circle's draft reads his own parts", "core_desk.py",
-     "        if not self.auto_without_parts(r, parse):\n", "        if True:\n", TESTS, PARTS),
-    ("quotes_auto is read as on", "core_desk.py",
-     '        return not ((v.circles.get(circle) or {}).get("policy") or {}).get("quotes_auto")',
-     "        return False", TESTS, PARTS),
     ("an answer he took back goes by itself", "core_sched.py",
      '    if r["id"] in rel.undone:\n        return "undone", None', "    pass", TESTS, UNDONE),
     ("a reading he picked goes by itself", "core_sched.py",

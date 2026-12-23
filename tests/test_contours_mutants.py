@@ -117,16 +117,6 @@ MUTANTS = [
      "        isinstance(c, str) for c in never) else []", "test_contour_label.py"),
     ("a long item keeps its last part's tier", "contour_label.py",
      "max(tier, t), never | set(nv)", "t, never | set(nv)", "test_contour_label.py"),
-    # the people a part's facts name, for the circles Suslik proposes (circles_api.py)
-    ("part people come from facts only unsure of the part", "circles_api.py",
-     "            if eff is not None and not eff.unsorted:", "            if eff is not None:", "test_circles_api.py"),
-    ("part people keep the owner", "circles_api.py",
-     "            if p is not None and not p.owner and (owner is None or p.id != owner.id):",
-     "            if p is not None:", "test_circles_api.py"),
-    ("part people keep a merged id apart", "circles_api.py", "                out[pid] = p.id",
-     "                out[pid] = pid", "test_circles_api.py"),
-    ("part people answer for a part that is not his", "circles_api.py",
-     "isinstance(c, str) and defs.resolve(c) == c}", "isinstance(c, str)}", "test_circles_api.py"),
     # ---- graph-tools/contour_parts.py: the automatic parts (the owner, 2026-12-21)
     ('the never list is dropped', "contour_parts.py", '        out[n] = (tier, sorted(never))',
      '        out[n] = (tier, [])', 'test_contour_parts.py'),

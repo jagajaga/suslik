@@ -636,31 +636,6 @@ def _kinds(rows):
     return sorted({r["obj"]["k"] for r in rows})
 
 
-def test_an_automatic_circles_draft_is_written_without_his_own_words_and_parts(kit):
-    """policy.set2 never lets quotes go by themselves (quotes_auto): a circle that answers by itself gets a draft
-    written from his days and trips alone, so no quote or part of his can ride in what goes without him."""
-    first, a = first_then_another(kit)
-    pol = SND.release_state(kit.owner.state()).policies[kit.circle]
-    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {      # his likes are the circle's to hear
-        "circle": kit.circle, "contours": pol["contours"], "intents": {**pol["intents"], "preference": "quotable"},
-        "trip_lead_days": pol["trip_lead_days"], "quotes_auto": False})
-    kit.quote(SWIM)
-    kit.release_run()
-    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
-    o = kit.desk.read_open(a)
-    assert "quote" in _kinds(kit.desk.context_rows(r, o, kit.desk._parse_of_open(r, o))["rows"])    # his to be told
-    auto_on(kit)
-    assert "quote" not in _kinds(kit.desk.context_rows(r, o, kit.desk._parse_of_open(r, o))["rows"])
-    (sent,) = S.auto_release(kit.desk, RELEASE)
-    with open(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"), encoding="utf-8") as f:
-        handed = json.load(f)
-    assert set(_kinds(handed["item"]["rows"])) <= {"day", "trip"}
-    assert SWIM not in json.dumps(handed, ensure_ascii=False)
-    kit.cosign()
-    (it,) = autos(kit)                                             # what reaches desk-gate
-    assert set(_kinds(it["rows"])) <= {"day", "trip"} and SWIM not in json.dumps(it, ensure_ascii=False)
-
-
 def test_an_answer_he_took_back_never_goes_by_itself(kit):
     """He answered, then took it back: the ask is open again, but its answer is never sent without him (the day
     signer and the senders refuse it as a replay), so desk-core neither binds it nor tells the app it goes."""

@@ -795,7 +795,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
             "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
             "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey",
-            "reinvited", "budget.asks_day", "budget.days", "budget.scope.person", "homeTimeZone", "homeTimeZone.unset",
+            "reinvited", "budget.asks_day", "budget.days", "budget.scope.person",
             "segment.morning", "segment.everyDay", "weekday.1", "wording.edited", "wording.placeholders",
             "wording.noPlaceholders", "narrow.waiting", "narrow.no_page", "grant.unnamed", "grant.unshown",
             "name.unsigned", "sign.cancelled", "sign.keyGone", "withdrawQuote", "yourData", "answers.approve",
@@ -1283,7 +1283,7 @@ def test_desk_core_never_works_out_his_dates_itself():
         names = {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | \
             {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
         assert not {"hisdays", "daysign"} & names, f.name
-    for fn in (core_desk.Desk.draft, core_desk.Desk._part, core_desk.Desk.his_statement, core_desk.Desk.render_body):
+    for fn in (core_desk.Desk.draft, core_desk.Desk._part, core_desk.Desk.render_body):
         assert "home_tz" not in inspect.getsource(fn), fn.__name__
 
 

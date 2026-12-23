@@ -393,9 +393,8 @@ def test_no_ticked_fact_gives_the_no_draft_card_and_nothing_reaches_a_model(p):
 def test_an_old_policy_shares_no_fact(p):
     """A circle whose newest policy is an old policy.set2 with the part on: no part row, no draft."""
     kit, proxy, model, calls = p
-    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", TK.set2_body(kit.circle, {
-        "levels": {"availability": 1}, "parts": {"ct_tennis": 1}},
-        {c: {"kind": k} for c, k in (("ct_tennis", "interests"), ("ct_northwind", "work"))}))
+    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", {
+        "circle": kit.circle, "kinds": {}, "parts": {"ct_tennis": 1}, "registry": 3})
     kit.clock.t += 120_000
     kit.release_run()
     card, system = drafted(kit, model, "Where do you know Rafa from?", ABOUT_RAFA)
@@ -485,8 +484,8 @@ def test_a_blocked_set3_blocks_and_an_old_blocked_record_still_does(p):
     assert SND.release_state(kit.owner.state()).blocked_by(kit.person) == [kit.circle]
     share(kit, ["ct_tennis"])
     assert SND.release_state(kit.owner.state()).blocked_by(kit.person) == []
-    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", TK.set2_body(kit.circle, {
-        "levels": {}, "parts": {}, "blocked": True}, {}))
+    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", {
+        "circle": kit.circle, "kinds": {}, "parts": {}, "registry": 3, "blocked": True})
     assert SND.release_state(kit.owner.state()).blocked_by(kit.person) == [kit.circle]
 
 

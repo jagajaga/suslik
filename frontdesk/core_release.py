@@ -15,7 +15,7 @@ Layout (fd-release writes it; PROTOCOL.md §9's objects, one {obj, sig, by} per 
   release-head/head.json                      desk-export's head
   release/<person>/manifest.json              desk-export's manifest: quotes, quote_stats (what desk-core ranks)
   release/<person>/quotes/<sha256 of id>.json a quote row
-  release/<person>/parts/<sha256 of id>.json  a part row: one of his facts, for the drafter alone (policy.set2)
+  release/<person>/parts/<sha256 of id>.json  a part row: one of his facts, for the drafter alone (policy.set3)
 """
 from __future__ import annotations
 

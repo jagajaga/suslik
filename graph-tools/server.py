@@ -620,12 +620,6 @@ async def circles_contact(request):
     return await _circles(request, lambda b: _GRAPHS.contact(list(b.get("ids") or [])))
 
 
-@mcp.custom_route("/circles/part-people", methods=["POST"])
-@_served
-async def circles_part_people(request):
-    return await _circles(request, lambda b: _CIRCLES.part_people(list(b.get("parts") or [])))
-
-
 @mcp.custom_route("/circles/part-facts/{contour}", methods=["GET"])
 @_served
 async def circles_part_facts(request):

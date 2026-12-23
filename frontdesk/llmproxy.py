@@ -739,7 +739,7 @@ class Proxy:
             try:
                 SND._need(isinstance(s, dict) and {"day-signer": days_head, "desk-export": export_head}.get(
                     s.get("by")) is not None, "no_head")
-                # a part row by its own check (tier, never list, policy.set2 parts), any other as the senders do
+                # a part row by its own check (the facts a policy.set3 ticks), any other as the senders do
                 obj = SND.check_draft_row(s, person, policy, rel, days_head, export_head, now, READ_CHAINS,
                                           manifest=told)
                 if obj["k"] == "day":

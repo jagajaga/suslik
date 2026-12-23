@@ -381,25 +381,6 @@ class Kit:
     @desk.setter
     def desk(self, desk):
         self._desk = desk
-        if desk.his_statement != self._his_statement_at_once:
-            self._his_statement = desk.his_statement
-            desk.his_statement = self._his_statement_at_once
-
-    def _his_statement_at_once(self, store, r, o, signed_parse):
-        s = self._his_statement(store, r, o, signed_parse)
-        if s is not None or signed_parse is None or self.his_days_waits:
-            return s
-        flags = os.path.join(self.dir, "days", "flags")
-        had = set(os.listdir(flags)) if os.path.isdir(flags) else set()
-        try:
-            DS.run(self.dir, self.clock(), state_dir=self.ds_state)
-        except RD.NotReady:
-            return None                           # no rows yet: the card waits for them in any case
-        if self.flags_wait:
-            for name in set(os.listdir(flags)) - had:
-                os.remove(os.path.join(flags, name))
-        return self._his_statement(ReleaseStore(self.dir, self.desk.state().components, self.clock()), r, o,
-                                   signed_parse)
 
     def days(self, person, start, n, state="busy", at=None, labelled_by="owner"):
         """The owner's calendar busy (state "busy") or empty ("free") from start for n days, then a
