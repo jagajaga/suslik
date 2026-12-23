@@ -130,7 +130,8 @@ class ReleaseState:
         intents = {i: p for i, p in intents.items() if i in R.LADDER and p in R.LADDER[i]}
         return {"intents": intents, "contours": contours, "where": intents.get("whereabouts", "none"),
                 "trip_lead_days": pol.get("trip_lead_days", 3), "circle": circle, "registry": pol.get("registry"),
-                "parts": {c: n for c, n in (pol.get("parts") or {}).items() if self.contour_ok(c)}}   # never widened
+                "parts": {c: n for c, n in (pol.get("parts") or {}).items() if self.contour_ok(c)},  # never widened
+                "facts_off": pol.get("facts_off") or frozenset(), "facts_on": pol.get("facts_on") or frozenset()}
 
     def policy_for(self, person: str, ask: str | None = None) -> dict:
         """{intents: {intent: precision}, contours: set, where, trip_lead_days, circles, parts: {contour: level},
@@ -266,6 +267,11 @@ def _receivers(x) -> dict | str:
     return {"circles": _ids(x.get("circles")), "people": _ids(x.get("people"))}
 
 
+# a policy.set3 circle tells no intent and no contour: only the facts it ticks, to the drafter (check_part_row)
+SET3_BASE = {"intents": {}, "contours": frozenset(), "trip_lead_days": 3, "quotes_auto": False, "registry": None,
+                   "parts": {}, "facts_off": frozenset(), "facts_on": frozenset()}
+
+
 def release_state(st: CH.State) -> ReleaseState:
     """Fold the verified release and askers chains (PROTOCOL.md §4). A record whose body is not the documented shape
     is skipped, which only ever releases less."""
@@ -302,6 +308,12 @@ def release_state(st: CH.State) -> ReleaseState:
                                             and not isinstance(b["registry"], bool) else None}
             elif op == "policy.set2":      # read by the registry once every contours.set is in (below)
                 rs.policies[b["circle"]] = {**TK.derive(None, {}), "seq": seq, "set2": b}
+            elif op == "policy.set3":
+                # his ticked parts and facts (ticks.set3_read): the drafter's part rows only, nothing else
+                got = TK.set3_read(b, lambda h: CH.load_content(st.dir, h) if st.dir else None)
+                rs.policies[b["circle"]] = {**SET3_BASE, "seq": seq, "blocks": got["blocks"],
+                                            "parts": {c: 1 for c in sorted(got["parts"])},
+                                            "facts_off": got["off"], "facts_on": got["on"]}
             elif op == "circle.members":
                 # the whole list; one not of the documented shape empties the circle, never keeps the older list
                 circle, people = TK.members_of(b, obj)
@@ -380,8 +392,9 @@ def release_state(st: CH.State) -> ReleaseState:
             continue
     for circle, pol in rs.policies.items():  # a policy.set2's levels mean what the registry says, by today's parts
         if "set2" in pol:
+            # its parts no longer reach the drafter: his facts go only where a policy.set3 ticks them
             rs.policies[circle] = {**TK.derive(pol["set2"], rs.contours), "seq": pol["seq"], "set2": pol["set2"],
-                                   "blocks": TK.blocks("policy.set2", pol["set2"])}     # its signed marker
+                                   "parts": {}, "blocks": TK.blocks("policy.set2", pol["set2"])}  # its signed marker
     for (p, circle), seq in member_since.items():
         if p in rs.members.get(circle, set()):
             rs.joined[(p, circle)] = seq
@@ -1142,31 +1155,31 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
 
 def check_part_row(s, person: str, policy: dict, rel: ReleaseState, head_rel, now: int, chains=P.CHAINS) -> dict:
     """A part row: one of his facts, signed by desk-export for this person, for the drafter alone (never a row of an
-    answer: _rows refuses it). Fresh against the newest export head; about no category of the never list; of a tier
-    every one of its parts allows at the level this person's circle signed in policy.set2 (ticks.facts_of), each part
-    still shareable. The drafter's proxy and desk-core check it with this before the drafter reads it."""
+    answer: _rows refuses it). Fresh against the newest export head; shared by ONE of this person's circles as its
+    policy.set3 ticks it (ticks.fact_in: a part of it ticked, the fact not unticked, a private one ticked by itself),
+    each part still shareable. The drafter's proxy and desk-core check it with this before the drafter reads it."""
     _need(isinstance(s, dict) and s.get("by") == "desk-export", "wrong_signer")
     obj = _signed(s, "row", rel, "desk-export")
     _need(obj.get("k") == "part" and obj.get("person") == person, "wrong_row")
     _fresh(obj, rel, head_rel, now, chains)
-    key, text, cs, tier = obj.get("key"), obj.get("text"), obj.get("contours"), obj.get("tier")
+    key, text, cs, never = obj.get("key"), obj.get("text"), obj.get("contours"), obj.get("never")
     _need(isinstance(key, str) and key.startswith("edge:") and obj.get("id") == f"p:{person}:{key}", "wrong_row")
     _need(isinstance(text, str) and CN.is_canonical(text), "not_canonical")
     _need(obj.get("sha256") == P.hx(text.encode("utf-8")), "quote_hash")
-    _need(obj.get("never") == [], "never_list")
-    _need(isinstance(tier, int) and not isinstance(tier, bool) and 1 <= tier <= TK.table()["fact_tiers"], "wrong_row")
+    _need(isinstance(never, list) and all(isinstance(c, str) for c in never)
+          and obj.get("private") is bool(never), "never_list")
     _need(isinstance(cs, list) and cs and len(set(cs)) == len(cs) and all(isinstance(c, str) for c in cs), "wrong_row")
-    any_circle(policy, lambda one: _part_tier(cs, tier, one, rel))
+    any_circle(policy, lambda one: _part_in(key, cs, bool(never), one, rel))
     return obj
 
 
-def _part_tier(cs: list, tier: int, policy: dict, rel: ReleaseState) -> None:
-    """Every part of a fact on, at a level whose facts tier reaches the fact's, in ONE circle's policy (any_circle):
-    a fact of two parts goes to someone in two circles only where one circle has both."""
-    parts = policy.get("parts") or {}
-    for c in cs:
-        _need(c in parts and rel.contour_ok(c), "policy_contour")
-        _need(TK.facts_of(rel.contours[c].get("kind"), parts[c]) >= tier, "policy_part")
+def _part_in(key: str, cs: list, private: bool, policy: dict, rel: ReleaseState) -> None:
+    """ONE circle's policy (any_circle) shares this fact: one of its parts ticked and still shareable, the fact not
+    unticked there, and, if private, ticked there by itself."""
+    parts = {c for c in policy.get("parts") or {} if rel.contour_ok(c)}
+    _need(any(c in parts for c in cs), "policy_contour")
+    _need(TK.fact_in(key, cs, private, parts, policy.get("facts_off") or frozenset(),
+                     policy.get("facts_on") or frozenset()), "policy_part")
 
 
 def check_draft_row(s, person: str, policy: dict, rel: ReleaseState, head_days, head_rel, now: int,
@@ -1387,7 +1400,8 @@ def auto_policy(rel: ReleaseState, circle: str) -> dict:
                                                                               if rel.contour_ok(c)},
             "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days"),
             "registry": own.get("registry"), "circle": circle,
-            "parts": {c: n for c, n in (own.get("parts") or {}).items() if rel.contour_ok(c)}}
+            "parts": {c: n for c, n in (own.get("parts") or {}).items() if rel.contour_ok(c)},
+            "facts_off": own.get("facts_off") or frozenset(), "facts_on": own.get("facts_on") or frozenset()}
 
 
 def draft_policy(rel: ReleaseState, person: str, parse: dict | None = None) -> dict:

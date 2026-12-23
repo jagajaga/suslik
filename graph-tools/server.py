@@ -612,6 +612,24 @@ async def circles_part_people(request):
     return await _circles(request, lambda b: _CIRCLES.part_people(list(b.get("parts") or [])))
 
 
+@mcp.custom_route("/circles/part-facts/{contour}", methods=["GET"])
+@_served
+async def circles_part_facts(request):
+    """The facts of one part, newest first, a page at a time (circles_api.CirclesApi.part_facts)."""
+    c, cursor = request.path_params.get("contour", ""), request.query_params.get("cursor", "")[:200]
+    try:
+        n = int(request.query_params.get("limit") or _circles_api.PART_FACTS_LIMIT)
+    except ValueError:
+        n = _circles_api.PART_FACTS_LIMIT
+    return await _circles(request, lambda _: _CIRCLES.part_facts(c, cursor, n))
+
+
+@mcp.custom_route("/circles/part-counts", methods=["GET"])
+@_served
+async def circles_part_counts(request):
+    return await _circles(request, lambda _: _CIRCLES.part_counts())
+
+
 @mcp.custom_route("/circles/check", methods=["POST"])
 @_served
 async def circles_check(request):

@@ -54,6 +54,9 @@ RENEW_MS = 30 * 60_000              # a card's flag statement this near its end 
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES = 5, 3, 4
 POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
+# calendar answers (template parts, day rows, his-days statements): off while a circle is one set of ticked facts
+# (policy.set3); the drafter writes every answer from those facts alone
+CALENDAR = False
 HELD_MAX = 20                       # the most asks desk-gate holds for one asker (gate.HELD_PER_ASKER)
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
 _TOKEN = re.compile(r"[^\W_]+")
@@ -378,11 +381,13 @@ class Desk:
             raise HttpError(400, "bad_content", "content")
         need = []
         for item in changes:
-            f = OPS.CONTENT_FIELDS.get(item["leaf"]["op"])
-            h = item["leaf"]["body"].get(f) if f else None
-            if isinstance(h, str):
-                need.append(h)
-        for h in need:
+            fs = OPS.CONTENT_FIELDS.get(item["leaf"]["op"])
+            for f in (fs if isinstance(fs, tuple) else (fs,) if fs else ()):
+                h = item["leaf"]["body"].get(f)
+                if isinstance(h, str):
+                    # a policy.set3's lists of facts may be long; any other text is short
+                    need.append((h, TK.REFS_MAX if item["leaf"]["op"] == "policy.set3" else 4000))
+        for h, most in need:
             path = os.path.join(self.dir, "log", "content", f"{h}.cbor")
             row = rows.get(h)
             if row is None:
@@ -390,7 +395,7 @@ class Desk:
                     raise HttpError(400, "bad_content", "a leaf names text that was not sent")
                 continue
             if not isinstance(row, dict) or set(row) != {"salt", "text"} or not isinstance(row["text"], str) \
-                    or len(row["text"]) > 4000:
+                    or len(row["text"]) > most:
                 raise HttpError(400, "bad_content", "a content row is {salt, text}")
             raw = P.dcbor(row)
             if P.hx(raw) != h:
@@ -509,7 +514,7 @@ class Desk:
                     self.db.x("DELETE FROM copied WHERE cred_sha=?", c)
             if r.op == "asker.confirm":
                 self.redraft(person=v.askers[r.body["asker"]].person if r.body.get("asker") in v.askers else None)
-            elif r.op in ("policy.set", "policy.set2", "circle.members", "circle.delete", "policy.widen",
+            elif r.op in ("policy.set", "policy.set2", "policy.set3", "circle.members", "circle.delete", "policy.widen",
                           "contours.set", "hold.lift", "budgets.set"):
                 self.redraft(person=r.body.get("person"))
             elif r.op == "asker.suspend" and r.body.get("asker") in v.askers:
@@ -1133,7 +1138,9 @@ class Desk:
         risk, parts, rows_used, quotes_by_n = [], [], {}, {}
         circles = v.circles_of(person)
         hisdays, his = None, None
-        if not group and not preview and any(SND.day_bound(a.get("intent")) for a in (parse or {}).get("asks") or []):
+        # no calendar answers for now (one circle of ticked facts): nothing asks the day signer about his days
+        if CALENDAR and not group and not preview and \
+                any(SND.day_bound(a.get("intent")) for a in (parse or {}).get("asks") or []):
             # which of HIS days each part is about: only the day signer knows his zone (PROTOCOL.md §9). A reading
             # the owner substituted has none in this version: its parts that tell days get no draft
             hisdays = None if sub is not None else self.his_statement(store, r, o, signed_parse)
@@ -1376,16 +1383,24 @@ class Desk:
         if not named:
             days = {first + dt.timedelta(days=i) for i in range(CONTEXT_FIRST_DAYS)}
         days = sorted(days)[:CONTEXT_DAYS]
-        rows = [x for x in (store.day(person, d.isoformat()) for d in days) if x is not None]
-        if days:
-            rows += store.trips(person, {"from": days[0].isoformat(), "to": days[-1].isoformat()})[:4]
-        if not self.auto_without_parts(r, parse):
-            rows += self.own_part_rows(store, person, parse, o)
-        # the signers' word for this person is there now: at his midnight every day row and the manifest end
-        # together and are signed again minutes later, and a draft written in between would be written from nothing
-        days_out = "calendar" not in unticked or "travel" not in unticked
-        current = not (days_out and (manifest is None or not store.heads_ok())) and \
-            not ("own_parts" not in unticked and store.export_head is None)
+        if not CALENDAR:
+            # one circle of ticked facts (policy.set3): only the facts the person's circles tick, as desk-export
+            # signed them for this person; no day row, no trip, no his-days statement, no quote
+            manifest, his, days = None, None, []
+            rows = self._nearest(store.parts(person), o)
+            current = store.export_head is not None
+        else:
+            rows = [x for x in (store.day(person, d.isoformat()) for d in days) if x is not None]
+            if days:
+                rows += store.trips(person, {"from": days[0].isoformat(), "to": days[-1].isoformat()})[:4]
+            if not self.auto_without_parts(r, parse):
+                rows += self.own_part_rows(store, person, parse, o)
+            # the signers' word for this person is there now: at his midnight every day row and the manifest end
+            # together and are signed again minutes later, and a draft written in between would be written from
+            # nothing
+            days_out = "calendar" not in unticked or "travel" not in unticked
+            current = not (days_out and (manifest is None or not store.heads_ok())) and \
+                not ("own_parts" not in unticked and store.export_head is None)
         # the rows the person may be told now, by the senders' own check under the policy as it is now (the proxy's)
         heads, checked = (store.day_head or {}).get("obj"), {}
         told = {"trips": [], "from": manifest["obj"]["from"]} if manifest else {"trips": []}   # a found trip's lead
@@ -1485,8 +1500,11 @@ class Desk:
                 self._write_open(ask_id, o)
             return False
         key, facts = self._context_key(ctx), self._facts_of(ctx)
-        free = self.free_form(r, o)
-        if free and not self._covering(ctx, o, r):
+        # any question, of any kind: only the facts his circles tick answer it (no template, no calendar). None of
+        # them may be told to this person: no draft, and nothing goes to the model
+        free = True if not CALENDAR else self.free_form(r, o)
+        if free and not (self._covering(ctx, o, r) if CALENDAR else any(
+                x["obj"].get("k") == "part" and x["obj"].get("id") in ctx["checked"] for x in ctx["rows"])):
             # a question only the parts his circles share could answer, and none of their facts touches it: the card
             # comes with no draft, and nothing goes to the model (the owner, 2026-12-21: "don't invent")
             with self.person_lock(r["person"]):
@@ -1751,7 +1769,8 @@ class Desk:
             return no("unconfirmed")
         # a question about someone else, or of no template kind, has no template answer: the drafter writes one from
         # the parts his circles share (suggest), or the card comes with no draft. Never refused for being about others
-        if (parse or {}).get("about") != "owner" or intent not in R.LADDER or intent == "other":
+        # one circle of ticked facts: no template answers for now, of any kind or about anyone (CALENDAR)
+        if not CALENDAR or (parse or {}).get("about") != "owner" or intent not in R.LADDER or intent == "other":
             return no("other")
         allowed = policy["intents"].get(intent, "none")
         part["precision"] = allowed

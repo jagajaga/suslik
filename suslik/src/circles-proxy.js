@@ -43,12 +43,13 @@ export const CIRCLES_ROUTES = [
   ['post', '/api/v1/asks/:id/check'],
   ['get', '/api/v1/asks/:id/check'],
   ['post', '/api/v1/circles/people/:id/preview'],
-  ['get', '/api/v1/trust-circles'],
-  ['post', '/api/v1/trust-circles'],
-  ['patch', '/api/v1/trust-circles/:id'],
+  ['get', '/api/v1/trust-circles'],                               // with `parts_count` (withPartsCount, below)
+  // a Save signs the circle's policy.set3 with its lists of facts (content rows of up to 256 KiB each)
+  ['post', '/api/v1/trust-circles', 1024 * 1024],
+  ['patch', '/api/v1/trust-circles/:id', 1024 * 1024],
   ['delete', '/api/v1/trust-circles/:id'],
   ['put', '/api/v1/trust-circles/:id/members'],
-  ['put', '/api/v1/trust-circles/:id/policy'],
+  ['put', '/api/v1/trust-circles/:id/policy', 1024 * 1024],
   ['get', '/api/v1/trust-circles/:id/auto'],
   ['put', '/api/v1/trust-circles/:id/auto'],
   // proposed circles, one per job, hobby and family group (GET: with the people each part's facts name, below)
@@ -162,6 +163,42 @@ export async function suggestCircles (body, contact, log = () => {}) {
 }
 
 const PROPOSALS = '/api/v1/trust-circles/proposals';
+const TRUST_CIRCLES = '/api/v1/trust-circles';
+
+/** GET /api/v1/trust-circles with `parts_count`: {part: how many facts a circle that ticks it has}, from graph-tools
+ *  (/circles/part-counts, counted as desk-export releases them); {} while graph-tools cannot be read. */
+export async function withPartsCount (body, contours, log = () => {}) {
+  let counts = {};
+  if (contours?.url) {
+    try {
+      const got = await contours.tools('GET', '/circles/part-counts');
+      if (got?.parts_count && typeof got.parts_count === 'object') counts = got.parts_count;
+    } catch (e) {
+      log(`circles: the parts' counts could not be read: ${e.name}`);
+    }
+  }
+  return { ...body, parts_count: counts };
+}
+
+/** GET /api/v1/circles/parts/:ct/facts?cursor=&limit=: the facts of one part, newest first, a page at a time, each
+ *  with its ref and whether it is private (graph-tools /circles/part-facts; docs/API.md "Trust circles"). */
+export async function partFacts (contours, ct, query = {}) {
+  if (!contours?.url) return { status: 404, body: { error: 'Not found' } };
+  if (!SEGMENT.test(String(ct || ''))) return { status: 400, body: { error: 'Bad path' } };
+  const q = new URLSearchParams();
+  if (typeof query.cursor === 'string' && query.cursor) q.set('cursor', query.cursor.slice(0, 200));
+  if (query.limit != null) {
+    const n = Number(query.limit);
+    if (!Number.isInteger(n) || n < 1 || n > 200) return { status: 400, body: { error: 'limit is 1 to 200' } };
+    q.set('limit', String(n));
+  }
+  const qs = q.toString();
+  try {
+    return { status: 200, body: await contours.tools('GET', `/circles/part-facts/${encodeURIComponent(ct)}${qs ? `?${qs}` : ''}`) };
+  } catch (e) {
+    return { status: e.status || 503, body: { error: e.status === 400 ? 'Bad cursor' : e.message || 'Memory cannot be reached just now' } };
+  }
+}
 
 /** desk-core's proposed circles, each with `people`: who the facts sorted into its part name, where the server can see
  *  who they are. graph-tools gives the registry people linked on those facts (/circles/part-people, never a name
@@ -194,7 +231,8 @@ export async function withPeople (body, desk, contours) {
 
 /** The owner's circles routes on the signed-in `api` scope. `contact`: graph-tools' read of how often he writes to
  *  people (src/contours.js), for the suggested circle of a first-time asker; none, no suggestion. `contours`: the
- *  contours routes' graph-tools client, for the people of the proposed circles (withPeople); none, no people. */
+ *  contours routes' graph-tools client, for the people of the proposed circles (withPeople), a part's facts and the
+ *  parts' counts; none, none of these. */
 export function registerCircles (api, desk, { contact = null, contours = null } = {}) {
   const handler = (method, route) => async (req, reply) => {
     if (!desk?.enabled) return reply.code(404).send({ error: 'Not found' });
@@ -217,11 +255,19 @@ export function registerCircles (api, desk, { contact = null, contours = null } 
     }
     if (method === 'get' && route === '/api/v1/asks' && r.status === 200) await suggestCircles(r.body, contact, desk.log);
     if (route === PROPOSALS && r.status === 200) return reply.send(await withPeople(r.body, desk, contours));
+    if (method === 'get' && route === TRUST_CIRCLES && r.status === 200) return reply.send(await withPartsCount(r.body, contours, desk.log));
     return reply.code(r.status).send(r.body);
   };
   for (const [method, route, limit] of CIRCLES_ROUTES) {
     api[method](route, { bodyLimit: limit || 64 * 1024 }, handler(method, route));
   }
+  // the facts of one part, for the circle's checkboxes: graph-tools, never desk-core (it holds no memory text)
+  api.get('/api/v1/circles/parts/:ct/facts', async (req, reply) => {
+    if (!desk?.enabled) return reply.code(404).send({ error: 'Not found' });
+    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Circles are only available to the owner' });
+    const r = await partFacts(contours, req.params?.ct, req.query || {});
+    return reply.code(r.status).send(r.body);
+  });
 
   // The genesis (§8.2): suslik-connect's `circles` login writes anchor/ (once only); desk-core never does.
   const genesis = (method) => async (req, reply) => {

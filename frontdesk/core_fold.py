@@ -248,9 +248,16 @@ def _release(v: View, rec) -> None:
                        **({"registry": b["registry"]} if "registry" in b else {}),
                        # a marker the old form never carries: kept, so every reader takes it as a block (ticks.blocks)
                        **({"blocked": b["blocked"]} if "blocked" in b else {})}
+        c.pop("set3", None)
     elif op == "policy.set2":
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         c["policy"] = {"set2": b}
+        c.pop("set3", None)
+    elif op == "policy.set3":
+        # the body as signed: {circle, parts, facts_off, facts_on} (ticks.set3_read says what it releases); it tells
+        # no intent and no contour
+        c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
+        c["policy"], c["set3"] = dict(b), True
     elif op == "circle.members":
         # the senders' reading (ticks.members_of): one not of the documented shape empties the circle
         cid, people = TK.members_of(b, rec.leaf["obj"])

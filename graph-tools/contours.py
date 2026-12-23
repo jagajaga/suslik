@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import dataclasses
 from dataclasses import dataclass, field
 
 THRESHOLD = 0.7      # a contour at or above it counts as sure
@@ -244,6 +245,29 @@ def effective(row: Row | None, defs: Defs, episodes: dict, current_sha: str | No
     if not row.episodes:
         return mine
     return join(mine, *(own(episodes.get(u), defs) for u in row.episodes))
+
+
+BY_AUTO = "auto"     # the label rows the parts job makes (contour_parts.py AUTO)
+
+
+def release_defs(defs: Defs, rows) -> Defs:
+    """The definitions a fact of an automatic part is read by (desk-export, and the facts the app lists for a part):
+    a source whose floor he never confirmed reads as having none. `rows`: the snapshot's label rows."""
+    srcs = {s for r in rows for s in (r.source or "").split("+") if s}
+    return dataclasses.replace(defs, floors={**{s: [] for s in srcs}, **defs.floors})
+
+
+def part_fact(row: Row, defs: Defs, auto_defs: Defs, episodes: dict, current_sha: str | None = None):
+    """(its parts sorted, private) of a fact as desk-export releases it to a circle that ticks it; None when no circle
+    may have it: not a fact, labelled before the tier job, unsorted, of a never-shared part, or of no part. `private`:
+    the labeller put it in a never-without-asking category (money, health, beliefs, credentials); a circle has such a
+    fact only where he ticked it by itself (frontdesk/ticks.py fact_in)."""
+    if row.kind != "edge" or row.tier is None or row.never is None:
+        return None
+    eff = effective(row, auto_defs if row.by == BY_AUTO else defs, episodes, current_sha)
+    if eff.unsorted or eff.never_out or not eff.contours:
+        return None
+    return sorted(eff.contours), bool(row.never)
 
 
 def releasable(eff: Effective, allowed) -> bool:

@@ -18,6 +18,9 @@ definitions.
     check(text)                      whether a text names someone in his people list (statements, quotable marks)
     part_people(parts)               for each of his parts, the people its facts name: registry ids linked on the
                                      facts' ends, never a name guessed (the circles Suslik proposes)
+    part_facts(contour, cursor, n)   the facts of one part a circle ticks, newest first, a page at a time, each with
+                                     its ref and whether it is private (the app's checkboxes)
+    part_counts()                    how many facts each part has, counted the same way
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ REVIEW_LIMIT = 40
 PART_PEOPLE_MAX = 20               # people per part, most facts first
 PARTS_MAX = 50
 SEARCH_LIMIT = 40
+PART_FACTS_LIMIT, PART_FACTS_MAX = 50, 200
 TEXT_MAX = 600                     # an episode is shown by its start; the label covers all of it
 _WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*", re.UNICODE)
 
@@ -307,6 +311,57 @@ class CirclesApi:
             out[c] = [{"person_id": p, "facts": f} for p, f in sorted(n.items(), key=lambda x: (-x[1], x[0]))
                       ][:PART_PEOPLE_MAX]
         return {"people": out}
+
+
+    def _part_facts(self) -> list:
+        """[(at, key, parts, private)] of every fact desk-export releases to a circle that ticks one of its parts
+        (contours.part_fact, the rule export.py reads by), newest first, then by key."""
+        defs, rows = self.defs(), self.rows()
+        eps = {k: r for (kind, k), (r, _) in rows.items() if kind == "episode"}
+        auto = C.release_defs(defs, (r for r, _ in rows.values()))
+        out = []
+        for (kind, key), (row, at) in rows.items():
+            got = C.part_fact(row, defs, auto, eps, row.sha256) if kind == "edge" else None
+            if got is not None:
+                out.append((int(at or 0), key, got[0], got[1]))
+        out.sort(key=lambda x: (-x[0], x[1]))
+        return out
+
+    def part_facts(self, contour: str, cursor: str = "", limit: int = PART_FACTS_LIMIT) -> dict:
+        """The facts of one of his parts, as a circle that ticks it has them: {items: [{ref, text, at, private}], more,
+        cursor, total}, newest first. `ref` is "edge:<uuid>", desk-export's key for the fact (a policy.set3's
+        facts_off / facts_on list these); `private`: in a never-without-asking category, so in a circle only where he
+        ticks it by itself. `cursor`: the last page's, "<at>:<key>"; a fact gone from memory since the snapshot is
+        left out of its page."""
+        defs = self.defs()
+        if defs.resolve(contour) != contour:
+            raise CirclesError(404, "no such part")
+        limit = max(1, min(int(limit), PART_FACTS_MAX))
+        mine = [f for f in self._part_facts() if contour in f[2]]
+        start = 0
+        if cursor:
+            at, sep, key = cursor.partition(":")
+            if not sep or not at.isdigit() or not key:
+                raise CirclesError(400, "bad cursor")
+            after = (-int(at), key)
+            start = next((i for i, f in enumerate(mine) if (-f[0], f[1]) > after), len(mine))
+        page = mine[start:start + limit]
+        texts = self.texts.fetch([("edge", k) for _, k, _, _ in page]) if page else {}
+        items = [{"ref": f"edge:{k}", "text": texts[("edge", k)]["text"], "at": at or None, "private": private}
+                 for at, k, _, private in page if ("edge", k) in texts]
+        more = start + len(page) < len(mine)
+        return {"items": items, "more": more, "cursor": f"{page[-1][0]}:{page[-1][1]}" if more else None,
+                "total": len(mine)}
+
+    def part_counts(self) -> dict:
+        """{part: how many facts a circle that ticks it has} for each of his live parts (part_facts' count)."""
+        defs = self.defs()
+        out = {c: 0 for c in defs.contours if defs.resolve(c) == c}
+        for _, _, cs, _ in self._part_facts():
+            for c in cs:
+                if c in out:
+                    out[c] += 1
+        return {"parts_count": out}
 
 
 def bearer() -> str:

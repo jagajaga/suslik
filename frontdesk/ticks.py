@@ -534,6 +534,80 @@ def words(lang: str) -> dict:
     return w.get(lang) or w["en"]
 
 
+# ------------------------------------------------------------------------------------------------ policy.set3
+
+# One circle is its people and checkboxes over his facts (suslik/docs/API.md "policy.set3"):
+#     {circle, parts: [ct_…] sorted, each once, facts_off: sha | null, facts_on: sha | null}, or Blocked:
+#     {circle, parts: [], facts_off: null, facts_on: null, blocked: true}
+# facts_off / facts_on name content rows whose text is a JSON array of fact refs ("edge:<uuid>"), sorted, each once.
+# A fact is in the circle when one of its parts is ticked, it is not in facts_off, and, if the labeller flagged it
+# private (a never-without-asking category), it is in facts_on.
+SET3_KEYS = frozenset({"circle", "parts", "facts_off", "facts_on"})
+REFS_MAX = 256 * 1024                    # a refs row's text at most (desk-core refuses a longer one)
+_HEX64 = frozenset("0123456789abcdef")
+
+
+def _sha_or_none(v) -> bool:
+    return v is None or isinstance(v, str) and len(v) == 64 and set(v) <= _HEX64
+
+
+def set3_ok(body) -> bool:
+    """Whether a policy.set3 body is of its documented shape (desk-core appends no other)."""
+    if not isinstance(body, dict) or set(body) - {"blocked"} != SET3_KEYS or not isinstance(body["circle"], str) \
+            or not body["circle"]:
+        return False
+    ps = body["parts"]
+    if not isinstance(ps, list) or not all(isinstance(p, str) and p.startswith(PART_PREFIX) for p in ps) \
+            or ps != sorted(set(ps)):
+        return False
+    if not _sha_or_none(body["facts_off"]) or not _sha_or_none(body["facts_on"]):
+        return False
+    return "blocked" not in body or body["blocked"] is True and ps == [] and body["facts_off"] is None \
+        and body["facts_on"] is None
+
+
+def refs_of(text) -> frozenset | None:
+    """The fact refs of a facts_off / facts_on row's text, or None when it is not a sorted JSON list of refs."""
+    if not isinstance(text, str) or len(text) > REFS_MAX:
+        return None
+    try:
+        got = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(got, list) or not all(isinstance(r, str) and r.startswith("edge:") and len(r) <= 100
+                                            for r in got) or got != sorted(set(got)):
+        return None
+    return frozenset(got)
+
+
+def set3_read(body, load) -> dict:
+    """What a policy.set3 record releases, as every reader takes it: {parts: set, off: set, on: set, blocks: bool}.
+    `load(sha)` gives a content row's text (None: gone or unreadable). A body not of its shape releases nothing (and
+    blocks when it carries `blocked` at all: fail closed); a facts_off row that cannot be read releases nothing; a
+    facts_on row that cannot be read ticks no private fact."""
+    none = {"parts": frozenset(), "off": frozenset(), "on": frozenset(),
+            "blocks": isinstance(body, dict) and "blocked" in body}
+    if not set3_ok(body) or "blocked" in body:
+        return none
+
+    def refs(h):
+        if h is None:
+            return frozenset()
+        try:
+            return refs_of(load(h))
+        except Exception:                # noqa: BLE001 - a row that cannot be read is no list
+            return None
+    off, on = refs(body["facts_off"]), refs(body["facts_on"])
+    if off is None:
+        return none
+    return {"parts": frozenset(body["parts"]), "off": off, "on": on or frozenset(), "blocks": False}
+
+
+def fact_in(ref: str, contours, private: bool, parts, off, on) -> bool:
+    """Whether one circle (its set3_read parts, off, on) shares this fact."""
+    return any(c in parts for c in contours) and ref not in off and (not private or ref in on)
+
+
 # ------------------------------------------------------------------------------------------------ vectors
 
 def vectors() -> dict:

@@ -60,8 +60,8 @@ def not_ticked(policy: dict) -> list:
         out.append("calendar")
     if not any(one["where"] != "none" for one in each):
         out.append("travel")
-    if not any(one["contours"] and any(one["intents"].get(i, "none") != "none" for i in R.QUOTE_INTENTS)
-               for one in each):
+    if not any(one.get("parts") or one["contours"] and any(one["intents"].get(i, "none") != "none"
+                                                            for i in R.QUOTE_INTENTS) for one in each):
         out.append("own_parts")
     return out
 
