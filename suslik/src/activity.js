@@ -221,14 +221,14 @@ function fallbackLabel (kind) {
  * One short line from the model's reasoning summary: its first sentence, in the owner's terms
  * ("The user wants…" → "You want…"), sanitized and capped. '' when there is no sentence yet.
  */
-export function thinkingSummary (text) {
+export function thinkingSummary (text, complete = false) {
   const t = String(text || '').replace(/\*\*([^*]+)\*\*/g, '$1').trim();
   if (!t) return '';
   // A heading line ("**Planning the search**") is the summary itself.
   const firstLine = t.split('\n').map((l) => l.trim()).find(Boolean) || '';
   let sentence = firstLine.match(/^.*?[.!?…](?=\s|$)/)?.[0] || '';
   if (!sentence) {
-    if (firstLine.length < 40 && !t.includes('\n')) return ''; // still arriving
+    if (!complete && firstLine.length < 40 && !t.includes('\n')) return ''; // still arriving
     sentence = firstLine;
   }
   sentence = sentence
@@ -315,19 +315,43 @@ export class ActivityTracker {
     if (fresh) this.push(r);
   }
 
+  /** Keep one setup step and one step per public Codex note, even when
+   * updates repeat or the last update arrives after the tool starts. */
+  codexProgress (runId, chatId, stream, data, at) {
+    const r = this.runs.get(runId);
+    if (!r || r.chatId !== chatId || r.phase !== 'working') return;
+    if (stream === 'codex_app_server.lifecycle') {
+      if (r.steps.length || !['startup', 'thread_ready', 'turn_starting'].includes(data.phase)) return;
+      this.showSummary(r, 'Starting Codex', at);
+      return;
+    }
+    const { itemId, progressText, phase } = data;
+    if (!itemId || !['start', 'update', 'end'].includes(phase) || typeof progressText !== 'string') return;
+    const step = r.steps.find((s) => s.itemId === itemId);
+    if (step && step !== r.thinking) return;
+    // Wait for a complete sentence or the end of a short note.
+    const summary = thinkingSummary(progressText, phase === 'end');
+    if (!summary) return;
+    if (!step) this.closeThinking(r, at);
+    this.showSummary(r, summary, at, itemId);
+  }
+
   /** Reasoning text so far for the current thinking segment (cumulative, as OpenClaw sends it). */
   thinking (runId, chatId, text, at = this.now()) {
     const r = this.run(runId, chatId, at);
     if (r.phase === 'done') return;
     if (r.phase === 'answering') r.phase = 'working';
+    this.showSummary(r, thinkingSummary(text), at);
+  }
+
+  showSummary (r, summary, at, itemId) {
     let s = r.thinking;
     if (!s) {
-      s = { id: `t${r.steps.length + 1}`, kind: 'thinking', label: 'Thinking', summary: '', startedAt: at, endedAt: null, status: 'running' };
+      s = { id: `t${r.steps.length + 1}`, kind: 'thinking', label: 'Thinking', summary, itemId, startedAt: at, endedAt: null, status: 'running' };
       r.steps.push(s);
       r.thinking = s;
       this.push(r);
     }
-    const summary = thinkingSummary(text);
     if (summary && summary !== s.summary) {
       s.summary = summary;
       this.push(r, { soon: true });
