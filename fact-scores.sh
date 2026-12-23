@@ -3,7 +3,7 @@
 # Hourly: scores how much each new fact matters, 1 to 5, so that the memory searches show the facts that matter first
 # (docs/MEMORY.md "Which facts matter"). Always on: every installation's memory is better for it. Per round:
 #   1. graph-tools/fact_scores.py candidates in the graph-tools image (no AI): up to 1000 facts with no score;
-#   2. scripts/fact_scores.py score here: the graph's model gives each a score, checked;
+#   2. scripts/score_facts.py score here: the graph's model gives each a score, checked;
 #   3. graph-tools/fact_scores.py apply: the score on the fact, only while it has none.
 # Up to 5 rounds a run, until every fact has a score; an old memory's facts are done over many runs. With the Claude
 # subscription it counts toward the feeders' weekly share and stops, keeping what it wrote, when the cap pauses them.
@@ -33,7 +33,7 @@ for round in 1 2 3 4 5; do
     break
   fi
   [ -s "$cand" ] || { log "fact-scores: every fact has a score"; break; }
-  python3 scripts/fact_scores.py score --candidates "$cand" > "$got" 2>>"$LOG"
+  python3 scripts/score_facts.py score --candidates "$cand" > "$got" 2>>"$LOG"
   rc=$?
   [ -s "$got" ] || break                        # nothing scored: the rest waits for the next run
   if ! applied=$(timeout 900 docker-compose run --rm --no-deps -T graph-tools \

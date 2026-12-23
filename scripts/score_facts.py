@@ -9,7 +9,7 @@ was not given, or a score outside 1 to 5, is dropped, and a fact with no valid s
 Every call goes through scripts/memory_consolidate.complete, so it counts toward the feeders' share of a subscription
 and stops, keeping what was scored, the moment the cap pauses them.
 
-    fact_scores.py score --candidates FILE       ask the model; scores (one JSON line each) on stdout
+    score_facts.py score --candidates FILE       ask the model; scores (one JSON line each) on stdout
 """
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def llm_config(env=None) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="fact_scores")
+    ap = argparse.ArgumentParser(prog="score_facts")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("score").add_argument("--candidates", required=True)
     args = ap.parse_args(argv)

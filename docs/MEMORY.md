@@ -138,7 +138,7 @@ gives every fact a score, its `importance`: **1** nobody would ask, **2** passin
 
 1. **Facts with no score, no AI** (`graph-tools/fact_scores.py candidates`): newest first, replaced ones too. A call
    record is 1 at once.
-2. **Scoring** (`scripts/fact_scores.py`): the graph's model scores 25 facts a call. Each fact has a random id, and a
+2. **Scoring** (`scripts/score_facts.py`): the graph's model scores 25 facts a call. Each fact has a random id, and a
    score is read by that id only.
 3. **Writing** (`graph-tools/fact_scores.py apply`): the score goes on the fact, only while it has none.
 

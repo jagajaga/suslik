@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""How much each fact matters (graph-tools/fact_scores.py, scripts/fact_scores.py, fact-scores.sh): every fact gets a
+"""How much each fact matters (graph-tools/fact_scores.py, scripts/score_facts.py, fact-scores.sh): every fact gets a
 score from 1 to 5, and the searches show the facts that matter first without losing the others. What the model says is
 checked, a score never replaces one, and the cap stops a run keeping what it scored. Memgraph and the model are faked;
 invented data only."""
@@ -24,7 +24,7 @@ import engine as E  # noqa: E402
 import fact_scores as G  # noqa: E402  (graph-tools: the graph's side)
 import memory_consolidate as C  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location("fact_scores_host", ROOT / "scripts" / "fact_scores.py")
+_spec = importlib.util.spec_from_file_location("score_facts", ROOT / "scripts" / "score_facts.py")
 H = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(H)
 

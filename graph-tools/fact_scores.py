@@ -3,7 +3,7 @@
 """How much each fact matters, the graph's side (no AI): the facts to score and the scores written back (fact-scores.sh).
 
 A score is the fact's own `importance`, 1 (nobody would ask) to 5 (who someone is to the owner, home, family, job);
-scripts/fact_scores.py says what each means and asks the model. The searches show the facts that matter first
+scripts/score_facts.py says what each means and asks the model. The searches show the facts that matter first
 (important_first); a low score never removes a fact, and a fact with no score yet counts as one that matters.
 A call record (the call log's import: CALLED, MISSED_CALL and its kinds) is 1 with no model.
 
