@@ -24,24 +24,28 @@ class Graph:
 
 
 class Model(L.Model):
-    """Scores a fact by its text ("noise" 1, "key" 5, else 3); answers one score too many for a batch longer than
-    `miscount` facts."""
+    """Scores a fact by its text ("noise" 1, "key" 5, else 3), read by the id in front of it; leaves out the facts
+    whose text holds one of `skip` the first time it sees them, and answers an id it was not given (never a score)."""
 
-    def __init__(self, miscount=None, cost=0.01):
+    def __init__(self, skip=(), cost=0.01):
         super().__init__("anthropic", "claude-haiku-5-5")
-        self.batches, self.miscount, self.cost = [], miscount, cost
+        self.batches, self.skip, self.cost, self.seen = [], tuple(skip), cost, set()
 
     def call(self, system, user, schema, max_tokens=400):
-        assert schema == FI.SCHEMA and "1 noise" in system and "5 key" in system
-        texts = re.findall(r"^\d+\. (.*)$", user, re.M)
-        self.batches.append(texts)
+        assert "nobody would ever ask" in system and "who someone is" in system
+        pairs = re.findall(r"^\[([a-z]+)\] (.*)$", user, re.M)
+        assert schema["required"] == [i for i, _ in pairs] and set(schema["properties"]) == {i for i, _ in pairs}
+        self.batches.append([t for _, t in pairs])
         self.usage.add(self.model, {}, self.price)
         with self.usage.lock:
             self.usage.usd += self.cost
-        got = [1 if "noise" in t else 5 if "key" in t else 3 for t in texts]
-        if self.miscount is not None and len(texts) > self.miscount:
-            got.append(3)
-        return {"scores": got}, self.cost
+        got = {"zzzz": 5}
+        for i, t in pairs:
+            if any(x in t for x in self.skip) and t not in self.seen:
+                self.seen.add(t)
+                continue
+            got[i] = 1 if "noise" in t else 5 if "key" in t else 3
+        return got, self.cost
 
 
 def work(tmp, facts, topic=True):
@@ -56,17 +60,32 @@ def scores(w):
     return {k: (s, by) for k, s, by in w.db.execute("SELECT key, score, by FROM importance")}
 
 
-def test_a_miscounted_answer_puts_no_score_anywhere_and_its_halves_are_asked_again(tmp_path):
+def test_a_score_is_read_by_its_facts_id_and_a_fact_left_out_is_asked_again_alone(tmp_path):
     facts = [fact(f"f{i:03d}", f"Alex said key thing {i}" if i % 7 == 0 else f"Alex said thing {i}",
-                  at=f"2026-11-{1 + i % 28:02d}T10:00:00Z") for i in range(FI.BATCH + 20)]
-    m = Model(miscount=12)                           # a batch longer than 12 is miscounted, as Haiku does at 100
+                  at=f"2026-11-{1 + i % 28:02d}T10:00:00Z") for i in range(FI.BATCH * 2 + 5)]
+    m = Model(skip=("thing 3", "thing 40"))
     w = work(tmp_path, facts)
     st = FI.Job(Graph(facts), m, w, workers=2).run()
     got = scores(w)
-    assert st["scored"] == len(facts) and st["left"] == 0 and st["failed"] == 0
+    assert st["scored"] == len(facts) and st["left"] == 0 and st["failed"] == 0 and "zzzz" not in got
     assert all(got[f["key"]] == (5 if "key" in f["text"] else 3, FI.BY_MODEL) for f in facts)
-    answered = [t for b in m.batches if len(b) <= 12 for t in b]      # the batches answered with the right count
-    assert max(len(b) for b in m.batches) == FI.BATCH and sorted(answered) == sorted(f["text"] for f in facts)
+    assert max(len(b) for b in m.batches) == FI.BATCH
+    skipped = {f["text"] for f in facts if "thing 3" in f["text"] or "thing 40" in f["text"]}
+    asked = [t for b in m.batches for t in b]
+    assert {t for t in asked if asked.count(t) == 2} == skipped and max(asked.count(t) for t in asked) == 2
+    assert [b for b in m.batches if set(b) <= skipped]          # those, asked again on their own
+
+
+def test_the_parts_he_names_go_first(tmp_path):
+    facts = [fact(f"f{i}", f"Alex said thing {i}", at=f"2026-11-{10 + i:02d}T10:00:00Z") for i in range(4)]
+    w = work(tmp_path, facts[:3])
+    w.put("edge", "f3", C.sha256(facts[3]["text"]), [["ct_cars", 1.0]], {}, 0, False, False, False, "chats", [], 0,
+          1, [])
+    (tmp_path / "labels").mkdir()
+    (tmp_path / "labels" / "parts.json").write_text('{"parts": [{"id": "ct_cars", "name": "Cars owned"}]}')
+    m = Model()
+    FI.Job(Graph(facts), m, w, first=FI.part_ids(tmp_path, [" cars OWNED", "No such part"])).run()
+    assert m.batches[0] == ["Alex said thing 3", "Alex said thing 2", "Alex said thing 1", "Alex said thing 0"]
 
 
 def test_call_records_and_a_text_a_newer_fact_repeats_are_noise_without_the_model(tmp_path):

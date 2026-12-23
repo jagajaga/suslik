@@ -81,8 +81,8 @@ class FakeModel(L.Model):
     def call(self, system, user, schema, max_tokens=400):
         self.requests.append({"system": system, "user": user, "schema": schema})
         self.usage.add(self.model, {"input_tokens": 1000, "output_tokens": 100}, self.price)
-        if schema == FI.SCHEMA:
-            return {"scores": [3] * len(re.findall(r"^\d+\. ", user, re.M))}, 0.0
+        if "nobody would ever ask" in system:
+            return {i: 3 for i in re.findall(r"^\[([a-z]+)\] ", user, re.M)}, 0.0
         if schema is P.NAME_SCHEMA:
             if "tennis" in user:
                 return {"name": self.names.get("tennis", "Tennis"), "description": "Matches, practice and the club."}, 0.0
@@ -95,8 +95,8 @@ class FakeModel(L.Model):
         return {"facts": out}, 0.0
 
     def kinds(self):
-        return ["name" if r["schema"] is P.NAME_SCHEMA else "importance" if r["schema"] == FI.SCHEMA else "check"
-                for r in self.requests]
+        return ["name" if r["schema"] is P.NAME_SCHEMA else
+                "importance" if "nobody would ever ask" in r["system"] else "check" for r in self.requests]
 
 
 def sources():
@@ -452,7 +452,7 @@ def test_names_made_and_the_sorting_refused_still_lists_the_parts_and_asks_nothi
     ids = {p["name"]: p["id"] for p in parts_json(tmp_path / "circles")}
     sub.sorting = True
     sub.sent.clear()
-    st = job(tmp_path, corpus(), accounts(sub, False)).run()
+    st = job(tmp_path, corpus(), accounts(sub, False), importance=False).run()
     assert {p["name"]: p["id"] for p in parts_json(tmp_path / "circles")} == ids
     assert st["asked"] == 60 and all("detail_tier" in json.dumps(b["output_config"]) for b in sub.sent)
 

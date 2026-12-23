@@ -926,14 +926,15 @@ def estimate_census(census: dict, model: Model) -> float:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["importance"]:
+        import fact_importance                    # its own options (--first)
+        return fact_importance.main(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("cmd", choices=["run", "estimate", "loop", "parts", "parts-count", "importance"])
     ap.add_argument("--every", type=int, default=180, help="loop: seconds between runs")
     ap.add_argument("--max-usd", type=float, default=None, help="this run's budget (default CONTOUR_LABEL_RUN_USD)")
     a = ap.parse_args(argv)
-    if a.cmd == "importance":
-        import fact_importance
-        return fact_importance.main()
     if a.cmd in ("parts", "parts-count"):
         import contour_parts    # numpy: only this command needs it
         return contour_parts.main(["run" if a.cmd == "parts" else "count"])
