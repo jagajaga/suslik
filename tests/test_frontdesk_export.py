@@ -192,8 +192,7 @@ def test_the_head_is_published_where_desk_gate_reads_it(shop):
     assert os.listdir(os.path.join(shop.dir, "release-head")) == ["head.json"]
     rel = S.release_state(CH.verify(shop.dir, chains=S.GATE_CHAINS))
     head_doc = json.load(open(os.path.join(shop.dir, "release-head", "head.json")))
-    state = S.SenderState(rel=rel, heads={"desk-export": head_doc}, channel="link", asks={}, chains=S.GATE_CHAINS)
-    head = S._head(state, "desk-export")
+    head = S._signed(head_doc, "head", rel, "desk-export")
     man = S._signed(json.load(open(os.path.join(shop.dir, "release", PERSON, "manifest.json"))), "manifest", rel,
                     "desk-export")
     S._fresh(man, rel, head, NOW, chains=S.GATE_CHAINS)

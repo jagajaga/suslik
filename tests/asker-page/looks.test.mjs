@@ -2,7 +2,7 @@
 // Every screen of the asker page, walked through against a real desk-gate on a stand (stand.py), at 360, 390, 768 and
 // 1280 px, light and dark, each measured by looks.mjs and pictured (ASKER_SHOTS, named looks-<screen>-<width>[-dark]):
 // the invite, the passkey made, a question asked before the check (held), the code, the device confirmed, answers
-// (the owner's, an automatic one, one closed), a question that did not reach the owner and one not sent, sign-in,
+// (two of the owner's, one closed), a question that did not reach the owner and one not sent, sign-in,
 // a dead link, a browser without passkeys, the front desk down, a reset link, and another invite in this browser.
 // Each line is checked against what the gate holds at that moment: a held question is never "with" the owner, and
 // "No answer yet" shows only once the owner has the question and an answer can reach this device.
@@ -92,16 +92,15 @@ test("every screen of the asker page looks right at four widths, light and dark"
   assert.equal(await page.locator("#device").isVisible(), false);
   await screen(page, "s05-waiting", bad);
 
-  // answers: the owner's, an automatic one, and a question closed without an answer
+  // answers: two of the owner's, and a question closed without an answer
   await control("answer", { text: "Tuesday 22 Dec: free in the afternoon (14:00–18:00 your time). Wednesday is busy." });
   const q2 = "Are you free tomorrow evening?";
   await page.locator("#question").fill(q2);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await stateOf(page, q2).waitFor();
-  await control("auto", { text: "Busy on Sun 20 Dec in the evening (18:00–22:00 your time)." });
+  await control("answer", { text: "Busy on Sun 20 Dec in the evening (18:00–22:00 your time)." });
   await page.reload();
   await see("From Alex");
-  await see("Automatic answer, as Alex set up");
   assert.equal(await page.locator("#confirmed").isVisible(), false, "the confirmation is said once");
   const q3 = "Can you recommend a dentist near the river?";
   await page.locator("#question").fill(q3);

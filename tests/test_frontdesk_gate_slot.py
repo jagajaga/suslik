@@ -241,24 +241,6 @@ def test_chains_that_cannot_be_read_at_the_slot_hold_it_and_refuse_nothing(tmp_p
     assert _page(w, sess, ask_id)["state"] == "answered"
 
 
-def test_an_automatic_answer_is_checked_again_at_its_release_moment(tmp_path):
-    w = World(tmp_path)
-    sw = w.switch()
-    auth, sess, _ = w.register(named=True)
-    doc, ask = w.ask(auth, sess)
-    ask_id = doc["ask"]
-    w.clock.t += G.MIN_AFTER_ASK_S + 60
-    at = w.moment()
-    from gate_kit import AutoYes
-    w.gate.sender = AutoYes()
-    w.gate.accept_auto(w.auto(ask_id, [sw], at))
-    assert w.gate.narrow(w.narrow("auto_switch.set", {"circle": "ci_friends", "intent": "availability",
-                                                      "on": False}, obj="auto:ci_friends:availability"),
-                         forward=False) == 1
-    _at_slot(w, at / 1000)
-    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_auto_off"}]
-
-
 def test_the_take_back_uncounts_the_answer_from_the_senders_ledger_too(tmp_path):
     w = World(tmp_path)
     sess, ask_id, ask, deliver_at = _fetched(w)
@@ -300,20 +282,6 @@ def test_no_answer_shows_after_its_ask_closed(tmp_path):
     w1.clock.t += 3600
     w1.gate.tick()
     assert _page(w1, sess1, doc1["ask"])["state"] == "closed"
-
-    # an automatic answer fetched before the close whose release moment falls after it is refused at the fetch
-    from gate_kit import AutoYes
-    w3 = World(tmp_path / "auto")
-    sw = w3.switch()
-    auth3, sess3, _ = w3.register(named=True)
-    doc3, ask3 = w3.ask(auth3, sess3)
-    close3 = w3.gate.store.one("SELECT close_at FROM asks WHERE id=?", (doc3["ask"],))[0]
-    w3.clock.t = close3 - 30
-    w3.gate.sender = AutoYes()
-    with pytest.raises(G.Refuse) as e:
-        w3.gate.accept_auto(w3.auto(doc3["ask"], [sw], w3.moment(close3)))
-    assert G.notice_code(e.value) == "gate_closed"
-    assert w3.gate.store.one("SELECT delivered FROM asks WHERE id=?", (doc3["ask"],)) == (0,)
 
     w2 = World(tmp_path / "late")
     sess2, ask2, _, deliver_at = _fetched(w2)

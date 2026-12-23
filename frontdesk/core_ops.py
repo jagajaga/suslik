@@ -84,8 +84,6 @@ OPS = {
     "statement.mark": ("release", lambda b: None),     # obj "statement:<st>": checked against the leaf, see obj_ok
     "quote.mark": ("release", _f("quote:{}", "key")),
     "trip.confirm": ("release", _f("trip:{}", "trip")),
-    "auto_switch.set": ("release", lambda b: f"auto:{b.get('circle')}:{b.get('intent')}"
-                        if isinstance(b.get("circle"), str) and isinstance(b.get("intent"), str) else None),
     "stop.all": ("release", _const("stop")),
     "lift.stop": ("release", _const("stop")),
     "heads.min": ("release", _const("heads.min")),

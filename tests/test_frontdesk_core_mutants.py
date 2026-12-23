@@ -381,9 +381,9 @@ MUTANTS = [
     ("the set-up number's note is missing in Russian", "vectors/words.json",
      '   "setupNumber.note": "Ваш сервер показывает для кругов тот же номер. Другой номер значит, что круги первым '
      'настроил кто-то другой.",\n', "", REVIEW, "as_agreed"),
-    ("the questions intro says nothing goes without Send again", "core_words.json",
-     "Nothing goes out until you tap Send, except in circles you set to answer automatically: there it goes at the time "
-     "shown unless you answer first.", "Nothing goes out until you tap Send.", REVIEW, "as_agreed"),
+    ("the questions intro speaks of automatic answers again", "core_words.json",
+     "Nothing goes out until you tap Send.\"",
+     "Nothing goes out until you tap Send, except in circles you set to answer automatically.\"", REVIEW, "as_agreed"),
     ("the ru phone to confirm is theirs again", "core_words.json",
      "подтвердите, что приглашение открыто с телефона этого человека.",
      "подтвердите, что телефон, открывший приглашение, — их.", REVIEW, "as_agreed"),
@@ -407,10 +407,6 @@ MUTANTS = [
      "cur = put_outbound(", PEERS,
      "not_desk_gate"),
     # automatic answers (phase 3): the item sender._check_auto reads
-    ("an automatic answer names no switch", "core_sched.py", '"switches": switches,', '"switches": [],', CORE,
-     "automatic"),
-    ("an automatic answer carries no rows", "core_sched.py", '"rows": ctx["rows"],', '"rows": [],',
-     CORE, "automatic"),
     # a signer runs between draft, approval and delivery
     # the review's findings (tests/test_frontdesk_core_review.py)
     ("an old approval-only op passes", "core_routes.py",
@@ -543,8 +539,6 @@ MUTANTS = [
      """        D.queue_signed_for_gate(desk, b, leaves=[i for i in checked["changes"]
                                                  if i["leaf"]["op"] in ("stop.all", "heads.min")])
 """, "        D.queue_signed_for_gate(desk, b)\n", REVIEW, "standing_stop"),
-    ("desk-gate is sent a switch off that the envelope turns on again", "core_routes.py",
-     "leaves=[i for i in last.values() if", 'leaves=[i for i in checked["changes"] if', REVIEW, "only_as_the_envelope"),
     # a person's move and a circle's save, each one signature
     ("a move is not taken in one envelope", "core_ops.py", '"circle.members", "statement.mark"', '"statement.mark"',
      REVIEW, "a_move or half_a_move"),
@@ -601,21 +595,6 @@ MUTANTS = [
      '    D.send_peer_answers(desk)                         # a peer answer', '    (desk)                         # a peer answer',
      PEERS, "sends_the_answer_once"),
     # automatic answers are unavailable until the sender signs the daily summary (core.py AUTO_ANSWERS)
-    ("automatic answers are available by default", "core.py",
-     'auto_answers=s("AUTO_ANSWERS") == "on")', 'auto_answers=s("AUTO_ANSWERS") != "off")', ENTRY, "only_with_the_setting"),
-    ("an unavailable switch may be turned on in the apps", "core_sched.py",
-     '"allowed": desk.auto_answers and intent', '"allowed": intent', REVIEW, "cannot_be_switched_on"),
-    ("an unavailable switch is recommended", "core_sched.py",
-     '"recommended": desk.auto_answers and n', '"recommended": n', REVIEW, "cannot_be_switched_on"),
-    ("an unavailable switch is signed on", "core_routes.py",
-     '            if body.get("on") and not desk.auto_answers:\n', "            if False:\n", REVIEW,
-     "cannot_be_switched_on"),
-    ("turning a switch off is refused while unavailable", "core_routes.py",
-     '            if body.get("on") and not desk.auto_answers:\n', "            if not desk.auto_answers:\n", REVIEW,
-     "cannot_be_switched_on"),
-    ("nothing says why automatic answers are unavailable", "core_routes.py",
-     'w["auto.explainer" if desk.auto_answers else "auto.unavailable"]', 'w["auto.explainer"]', REVIEW,
-     "cannot_be_switched_on"),
     ("a hold is lifted without its person's lock", "core_decide.py",
      '    with desk.person_lock(r["person"]):              # never between a decision\'s checks and its writes\n'
      '        recs = desk.append(signed, checked)  ',
@@ -632,8 +611,6 @@ MUTANTS = [
      """json.dumps({k: x for k, x in new.items() if k != "from"}), r["id"])\n    if not go""", REVIEW, "from_no_slice"),
     ("an answer waits for the wrong reader", "core_decide.py",
      "    return late if late and code == HEADS_MIN[0] else", "    return late if late else", REVIEW, "which_reader"),
-    ("an automatic answer queued without its commitment", "core_sched.py",
-     'json.dumps({"cursor": cur, "C": P.item_commitment(item)}), a)', 'json.dumps({"cursor": cur}), a)', REVIEW, None),
     ("an answer with no time yet loses its copy", "core_decide.py",
      "state='queued' AND (slot_at IS NULL OR slot_at > ?)", "state='queued' AND slot_at > ?", REVIEW, None),
     ("a burst counts the asks not yet processed", "core_desk.py", "state NOT IN ('preview', 'new')",
@@ -762,12 +739,10 @@ MUTANTS = [
      '        "PROXY_STATE": {"required": False,', '        "PROXY_STATES": {"required": False, "default": None},\n'
      '        "PROXY_STATE": {"required": False,', ENTRY, "settings_table"),
     # the digest groups cards by the shared table (frontdesk/vectors/digest_groups.json), one mutant per group
-    ("a reason left out of the table", "vectors/digest_groups.json", '  "today": "review",\n', "", REVIEW,
+    ("a reason left out of the table", "vectors/digest_groups.json", '  "stale": "review",\n', "", REVIEW,
      "one_digest_group"),
-    ("a new reason never put in the table", "core_desk.py", '            return "today"', '            return "today_now"',
+    ("a new reason never put in the table", "core_desk.py", '            return "stale"\n', '            return "stale_now"\n',
      REVIEW, "one_digest_group"),
-    # each automatic answer's summary row carries the owner-language preview of its card
-    # check-in/auto/<ask>.json is {item, bind} exactly (PROTOCOL.md §10): the day signer refuses anything more
     # a passkey that may have been copied: fd-gate's exact report, flagged until revoked or invited again
     ("a report with another field is taken", "core_desk.py", 'if set(b) != {"type", "cred_sha256"} or ', "if ",
      REVIEW, "may_have_been_copied"),
@@ -781,8 +756,8 @@ MUTANTS = [
     ("a revoke leaves the copied flag", "core_desk.py", '                    self.db.x("DELETE FROM copied WHERE cred_sha=?", c)',
      "                    pass", REVIEW, "may_have_been_copied or reinvite_clears"),
     ("a line under the card title names the person again", "vectors/words.json",
-     '"ready.first_ask": "First question: check it before it goes"',
-     '"ready.first_ask": "{person}\'s first question: check it before it goes"', REVIEW, "repeat_the_name"),
+     '"ready.no_draft": "Write the answer yourself, or say no"',
+     '"ready.no_draft": "{person}: write the answer yourself, or say no"', REVIEW, "repeat_the_name"),
     ("a Russian widen row names the person", "vectors/words.json",
      '"widen.contour": "Делиться подробнее: ещё и из «{contour}»"', '"widen.contour": "{person}: ещё и из «{contour}»"',
      REVIEW, "repeat_the_name"),
@@ -873,14 +848,14 @@ MUTANTS = [
     ("the chains start from the raw genesis", "chains.py", "    gh = P.fingerprint(graw)", "    gh = P.hx(graw)", REVIEW,
      "committed_genesis or without_when"),
     # counted words: every CLDR form of their language and no other, no bare key, the map's own language; the rules
-    ("a ru counted word without its few", "core_words.json", '  "summary.line#few": "Автоматически ушло {n} ответа",\n',
+    ("a ru counted word without its few", "core_words.json", '  "line.asks#few": "{n} вопроса ждут вас",\n',
      "", CORE, "plural_form"),
     ("a bare counted key", "core_words.json", '  "sendReady#one": "Send {n} ready",',
      '  "sendReady": "Send {n} ready",\n  "sendReady#one": "Send {n} ready",', CORE, "plural_form"),
     ("an en counted word with a form en lacks", "core_words.json",
-     '  "summary.line#one": "{n} answer went automatically",',
-     '  "summary.line#few": "{n} answers went automatically",\n'
-     '  "summary.line#one": "{n} answer went automatically",', CORE, "plural_form"),
+     '  "line.asks#one": "{n} waiting for you",',
+     '  "line.asks#few": "{n} waiting for you",\n'
+     '  "line.asks#one": "{n} waiting for you",', CORE, "plural_form"),
     ("the ru words say they are en", "core_words.json", '  "lang": "ru",', '  "lang": "en",', CORE, "plural_form"),
     ("an app word with a bare count", "vectors/words.json",
      '"risk.told_changed#one": "{n} day changed since {person} was last told",',
@@ -908,23 +883,12 @@ MUTANTS = [
     ("the server fills the count without its form", "plural.py",
      'text = words[f"{key}#{plural(words[\'lang\'], n)}"]', 'text = words[f"{key}#other"]', CORE, "fills"),
     # §12: desk-core's bind, field by field, its kind, its checks, and the day signer's co-signature
-    ("a co-signature over another object", "core_sched.py",
-     'got.get("obj") == mine["bind"]["obj"] \\', 'True \\', REVIEW, "cosignature"),
-    ("a co-signature by any key", "core_sched.py", 'and compkey.verify_obj(got, "day-signer", "bind", pub):',
-     "and True:", REVIEW, "cosignature"),
-    ("an automatic answer goes without the co-signature", "core_sched.py", "        if cosig is not None:",
-     "        if mine is not None:", REVIEW, "cosignature"),
     ("the replay key is the signature's bytes", "assertion.py",
      "    return hashlib.sha256(ad + hashlib.sha256(cdj).digest()).hexdigest()", "    return hashlib.sha256(sig).hexdigest()",
      REVIEW, "signature_encoding"),
     ("an assertion from the future is taken", "assertion.py", '            raise AssertionError_("future")',
      "            pass", REVIEW, "future"),
-    ("a decision's own change leaves are ignored", "core_decide.py",
-     "            eff = desk.draft(r, o, held=desk.held_now(r), pending=pending)", "            eff = card", REVIEW,
-     "substitute or widening"),
-    ("the item's rows ignore the decision's widening", "core_decide.py",
-     '        policy, parse = desk.with_pending(rel, policy, parse, pending, card["person"], card["ask"])',
-     "        pass", REVIEW, "substitute or widening"),       # with_pending: a substitute reading and a widening
+    # with_pending: a substitute reading and a widening
     ("a polite no is recorded as told", "core_decide.py", '    if kind == "refusal":\n        return []\n', "", REVIEW,
      "polite"),
     ("a group decision may name any roots", "core_decide.py",
@@ -1058,8 +1022,6 @@ MUTANTS = [
      '"calendar.classify", "calendar.seen"})', CORE, "one_confirm"),
     # cards that wait for his rows or his name, or whose flag statement ends (Desk.redraft_waiting)
     # his days: drafted only from the day signer's statement for this very question (tests/test_frontdesk_core.py)
-    ("an automatic answer tells a date he left out", "core_sched.py", ' or e["dropped"] or e["whole"]', ' or e["whole"]',
-     CORE, "never_goes_automatically"),
     # a circle's one signed Save (core_routes.py)
     ("a new circle's save may name no circle or several", "core_routes.py",
      "        if len(named) != 1:", "        if False:", TICKS, "names_exactly_one_circle"),

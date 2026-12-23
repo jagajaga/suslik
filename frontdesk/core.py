@@ -28,9 +28,6 @@ SETTINGS = {
                        "about": "the asker host (the passkeys' RP ID); unset: invites are refused"},
         "ASK_TTL_DAYS": {"required": False, "default": "7", "about": "how long an ask lives"},
         "AUDIT_DAYS": {"required": False, "default": "365", "about": "how long the audit keeps told days"},
-        "AUTO_ANSWERS": {"required": False, "default": None,
-                         "about": "`on`: automatic answers can be switched on. Never set in a deployment until the "
-                                  "sender signs the daily summary and the apps check it: only tests set it"},
         "FRONTDESK_PEERS": {"required": False, "default": None, "about": "the peers module to mount (`peers`); empty: none"},
         "FEDERATION_URL": {"required": False, "default": None,
                            "about": "federation's local interface, on `desk`; needed with FRONTDESK_PEERS"},
@@ -128,7 +125,7 @@ def main() -> None:
         if s("DESK_LLM_URL") else None
     desk = Desk(s("CIRCLES_DIR"), host=s("ASKER_HOST"), llm=llm, drafter=drafter,
                 ttl_ms=int(s("ASK_TTL_DAYS")) * DAY_MS,
-                audit_days=int(s("AUDIT_DAYS")), auto_answers=s("AUTO_ANSWERS") == "on")
+                audit_days=int(s("AUDIT_DAYS")))
     owner = R.owner_router(desk)
     if s("FRONTDESK_PEERS"):
         peers = importlib.import_module(s("FRONTDESK_PEERS"))

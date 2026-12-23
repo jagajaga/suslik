@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Every guard of desk-gate and its passkey checks can fail: each mutant breaks one rule in a copy of frontdesk/, and
-tests/test_frontdesk_gate.py (for phase 3's automatic answers, tests/test_frontdesk_gate_auto.py; for the refusal notice,
-tests/test_frontdesk_gate_refused.py) must then fail (the
+tests/test_frontdesk_gate.py (for the refusal notice, tests/test_frontdesk_gate_refused.py, and so on) must then fail (the
 circles design, jagajaga/suslik#94, §16.1 "Release", §16.3 "Passkeys and the page" and "Timing")."""
 import os
 import shutil
@@ -131,8 +130,6 @@ MUTANTS = [
     ("an older slice after heads.min", "gate.py",
      "            if any(pos[c].get(heads.get(c), -1) < pos[c][head] for c, head in wants):", "            if False:"),
     ("any op on the narrowing path", "gate.py", ' or (ops and leaf.get("op") not in ops)', ""),
-    ("a switch turned on by the narrowing path", "gate.py",
-     '            if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:', "            if False:"),
     ("a push host the setting does not name", "gate.py",
      "                not u.hostname or not host_matches(u.hostname, self.cfg.push_hosts):",
      "                not u.hostname:"),
@@ -149,41 +146,6 @@ MUTANTS = [
      "        if False:\n            raise Refuse(\"closed\")"),
 ]
 
-# phase 3's automatic answers: caught by tests/test_frontdesk_gate_auto.py
-AUTO = "test_frontdesk_gate_auto.py"
-MUTANTS += [(what, file, text, repl, AUTO) for what, file, text, repl in [
-    ("a decision the sender calls automatic", "gate.py", '        if _field(res, "auto") is True:', "        if False:"),
-    ("the module sender without the device", "gate.py", '"cred": cred, ', ""),
-    ("the senders' check over every chain", "gate.py", "asks=asks,\n                                   chains=GATE_CHAINS)",
-     "asks=asks)"),
-    ("an automatic answer at a slot", "gate.py", "self._deliver(item, v, asker, now, moment, answer,",
-     "self._deliver(item, v, asker, now, now + SLOT_S, answer,"),
-    ("a switch off in the chain", "gate.py", "            if newest.get(key) is not rec or key in off:",
-     "            if key in off:"),
-    ("a switch off on the direct path", "gate.py", "            if newest.get(key) is not rec or key in off:",
-     "            if newest.get(key) is not rec:"),
-    ("a switch that is off", "gate.py", 'rec.body.get("on") is not True:', 'rec.body.get("on") is False:'),
-    ("switches of two circles", "gate.py", "        if len(circles) != 1:", "        if not circles:"),
-    ("any minute", "gate.py", "        if not isinstance(at, int) or isinstance(at, bool) or at % 60_000:",
-     "        if not isinstance(at, int):"),
-    ("a moment far from the clock", "gate.py", "        if not now - RELEASE_LATE_S <= t <= now + RELEASE_AHEAD_S:",
-     "        if False:"),
-    ("a moment too soon after the ask", "gate.py", "        if t < received + MIN_AFTER_ASK_S:", "        if False:"),
-    ("unbounded moments", "gate.py", "        if at not in recent and len(recent) >= MAX_MOMENTS_PER_DAY:",
-     "        if False:"),
-    ("moments never kept", "gate.py", '                self.store.q("INSERT OR IGNORE INTO moments(at) VALUES(?)", (pin,))',
-     "                pass"),
-    ("automatic without the sender's word", "gate.py", '        if _field(res, "auto") is not True:', "        if False:"),
-    ("an empty automatic body", "gate.py", "        if not isinstance(text, str) or not text:",
-     "        if not isinstance(text, str):"),
-    ("narrowings skipped for automatic answers", "gate.py",
-     "        self.check_narrowed(item, v, asker, cred)\n        switches", "        switches"),
-    ("heads.min skipped for automatic answers", "gate.py",
-     '        self.check_heads_min(item, v)\n        row = self.store.one("SELECT ask FROM asks',
-     '        row = self.store.one("SELECT ask FROM asks'),
-    ("the manifest to the page", "gate.py", ' else [_signed_part(r) for r in item.get("rows") or []],\n',
-     ' else [_signed_part(r) for r in item.get("rows") or []], "manifest": item.get("manifest"),\n'),
-]]
 REFUSED = "test_frontdesk_gate_refused.py"
 MUTANTS += [(what, file, text, repl, REFUSED) for what, file, text, repl in [
     ("no refusal notice", "gate.py",
@@ -201,9 +163,6 @@ MUTANTS += [(what, file, text, repl, REFUSED) for what, file, text, repl in [
      '"ask": ask_id, "C": P.item_commitment(item),\n', '"ask": ask_id,\n'),
     ("an undo that names no decision", "gate.py",
      '"ask": ask_id, "C": c}', '"ask": ask_id}'),
-    ("a notice for an item that is not an answer", "gate.py",
-     '        ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None',
-     '        ask = item.get("ask") if isinstance(item, dict) else None'),
     ("a notice without the senders' code", "gate.py",
      '            raise Refuse("sender refused", by="sender", code=code if isinstance(code, str) else "refused")',
      '            raise Refuse("sender refused", by="sender", code="refused")'),
@@ -235,11 +194,6 @@ MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
     ("the gate's own checks skipped at the slot", "gate.py",
      "        self.check_gate_side(item, v, asker, cred, ask_h)\n        self._senders_check(item, v, now, recheck=ctx)",
      "        self._senders_check(item, v, now, recheck=ctx)"),
-    ("the switches not checked again at a release moment", "gate.py",
-     "            self.check_narrowed(item, v, asker, cred)\n            self.auto_switches(item, v)\n"
-     "            self.check_heads_min(item, v)\n            received",
-     "            self.check_narrowed(item, v, asker, cred)\n            self.check_heads_min(item, v)\n"
-     "            received"),
     ("taken back but still counted", "gate.py",
      '            self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))\n'
      '            self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))\n            delta = ctx.get("delta")',
@@ -270,8 +224,6 @@ MUTANTS += [(what, file, text, repl, OUTBOUND) for what, file, text, repl in [
      "                    self._ack_outbound()\n                    self.handle_outbound(item)\n"),
     ("an answer stored outside one transaction", "gate.py", "        with self.store.tx():                   # the answer",
      "        with self.store.lock:                   # the answer"),
-    ("the cursor not moved with the stored answer", "gate.py",
-     "            self._ack_outbound()\n            if pin is not None:", "            if pin is not None:"),
     ("the notice and the cursor apart", "gate.py",
      '"code": notice_code(r)})\n                self._ack_outbound()', '"code": notice_code(r)})'),
     ("a failing database taken as a bad item", "gate.py", "                except sqlite3.Error:\n                    raise\n",
@@ -300,37 +252,6 @@ MUTANTS += [(what, file, text, repl, PUSH) for what, file, text, repl in [
      "    if not HOST_RE.match(host):"),
     ("desk-gate starting on a malformed push list", "gate.py",
      "    problem = asker_host_problem() or push_hosts_problem()", "    problem = asker_host_problem()"),
-]]
-BIND = "test_frontdesk_gate_bind.py"
-MUTANTS += [(what, file, text, repl, BIND) for what, file, text, repl in [
-    ("no binding check at the fetch", "gate.py",
-     "        self.check_bind(item, v, asker, cred, ask_h, received, meta)\n", ""),
-    ("no binding check at the release moment", "gate.py",
-     '            self.check_bind(item, v, asker, cred, ask_h, received, ctx.get("meta") or {})\n', ""),
-    ("only desk-core's signature verified", "gate.py",
-     '        for signer, sig in ((BIND_SIGNER, b["sig"]), (AUTO_COSIGNER, c["sig"])):',
-     '        for signer, sig in ((BIND_SIGNER, b["sig"]),):'),
-    ("a card's signature taken as a binding", "gate.py",
-     "P.component_verify(pub, signer, BIND_KIND, o, sig):",
-     '(P.component_verify(pub, signer, BIND_KIND, o, sig) or P.component_verify(pub, signer, "card", o, sig)):'),
-    ("the cosig's signer unchecked", "gate.py", ' or c["by"] != AUTO_COSIGNER:', ":"),
-    ("the bound obj's shape unchecked", "gate.py", " or set(o) != P.BIND_FIELDS or", " or"),
-    ("the bound obj's version unchecked", "gate.py", ' o.get("v") != 1 or', ""),
-    ("the bound obj's kind unchecked", "gate.py", ' or o.get("k") != "auto":', ":"),
-    ("the bound ask unchecked", "gate.py", '        if o.get("ask") != item.get("ask") or o.get("ask_sha256")',
-     '        if o.get("ask_sha256")'),
-    ("the bound ask hash unchecked", "gate.py", ' or o.get("ask_sha256") != ask_h or', " or"),
-    ("the bound asker unchecked", "gate.py", 'or to.get("channel") != "link" or to.get("asker") != asker \\\n',
-     'or to.get("channel") != "link" \\\n'),
-    ("the bound channel unchecked", "gate.py", ' or to.get("channel") != "link"', ""),
-    ("the binding's time unchecked", "gate.py", " or not int(received * 1000) <= o[\"at\"] <= slot:", ":"),
-    ("the bound text unchecked", "gate.py",
-     '        if P.dhash({"text": text}) != item["bind"]["obj"]["body_sha256"]:', "        if False:"),
-    ("the parse's asker unchecked", "gate.py", ' or parse.get("asker") != asker', ""),
-    ("the parse's key unchecked", "gate.py", ' or parse.get("cred_sha256") != cred', ""),
-    ("the parse's lang unchecked", "gate.py", ' or parse.get("ask_lang") != meta.get("lang")', ""),
-    ("the parse's tz unchecked", "gate.py", ' or parse.get("ask_tz") != meta.get("tz")', ""),
-    ("the ask's lang and tz not kept for the release moment", "gate.py", '            ctx["meta"] = meta', "            pass"),
 ]]
 ACCESS = "test_frontdesk_gate_access.py"
 MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
@@ -374,12 +295,15 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
 ]]
 LEDGER = "test_frontdesk_gate_ledger.py"
 MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
-    ("an answer stored for a slot after its ask closes", "gate.py",
-     '        if deliver_at >= self.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]:',
-     "        if False:"),
     ("an answer released at a slot after its ask closed", "gate.py", "        if now >= close_at:", "        if False:"),
 ]]
 MUTANTS += [(what, file, text, repl, LEDGER) for what, file, text, repl in [
+    ("the module sender without the device", "gate.py", '"cred": cred, ', ""),
+    ("the senders' check over every chain", "gate.py", "asks=asks,\n                                   chains=GATE_CHAINS)",
+     "asks=asks)"),
+    ("an answer stored after its ask closes", "gate.py",
+     '        if deliver_at >= self.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]:',
+     "        if False:"),
     ("an undo leaves the senders' record of the answer", "gate.py",
      "            self._take_back(ask_id, json.loads(row[1]))\n",
      '            self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL WHERE id=?", (ask_id,))\n'),
@@ -499,7 +423,6 @@ MUTANTS += [(what, file, text, repl, COUNT) for what, file, text, repl in [
     ('count: store from before not migrated', 'gate.py', 'if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:', 'if False:'),
 ]]
 MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
-    ("m1: a batch's switch counts as the newest", 'gate.py', 'if rec.op == "auto_switch.set" and not rec.in_batch:', 'if rec.op == "auto_switch.set":'),
 ]]
 MUTANTS += [(what, file, text, repl, TESTS) for what, file, text, repl in [
     ("a lifted approver revoke still served", "gate.py",
@@ -713,7 +636,7 @@ MUTANTS += [(what, file, text, repl, HELD) for what, file, text, repl in [
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS
-DIRECT = {"a challenge used twice", "an answer after the close", "an empty automatic body",
+DIRECT = {"a challenge used twice", "an answer after the close",
           "desk-gate starting on a malformed push list", "matrix: nonces relayed under an old genesis kept"}
 MUTANTS = [(*m[:4], CHECKS) if m[0] in DIRECT else m for m in MUTANTS]
 
@@ -724,7 +647,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
+    for f in KIT + (TESTS, REFUSED, SLOT, OUTBOUND, PUSH, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
                     RESET, NOTICES, HELD):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
@@ -744,7 +667,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
+UNBROKEN = (TESTS, REFUSED, SLOT, OUTBOUND, PUSH, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
             RESET, NOTICES, HELD)
 # mutants per test, run side by side, each in its own copy and its own pytest process (as tests/frontdesk_mutants.py
 # runs the release path's): one after another, the whole list outgrew a CI shard's time. And dealt to PARTS files

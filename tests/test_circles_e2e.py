@@ -1,24 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The front desk end to end (docs/CIRCLES.md §7.1, §7.2, §16.1 "Release"): an asker's passkey and question through a
-real desk-gate on HTTP, desk-core behind its own bearer listener, the owner's signed decision (and phase 3's switch)
-through desk-core's owner routes, the senders' real check (frontdesk/sender.py) at the gate, and the answer as the
-asker page gets it and checks it (stack/public/asker/lib.js, under node when there is one).
+"""The front desk end to end (docs/CIRCLES.md §7.1, §7.2): an asker's passkey through a real desk-gate on HTTP,
+desk-core behind its own bearer listener, and the owner's signed changes through desk-core's owner routes.
 
-  1. a template answer the owner approves reaches the page, verified against the approver chain;
-  2. with the owner's switch on, an automatic answer leaves at the digest's release moment, never at a slot, and the
-     page verifies its envelope and labels it;
-  3. the same automatic answer after the owner switches it off on the direct path is refused, and the page sees what
-     it sees for a "no": the same states at the same times;
-  4. a day signer run that changes nothing, before the owner approves or before the gate fetches the approval (a
-     restart), loses nothing: desk-core reads the flag at decision time, and on the gate's refusal notice sends the
-     same signed decision again with fresh rows;
-  5. at the slot everything is checked again: a slot past home midnight finds the rows stale, and the decision goes
-     again with the new day's; Stop all after the fetch keeps the answer from leaving.
-
-The release store is written by the real day signer and desk-export (frontdesk/daysign.py, frontdesk/export.py), and
-each round runs desk-core's own clock. Needs desk-core, the senders' check and the two writers; skipped without any of
-them. The clock is the test's: desk-core and desk-gate read the same invented time. Invented names, ids and keys
-only."""
+The release store is written by the real day signer and desk-export (frontdesk/daysign.py, frontdesk/export.py). Needs
+desk-core, the senders' check and the two writers; skipped without any of them. The clock is the test's: desk-core and
+desk-gate read the same invented time. Invented names, ids and keys only."""
 from __future__ import annotations
 
 import datetime as dt
@@ -38,7 +24,6 @@ SND = pytest.importorskip("sender", reason="the senders' check (frontdesk/sender
 DS = pytest.importorskip("daysign", reason="the day signer (frontdesk/daysign.py) is not in this tree")
 EX = pytest.importorskip("export", reason="desk-export (frontdesk/export.py) is not in this tree")
 
-import compkey  # noqa: E402
 import core_routes as R  # noqa: E402
 import core_sched as S  # noqa: E402
 import fdhttp as H  # noqa: E402
@@ -174,11 +159,10 @@ class Front:
 
     def release_store(self):
         """The release store as the real writers make it: one run of the day signer (frontdesk/daysign.py: rows,
-        manifests, the flag statements desk-core asked for, its head) and one of desk-export (frontdesk/export.py:
+        manifests, its head) and one of desk-export (frontdesk/export.py:
         its manifests and head), on the shared clock. Nothing here writes a signed object itself, so a place a
         writer leaves out (desk-gate reads the day signer's head from days-head/) fails this test."""
         import chains as CH
-        import reader as RD
         now = self.now_ms
         until = (dt.date.fromisoformat(RANGE["to"]) + dt.timedelta(days=30)).isoformat()
         RD.write_json(os.path.join(self.kit.dir, "calendar", "calendars.json"),     # the scheduler's horizon fetch
@@ -192,20 +176,6 @@ class Front:
         DS.run(self.kit.dir, now, state_dir=os.path.join(self.state, "day-signer"))
         EX.run(self.kit.dir, NoGraph(), now, os.path.join(self.state, "desk-export"))
 
-    def digest_tick(self, release: int) -> None:
-        """desk-core's tick at the digest's own moment (`release` less the delay), as its 30-second loop has it: the
-        digest goes on time, and only an on-time digest's release sends anything by itself."""
-        self.at(release - S.RELEASE_DELAY_MS + 30_000)
-        S.tick(self.desk)
-
-    def release_tick(self):
-        """The release moment in the three loops: desk-core binds its automatic answers, the day signer co-signs each
-        at its next poll, and desk-core's next tick hands them on."""
-        S.tick(self.desk)
-        assert DS.cosign(self.kit.dir, self.now_ms, state_dir=os.path.join(self.state, "day-signer")) == {
-            "signed": 1, "refused": {}, "expired": 0}
-        S.tick(self.desk)
-
     def calendar_setup(self):
         """What the day signer needs from the owner before it writes a row: his home zone (whose each calendar is,
         it decides itself, and it reads the calendar as it is now)."""
@@ -214,27 +184,14 @@ class Front:
         CH.write_atomic(os.path.join(self.kit.dir, "log", "content", f"{h}.cbor"), row)
         self.kit.owner.commit("changes", "home.set", "home", {"sha": h})
 
-    def switch(self, on: bool, direct=False):
-        body = {"circle": CIRCLE, "intent": "availability", "on": on}
-        if not direct:
-            s, out = self.kit.call("PUT", f"/v1/trust-circles/{CIRCLE}/auto", self.kit.signed(
-                [("release", "auto_switch.set", f"auto:{CIRCLE}:availability", body)], ts=self.now_ms))
-            assert s == 200, out
-            return out
-        # the direct narrowing path (§8.2): the owner's app posts it to the gate itself
-        leaf = self.kit.owner.change("release", "auto_switch.set", f"auto:{CIRCLE}:availability", body)
-        signed = self.kit.owner.sign("auto_switch.set", [leaf], ts=self.now_ms)
-        status, doc, _ = self.http("POST", "/v1/narrow", {"signed": signed})
-        assert status == 202 and doc["applied"] == 1, doc
-
     # -- desk-gate's own work, as its worker threads do it
     def gate_round(self):
         self.gate.push_inbound()
         self.desk.process_pending()
         self.gate.poll_outbound(wait_s=0)                  # a long poll: an item reaches the gate as it is composed
         self.gate.tick()
-        self.release_store()                               # the day signer's next run answers desk-core's flags
-        S.tick(self.desk)                                  # desk-core's clock (every 5 s): a card whose flag came redrafts
+        self.release_store()                               # the day signer's next run
+        S.tick(self.desk)                                  # desk-core's clock (every 5 s)
 
     # -- the asker's browser, on the gate's HTTP
     def http(self, method, path, body=None, cookie=None):
@@ -302,9 +259,8 @@ def page_verdict(front: Front, item: dict, ask: dict, tmp) -> str | None:
               "import {readFileSync} from 'node:fs';"
               f"const d = JSON.parse(readFileSync({json.dumps(str(data))}, 'utf8'));"
               "const chain = await L.replayApprovers(L.unb64u(d.approvers.genesis), d.approvers.records || []);"
-              "const a = d.item.answer, o = {chain, askId: d.item.id, askSha256: d.item.ask_sha256, ask: d.ask, asker: d.asker};"
-              "const why = a.auto === true ? await L.verifyAuto(a, o) : await L.verifyAnswer(a, o);"
-              "process.stdout.write(JSON.stringify(why));")
+              "const o = {chain, askId: d.item.id, askSha256: d.item.ask_sha256, asker: d.asker};"
+              "process.stdout.write(JSON.stringify(await L.verifyAnswer(d.item.answer, o)));")
     r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout)
@@ -347,38 +303,3 @@ def test_a_device_confirmed_from_one_envelope_shows_its_code_before_the_gate_rea
     s, out = k.call("POST", f"/v1/askers/{ASKER}/confirm", k.signed([("askers", "asker.confirm", ASKER, body)],
                                                                     ts=front.now_ms))
     assert s == 200 and front.desk.view().device_state(ASKER, sha) == "confirmed", out
-
-
-def _approved_and_fetched(front: Front, text: str):
-    ask_id, _ = front.ask(text)
-    front.gate_round()
-    (s, out), _ = front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms)
-    assert s == 200 and out["results"][0]["state"] == "queued", out
-    front.gate.push_inbound()
-    front.gate.poll_outbound(wait_s=0)
-    row = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
-    assert row[0] == 1, "the gate refused the approved answer at its fetch"
-    return ask_id, row[1]
-
-
-def _released_once(front: Front):
-    """A first ask the owner approves: the person's first answer is never automatic (§19 phase 3)."""
-    ask_id, _ = front.ask("Is Alex free on the 20th?")
-    front.gate_round()
-    front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms)
-    front.gate_round()
-    deliver_at = front.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
-    assert deliver_at, "the first, approved answer did not leave"
-    front.at(int(deliver_at * 1000) + 1000)
-    front.gate.tick()
-    assert front.gate.store.one("SELECT 1 FROM ledger WHERE ask=?", (ask_id,)), "it was held back at its slot"
-
-
-def _next_release_moment(front: Front) -> int:
-    """The next digest's release moment on desk-core's own reckoning (digest time plus the fixed delay), of a digest
-    still to come, so desk-core's tick can send it on time (Front.digest_tick)."""
-    import core_decide as D
-    today = front.desk.today(front.desk.home_tz())
-    moments = D.digest_moments(front.desk, today, front.desk.view()) + \
-        D.digest_moments(front.desk, today + dt.timedelta(days=1), front.desk.view())
-    return min(m + S.RELEASE_DELAY_MS for m in moments if m > front.now_ms)

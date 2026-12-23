@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Every state of the asker page in the circles design's §9.1 table, pictured on a phone and a desktop (kit.mjs
 // WIDTHS), against a real desk-gate on a stand of its own: the invite, the passkey made, waiting for the owner to
-// confirm, the code, sent, waiting, answered with a verified "From <owner>", answered automatically (phase 3), closed,
+// confirm, the code, sent, waiting, answered with a verified "From <owner>", closed,
 // a dead link, and the front desk down behind a live edge. The screenshots go to ASKER_SHOTS (default tests/asker-page/shots), named states-*.
 //
 // Locally: node --test tests/asker-page/states.test.mjs (ASKER_PYTHON names a Python with the front desk's
@@ -69,17 +69,6 @@ test("every state of the asker page, at a phone's and a desktop's width", { skip
   await visible("Mostly free on Friday evening, after seven.");
   await visible("From Alex");
   await shots(page, "states-07-answered");
-
-  // phase 3: a question the owner's switch covers, answered automatically at a release moment, and labelled so
-  await page.locator("#question").fill("Are you free next Tuesday?");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.locator("#asks .card", { hasText: "Are you free next Tuesday?" }).waitFor();
-  await control("auto", { text: "Free next Tuesday." });
-  await page.reload();
-  await visible("Free next Tuesday.");
-  await visible("Automatic answer, as Alex set up");
-  assert.equal(await page.getByText("From Alex", { exact: true }).count(), 1, "the approved answer keeps its label");
-  await shots(page, "states-07b-automatic");
 
   // a second question nobody answers: past the ask's time to live it is closed, in the same words for every reason
   await page.locator("#question").fill("Could you lend me the long ladder next week?");

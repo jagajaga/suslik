@@ -1267,7 +1267,7 @@ features:
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: asks.digest
-    title: "Asks: the digest: Send N ready (every ready text and its recipient), the calendar, trip and new-event questions, expiring asks, today's automatic answers"
+    title: "Asks: the digest: Send N ready (every ready text and its recipient), the calendar, trip and new-event questions, expiring asks"
     android: done
     mac: done
     ios: partial
@@ -1305,15 +1305,15 @@ features:
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: circles.edit
-    title: "Settings ▸ Circles: circles, their members and policy (what they can ask, where trips and quotes may come from), presets, limits, and the automatic-answer switch per circle and kind of question"
+    title: "Settings ▸ Circles: circles, their members and policy (what they can ask, where trips and quotes may come from), presets and limits"
     android: partial
     mac: partial
     ios: partial
-    gateway: "GET /api/v1/trust-circles, POST /api/v1/trust-circles, PATCH /api/v1/trust-circles/:id, DELETE /api/v1/trust-circles/:id, PUT /api/v1/trust-circles/:id/members, PUT /api/v1/trust-circles/:id/policy, GET /api/v1/trust-circles/:id/auto, PUT /api/v1/trust-circles/:id/auto, GET /api/v1/circles/parts/:ct/facts"
+    gateway: "GET /api/v1/trust-circles, POST /api/v1/trust-circles, PATCH /api/v1/trust-circles/:id, DELETE /api/v1/trust-circles/:id, PUT /api/v1/trust-circles/:id/members, PUT /api/v1/trust-circles/:id/policy, GET /api/v1/circles/parts/:ct/facts"
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
-    android_notes: "budgets (limits) can't be read or set; members, policy, presets and the automatic-answer switch are built"
+    android_notes: "budgets (limits) can't be read or set; members, policy and presets are built"
     android_deferred: "jagajaga/suslik-android#51 Android: the rest of Settings ▸ Circles"
-    mac_notes: "budgets (limits) aren't read or set; members, policy, presets and the automatic-answer switch are built"
+    mac_notes: "budgets (limits) aren't read or set; members, policy and presets are built"
     mac_deferred: "jagajaga/suslik-mac#69 Mac and iPhone: the rest of Settings ▸ Circles"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"

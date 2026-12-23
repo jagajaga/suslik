@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A compromised desk-gate against the asker page in Chromium (tests/asker-page/stand.py, control gate_forge). The gate
-// holds its own keys and serves what it likes, but cannot sign as the owner, desk-core or the day signer. For each
-// thing it can change about an answer (an automatic answer's text, its ask, its ask's hash, its asker, the id it is
-// served under; the owner's answer to another ask, to an earlier ask in the same words, and to another asker under a
-// session that says it is hers) the page shows the answer as one it could not check, never its text; an automatic
-// answer served under an id this browser never sent reads as asked on another device, where it is never shown. At two
-// widths, with a screenshot of each.
+// holds its own keys and serves what it likes, but cannot sign as the owner. For each thing it can change about the
+// owner's answer (its text, the hash of the ask it is served under, its asker under a session that says it is hers,
+// the id it is served under; the owner's answer to another ask, to an earlier ask in the same words, and to another
+// asker's ask) the page shows the answer as one it could not check, never its text; one served under an id this
+// browser never sent reads as asked on another device, and is refused there. At two widths, with a screenshot of
+// each.
 //
 // Then the same run against mutants of app.js (and one of lib.js), each re-pinned in its own copy of the page
 // (ASKER_PAGE_DIR): every mutant must show some forged text, so each check the page makes for itself is one this test
@@ -19,18 +19,16 @@ import { SHOTS, WIDTHS, chromium, mutantPage, pageWithAuthenticator, shot, skip,
 
 // the start of the line, which names the owner only when the signed name is verified
 const UNCHECKED = "An answer came, but this page couldn't check it came from";
-// an automatic answer under an id this browser never sent reads as one asked on another device: checked only where it
-// was asked, so never shown here
-const ELSEWHERE_AUTO = "An automatic answer may have come. Check the device you asked from.";
-const CASES = ["auto_text", "auto_ask", "auto_ask_sha256", "auto_asker", "auto_id", "owner_ask", "owner_asker",
+const ELSEWHERE = "Asked on another device";
+const CASES = ["owner_text", "owner_ask_sha256", "owner_to_bob", "owner_id", "owner_ask", "owner_asker",
                "owner_again"];
 
 // [what, the case that must show its text, text in app.js (exactly once), replacement, the file when not app.js]
 const MUTANTS = [
-  ["answers matched by the gate's ask hash too", "auto_id", "(x) => x.id === item.id)",
+  ["answers matched by the gate's ask hash too", "owner_id", "(x) => x.id === item.id)",
    "(x) => x.id === item.id || x.h === item.ask_sha256)"],
-  ["the gate's ask hash checked against itself", "auto_ask_sha256", "askSha256: mine?.h,", "askSha256: item.ask_sha256,"],
-  ["the session's asker taken over the invite's", "auto_asker", '  $("ask").hidden = false;\n',
+  ["the gate's ask hash checked against itself", "owner_ask_sha256", "askSha256: mine?.h,", "askSha256: item.ask_sha256,"],
+  ["the session's asker taken over the invite's", "owner_to_bob", '  $("ask").hidden = false;\n',
    '  if (store.asker && session.asker !== store.asker) store.asker = session.asker;\n' +
    '  $("ask").hidden = false;\n'],
   ["the owner's answer matched by its ask hash alone (lib.js)", "owner_again",
@@ -69,22 +67,20 @@ async function run(env = {}, strict = false, cases = CASES) {
       await page.reload();
       await page.locator("#asks .card", { hasText: q }).first().waitFor();
       const before = await page.getByText(UNCHECKED).count();
-      const beforeAuto = await page.getByText(ELSEWHERE_AUTO).count();
       const { forged } = await control("gate_forge", { case: c });
       await page.reload();
       // a case that serves the answer under another id leaves this ask's own card waiting, so wait for either
       await page.locator("#asks .card", { hasText: q }).first().waitFor();
-      const refused = c === "auto_id" ? page.getByText(ELSEWHERE_AUTO).nth(beforeAuto)
-        : page.getByText(UNCHECKED).nth(before);
-      await refused.or(page.getByText(forged)).first().waitFor();
+      await page.getByText(UNCHECKED).nth(before).or(page.getByText(forged)).first().waitFor();
       shown[c] = (await page.getByText(forged).count()) ? forged : "";
-      if (strict && !shown[c] && c === "auto_id") {
-        assert.equal(await page.getByText(UNCHECKED).count(), before, `${c}: no false alarm`);
-        assert.equal(await page.locator("#asks .card", { hasText: "Asked on another device" }).getByText(ELSEWHERE_AUTO)
-          .count(), beforeAuto + 1, `${c}: one more, under "Asked on another device"`);
-      } else if (strict && !shown[c]) {
+      if (strict && !shown[c]) {
         assert.equal(await page.getByText(UNCHECKED).count(), before + 1, `${c}: one more answer refused`);
-        await page.locator("#asks .card", { hasText: q }).getByText(UNCHECKED).waitFor();
+        // under another id the refused answer is in a card of its own, asked on another device; this ask still waits
+        const card = c === "owner_id" ? page.locator("#asks .card", { hasText: ELSEWHERE })
+          : page.locator("#asks .card", { hasText: q });
+        await card.getByText(UNCHECKED).waitFor();
+        if (c === "owner_id") assert.equal(await page.locator("#asks .card", { hasText: q }).getByText(UNCHECKED)
+          .count(), 0, `${c}: no false alarm on this ask`);
       }
       if (strict) {
         for (const width of WIDTHS) {

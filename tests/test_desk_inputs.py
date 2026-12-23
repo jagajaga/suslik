@@ -15,7 +15,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "frontdesk"))
-import chains as CH  # noqa: E402
 import daysign as DS  # noqa: E402
 import job_status as JS  # noqa: E402
 import proto as P  # noqa: E402
@@ -37,7 +36,6 @@ ADDRESSES = {"personal": "dana@example.test"}           # each account's own add
 ROLES = [{"account": "personal", "calendar": "Work", "access_role": "owner", "primary": True, "data_owner": ""},
          {"account": "personal", "calendar": "Family", "access_role": "writer", "primary": False,
           "data_owner": "kim@example.test"}]
-ASKED = "2027-01-17"                                     # a day nothing is known of: the one that must carry the warning
 
 
 def record(cal, day, a, b, eid=None):
@@ -49,7 +47,7 @@ def record(cal, day, a, b, eid=None):
 
 
 class Desk:
-    """The main instance's two files, the copy, and the day signer's answer to "may this day go out?"."""
+    """The main instance's two files, the copy, and the day signer's rows from it."""
 
     def __init__(self, tmp: Path):
         self.main, self.cal = tmp / "main", Cal(tmp)
@@ -90,13 +88,9 @@ class Desk:
     def read(self, name) -> str:
         return Path(self.circles, "calendar", name).read_text()
 
-    def asked(self, at, day=ASKED) -> tuple:
-        """(flag, auto) of the statement the real day signer signs about that day."""
-        CH.write_atomic(os.path.join(self.circles, "check-in", "flags", f"{PERSON}_{day}_{day}"), b"")
+    def sign(self, at) -> None:
+        """One run of the real day signer over the copy."""
         DS.run(self.circles, at, state_dir=self.cal.state_dir)
-        with open(os.path.join(self.circles, "days", "flags", f"{PERSON}_{day}_{day}.json"), encoding="utf-8") as f:
-            obj = json.load(f)["obj"]
-        return obj["flag"], obj["auto"]
 
     def state(self, day) -> str:
         with open(os.path.join(self.circles, "days", PERSON, f"{day}.json"), encoding="utf-8") as f:
@@ -106,7 +100,6 @@ class Desk:
         return JS.incomplete(self.circles, at)
 
 
-CLEAR, FLAGGED = (False, True), (True, False)
 T = NOW + MIN                                            # the first copy's export
 
 
@@ -116,7 +109,8 @@ def desk(tmp_path):
     d.export(T)
     assert d.copy(T + MIN) == ""
     d.set_up()
-    assert d.asked(T + 2 * MIN) == CLEAR and d.lacks(T + 2 * MIN) == []
+    d.sign(T + 2 * MIN)
+    assert d.lacks(T + 2 * MIN) == []
     return d
 
 
@@ -129,13 +123,14 @@ def test_the_first_copy_says_what_to_compare_and_names_nothing(tmp_path):
     assert d.copy(T + MIN) == "" and "compare" not in d.said
 
 
-def test_a_missing_calendar_is_waited_for_then_flags_every_day_until_it_is_back(desk):
+def test_a_missing_calendar_is_waited_for_then_named_until_it_is_back(desk):
     at = T + 179 * MIN                                                       # 2 h 59 min after the last good export
     was = {n: desk.read(n) for n in ("events.jsonl", "calendars.json", "last-copy.json")}
     desk.export(at, calendars=(FAMILY,))
     assert desk.copy(at) == 4 and "Work" not in desk.said
     assert was == {n: desk.read(n) for n in was}                             # the last copy, as it was, and still good
-    assert desk.asked(at) == CLEAR and desk.state("2027-01-14") == "busy"
+    desk.sign(at)
+    assert desk.state("2027-01-14") == "busy"
     (line, how) = desk.lacks(at)
     assert "calendar Work (personal) is missing" in line and "accept-calendars" in how
 
@@ -143,34 +138,34 @@ def test_a_missing_calendar_is_waited_for_then_flags_every_day_until_it_is_back(
     desk.export(at, calendars=(FAMILY,))
     key = DS._watch_key(desk.circles)
     assert desk.copy(at) == "" and DS._watch_key(desk.circles) != key        # the day signer sees it at its next look
-    assert desk.asked(at) == FLAGGED and desk.state("2027-01-14") == "busy"  # every day, and what was known stays busy
+    desk.sign(at)
+    assert desk.state("2027-01-14") == "busy"                                # what was known stays busy
     assert len(desk.lacks(at)) == 2
 
     at += 30 * MIN                                                           # still missing: taken at once, not held again
     desk.export(at, calendars=(FAMILY,), extra=[record(FAMILY, "2027-01-13", "08:00", "23:00", "ev-new")])
     assert desk.copy(at) == "" and "ev-new" in desk.read("events.jsonl")
-    assert desk.asked(at) == FLAGGED
 
     at += 30 * MIN
     desk.export(at)
     assert desk.copy(at) == "" and desk.lacks(at) == []
-    assert desk.asked(at) == CLEAR and desk.state("2027-01-14") == "busy"
+    desk.sign(at)
+    assert desk.state("2027-01-14") == "busy"
 
 
-def test_the_flag_ends_when_the_last_event_the_missing_calendar_had_is_over(desk):
+def test_a_missing_calendar_is_let_go_when_the_last_event_it_had_is_over(desk):
     at = T + 181 * MIN
     desk.export(at, calendars=(WORK,))                                       # Family's only event ends on the 12th, 23:00
-    assert desk.copy(at) == "" and desk.asked(at) == FLAGGED
+    assert desk.copy(at) == ""
     end = int(dt.datetime(2027, 1, 12, 23, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
     desk.export(end - 30 * MIN, calendars=(WORK,))
-    assert desk.copy(end - 30 * MIN) == "" and desk.asked(end - MIN) == FLAGGED
-    assert desk.asked(end + MIN) == CLEAR                                    # by the day signer's own clock, same copy
+    assert desk.copy(end - 30 * MIN) == ""
     desk.export(end + 5 * MIN, calendars=(WORK,))
     assert desk.copy(end + 5 * MIN) == "" and desk.lacks(end + 5 * MIN) == []
     assert json.loads(desk.read("calendars.json"))["missing"] == [] and "ev-Family" not in desk.read("events.jsonl")
 
 
-def test_two_calendars_missing_each_keep_the_flag_up(tmp_path):
+def test_two_calendars_missing_are_each_named(tmp_path):
     d = Desk(tmp_path)
     every = (WORK, FAMILY, SIDE)
     d.export(T, calendars=every, accounts=("personal", "side"))
@@ -178,21 +173,21 @@ def test_two_calendars_missing_each_keep_the_flag_up(tmp_path):
     d.set_up(every)
     at = T + 181 * MIN
     d.export(at, calendars=(SIDE,), accounts=("personal", "side"))
-    assert d.copy(at) == "" and d.asked(at) == FLAGGED and len(d.lacks(at)) == 3
+    assert d.copy(at) == "" and len(d.lacks(at)) == 3
     at += 30 * MIN
     d.export(at, calendars=(SIDE, WORK), accounts=("personal", "side"))      # one is back
-    assert d.copy(at) == "" and d.asked(at) == FLAGGED
+    assert d.copy(at) == ""
     assert [m["id"] for m in json.loads(d.read("calendars.json"))["missing"]] == [FAMILY]
     at += 30 * MIN                                                           # and another one goes: held for its 3 hours
     d.export(at, calendars=(WORK,), accounts=("personal", "side"))
-    assert d.copy(at) == 4 and d.asked(at) == FLAGGED
+    assert d.copy(at) == 4
     at += 180 * MIN
     d.export(at, calendars=(WORK,), accounts=("personal", "side"))
-    assert d.copy(at) == "" and d.asked(at) == FLAGGED
+    assert d.copy(at) == ""
     assert [m["id"] for m in json.loads(d.read("calendars.json"))["missing"]] == [FAMILY, SIDE]
     at += 30 * MIN
     d.export(at, calendars=every, accounts=("personal", "side"))
-    assert d.copy(at) == "" and d.asked(at) == CLEAR
+    assert d.copy(at) == ""
 
 
 @pytest.mark.parametrize("stops_at", ["events.jsonl", "calendars.json", "last-copy.json"])
@@ -210,7 +205,8 @@ def test_a_stop_in_the_middle_of_a_copy_forgets_no_missing_calendar(desk, monkey
         desk.copy(at)
     monkeypatch.undo()
     desk.export(at + 30 * MIN, calendars=(FAMILY,))
-    assert desk.copy(at + 30 * MIN) == "" and desk.asked(at + 30 * MIN) == FLAGGED
+    assert desk.copy(at + 30 * MIN) == ""
+    desk.sign(at + 30 * MIN)
     assert desk.state("2027-01-14") == "busy"
     (m,) = json.loads(desk.read("calendars.json"))["missing"]
     assert m["id"] == WORK and m["since"] <= at + 30 * MIN
@@ -240,17 +236,19 @@ def test_a_missing_account_stops_the_copy_until_it_answers_or_the_owner_says_so(
         assert d.read("calendars.json") == was and "calendar account side did not answer" in d.lacks(at)[0]
         if late > 180:
             with pytest.raises(RD.NotReady, match="not fresh"):              # nothing is drafted
-                d.asked(at)
+                d.sign(at)
         else:
-            assert d.asked(at) == CLEAR
+            d.sign(at)
     at = T + 3 * 60 * MIN
     d.export(at, calendars=(WORK, SIDE), accounts=both)
-    assert d.copy(at) == "" and d.lacks(at) == [] and d.asked(at) == CLEAR   # it answers again
+    assert d.copy(at) == "" and d.lacks(at) == []   # it answers again
+    d.sign(at)
     at += 30 * MIN
     d.export(at, calendars=(WORK,), accounts=("personal",))                  # he unlinked it
     assert d.copy(at) == 1
     assert d.copy(at, accept=True) == "" and "accepted" in d.said and d.lacks(at) == []
-    assert d.asked(at) == CLEAR and d.copy(at + MIN) == ""                   # and the new list is what counts from now on
+    d.sign(at)
+    assert d.copy(at + MIN) == ""                   # and the new list is what counts from now on
 
 
 def test_an_account_without_events_that_stops_answering_is_missed_too(tmp_path):
@@ -326,16 +324,16 @@ def test_what_is_missing_fails_the_doctor_and_reaches_no_app(desk, capsys):
     assert JS.incomplete(desk.circles, at) == []
 
 
-def test_the_main_exports_roles_decide_whose_each_calendar_is_and_an_older_export_flags(tmp_path):
+def test_the_main_exports_roles_decide_whose_each_calendar_is(tmp_path):
     """No one asks him whose a calendar is. An export from before the main instance named each calendar's access role
-    and owner tells nothing: every day is flagged. Once it names them, the day signer decides: his own calendar's
-    events count, and on the one someone else owns only what he takes part in."""
+    and owner tells nothing of it. Once it names them, the day signer decides: his own calendar's events count, and on
+    the one someone else owns only what he takes part in."""
     d = Desk(tmp_path)
     shared = record(FAMILY, "2027-01-13", "08:00", "23:00", "ev-kim")
     d.export(T, extra=[{**shared, "self_response": ""}])
     assert d.copy(T + MIN) == ""
     d.set_up(calendars=())
-    assert d.asked(T + 2 * MIN) == FLAGGED
+    d.sign(T + 2 * MIN)
     assert all(c["access_role"] == "" and "account_address" not in c
                for c in json.loads(d.read("calendars.json"))["calendars"])
     # the main export names him by address too: Family's event of the 12th he accepted, Kim's of the 13th not his
@@ -348,7 +346,7 @@ def test_the_main_exports_roles_decide_whose_each_calendar_is_and_an_older_expor
     assert (cals[WORK]["access_role"], cals[WORK]["primary"], cals[WORK].get("account_address")) == \
         ("owner", True, "dana@example.test")
     assert (cals[FAMILY]["access_role"], cals[FAMILY]["data_owner"]) == ("writer", "kim@example.test")
-    assert d.asked(T + 4 * MIN) == CLEAR
+    d.sign(T + 4 * MIN)
     assert d.state("2027-01-14") == "busy"                 # his own calendar
     assert d.state("2027-01-12") == "busy"                 # on Family, one he accepted
     assert d.state("2027-01-13") == "free"                 # on Family, Kim's plans, though "self" on Kim's copy
