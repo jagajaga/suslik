@@ -11,7 +11,8 @@ the key where he allows it) and its snapshot.
    sha256, in this job's store, never in the graph (an experimental instance's graph is reloaded from the main one's
    every night): a fact whose text changes is scored again.
 2. **Free rules first, no model.** A call record (the relation CALLED, or one whose name starts with MISSED_CALL) is
-   1, and so is a fact whose very text another fact holds that is newer (the newest of them is scored as any other).
+   1, and so is a fact whose very text another fact of its topic holds that is newer (the newest of them is scored as
+   any other, so each topic keeps one).
 3. **The model for the rest**, newest first, BATCH facts a call, each one short line (LINE_CHARS) after a short id of
    its own (new_ids: random, so a score is read by its id and never by its place), the answer a structured object of
    every id and its score (schema); an id left out is asked again. 1 nobody would ask, 2 passing chatter or a fact
@@ -182,20 +183,24 @@ class Job:
         the free rules score 1), for the facts of step 1. Only the facts' shas are held for the whole graph; a text
         only for a fact still to score."""
         want = topic_keys(self.work)
-        done = dict(self.work.db.execute("SELECT key, sha256 FROM importance"))
+        # the free rules are looked at anew every run: the newest copy of a text may be replaced, or change topic
+        done = dict(self.work.db.execute("SELECT key, sha256 FROM importance WHERE by <> ?", (BY_RULE,)))
         newest, mine = {}, []
         for r in self.graph.stream(FACTS):
             key, text = r.get("key"), r.get("text") or ""
             if not key:
                 continue
             sha, at = C.sha256(text), L.epoch_of(r.get("at")) or 0
-            if sha not in newest or (at, key) > newest[sha]:      # a date before 1970 is below 0
-                newest[sha] = (at, key)
-            if key in want and done.get(key) != sha:
+            if key not in want:
+                continue
+            same = (sha, *sorted(want[key]))                      # a repeat is one within its topic
+            if same not in newest or (at, key) > newest[same]:    # a date before 1970 is below 0
+                newest[same] = (at, key)
+            if done.get(key) != sha:
                 mine.append((at, key, sha, text, call_record(r.get("name"))))
         free, rest = {}, []
         for at, key, sha, text, call in mine:
-            if call or newest[sha][1] != key:
+            if call or newest[(sha, *sorted(want[key]))][1] != key:
                 free[key] = sha
             else:
                 rest.append((at, key, sha, text))

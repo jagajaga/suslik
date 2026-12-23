@@ -103,6 +103,19 @@ def test_call_records_and_a_text_a_newer_fact_repeats_are_noise_without_the_mode
                                                               "Alex's key: his sister Dana lives in Harbourtown"])
 
 
+def test_each_topic_keeps_one_copy_of_a_text_and_an_older_copy_steps_in_for_one_replaced(tmp_path):
+    say = "Alex's key: he runs Northwind Labs"
+    facts = [fact("a_old", say, at="2026-01-01T10:00:00Z"), fact("a_new", say, at="2026-02-01T10:00:00Z"),
+             fact("b_newer", say, at="2026-03-01T10:00:00Z"), fact("no_topic", say, at="2026-04-01T10:00:00Z")]
+    w = work(tmp_path, facts[:2])
+    w.put("edge", "b_newer", C.sha256(say), [["ct_kites", 1.0]], {}, 0, False, False, False, "chats", [], 0, 1, [])
+    FI.Job(Graph(facts), Model(), w).run()
+    assert scores(w) == {"a_old": (1, FI.BY_RULE), "a_new": (5, FI.BY_MODEL), "b_newer": (5, FI.BY_MODEL)}
+    m = Model()
+    FI.Job(Graph([facts[0], *facts[2:]]), m, w).run()                      # a newer fact replaced a_new
+    assert scores(w)["a_old"] == (5, FI.BY_MODEL) and m.batches == [[say]]
+
+
 def test_a_fact_dated_before_1970_is_scored_as_any_other(tmp_path):
     facts = [fact("k1", "Alex's key: his grandmother Ilse was born", at="1938-05-01T00:00:00Z"),
              fact("r_old", "Ilse taught at the Belmont school", at="1961-01-01T00:00:00Z"),
