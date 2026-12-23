@@ -324,7 +324,9 @@ def _lane(d, run, lines, mtime):
 
 
 def test_live_says_what_is_being_sent_with_counts_and_days_only(tmp_path):
-    ep = lambda day: f"  · Telegram · Someone Private · {day} (cont. 1/2)\n"   # noqa: E731
+    def ep(day):
+        return f"  Someone (chat): ingested 1 (watermark -> 1 days)\n  · Telegram · Someone Private · {day}\n"
+
     f = _lane(tmp_path, "telegram.abc", ["→ scan Someone_Private\n", ep("2026-11-20")], NOON - 30)
     first = mi.live({}, tmp_path, NOON)                       # the first call takes the baseline
     assert first["per_hour"] == {"last_hour": 0, "last_day": 0.0}
@@ -338,6 +340,39 @@ def test_live_says_what_is_being_sent_with_counts_and_days_only(tmp_path):
     # an hour later the pass ended: nothing is being sent, the day's rate stays
     later = mi.live({}, tmp_path, NOON + 2 * 3600)
     assert later["sending"] == [] and later["per_hour"] == {"last_hour": 0, "last_day": round(2 / 24, 1)}
+
+
+def test_live_counts_confirmed_writes_only_and_drops_finished_shards(tmp_path):
+    settings = {"DATA_DIR": str(tmp_path)}
+    shard = tmp_path / "gmail" / "feed-shard-1.log"
+    shard.parent.mkdir()
+    attempt = "    · Gmail · Someone Private · 2026-11-20\n"
+
+    def snapshot(text, t):
+        shard.write_text(text)
+        os.utime(shard, (t, t))
+        return mi.live(settings, tmp_path, t)
+
+    pending = snapshot(attempt, NOON)
+    assert pending["sending"][0]["episodes"] == 0 and pending["last_episode_at"] is None
+    failed = attempt + "    ! failed Someone Private: Timeout\n"
+    stopped = snapshot(failed, NOON + 1)
+    assert stopped["sending"] == [] and stopped["last_episode_at"] is None
+    done = snapshot(failed + attempt + "done: 1 episode(s) ingested (1 skipped)\n", NOON + 2)
+    assert done["sending"] == [] and done["per_hour"]["last_hour"] == 1
+    assert done["last_episode_at"] == NOON + 2
+    assert mi.live(settings, tmp_path, NOON + 3)["sending"] == []
+    assert "Someone" not in (tmp_path / "live.json").read_text()
+
+
+def test_live_aborted_pass_does_not_double_count_batches_or_refresh_last_write(tmp_path):
+    batch = "  2026-11 Someone (chat, gid): ingested 2 of 3\n"
+    _lane(tmp_path, "whatsapp.abc", [batch], NOON)
+    mi.live({}, tmp_path, NOON)
+    _lane(tmp_path, "whatsapp.abc", [batch, "  · Someone\n", "aborted: stopped after 2 ingested / 1 skipped\n"], NOON + 1)
+    stopped = mi.live({}, tmp_path, NOON + 1)
+    assert stopped["sending"] == [] and stopped["last_episode_at"] == NOON
+    assert stopped["per_hour"]["last_hour"] == 0
 
 
 def test_the_status_carries_the_live_view_and_the_next_run(tmp_path):
@@ -412,6 +447,8 @@ def test_the_status_says_continuous_while_a_loop_goes_on_and_when_a_waiting_one_
     s = mi.status(SUB, tmp_path, NOON, subcap={"window": window, "share": 0.2, "episodes": 900, "total": 0.5})
     assert s["state"] == "paused" and s["continuous"] is False
     assert s["paused_until"] == int(window) and s["next_run"] == int(window)
+    resumed = mi.status(SUB, tmp_path, NOON, subcap={"window": window, "share": 0, "total": 0.1})
+    assert resumed["state"] == "importing" and resumed["next_run"] == int(mi.next_run(SUB, NOON))
     mi.record_loop(tmp_path, "telegram", {"action": "idle", "until": None}, NOON)
     assert mi._load_json(tmp_path / "loop.json") == {}
 

@@ -72,7 +72,13 @@ for i in $(seq 0 $((N-1))); do
     -e GMAIL_STATE_FILE=/state/gmail-feeder-state-shard-${i}.json \
     gmail-feeder --all-accounts --shard ${i}/${N} ${max[@]+"${max[@]}"} \
     >"$G/feed-shard-${i}.log" 2>&1 </dev/null &
-  pids+=($!)
+  # Keep the eight independent watermarks. The shared gateway has only two
+  # inference slots and one shard can fill both with a single graph write.
+  if [ "$GRAPH_LLM_PROVIDER" = gateway ]; then
+    wait "$!" || echo "[$(date '+%F %T')] shard $i exited non-zero" >> "$LOG"
+  else
+    pids+=($!)
+  fi
   sleep 2   # stagger sink inits so N schema-create calls don't hit the graph at once
 done
 [ "${#pids[@]}" = 0 ] || wait "${pids[@]}"

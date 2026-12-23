@@ -37,6 +37,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -153,7 +154,7 @@ def _llm_complete(prompt: str, env) -> str:
     model = F.extraction_model(env)
     if provider == "gateway":
         import ai_route
-        return ai_route.complete(ai_route.state_dir(env), "", prompt, {"type": "object"})["text"]
+        return ai_route.complete(ai_route.state_dir(env), "", prompt, {"type": "object"}, env=env)["text"]
     if provider == "claude-subscription":     # the owner's subscription, under the feeders' cap
         import subscription_llm
         return subscription_llm.complete_sync(prompt, env, model)
@@ -893,7 +894,6 @@ def main(argv=None, env=None, sink=None):
         out_path.write_text(header + "".join(rows), encoding="utf-8")
 
         # Stats by match_type
-        from collections import Counter
         type_counts = Counter(s["match_type"] for s in suggestions)
         dis_count = sum(1 for s in suggestions if s.get("needs_disambiguation"))
 
@@ -936,6 +936,9 @@ def main(argv=None, env=None, sink=None):
 
     try:
         for acct in selected_accounts:
+            if not args.dry_run and (reason := F.stop_requested(env)):
+                print(f"gmail-feeder: {reason}", flush=True)
+                return 0
             corr_dirs = discover_correspondents(vault_dir, acct)
             print(f"  account {acct}: {len(corr_dirs)} correspondent dir(s)", flush=True)
 
@@ -996,6 +999,9 @@ def main(argv=None, env=None, sink=None):
                 if args.dry_run:           # what of this correspondent is in the graph already
                     sent_before += max(0, len(F.build_episodes(canonical, grounded_msgs)) - len(episodes))
 
+                # Count the whole day before applying the pass limit. An unfinished day
+                # must remain eligible even if a later chunk succeeds.
+                remaining = Counter(ep.day for ep in episodes)
                 if args.max_episodes is not None:
                     episodes = episodes[: max(0, args.max_episodes - total)]
 
@@ -1013,19 +1019,14 @@ def main(argv=None, env=None, sink=None):
                     sink = F._make_sink(env)
                     owns_sink = True
 
-                # F-020: snapshot committed days so a transient failure on any chunk rolls the
-                # day back (it was previously left marked done -> its messages were lost on resume).
-                ingested_at_start = set(ingested)
                 for ep in episodes:
+                    if reason := F.stop_requested(env):
+                        print(f"gmail-feeder: {reason}", flush=True)
+                        return 0
                     ep_sd = ground_source_description(
                         canonical, email, self_name, ep.day,
                         data["account"] or acct
                     )
-                    # Optimistic watermark: persist before attempting
-                    ingested.add(ep.day)
-                    _store_dayset(state, state_key, ingested)
-                    F.save_state(state_file, state)
-
                     print(f"    · {ep.name}", flush=True)
                     try:
                         sink.add(ep.name, ep.body, ep_sd, ep.reference_time, ns)
@@ -1033,16 +1034,20 @@ def main(argv=None, env=None, sink=None):
                     except (TimeoutError,) as exc:
                         print(f"    ! skipped(timeout) {ep.name}: {str(exc)[:100]}", file=sys.stderr)
                         skipped_total += 1
-                    except Exception as exc:  # noqa: BLE001  — transient: roll back to retry on resume
+                    except Exception as exc:  # noqa: BLE001  — leave the day unfinished for retry
+                        if F._cap_paused(sink, ep):
+                            return 0
                         print(f"    ! failed {ep.name}: {type(exc).__name__}: {str(exc)[:100]}",
                               file=sys.stderr)
                         skipped_total += 1
-                        # F-020: undo the optimistic day advance (unless the day was already
-                        # committed before this run) so its messages are re-attempted next run.
-                        if ep.day not in ingested_at_start:
-                            ingested.discard(ep.day)
-                            _store_dayset(state, state_key, ingested)
-                            F.save_state(state_file, state)
+                        _store_dayset(state, state_key, ingested)
+                        F.save_state(state_file, state)
+                        continue
+                    remaining[ep.day] -= 1
+                    if remaining[ep.day] == 0:
+                        ingested.add(ep.day)
+                        _store_dayset(state, state_key, ingested)
+                        F.save_state(state_file, state)
     finally:
         if owns_sink and sink is not None:
             sink.close()

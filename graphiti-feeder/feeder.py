@@ -456,13 +456,20 @@ def stop_requested(env, now=None):
 
 
 def subscription_paused(env):
-    """Why the feeders must wait for the Claude subscription now (subscription_cap.py), or None. Only with
-    FEEDER_LLM_PROVIDER=claude-subscription; a paused feeder stops between days and the lane scripts start no
-    new pass until the cap lets them."""
-    if llm_provider(env) != "claude-subscription":
+    """Check the selected subscription between days, including after an account switch."""
+    provider = llm_provider(env)
+    if provider == "gateway":
+        import ai_route
+        cap = ai_route.import_cap(env)
+    elif provider == "claude-subscription":
+        import subscription_cap
+        cap = subscription_cap.Cap(subscription_cap.Config(env))
+    else:
+        return None
+    if cap is None:
         return None
     import subscription_cap
-    p = subscription_cap.Cap(subscription_cap.Config(env)).paused()
+    p = cap.paused()
     return f"paused by the subscription cap until {subscription_cap.fmt_time(p[1])}: {p[0]}" if p else None
 
 
@@ -647,7 +654,7 @@ class GraphitiCoreSink:
         self._timeout = timeout
         self._hard = int(timeout) + 60   # SIGALRM hard backstop, above the asyncio soft timeout
         self._dirty = False              # True after a hard timeout left the event loop wedged
-        self._cap = None                 # subscription_cap.Cap with llm_provider=claude-subscription
+        self._cap = None                 # selected subscription's import allowance, if applicable
         self._env = None                 # the environment the subscription client reads (_make_sink)
         self._loop = None
         self._g = None
@@ -663,6 +670,12 @@ class GraphitiCoreSink:
     def _ensure(self):
         if self._dirty:
             self._teardown()
+        env = self._env if self._env is not None else os.environ
+        if self._cfg["llm_provider"] == "gateway":
+            # A running pass may outlive the selected account. Read its current allowance
+            # even when reusing the graph connection.
+            import ai_route
+            self._cap = ai_route.import_cap(env)
         if self._g is not None:
             return
         import asyncio
@@ -679,7 +692,6 @@ class GraphitiCoreSink:
         # calls were HANGING indefinitely (asyncio.wait_for couldn't cancel the
         # blocking socket); a per-request httpx timeout makes a stalled call FAIL
         # FAST so the feeder's per-episode skip/continue can do its job.
-        oai = AsyncOpenAI(api_key=c["api_key"], timeout=c["http_timeout"], max_retries=2)
         # The embedder is the stack's own service (embedding.py), on a client of its own.
         emb_oai = AsyncOpenAI(api_key=c["embed_api_key"], base_url=c["embed_base_url"],
                               timeout=c["http_timeout"], max_retries=2)
@@ -688,12 +700,10 @@ class GraphitiCoreSink:
         # own embedder's, whoever extracts. AnthropicClient is
         # imported lazily so the base image (no `anthropic` SDK) is unaffected unless anthropic is used.
         if c["llm_provider"] == "gateway":
-            import ai_route
-            llm = ai_route.graph_client(self._env if self._env is not None else os.environ, KEEP_LANGUAGE)
+            llm = ai_route.graph_client(env, KEEP_LANGUAGE)
         elif c["llm_provider"] == "claude-subscription":
             import subscription_llm
-            llm, self._cap = subscription_llm.graphiti_llm(self._env if self._env is not None else os.environ,
-                                                           c["llm_model"], extra_system=KEEP_LANGUAGE)
+            llm, self._cap = subscription_llm.graphiti_llm(env, c["llm_model"], extra_system=KEEP_LANGUAGE)
         elif c["llm_provider"] == "anthropic":
             from graphiti_core.llm_client.anthropic_client import AnthropicClient
             llm = AnthropicClient(config=LLMConfig(api_key=c["anthropic_api_key"], model=c["llm_model"]))
@@ -736,6 +746,7 @@ class GraphitiCoreSink:
             llm = _JsonObjectClient(config=LLMConfig(api_key=(c["llm_api_key"] or c["api_key"]), model=c["llm_model"]),
                                     client=llm_oai)
         else:
+            oai = AsyncOpenAI(api_key=c["api_key"], timeout=c["http_timeout"], max_retries=2)
             llm = OpenAIClient(config=LLMConfig(api_key=c["api_key"], model=c["llm_model"]), client=oai)
         self._g = Graphiti(
             c["uri"], c["user"], c["password"],
@@ -784,9 +795,13 @@ class GraphitiCoreSink:
             self._loop.run_until_complete(asyncio.wait_for(coro, timeout=self._timeout))
             if self._cap is not None:
                 self._cap.episode_done()
-        except BaseException:
+        except BaseException as exc:
             if fired["hard"]:
                 self._dirty = True  # loop wedged mid-coroutine -> rebuild before next episode
+            # Keep slow gateway jobs eligible for retry in every feeder, including those
+            # treating TimeoutError as a permanent skip.
+            if self._cfg["llm_provider"] == "gateway" and isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+                raise FeederError("AI gateway timed out, retry this episode next pass") from exc
             raise
         finally:
             if have_alarm:
@@ -923,7 +938,9 @@ def _make_sink(env):
         # The graph's embedder (embedding.py): its size MUST match graphiti-mcp's and the vector indexes'.
         embed_model=emb["model"], embed_dim=emb["dimensions"],
         embed_api_key=emb["api_key"], embed_base_url=emb["base_url"],
-        timeout=int(env.get("FEEDER_EPISODE_TIMEOUT") or "180"),
+        # A gateway request can take 205s and extraction takes several requests.
+        # Leave 60s for the hard alarm inside the lane's ten-minute shutdown margin.
+        timeout=int(env.get("FEEDER_EPISODE_TIMEOUT") or (540 if llm_provider(env) == "gateway" else 180)),
         http_timeout=float(env.get("FEEDER_HTTP_TIMEOUT") or "60"),
         max_coroutines=int(env.get("FEEDER_MAX_COROUTINES") or "3"),
         # A/B: swap the extraction LLM to Anthropic (Claude/Opus), or to any OpenAI-compatible endpoint
