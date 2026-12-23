@@ -148,8 +148,9 @@ def _route(desk: Desk, method: str, path: str, handler) -> dict | None:
         if "policy.set2" in ops:
             marked = TK.set2_body(ID, {"levels": {}, "parts": {}, "blocked": True}, {})
             ticked = {**marked, "kinds": {**marked["kinds"], TK.kinds("kind")[0]: 1}}
-            alone_ok = _run(desk, path, handler, one_each, bodies={"policy.set2": marked})
-            refused = _run(desk, path, handler, one_each, bodies={"policy.set2": ticked})
+            set3 = {"policy.set3": {"circle": ID, "parts": [], "facts_off": None, "facts_on": None}}   # one it takes
+            alone_ok = _run(desk, path, handler, one_each, bodies={**set3, "policy.set2": marked})
+            refused = _run(desk, path, handler, one_each, bodies={**set3, "policy.set2": ticked})
             if refused != alone_ok and refused.startswith("422 bad_policy"):
                 out["set2_readable"] = True
     return out

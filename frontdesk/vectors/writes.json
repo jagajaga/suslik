@@ -382,15 +382,19 @@
     "auto_switch.set",
     "circle.members",
     "circle.name",
+    "contour.name",
     "policy.set",
-    "policy.set2"
+    "policy.set2",
+    "policy.set3"
    ],
    "ops": [
     "auto_switch.set",
     "circle.members",
     "circle.name",
+    "contour.name",
     "policy.set",
-    "policy.set2"
+    "policy.set2",
+    "policy.set3"
    ],
    "once": [
     "circle.name"
@@ -416,16 +420,20 @@
     "budgets.set",
     "circle.members",
     "circle.name",
+    "contour.name",
     "policy.set",
-    "policy.set2"
+    "policy.set2",
+    "policy.set3"
    ],
    "ops": [
     "auto_switch.set",
     "budgets.set",
     "circle.members",
     "circle.name",
+    "contour.name",
     "policy.set",
-    "policy.set2"
+    "policy.set2",
+    "policy.set3"
    ],
    "of_path": true,
    "set2_readable": true
@@ -457,11 +465,13 @@
    "path": "/api/v1/trust-circles/:id/policy",
    "env_op": [
     "policy.set",
-    "policy.set2"
+    "policy.set2",
+    "policy.set3"
    ],
    "ops": [
     "policy.set",
-    "policy.set2"
+    "policy.set2",
+    "policy.set3"
    ],
    "of_path": true,
    "set2_readable": true
@@ -673,6 +683,11 @@
    "appended": true
   },
   "policy.set2": {
+   "chain": "release",
+   "obj": "policy:<circle>",
+   "appended": true
+  },
+  "policy.set3": {
    "chain": "release",
    "obj": "policy:<circle>",
    "appended": true

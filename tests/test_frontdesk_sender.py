@@ -2082,28 +2082,31 @@ def _set2(w, parts, kinds=None, **over):
     return w.commit("release", "policy.set2", f"policy:{CIRCLE}", body)
 
 
+def _set3(w, parts, circle=CIRCLE):
+    """His circle ticking `parts` with policy.set3 (no fact unticked, no private one ticked)."""
+    return w.commit("release", "policy.set3", f"policy:{circle}", {
+        "circle": circle, "parts": sorted(parts), "facts_off": None, "facts_on": None})
+
+
 def _part(w, key="u1", tier=1, contours=("ct_open",), text="Alex works as a nurse.", person=PERSON, **over):
     return w.signed("desk-export", "row", {
         "v": 1, "k": "part", "id": f"p:{person}:edge:{key}", "person": person, "key": f"edge:{key}",
-        "contours": list(contours), "tier": tier, "never": [], "text": text,
+        "contours": list(contours), "tier": tier, "never": [], "private": False, "text": text,
         "sha256": P.hx(text.encode("utf-8")), **w.fresh(), **over})
 
 
 def test_policy_set2_signs_levels_the_registry_reads_by_each_parts_kind(scene):
     """policy.set2 signs the levels themselves; the senders derive its intents and contours by the registry, each part
     by its kind as the newest contours.set gives it, capped to what the server enforces. A part never shared is
-    left out; a body that is not one (another key, a bool registry) releases nothing, never an older record's."""
+    left out; a body that is not one (another key, a bool registry) releases nothing, never an older record's. Its
+    parts share no fact with the drafter: only a policy.set3 does."""
     w = scene.w
     _kinds(w)
     _set2(w, {"ct_open": 3, "ct_hobby": 2, "ct_never": 1})
     pol = S.release_state(w.state()).policy_for(PERSON)
-    assert pol["parts"] == {"ct_open": 3, "ct_hobby": 2} and pol["contours"] == {"ct_open", "ct_hobby"}
+    assert pol["parts"] == {} and pol["contours"] == {"ct_open", "ct_hobby"}
     assert pol["intents"]["availability"] == "segments" and pol["where"] == "city"
     assert pol["intents"]["status"] == "quotable" and pol["registry"] is not None
-    _kinds(w, ct_open="interests")                                 # its kind changed: capped by interests' two
-    assert S.release_state(w.state()).policy_for(PERSON)["parts"]["ct_open"] == 2
-    _kinds(w, ct_open=None)                                        # no kind: what every part kind has alike
-    assert S.release_state(w.state()).policy_for(PERSON)["parts"]["ct_open"] == 2
     for bad in ({"registry": True}, {"extra": 1}):
         _set2(w, {"ct_open": 1}, **bad)
         pol = S.release_state(w.state()).policy_for(PERSON)
@@ -2116,11 +2119,12 @@ def test_policy_set2_signs_levels_the_registry_reads_by_each_parts_kind(scene):
         assert pol["intents"] == {} and pol["parts"] == {} and pol["where"] == "none", (parts, kinds)
 
 
-def test_a_part_row_is_read_only_at_the_tier_its_circles_level_allows_and_never_sent(scene):
+def test_a_part_row_is_read_only_where_his_circle_ticks_it_and_never_sent(scene):
     """sender.check_part_row (the proxy and desk-core run it before the drafter reads a part row): desk-export's
-    signature, this person, fresh, about no never-list category, every part of it on in his circle's policy.set2 at a
-    level whose `facts` tier is at least the row's. A circle signed with policy.set reads none. The senders refuse a
-    part row in an answer: it is for the drafter alone."""
+    signature, this person, fresh, its `private` flag saying whether it is on a never-list category, every part of it
+    still shareable and one of them ticked in his circle's policy.set3, whatever its tier. A private one his circle
+    did not tick by itself is not read. A circle signed with policy.set reads none. The senders refuse a part row in
+    an answer: it is for the drafter alone."""
     w = scene.w
     _kinds(w)
     st = S.release_state(w.state())
@@ -2134,15 +2138,17 @@ def test_a_part_row_is_read_only_at_the_tier_its_circles_level_allows_and_never_
             return e.code
 
     assert code(_part(w)) == "policy_contour"                      # policy.set: no part rows at all
-    _set2(w, {"ct_open": 1, "ct_hobby": 2})
+    _set3(w, ["ct_hobby"])
     st = S.release_state(w.state())
     head = w.head("desk-export")["obj"]
-    assert code(_part(w, tier=1)) == "ok"
-    assert code(_part(w, tier=2)) == "policy_part"                 # work level 1 reads general facts only
-    assert code(_part(w, tier=3, contours=["ct_hobby"])) == "ok"    # interests level 2 reads every tier
-    assert code(_part(w, tier=1, contours=["ct_open", "ct_hobby"])) == "ok"
-    assert code(_part(w, tier=2, contours=["ct_open", "ct_hobby"])) == "policy_part"   # each part's tier holds
-    assert code(_part(w, contours=["ct_open", "ct_never"])) == "policy_contour"
+    assert code(_part(w)) == "policy_contour"                      # its one part not ticked
+    _set3(w, ["ct_open", "ct_hobby"])
+    st = S.release_state(w.state())
+    head = w.head("desk-export")["obj"]
+    assert code(_part(w, tier=1)) == "ok" and code(_part(w, tier=3)) == "ok"
+    assert code(_part(w, tier=3, contours=["ct_hobby"])) == "ok"
+    assert code(_part(w, contours=["ct_open", "ct_hobby"])) == "ok"
+    assert code(_part(w, contours=["ct_open", "ct_never"])) == "policy_contour"   # one of its parts never shared
     assert code(_part(w, contours=["ct_far"])) == "policy_contour"
     # a policy that still names a part the newest contours.set marks never shared or deleted (one derived before it)
     for flag in ("never_out", "deleted"):
@@ -2153,8 +2159,9 @@ def test_a_part_row_is_read_only_at_the_tier_its_circles_level_allows_and_never_
         stale.policy_for = lambda person, ask=None: signed          # a policy that names it all the same
         assert code(_part(w, contours=["ct_hobby"]), stale) == "policy_contour", flag
     assert code(_part(w, contours=[])) == "wrong_row"
-    assert code(_part(w, never=["health"])) == "never_list"
-    assert code(_part(w, tier=0)) == "wrong_row" and code(_part(w, tier=True)) == "wrong_row"
+    assert code(_part(w, never=["health"])) == "never_list"               # private, but not flagged so
+    assert code(_part(w, private=True)) == "never_list"
+    assert code(_part(w, never=["health"], private=True)) == "policy_part"  # private: not ticked by itself
     assert code(_part(w, person="pe_eve")) == "wrong_row"
     assert code(_part(w, person="pe_eve", id=f"p:{PERSON}:edge:u1")) == "wrong_row"   # his id, another's row
     assert code(_part(w, sha256="00" * 32)) == "quote_hash"
@@ -2274,20 +2281,17 @@ def test_receivers_count_a_circle_only_for_who_joined_that_circle_before_the_mar
     assert not rel.receives(PERSON, {"circles": [CIRCLE], "people": []}, mark.seq, ["ct_open"], "tc_none")
 
 
-def test_a_part_row_of_two_parts_goes_only_where_one_circle_has_both(scene):
-    """A fact sorted into job A and rowing, for someone in a circle with A and one with rowing: neither circle has
-    both, so the drafter never reads it. Each part's own fact, at each circle's tier, it reads."""
+def test_a_part_row_goes_through_any_one_of_his_circles_that_ticks_one_of_its_parts(scene):
+    """A fact sorted into job A and rowing, for someone in a circle ticking A and one ticking rowing: each circle
+    shares it, and he gets the union. Each part's own fact, whatever its tier, the drafter reads."""
     w = scene.w
     _kinds(w)
-    import ticks as TK
-    for c, parts in ((CIRCLE, {"ct_open": 1}), (OTHER, {"ct_hobby": 2})):
-        w.commit("release", "policy.set2", f"policy:{c}", {
-            "circle": c, "kinds": {"availability": 1, "whereabouts": "ask", "contact": "ask"}, "parts": parts,
-            "registry": TK.table()["version"]})
+    _set3(w, ["ct_open"])
+    _set3(w, ["ct_hobby"], circle=OTHER)
     w.commit("release", "circle.members", f"members:{OTHER}", {"circle": OTHER, "people": [PERSON]})
     st = S.release_state(w.state())
     head = w.head("desk-export")["obj"]
-    assert st.policy_for(PERSON)["parts"] == {"ct_open": 1, "ct_hobby": 2}
+    assert st.policy_for(PERSON)["parts"] == {"ct_open": 1, "ct_hobby": 1}
 
     def code(row):
         try:
@@ -2296,9 +2300,9 @@ def test_a_part_row_of_two_parts_goes_only_where_one_circle_has_both(scene):
         except S.Refusal as e:
             return e.code
 
-    assert code(_part(w, tier=1)) == "ok" and code(_part(w, tier=3, contours=["ct_hobby"])) == "ok"
-    assert code(_part(w, tier=2)) == "policy_part"                          # job A only at level 1, in its circle
-    assert code(_part(w, tier=1, contours=["ct_open", "ct_hobby"])) == "policy_contour"
+    assert code(_part(w, tier=2)) == "ok" and code(_part(w, tier=3, contours=["ct_hobby"])) == "ok"
+    assert code(_part(w, contours=["ct_open", "ct_hobby"])) == "ok"
+    assert code(_part(w, contours=["ct_far"])) == "policy_contour"
 
 
 def test_a_members_body_not_of_its_shape_empties_its_circle(scene):

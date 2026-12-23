@@ -468,3 +468,11 @@ def test_desk_core_refuses_long_questions_before_anything_reads_them(world):
     kit, proxy, rec = world
     _, s, out = kit.ask(text="x" * 1001)
     assert s == 400 and not rec.bodies
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)

@@ -15,7 +15,6 @@ np = pytest.importorskip("numpy")
 
 import export as EX
 import frontdesk_core_kit as K
-import ticks as TK
 from test_circles_parts_drafting import OTHER, drafted
 from test_contour_parts import corpus, gateway_adds, job
 from test_frontdesk_drafter import ANSWER, d, w  # noqa: F401  (fixtures)
@@ -67,8 +66,8 @@ def auto(d, monkeypatch, tmp_path):
 
 def test_a_circle_sharing_the_clustered_tennis_part_answers_a_tennis_question(auto):
     kit, proxy, model, calls, ids, kinds = auto
-    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", TK.set2_body(kit.circle, {
-        "levels": {"availability": 1}, "parts": {ids["Tennis"]: 1}}, {c: {"kind": k} for c, k in kinds.items()}))
+    kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}", {
+        "circle": kit.circle, "parts": [ids["Tennis"]], "facts_off": None, "facts_on": None})
     kit.clock.t += 120_000
     kit.release_run()
     card, system = drafted(kit, model, "Who do you play tennis with at the club?", OTHER,
@@ -77,15 +76,18 @@ def test_a_circle_sharing_the_clustered_tennis_part_answers_a_tennis_question(au
     assert "Northwind" not in system and "Northwind" not in json.dumps(calls)
     assert card["suggestion"]["state"] == "ready"
     # the budgets part, not shared here, answers nothing; a salary fact (money) would not be in it either
-    card, system = drafted(kit, model, "Find me the email about the Northwind budget", OTHER, topic="Northwind budget")
-    assert system is None and card["suggestion"]["why"] == "no_facts"
+    card, system = drafted(kit, model, "Find me the email about the Northwind budget", OTHER,
+                           {**ANSWER, "kind": "holding", "text": "Let me come back to you on that.", "used": []},
+                           topic="Northwind budget")
+    assert system is not None and "was approved by the board" not in json.dumps(calls)   # its part not ticked
+    assert card["suggestion"]["why"] == "no_facts"
     assert EX.PART_ROWS >= 30
 
 
 def test_a_circle_sharing_the_clustered_budgets_part_never_gets_a_fact_on_the_never_list(auto):
     kit, proxy, model, calls, ids, kinds = auto
-    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", TK.set2_body(kit.circle, {
-        "levels": {"availability": 1}, "parts": {ids["Company budgets"]: 1}}, {c: {"kind": k} for c, k in kinds.items()}))
+    kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}", {
+        "circle": kit.circle, "parts": [ids["Company budgets"]], "facts_off": None, "facts_on": None})
     kit.clock.t += 120_000
     kit.release_run()
     card, system = drafted(kit, model, "Find me the email about the Northwind budget", OTHER,

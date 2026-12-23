@@ -120,3 +120,11 @@ def test_the_generator_stops_at_a_write_that_asks_for_no_envelope(tmp_path):
     with pytest.raises(SystemExit, match="asked for no envelope"):
         W._route(desk, "POST", "/v1/new", lambda req: desk.apply())
     assert W._route(desk, "POST", "/v1/asks/dismiss", lambda req: (200, {})) is None
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)

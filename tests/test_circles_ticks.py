@@ -343,7 +343,7 @@ def test_a_policy_set2_of_maps_or_lists_is_refused_and_one_appended_anyway_relea
         ("release", "policy.set2", f"policy:{CIRCLE}", bads[0])]))
     assert s == 200, out
     out, c = _circle(kit, CIRCLE)
-    assert c["policy"]["contours"] == [] and c["policy"]["intents"] == {} and c["ticks"]["parts"] == {}
+    assert c["policy"] is None and c["ticks"]["parts"] == {}     # `policy`: a policy.set3 body only
 
 
 def test_the_blocked_marker_is_signed_alone_and_refused_beside_anything_ticked(kit):
@@ -536,7 +536,7 @@ def test_he_accepts_a_proposal_under_his_signature_with_the_people_he_keeps(kit)
     s, got = _accept(kit, "pp_ct_rowing", OTHER, rowing["ticks"], cs, people=["pe_AAAAAAAA"])
     assert s == 200 and got["circle"] == OTHER, got
     _, c = _circle(kit, OTHER)
-    assert c["members"] == ["pe_AAAAAAAA"] and c["policy"]["contours"] == ["ct_rowing"]
+    assert c["members"] == ["pe_AAAAAAAA"] and c["policy"] is None   # `policy`: a policy.set3 body only
     assert c["ticks"] == rowing["ticks"] and c["form"] == "ticks"
     # accepted: never offered again, even if he later deletes that circle
     assert "pp_ct_rowing" not in [p["id"] for p in _proposals(kit)["proposals"]]

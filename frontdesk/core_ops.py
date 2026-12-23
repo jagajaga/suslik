@@ -128,7 +128,8 @@ DECISION_CHANGES = frozenset({"policy.widen", "parse.substitute", "slot.accept"}
 
 # fields of each body that name a content row by hash (the row rides in the request's `content`); a tuple: several
 CONTENT_FIELDS = {"person.name": "name_sha", "circle.name": "name_sha", "approver.name": "name_sha",
-                  "contour.name": "name_sha", "policy.set3": ("facts_off", "facts_on"),
+                  "contour.name": "name_sha",
+                  "policy.set3": ("facts_off", "facts_on"),
                   "home.set": "sha", "trip.confirm": "sha", "slot.accept": "sha", "statement.mark": "sha"}
 
 

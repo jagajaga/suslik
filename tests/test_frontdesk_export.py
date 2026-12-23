@@ -265,16 +265,14 @@ def test_without_the_definitions_or_a_chain_nothing_is_signed(shop):
 WORK = "Alex works as a nurse."
 
 
-def _set2(shop, parts):
-    """His parts with their kinds, and his circle signed with policy.set2."""
-    import ticks as TK
+def _set3(shop, parts, circle=CIRCLE):
+    """His parts, and his circle signed with policy.set3 ticking `parts` (no fact unticked, no private one ticked)."""
     shop.w.commit("release", "contours.set", "contours", {"contours": [
         {"id": c, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": c == "ct_vault",
          "deleted": False, "kind": k} for c, k in (("ct_open", "work"), ("ct_vault", "work"),
                                                    ("ct_hobby", "interests"))]})
-    shop.w.commit("release", "policy.set2", f"policy:{CIRCLE}", {
-        "circle": CIRCLE, "kinds": {"availability": "ask", "whereabouts": "ask", "contact": "ask"}, "parts": parts,
-        "registry": TK.table()["version"]})
+    shop.w.commit("release", "policy.set3", f"policy:{circle}", {
+        "circle": circle, "parts": sorted(parts), "facts_off": None, "facts_on": None})
 
 
 def _labels(C, items):
@@ -309,18 +307,18 @@ def test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_st
             for k, r in rows.items()}
     facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
     check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
-    _set2(shop, {"ct_open": 1})
+    _set3(shop, ["ct_open"])
     rel = S.release_state(shop.w.state())
     got = [r["text"] for r in EX.compute_parts(rel, C, (defs, rows, at), facts, check, set()).get(PERSON, [])]
     assert got == [WORK]
 
 
-def test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_on_the_never_list(shop):
-    """For a circle signed with policy.set2, desk-export signs each fact the labeller sorted into parts that circle has
-    on, at a tier its level's `facts` allows (work level 1: general facts), on no never-list category and not in
-    separate storage; the newest first. A fact that names someone else is one too: "Where do you know Dana from?" is
-    answered from the parts his circles share (the owner, 2026-12-21), and every draft from it waits for his approval.
-    A circle signed with policy.set gets none; a fact labelled before the labeller asked its tier gets none either."""
+def test_part_rows_are_his_sorted_facts_in_a_part_his_circle_ticks_and_never_a_private_one_unticked(shop):
+    """For a circle signed with policy.set3, desk-export signs each fact the labeller sorted into a part that circle
+    ticks, whatever its tier, not private (on no never-list category) unless ticked by itself, and not in separate
+    storage; the newest first. A fact that names someone else is one too: "Where do you know Dana from?" is answered
+    from the parts his circles share (the owner, 2026-12-21), and every draft from it waits for his approval. A circle
+    signed with policy.set gets none; a fact labelled before the labeller asked its tier gets none either."""
     C = EX.contours_rule()
     items = [("u-general", WORK, ["ct_open"], 1, [], False),
              ("u-specific", "Alex leads the night shift this month.", ["ct_open"], 2, [], False),
@@ -343,17 +341,16 @@ def test_part_rows_are_his_sorted_facts_at_the_tier_his_circle_allows_and_never_
         return [r["text"] for r in out.get(PERSON, [])]
 
     assert texts() == []                                           # policy.set: no part rows
-    _set2(shop, {"ct_open": 1})
-    assert texts() == ["Alex works with Dana.", "Alex works with a friend.", WORK]
-    _set2(shop, {"ct_open": 2})
-    assert texts() == ["Alex works with Dana.", "Alex works with a friend.", "Alex leads the night shift this month.",
-                       WORK]
-    _set2(shop, {"ct_open": 2, "ct_hobby": 1})
-    assert "Alex rows on the river." in texts()
+    _set3(shop, ["ct_hobby"])
+    assert texts() == ["Alex rows on the river."]                  # one of its parts ticked is enough
+    _set3(shop, ["ct_open"])
+    assert texts() == ["Alex rows on the river.", "Alex works with Dana.", "Alex works with a friend.",
+                       "Alex leads the night shift this month.", WORK]
     rel = S.release_state(shop.w.state())
     [row] = [r for r in EX.compute_parts(rel, C, labels, facts, check, set())[PERSON] if r["text"] == WORK]
     assert row == {"v": 1, "k": "part", "id": f"p:{PERSON}:edge:u-general", "person": PERSON, "key": "edge:u-general",
-                   "contours": ["ct_open"], "tier": 1, "never": [], "text": WORK, "sha256": C.sha256(WORK)}
+                   "contours": ["ct_open"], "tier": 1, "never": [], "private": False, "text": WORK,
+                   "sha256": C.sha256(WORK)}
 
 
 def test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separate_storage(shop):
@@ -366,7 +363,7 @@ def test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separate_stora
     labels = _labels(C, items)
     facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
     check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
-    _set2(shop, {"ct_open": 1, "ct_vault": 1})
+    _set3(shop, ["ct_open", "ct_vault"])
 
     def texts(rel=None, labels=labels, separate=frozenset()):
         rel = rel or S.release_state(shop.w.state())
@@ -391,7 +388,7 @@ def test_a_run_signs_part_rows_the_drafters_check_accepts(shop, tmp_path):
     """export.run reads labels/labels.db and defs/defs.json, signs each part row into release/<person>/parts/ and
     lists it in the manifest; sender.check_part_row (the proxy's and desk-core's check) takes every one."""
     C = EX.contours_rule()
-    _set2(shop, {"ct_open": 1})
+    _set3(shop, ["ct_open"])
     st = shop.w.state()
     with pytest.raises(RD.NotReady):
         EX.run(shop.dir, FakeDriver({UUID: FACT}), NOW - 2 * HOUR, shop.state)
@@ -422,11 +419,10 @@ def test_a_run_signs_part_rows_the_drafters_check_accepts(shop, tmp_path):
     assert obj["text"] == WORK and obj["tier"] == 1
 
 
-def test_rows_for_someone_in_two_circles_go_only_through_one_that_allows_all_of_them(shop):
+def test_rows_for_someone_in_two_circles_go_through_each_circle_that_ticks_them(shop):
     """Circles are independent sets. A quote marked for one circle goes to its members only where that circle itself
-    has its part on; a fact of two parts only where one circle has both. Another circle of theirs with the part on
-    carries neither."""
-    import ticks as TK
+    has its part on; another circle of theirs with the part on does not carry it. A fact goes through any one of his
+    circles that ticks one of its parts: he gets the union."""
     w = shop.w
     w.commit("release", "policy.set", "policy:tc_rowing", {
         "circle": "tc_rowing", "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False,
@@ -445,11 +441,9 @@ def test_rows_for_someone_in_two_circles_go_only_through_one_that_allows_all_of_
              ("u-both", "Alex rows with the night shift.", ["ct_open", "ct_hobby"], 1, [], False)]
     labels = _labels(C, items)
     facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
-    _set2(shop, {"ct_open": 1})
-    w.commit("release", "policy.set2", "policy:tc_rowing", {
-        "circle": "tc_rowing", "kinds": {"availability": "ask", "whereabouts": "ask", "contact": "ask"},
-        "parts": {"ct_hobby": 2}, "registry": TK.table()["version"]})
+    _set3(shop, ["ct_open"])
+    _set3(shop, ["ct_hobby"], circle="tc_rowing")
     check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
     rel = S.release_state(w.state())
     got = sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set())[PERSON])
-    assert got == ["Alex rows on the river.", WORK]
+    assert got == ["Alex rows on the river.", "Alex rows with the night shift.", WORK]

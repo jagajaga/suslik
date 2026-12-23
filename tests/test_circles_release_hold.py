@@ -113,3 +113,11 @@ def test_a_signature_lifts_one_hold_once(kit):
     assert held(kit) == "sweep" and lift(kit, a, signed)[0] == 409
     assert held(kit) == "sweep" and kit.card(a)[0]["ready_reason"] == "hold"
     assert kit.desk.db.one("SELECT at FROM lifts WHERE person=?", kit.person)["at"] == was
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)

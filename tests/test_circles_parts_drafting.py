@@ -184,6 +184,30 @@ def test_a_private_fact_he_ticked_by_itself_reaches_the_writer_and_says_it_is_pr
     assert sorted(r["obj"]["key"] for r in rows) == ["edge:u3"]
 
 
+def test_someone_in_two_circles_gets_the_union_each_circle_by_its_own_lists(p):
+    """Circles are equal selections of facts. Someone in a tennis circle (the coach lesson unticked, the dues ticked
+    by themselves) and a Northwind circle gets what each one ticks, every fact by the lists of the circle it comes
+    through: the dues through the tennis circle alone, the coach lesson through neither."""
+    kit, proxy, model, calls = p
+    share(kit, ["ct_tennis"], off=["u4"], on=["u5"])
+    work = "tc_BBBBBBBB"
+    kit.owner.commit("release", "circle.members", f"members:{work}", {"circle": work, "people": [kit.person]})
+    kit.owner.commit("release", "policy.set3", f"policy:{work}", {
+        "circle": work, "parts": ["ct_northwind"], "facts_off": None, "facts_on": None})
+    kit.clock.t += 120_000
+    kit.release_run()
+    from core_release import ReleaseStore
+    store = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock())
+    rows = store.parts(kit.person)
+    assert sorted(r["obj"]["key"] for r in rows) == ["edge:u1", "edge:u2", "edge:u3", "edge:u5"]
+    rel = SND.release_state(kit.owner.state())
+    pol, head = rel.policy_for(kit.person), store.export_head["obj"]
+    for r in rows:                              # the proxy's own check takes each one, through its own circle
+        SND.check_part_row(r, kit.person, pol, rel, head, kit.clock())
+    card, system = drafted(kit, model, "How much are the club dues, and is the Northwind budget approved?", OTHER)
+    assert system is not None and DUES in system and NORTHWIND in system and COACH not in system
+
+
 def test_the_proxy_drops_a_part_row_his_circle_no_longer_ticks(p):
     """desk-export signed the row while the fact was ticked; he unticks it: the proxy's own check (the senders')
     drops it before the writer reads it, whatever desk-core hands it."""

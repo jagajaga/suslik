@@ -892,3 +892,11 @@ def test_a_device_revoke_checked_before_the_peer_is_bound_is_refused_where_it_ap
     s, out = got["revoke"]
     assert (s, out["code"]) == (409, "stale"), out
     assert not kit.desk.view().askers[PEER_ASKER].revoked and kit.desk.peer_binding(peer.fp) is not None
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)

@@ -29,8 +29,15 @@ BLOCKS = "test_a_blocked_set3_blocks_and_an_old_blocked_record_still_does"
 HOLDING = "test_a_question_the_shared_facts_do_not_answer_gets_no_holding_draft"
 BLOCKED = "test_a_blocked_person_gets_only_the_polite_no_and_nothing_reaches_a_model"
 LIMITS = "test_no_daily_or_first_week_question_limit_holds_a_question_back"
+UNION = "test_someone_in_two_circles_gets_the_union_each_circle_by_its_own_lists"
 
 MUTANTS = [
+    ("a part row is checked against the union of the person's circles", "sender.py",
+     "any_circle(policy, lambda one: _part_in(key, cs, bool(never), one, rel))",
+     "_part_in(key, cs, bool(never), policy, rel)", UNION),
+    ("desk-export signs a part row through the person's first circle only (drafting)", "export.py",
+     '            if any(part_ok(one, f"edge:{key}", cs, bool(never), rel) for one in S.each(pol)):',
+     '            if part_ok(next(iter(S.each(pol))), f"edge:{key}", cs, bool(never), rel):', UNION),
     ("desk-export keeps out a fact naming someone else", "export.py",
      "        cs = got[0]\n", "        cs = got[0]\n        if row.mentions_others:\n            continue\n", RAFA),
     ("desk-export signs a fact its circles do not tick", "export.py",

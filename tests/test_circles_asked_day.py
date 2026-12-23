@@ -408,3 +408,11 @@ def test_days_signed_with_hours_this_person_may_not_hear_wait_for_the_next_run(t
     kit.days(kit.person, "2027-01-20", 3)
     S.tick(kit.desk)
     assert kit.card(a)[0]["body"] is not None
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)
