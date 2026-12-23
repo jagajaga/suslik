@@ -54,6 +54,7 @@ class Model(L.Model):
 
 def work(tmp, facts, topic=True):
     w = L.Work(tmp / "state" / "work.db")
+    w.db.execute("PRAGMA synchronous = OFF")         # a commit a fact below: no waiting for the disk in a test
     for f in facts:
         w.put("edge", f["key"], C.sha256(f["text"]), [["ct_tennis", 1.0]] if topic else [], {}, 0, False, False,
               False, "chats", [], 0, 1, [])
@@ -203,13 +204,15 @@ class Busy:
     """api.anthropic.com over its calls a minute: 429 (or `code`) to the first `times` sends of each batch."""
 
     def __init__(self, times, code=429, every=1):
-        self.times, self.code, self.every, self.seen, self.sends, self.lock = times, code, every, {}, 0, threading.Lock()
+        self.times, self.code, self.every, self.seen, self.sends = times, code, every, {}, 0
+        self.forms, self.lock = set(), threading.Lock()
 
     def __call__(self, req, timeout=None):
         body = json.loads(req.data)
         user = body["messages"][0]["content"]
         with self.lock:
             self.sends += 1
+            self.forms.add(json.dumps(body["output_config"]["format"]))
             batch = self.seen.setdefault(user, [len(self.seen), 0])
             batch[1] += 1
             refused = batch[0] % self.every == 0 and batch[1] <= self.times
@@ -230,6 +233,7 @@ def test_a_busy_provider_is_waited_for_and_no_fact_is_left(tmp_path):
     w = work(tmp_path, facts)
     st = FI.Job(Graph(facts), m, w, workers=4).run()
     assert st["scored"] == len(facts) == len(scores(w)) and st["left"] == st["failed"] == 0 and st["notes"] == []
+    assert len(busy.forms) == 1                       # one answer form for every full batch, not one a call
     assert len(slept) == 120 and all(7 <= s <= 7 + 1 + 7 / 4 for s in slept)      # as long as the provider asked for
 
 

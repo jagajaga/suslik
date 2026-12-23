@@ -38,6 +38,7 @@ import os
 import secrets
 import string
 import sys
+import threading
 import time
 
 import contour_label as L
@@ -94,12 +95,19 @@ def schema(ids: list) -> dict:
             "properties": {i: {"type": "integer", "enum": list(SCORES)} for i in ids}}
 
 
+_ids, _ids_lock = [], threading.Lock()
+
+
 def new_ids(n: int, rng=secrets) -> list:
-    """n short ids, different from each other, in no order: a fact's score is read by its id, never by its place."""
-    out = set()
-    while len(out) < n:
-        out.add("".join(rng.choice(string.ascii_lowercase) for _ in range(ID_LEN)))
-    return list(out)
+    """n short ids, different from each other: a fact's score is read by its id, never by its place. Made up once a run
+    and the same in every call of n facts, so the calls share one answer form: the provider builds each new form anew,
+    50 a minute at most, and refuses the calls over that (429). No fact can know them: they are random every run."""
+    with _ids_lock:
+        while len(_ids) < n:
+            i = "".join(rng.choice(string.ascii_lowercase) for _ in range(ID_LEN))
+            if i not in _ids:
+                _ids.append(i)
+        return _ids[:n]
 
 
 def parse_scores(answer, ids: list) -> dict:
