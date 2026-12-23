@@ -138,7 +138,7 @@ MUTANTS = [
      "        return False", ["test_a_replayed_decision_is_refused"]),
     ("the gate looks up a changes head it never verified (slices)", "sender.py",
      "    for c in chains:\n        p = _pos(rel, c, heads[c])", "    for c in P.CHAINS:\n        p = _pos(rel, c, heads[c])",
-     ["test_a_gate_without_the_changes_chain_sends_what_was_signed_after_a_changes_record"]),
+     ["test_a_reader_without_the_changes_chain_takes_rows_signed_after_a_changes_record"]),
     ("the gate looks up a changes head it never verified (decision)", "sender.py",
      '    for c in chains:\n        _need(env["heads"][c] in st.positions[c], "unknown_head")',
      '    for c in P.CHAINS:\n        _need(env["heads"][c] in st.positions[c], "unknown_head")',

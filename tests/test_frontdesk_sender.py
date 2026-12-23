@@ -1284,6 +1284,18 @@ def row_code(scene, *rows, state=None, now=NOW, frm=TODAY, policy=None, chains=P
     return "ok"
 
 
+def test_a_reader_without_the_changes_chain_takes_rows_signed_after_a_changes_record(scene):
+    """Rows name a `changes` head that desk-llm-proxy, which mounts only approvers, askers and release
+    (llmproxy.READ_CHAINS), never verified: it compares only the chains it read, so a settings change on the owner's
+    side does not stop every draft."""
+    scene.w.commit("changes", "settings.set", "settings:quiet", {"key": "quiet", "value": True})
+    st = gate_state(scene)
+    row = scene.rows()[0]
+    assert row["obj"]["heads"]["changes"] not in st.rel.chains.positions.get("changes", {})
+    assert row_code(scene, row, state=st, chains=S.GATE_CHAINS) == "ok"
+    assert row_code(scene, row) == "ok"                               # a reader of all four agrees
+
+
 def manifest_code(scene, manifest, state=None, now=NOW):
     """What the reader of a draft request says of the day signer's manifest (sender._day_manifest)."""
     st = state or scene.state()
