@@ -19,7 +19,7 @@ import anthropic_failover as host
 import installer
 
 MODES = {
-    "codex": ("chatgpt-subscription", "openai/gpt-5.5", "codex", "oauth"),
+    "codex": ("chatgpt-subscription", "openai/gpt-6.3-astra", "codex", "oauth"),
     "claude": ("claude-subscription", "anthropic/claude-opus-5-5", "openclaw", "token"),
     "claude-key": ("anthropic-key", "anthropic/claude-opus-5-5", "openclaw", "api_key"),
     "codex-key": ("openai-key", "openai/gpt-5.5", "openclaw", "api_key"),
@@ -54,6 +54,19 @@ def settings_for(mode):
                 MEETINGS_OPENCLAW_STATE_HOST_DIR=str(STATE.parent), SUSLIK_AI_DIR=str(STATE), ANTHROPIC_FAILOVER="off")
 
 
+CODEX_COMMAND = "/opt/suslik-codex/node_modules/.bin/codex"
+
+
+def check_codex_model(profile, model):
+    # No account data leaves the gateway. Fail before any downtime or settings writes.
+    check = subprocess.run(["docker", "exec", host.OPENCLAW_CONTAINER, "node",
+                            "/home/node/.openclaw/bin/codex-model.mjs", CODEX_COMMAND, profile,
+                            model.removeprefix("openai/")], timeout=40, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+    if check.returncode:
+        raise RuntimeError("The Codex client could not confirm GPT-6.3 Astra on this subscription.")
+
+
 def configure(original, mode, profile):
     cfg = copy.deepcopy(original)
     p = plan(mode)
@@ -80,6 +93,9 @@ def configure(original, mode, profile):
         if plugin not in plugins.setdefault("allow", []):
             plugins["allow"].append(plugin)
         plugins.setdefault("entries", {}).setdefault(plugin, {})["enabled"] = True
+    if mode == "codex":
+        codex = cfg["plugins"]["entries"]["codex"].setdefault("config", {})
+        codex["appServer"] = {"transport": "stdio", "command": CODEX_COMMAND}
     return cfg
 
 
@@ -322,6 +338,8 @@ def switch(mode):
         raise ValueError("First Codex sign-in needs an interactive terminal.")
     if not profile and mode == "claude":
         raise ValueError("Connect your Claude subscription first.")
+    if mode == "codex" and profile:
+        check_codex_model(profile, route["model"])
     automations = list(jobs(bot))
     changed = []
     BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
