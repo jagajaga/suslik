@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import bisect
 import functools
+import glob
 import json
 import os
 import re
@@ -140,6 +141,13 @@ def scripts_for(langs: tuple) -> frozenset:
                     out.update(json.load(f).get("scripts", []))
                 break
     return frozenset(out)
+
+
+@functools.lru_cache(maxsize=1)
+def packs() -> tuple:
+    """Every language with a pack. For a text only the owner's drafter reads (a part row): his facts are in any of them,
+    whatever language his front desk speaks; every other rule of the form holds."""
+    return tuple(sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(HERE, "lang", "*.json"))))
 
 
 # ------------------------------------------------------------------------------------------------ the form

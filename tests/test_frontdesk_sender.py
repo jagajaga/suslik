@@ -899,7 +899,10 @@ def test_a_part_row_is_read_only_where_his_circle_ticks_it_and_never_sent(scene)
     assert code(_part(w, person="pe_eve", id=f"p:{PERSON}:edge:u1")) == "wrong_row"   # his id, another's row
     assert code(_part(w, sha256="00" * 32)) == "quote_hash"
     assert code(_part(w, id=f"p:{PERSON}:edge:u2")) == "wrong_row"
-    assert code(_part(w, text="Alex works\u202e as a nurse.")) == "not_canonical"
+    # a fact in any language the front desk has a pack for: the drafter alone reads it (a text sent out has its own check)
+    assert code(_part(w, text="Алекс купил Порше, а не Passat.")) == "ok"
+    for bad in ("Alex works\u202e as a nurse.", "Алекс живёт на https://x.example", "Alex w\u043erks as a nurse."):
+        assert code(_part(w, text=bad)) == "not_canonical", bad
     forged = _part(w)
     forged["sig"] = forged["sig"][:-4] + "AAAA"
     assert code(forged) != "ok"

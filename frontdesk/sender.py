@@ -847,7 +847,7 @@ def check_part_row(s, person: str, policy: dict, rel: ReleaseState, head_rel, no
     _fresh(obj, rel, head_rel, now, chains)
     key, text, cs, never = obj.get("key"), obj.get("text"), obj.get("contours"), obj.get("never")
     _need(isinstance(key, str) and key.startswith("edge:") and obj.get("id") == f"p:{person}:{key}", "wrong_row")
-    _need(isinstance(text, str) and CN.is_canonical(text), "not_canonical")
+    _need(isinstance(text, str) and CN.is_canonical(text, CN.packs()), "not_canonical")
     _need(obj.get("sha256") == P.hx(text.encode("utf-8")), "quote_hash")
     _need(isinstance(never, list) and all(isinstance(c, str) for c in never)
           and obj.get("private") is TK.starts_unticked(never), "never_list")
