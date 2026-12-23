@@ -57,6 +57,13 @@
         DATA_DIR/circles/labels (parts.json, which the gateway adds to his parts; labels.db) and contour-label's
         state. About 10 minutes and 0.8 GB for 400k facts, and up to its time limit (3 h) the first time, for the
         model's questions. The same guards as trip-detect. Exit 0: ran (or off); 2: skipped; 1: failed.
+    experimental.py importance [--first NAMES] [--dry-run]
+        on the machine, by hand (and at the end of every parts pass, for the new facts): one pass of fact importance
+        (`contour-label importance`, graph-tools/fact_importance.py) where circles and its front desk are on: each
+        fact of a topic not yet scored for its text gets 1 to 5, kept in contour-label's own store and published in
+        DATA_DIR/circles/labels/labels.db. On this instance's front-desk key alone (never the subscription the owner's
+        drafts use first), 8 calls at a time, under a budget over all runs (IMPORTANCE_ENV). Resumable: a pass cut
+        short leaves what it scored. The same guards as parts. Exit 0: ran (or off); 2: skipped; 1: failed.
     experimental.py cron-block
         prints those crontab lines for this checkout, and the daily ones (parts, trip-detect), between two marker
         lines. It writes no crontab.
@@ -587,51 +594,95 @@ PARTS_DISK = 512 * 1024 ** 2    # labels.db, the mail's vectors and the job's an
 PARTS_MEMORY = "1536m"         # contour-label's mem_limit (stack/compose.yml), which the parts need
 
 
-def parts(dry_run: bool, runner=None) -> int:
-    """One pass of the automatic parts (graph-tools/contour_parts.py) where circles and its front desk are on: behind
-    trip-detect's guards (no live call, disk and memory, the graph loaded and checked), with the folders it writes in
-    place and this instance's user's, never ones Docker made as root."""
+def contour_label_guards(what: str) -> int | None:
+    """parts' and importance's guards (trip-detect's: no live call, disk and memory, the graph loaded and checked, the
+    folders it writes this instance's user's): None when the run may go, else its exit code, said why."""
     problems = settings_problems(current_settings())
     if problems:
         for p in problems:
-            log(f"parts refused: {p}")
+            log(f"{what} refused: {p}")
         return 1
     if not get("SUSLIK_CIRCLES_DIR") or not front_desk_on():
         return 0
     if live_call(get("EXPERIMENTAL_OF_PROJECT")):
-        log("parts skipped: a live call is on in the main instance")
+        log(f"{what} skipped: a live call is on in the main instance")
         return 2
     free_here, free_docker = free_disk(get("DATA_DIR"))
     why = disk_problem(free_here, PARTS_DISK, free_docker,
                        int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
                        int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
     if why:
-        log(f"parts skipped: {why}")
+        log(f"{what} skipped: {why}")
         return 2
     with open("/proc/meminfo", encoding="utf-8") as f:
         why = memory_problem(mem_available(f.read()), mem_bytes(PARTS_MEMORY),
                              int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
     if why:
-        log(f"parts skipped: {why}")
+        log(f"{what} skipped: {why}")
         return 2
     if not (graph_nodes() and wait_healthy("graph-tools", 1)):
-        log("parts skipped: this instance's graph is not loaded and checked (graph-tools is not healthy)")
+        log(f"{what} skipped: this instance's graph is not loaded and checked (graph-tools is not healthy)")
         return 2
     uid = int(get("PUID") or 1000)
     for d in (os.path.join(_real(get("DATA_DIR")), "circles", "labels"), os.path.join(ROOT, "data", "graph-subcap")):
         if not (os.path.isdir(d) and os.stat(d).st_uid == uid):
-            log(f"parts refused: {d} is missing or not owned by uid {uid}; `scripts/experimental.py front-desk` "
+            log(f"{what} refused: {d} is missing or not owned by uid {uid}; `scripts/experimental.py front-desk` "
                 f"makes it, and one Docker made belongs to root until it is given to {uid}")
             return 1
+    return None
+
+
+# how much each fact matters (graph-tools/fact_importance.py), here: on this instance's front-desk key alone, never the
+# subscription the owner's drafts use first; its budget over all runs, of the $5 he allowed, less the $0.41 its
+# samples spent (2026-12-23); calls at a time. Each a setting of the same name overrides.
+IMPORTANCE_ENV = {"FACT_IMPORTANCE_KEY": "1", "FACT_IMPORTANCE_TOTAL_USD": "4.59", "FACT_IMPORTANCE_WORKERS": "8"}
+
+
+def importance_env() -> list:
+    out = []
+    for k, v in IMPORTANCE_ENV.items():
+        out += ["-e", f"{k}={get(k) or v}"]
+    return out
+
+
+def parts(dry_run: bool, runner=None) -> int:
+    """One pass of the automatic parts (graph-tools/contour_parts.py) where circles and its front desk are on: behind
+    trip-detect's guards (no live call, disk and memory, the graph loaded and checked), with the folders it writes in
+    place and this instance's user's, never ones Docker made as root. It ends scoring the new facts' importance, as
+    importance does."""
+    code = contour_label_guards("parts")
+    if code is not None:
+        return code
     if dry_run:
         log("dry run: would run contour-label parts; guards fine")
         return 0
-    r = (runner or stack)("run", "--rm", "--no-deps", "contour-label", "parts", check=False, capture=True)
+    r = (runner or stack)("run", "--rm", "--no-deps", *importance_env(), "contour-label", "parts", check=False,
+                          capture=True)
     result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
     if r.returncode != 0:
         log(f"parts failed (exit {r.returncode}); see docker logs of the run")
         return 1
     log(f"parts: {result[-1][7:] if result else 'done'}")
+    return 0
+
+
+def importance(first: str, dry_run: bool, runner=None) -> int:
+    """One pass of fact importance (graph-tools/fact_importance.py: `contour-label importance`) behind parts' guards,
+    on the front-desk key alone (IMPORTANCE_ENV). Resumable: a pass cut short (the night's refresh-graph, a ship)
+    leaves what it scored, and the next skips it. `first`: names of parts whose facts go first, comma-separated."""
+    code = contour_label_guards("importance")
+    if code is not None:
+        return code
+    if dry_run:
+        log("dry run: would run contour-label importance; guards fine")
+        return 0
+    r = (runner or stack)("run", "--rm", "--no-deps", *importance_env(), "contour-label", "importance",
+                          *(["--first", first] if first else []), check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"importance failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"importance: {result[-1][7:] if result else 'done'}")
     return 0
 
 
@@ -1074,6 +1125,9 @@ def main(argv: list[str]) -> int:
         sub.add_parser(cmd).add_argument("--dry-run", action="store_true")
     sub.add_parser("trip-detect").add_argument("--dry-run", action="store_true")
     sub.add_parser("parts").add_argument("--dry-run", action="store_true")
+    im = sub.add_parser("importance")
+    im.add_argument("--first", default="", help="names of parts whose facts are scored first, comma-separated")
+    im.add_argument("--dry-run", action="store_true")
     sub.add_parser("cron-block")
     sub.add_parser("accept-calendars")
     fd = sub.add_parser("front-desk")
@@ -1104,6 +1158,8 @@ def main(argv: list[str]) -> int:
         return trip_detect(a.dry_run)
     if a.cmd == "parts":
         return parts(a.dry_run)
+    if a.cmd == "importance":
+        return importance(a.first, a.dry_run)
     if a.cmd == "accept-calendars":
         return accept_calendars()
     if a.cmd == "cron-block":

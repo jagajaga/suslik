@@ -158,6 +158,9 @@ class Row:
     tier: int | None = None
     never: list | None = None
     by: str = ""                   # who made the row: "auto" for graph-tools/contour_parts.py's (export.compute_parts)
+    # how much the fact matters, 1 noise to 5 key (graph-tools/fact_importance.py), for this very text; None: not
+    # scored yet (important: in)
+    importance: int | None = None
 
 
 @dataclass(frozen=True)
@@ -278,6 +281,16 @@ def part_fact(row: Row, defs: Defs, auto_defs: Defs, episodes: dict, current_sha
     return sorted(eff.contours), starts_unticked(row.never)
 
 
+IMPORTANT_FROM = 3                 # a score below this is noise or trivial: in no circle (fact_importance.py)
+
+
+def important(row: Row) -> bool:
+    """Whether a fact may be in a circle by how much it matters: scored IMPORTANT_FROM or more, or not scored yet. The
+    one rule every reader of a circle's facts applies beside part_fact: desk-export's pick (where the owner's tick of
+    the fact by itself still wins), and the circles page's facts and counts (circles_api)."""
+    return row.importance is None or row.importance >= IMPORTANT_FROM
+
+
 def releasable(eff: Effective, allowed) -> bool:
     """Whether an item's content may go to someone whose policy allows these contours. Phase 1 has no such policy;
     this is the rule the later phases build on, and what the tests hold every other rule to."""
@@ -334,6 +347,9 @@ CREATE INDEX IF NOT EXISTS label_source ON label (source);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
 
+# added to the published snapshot only (contour_label.Work.publish): the fact's importance where it was scored for the
+# row's text; a snapshot from before has none (row_from reads it as None)
+IMPORTANCE_COLUMN = ("importance", "INTEGER")
 # added later, so a snapshot or a work database from before has none (row_from reads them as None)
 TIER_COLUMNS = (("tier", "INTEGER"),      # 1 general, 2 specific, 3 detailed; NULL before the job asked
                 ("never", "TEXT"))        # JSON [category, ...] of the never-without-asking list; NULL before
@@ -350,13 +366,15 @@ def row_from(r) -> Row:
     cols = r.keys()
     tier = r["tier"] if "tier" in cols else None
     never = json.loads(r["never"]) if "never" in cols and r["never"] is not None else None
+    imp = r["importance"] if "importance" in cols else None
     return Row(kind=r["kind"], key=r["key"], sha256=r["sha256"], contours=json.loads(r["contours"]),
                contour_v=json.loads(r["contour_v"]), known_seq=int(r["known_seq"]), source=r["source"],
                mentions_others=bool(r["mentions_others"]), states_detail=bool(r["states_detail"]),
                episodes=json.loads(r["episodes"] or "[]"), labelled_at=int(r["labelled_at"] or 0),
                tier=tier if isinstance(tier, int) and 1 <= tier <= 3 else None,
                never=[str(c) for c in never] if isinstance(never, list) else None,
-               by=str(r["by"] or "") if "by" in cols else "")
+               by=str(r["by"] or "") if "by" in cols else "",
+               importance=imp if isinstance(imp, int) and not isinstance(imp, bool) and 1 <= imp <= 5 else None)
 
 
 def open_snapshot(path: str) -> sqlite3.Connection | None:

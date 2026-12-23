@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""graph-tools/fact_importance.py: how much each fact of a topic matters, 1 to 5. Free rules first (call records, older
+repeats), the model for the rest in batches whose answers are only the numbers, checked for their count (a miscounted
+answer scores nothing and is asked again in halves), a budget over all runs kept in the store, scores kept by uuid and
+text, and published with the labels for contours.important. A stand-in graph and model; invented facts only."""
+import re
+
+import contour_label as L
+import contours as C
+import fact_importance as FI
+
+
+def fact(key, text, at="2026-11-01T10:00:00Z", name="SAID"):
+    return {"key": key, "name": name, "text": text, "at": at}
+
+
+class Graph:
+    def __init__(self, facts):
+        self.facts = facts
+
+    def stream(self, query, **params):
+        assert query == FI.FACTS and "expired_at IS NULL" in query      # replaced facts never come
+        return iter([dict(f) for f in self.facts])
+
+
+class Model(L.Model):
+    """Scores a fact by its text ("noise" 1, "key" 5, else 3), read by the id in front of it; leaves out the facts
+    whose text holds one of `skip` the first time it sees them, and answers an id it was not given (never a score)."""
+
+    def __init__(self, skip=(), cost=0.01):
+        super().__init__("anthropic", "claude-haiku-5-5")
+        self.batches, self.skip, self.cost, self.seen = [], tuple(skip), cost, set()
+
+    def call(self, system, user, schema, max_tokens=400):
+        assert "nobody would ever ask" in system and "who someone is" in system
+        pairs = re.findall(r"^\[([a-z]+)\] (.*)$", user, re.M)
+        assert schema["required"] == [i for i, _ in pairs] and set(schema["properties"]) == {i for i, _ in pairs}
+        self.batches.append([t for _, t in pairs])
+        self.usage.add(self.model, {}, self.price)
+        with self.usage.lock:
+            self.usage.usd += self.cost
+        got = {"zzzz": 5}
+        for i, t in pairs:
+            if any(x in t for x in self.skip) and t not in self.seen:
+                self.seen.add(t)
+                continue
+            got[i] = 1 if "noise" in t else 5 if "key" in t else 3
+        return got, self.cost
+
+
+def work(tmp, facts, topic=True):
+    w = L.Work(tmp / "state" / "work.db")
+    for f in facts:
+        w.put("edge", f["key"], C.sha256(f["text"]), [["ct_tennis", 1.0]] if topic else [], {}, 0, False, False,
+              False, "chats", [], 0, 1, [])
+    return w
+
+
+def scores(w):
+    return {k: (s, by) for k, s, by in w.db.execute("SELECT key, score, by FROM importance")}
+
+
+def test_a_score_is_read_by_its_facts_id_and_a_fact_left_out_is_asked_again_alone(tmp_path):
+    facts = [fact(f"f{i:03d}", f"Alex said key thing {i}" if i % 7 == 0 else f"Alex said thing {i}",
+                  at=f"2026-11-{1 + i % 28:02d}T10:00:00Z") for i in range(FI.BATCH * 2 + 5)]
+    m = Model(skip=("thing 3", "thing 40"))
+    w = work(tmp_path, facts)
+    st = FI.Job(Graph(facts), m, w, workers=2).run()
+    got = scores(w)
+    assert st["scored"] == len(facts) and st["left"] == 0 and st["failed"] == 0 and "zzzz" not in got
+    assert all(got[f["key"]] == (5 if "key" in f["text"] else 3, FI.BY_MODEL) for f in facts)
+    assert max(len(b) for b in m.batches) == FI.BATCH
+    skipped = {f["text"] for f in facts if "thing 3" in f["text"] or "thing 40" in f["text"]}
+    asked = [t for b in m.batches for t in b]
+    assert {t for t in asked if asked.count(t) == 2} == skipped and max(asked.count(t) for t in asked) == 2
+    assert [b for b in m.batches if set(b) <= skipped]          # those, asked again on their own
+
+
+def test_the_parts_he_names_go_first(tmp_path):
+    facts = [fact(f"f{i}", f"Alex said thing {i}", at=f"2026-11-{10 + i:02d}T10:00:00Z") for i in range(4)]
+    w = work(tmp_path, facts[:3])
+    w.put("edge", "f3", C.sha256(facts[3]["text"]), [["ct_kites", 1.0]], {}, 0, False, False, False, "chats", [], 0,
+          1, [])
+    (tmp_path / "labels").mkdir()
+    (tmp_path / "labels" / "parts.json").write_text('{"parts": [{"id": "ct_kites", "name": "Kite flying"}]}')
+    m = Model()
+    FI.Job(Graph(facts), m, w, first=FI.part_ids(tmp_path, [" kite FLYING", "No such part"])).run()
+    assert m.batches[0] == ["Alex said thing 3", "Alex said thing 2", "Alex said thing 1", "Alex said thing 0"]
+
+
+def test_call_records_and_a_text_a_newer_fact_repeats_are_noise_without_the_model(tmp_path):
+    facts = [fact("c1", "Alex called Dana", name="CALLED"), fact("c2", "Dana missed a call", name="MISSED_CALL_FROM"),
+             fact("r_old", "Alex likes the Belmont club", at="2026-01-01T10:00:00Z"),
+             fact("r_new", "Alex likes the Belmont club", at="2026-06-01T10:00:00Z"),
+             fact("k1", "Alex's key: his sister Dana lives in Harbourtown")]
+    m = Model()
+    w = work(tmp_path, facts)
+    FI.Job(Graph(facts), m, w).run()
+    got = scores(w)
+    assert got["c1"] == got["c2"] == got["r_old"] == (1, FI.BY_RULE)
+    assert got["r_new"] == (3, FI.BY_MODEL) and got["k1"] == (5, FI.BY_MODEL)
+    assert sorted(t for b in m.batches for t in b) == sorted(["Alex likes the Belmont club",
+                                                              "Alex's key: his sister Dana lives in Harbourtown"])
+
+
+def test_only_a_topics_facts_are_scored_once_and_again_when_their_text_changes(tmp_path):
+    facts = [fact("a", "Alex said thing a"), fact("b", "Alex said thing b")]
+    w = work(tmp_path, facts[:1])
+    work(tmp_path, facts[1:], topic=False)           # in no topic: no circle can have it, so it costs nothing
+    m = Model()
+    FI.Job(Graph(facts), m, w).run()
+    assert set(scores(w)) == {"a"} and m.batches == [["Alex said thing a"]]
+    FI.Job(Graph(facts), m, w).run()
+    assert len(m.batches) == 1                       # scored: never asked again
+    changed = [fact("a", "Alex said a noise thing")]
+    w.put("edge", "a", C.sha256(changed[0]["text"]), [["ct_tennis", 1.0]], {}, 0, False, False, False, "chats", [],
+          0, 1, [])
+    FI.Job(Graph(changed), m, w).run()
+    assert scores(w)["a"] == (1, FI.BY_MODEL) and m.batches[-1] == ["Alex said a noise thing"]
+
+
+def test_the_budget_holds_over_all_runs_and_is_kept_in_the_store(tmp_path):
+    facts = [fact(f"f{i:03d}", f"Alex said thing {i}", at=f"2026-11-{1 + i % 28:02d}T10:00:00Z")
+             for i in range(FI.BATCH * 6)]
+    w = work(tmp_path, facts)
+    cost = FI.Job(Graph([]), Model(), w).per_call()   # each call costs what the job reckons a batch costs
+    total = 3.5 * cost
+    first = FI.Job(Graph(facts), Model(cost=cost), w, total_usd=total, workers=2).run()
+    assert first["scored"] == 3 * FI.BATCH and first["usd_total"] <= total
+    again = FI.Job(Graph(facts), Model(cost=cost), L.Work(tmp_path / "state" / "work.db"), total_usd=total).run()
+    assert again["scored"] == 0 and again["usd_total"] == first["usd_total"]      # a new run, the same store: spent
+
+
+def test_the_snapshot_carries_a_score_only_for_the_text_it_was_made_for_and_the_rule_reads_it(tmp_path):
+    facts = [fact("n", "Alex said a noise thing"), fact("k", "Alex's key fact"), fact("u", "Alex said thing u")]
+    w = work(tmp_path, facts)
+    FI.Job(Graph(facts), Model(), w).run()
+    w.put("edge", "k", C.sha256("Alex's key fact, rewritten"), [["ct_tennis", 1.0]], {}, 0, False, False, False,
+          "chats", [], 0, 1, [])                     # the labeller saw a new text: that score is not its
+    w.db.execute("DELETE FROM importance WHERE key = 'u'")
+    w.publish(tmp_path / "labels.db")
+    con = C.open_snapshot(str(tmp_path / "labels.db"))
+    rows = {r["key"]: C.row_from(r) for r in con.execute("SELECT * FROM label")}
+    con.close()
+    assert rows["n"].importance == 1 and rows["k"].importance is None and rows["u"].importance is None
+    assert not C.important(rows["n"]) and C.important(rows["k"]) and C.important(rows["u"])
+    assert [C.important(C.Row("edge", "x", "", [], {}, 0, "chats", importance=n)) for n in FI.SCORES] == [
+        False, False, True, True, True]
+
+
+def test_on_the_key_alone_it_never_asks_the_subscription(monkeypatch):
+    sub = L.Model("claude-subscription", "claude-haiku-5-5", subscription=object(), env={})
+    monkeypatch.delenv("FACT_IMPORTANCE_KEY", raising=False)
+    assert FI.key_model(sub) is sub
+    monkeypatch.setenv("FACT_IMPORTANCE_KEY", "1")
+    monkeypatch.setenv("DESK_LLM_API_KEY", "sk-invented")
+    m = FI.key_model(sub)
+    assert (m.provider, m.model, m.key) == ("anthropic", "claude-haiku-5-5", "sk-invented") and m.subscription is None
+    monkeypatch.setenv("DESK_LLM_API_KEY", "")
+    assert FI.key_model(sub) is None                 # on, with no key: the free rules only

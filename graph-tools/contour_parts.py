@@ -44,6 +44,9 @@ waits for the next run: names are not made, facts stay unasked, and the status s
 refused: parts.json is written all the same (it is written before the sorting starts), so he can confirm the parts;
 their facts stay unasked, and desk-export signs nothing unasked.
 
+Then the pass scores how much each new fact matters (fact_importance.py, under its own budget over all runs), on the
+same store and model, before the snapshot is published.
+
 What it writes: `labels/parts.json` (each part's id, name, description and size), which the gateway adds to his parts
 as new ones (src/contours.js, origin "auto"), and a label row per fact in a part (by "auto"). Rows the model labeller
 made stay as they are. Nothing is written to the graph or the vault.
@@ -69,6 +72,7 @@ import numpy as np
 
 import contour_label as L
 import contours as C
+import fact_importance as FI
 import rawindex as R
 
 
@@ -619,8 +623,10 @@ def read_facts(graph, sources) -> Facts:
 class Job:
     def __init__(self, graph, model, sources, circles: Path = L.CIRCLES_DIR, state: Path = L.STATE_DIR,
                  owner: str = "", lang: str = "en", vault=L.VAULT_DIR, embed=embed_texts, run_usd: float = RUN_USD,
-                 day_usd: float = DAY_USD, seconds: int = SECONDS, workers: int = WORKERS, clock=time.time):
+                 day_usd: float = DAY_USD, seconds: int = SECONDS, workers: int = WORKERS, clock=time.time,
+                 importance: bool = True):
         self.graph, self.model, self.sources = graph, model, sources
+        self.importance = importance
         self.circles, self.labels_dir, self.state = Path(circles), Path(circles) / "labels", Path(state)
         self.owner, self.lang = owner or "the owner", lang
         self.vault = Path(vault) if vault else None
@@ -679,8 +685,14 @@ class Job:
         units = self.units(facts.projection, cl.centroids, target)
         self.charge()
         wrote = self.write_rows(defs, facts, cl, target, checked, units, rows)
+        # how much each fact matters, for the new ones (fact_importance.py: its own budget over all runs), before the
+        # snapshot that carries it
+        facts.x = None                  # the vectors (400 MB for 400k facts) are done with: room for its read
+        imp = FI.Job(self.graph, FI.key_model(self.model), self.work, owner=self.owner).run() if self.importance \
+            else None
         self.work.publish(self.labels_dir / "labels.db")
         status = self.status(facts, cl, ids, target, checked, units, wrote, start)
+        status["importance"] = imp
         self.write_status(facts, status)
         return status
 

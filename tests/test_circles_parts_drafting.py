@@ -340,6 +340,58 @@ def test_the_writer_reads_the_facts_that_hold_most_of_the_question_first(p, monk
     assert sum(t in system for t in [TENNIS_MAIL] + [t for _, t in texts]) == CD.CONTEXT_ROWS     # his other email too
 
 
+def scored(con, key, n):
+    """The fact's importance as contour-label publishes it (label.importance: graph-tools/fact_importance.py)."""
+    if "importance" not in {r[1] for r in con.execute("PRAGMA table_info(label)")}:
+        con.execute("ALTER TABLE label ADD COLUMN importance INTEGER")
+    con.execute("UPDATE label SET importance = ? WHERE kind = 'edge' AND key = ?", (n, key))
+
+
+def test_a_fact_scored_noise_or_trivial_stays_out_unless_he_ticked_it_by_itself(p, monkeypatch):
+    """Three facts of his tennis part hold the question's words: one scored 1 (noise), one 4, one not scored yet. The
+    noise never reaches the writer (contours.important) until he ticks that fact by itself; the others do."""
+    kit, proxy, model, calls = p
+    texts = {"i1": "Alex called the Belem tennis club at 10:02.", "i2": "Alex books the Belem tennis court for Sundays.",
+             "i3": "Alex asked the Belem tennis club about lessons."}
+    C = EX.contours_rule()
+    con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
+    for i, (key, text) in enumerate(texts.items()):
+        monkeypatch.setitem(FACTS, key, (text, "ct_tennis", "chats", 0, []))
+        label(con, C, key, text, "ct_tennis", at=1000 + i)
+    scored(con, "i1", 1)
+    scored(con, "i2", 4)
+    con.commit()
+    con.close()
+    share(kit, ["ct_tennis"])
+    card, system = drafted(kit, model, "When does Alex play at the Belem tennis club?", OTHER)
+    assert system is not None and texts["i2"] in system and texts["i3"] in system and texts["i1"] not in system
+    share(kit, ["ct_tennis"], on=["i1"])
+    card, system = drafted(kit, model, "When does Alex play at the Belem tennis club?", OTHER)
+    assert system is not None and texts["i1"] in system
+
+
+def test_a_more_important_fact_is_lifted_among_equal_matches(p, monkeypatch):
+    """A question's rows are its best matches; among facts that match it as well, a higher score comes first, so a key
+    fact older than its equals is not cut off behind them."""
+    kit, proxy, model, calls = p
+    monkeypatch.setattr(EX, "PART_ROWS_PER_ASK", 3)
+    C = EX.contours_rule()
+    con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
+    texts = {f"e{i}": f"Alex keeps a Belem tennis racket number {i}." for i in range(4)}
+    for i, (key, text) in enumerate(texts.items()):
+        monkeypatch.setitem(FACTS, key, (text, "ct_tennis", "chats", 0, []))
+        label(con, C, key, text, "ct_tennis", at=1000 + i)        # e0 the oldest: last among equals by date
+        scored(con, key, 5 if key == "e0" else 3)
+    con.commit()
+    con.close()
+    share(kit, ["ct_tennis"])
+    drafted(kit, model, "Which racket does Alex keep at Belem?", OTHER)
+    from core_release import ReleaseStore
+    store = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock())
+    keys = {r["obj"]["key"] for r in store.parts(kit.person)}
+    assert "edge:e0" in keys and len(keys & {f"edge:{k}" for k in texts}) == 3
+
+
 def test_two_peoples_questions_never_see_each_others_facts(p):
     """Two people, each in a circle ticking both parts, ask at once, one about tennis and one about Northwind: each
     one's rows are the facts their own question picks, never the other's, though one desk-export run picked both."""

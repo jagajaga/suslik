@@ -184,3 +184,17 @@ def test_a_parts_facts_come_newest_first_a_page_at_a_time_with_their_private_fla
     with pytest.raises(API.CirclesError) as e:
         api.part_facts("ct_zzzzzzzz")
     assert e.value.status == 404
+
+
+def test_a_fact_scored_noise_or_trivial_is_in_no_parts_list_or_count(tmp_path):
+    """contours.important on the circles page: a fact scored 1 or 2 (graph-tools/fact_importance.py, published as
+    label.importance) is neither listed nor counted; 3 and not yet scored are."""
+    api = part_setup(tmp_path)
+    con = sqlite3.connect(tmp_path / "labels" / "labels.db")
+    con.execute("ALTER TABLE label ADD COLUMN importance INTEGER")
+    con.executemany("UPDATE label SET importance = ? WHERE key = ?", [(1, "g1"), (2, "g3"), (3, "g2")])
+    con.commit()
+    con.close()
+    api = API.CirclesApi(str(tmp_path), FakeTexts({("edge", k): t for k, t in PART_TEXT.items()}), FakePeople())
+    assert [i["ref"] for i in api.part_facts(A)["items"]] == ["edge:g2", "edge:g4"]
+    assert api.part_counts() == {"parts_count": {A: 2, B: 1}}

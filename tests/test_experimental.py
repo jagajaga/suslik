@@ -264,7 +264,7 @@ def parting(labelling, monkeypatch, tmp_path):
 def test_parts_runs_contour_parts_once_and_says_how_many(parting):
     ran = _Ran(out="RESULT 23 part\n")
     assert exp.parts(False, runner=ran) == 0
-    assert ran.calls == [("run", "--rm", "--no-deps", "contour-label", "parts")]
+    assert ran.calls == [("run", "--rm", "--no-deps", *KEY_ENV, "contour-label", "parts")]
     assert parting[1][-1] == "parts: 23 part"
     assert exp.main(["parts", "--dry-run"]) == 0 and parting[1][-1] == "dry run: would run contour-label parts; guards fine"
 
@@ -312,6 +312,23 @@ def test_parts_refuses_where_docker_would_make_a_folder_as_root(parting, monkeyp
 def test_a_failed_parts_run_is_a_failure(parting):
     ran = _Ran(code=1)
     assert exp.parts(False, runner=ran) == 1 and len(ran.calls) == 1
+
+
+# fact importance on the front-desk key alone, 8 calls at a time, $4.59 over all runs ($5 less the samples' $0.41)
+KEY_ENV = ("-e", "FACT_IMPORTANCE_KEY=1", "-e", "FACT_IMPORTANCE_TOTAL_USD=4.59", "-e", "FACT_IMPORTANCE_WORKERS=8")
+
+
+def test_importance_runs_on_the_key_alone_with_the_parts_he_named_first_behind_parts_guards(parting, monkeypatch):
+    ran = _Ran(out="RESULT 1200 fact\n")
+    assert exp.importance("Kites,Boats", False, runner=ran) == 0
+    assert ran.calls == [("run", "--rm", "--no-deps", *KEY_ENV, "contour-label", "importance", "--first", "Kites,Boats")]
+    assert parting[1][-1] == "importance: 1200 fact"
+    assert exp.main(["importance", "--dry-run"]) == 0
+    assert parting[1][-1] == "dry run: would run contour-label importance; guards fine"
+    monkeypatch.setattr(exp, "live_call", lambda p: True)
+    ran = _Ran()
+    assert exp.importance("", False, runner=ran) == 2 and ran.calls == []
+    assert parting[1][-1] == "importance skipped: a live call is on in the main instance"
 
 
 def test_the_parts_reach_the_main_instances_subscription_read_only():
