@@ -1645,6 +1645,20 @@ def test_a_found_trip_goes_through_one_circle_that_has_its_part_on(scene):
     assert row_code(scene, found_row(scene)) == "ok"
 
 
+@pytest.mark.parametrize("asked", [
+    {"intent": "availability", "range": {"from": "9999-12-30", "to": "9999-12-31"}, "slot": None, "topic": None},
+    {"intent": "meeting_request", "range": None, "slot": {"start": "9999-12-31T10:00", "minutes": 60}, "topic": None},
+    {"intent": "availability", "range": {"from": "0001-01-01", "to": "0001-01-01"}, "slot": None, "topic": None}])
+def test_a_reading_of_the_calendars_first_or_last_days_is_refused(asked):
+    """sender.check_parse, which desk-llm-proxy holds its reading to: the first or last days Python can hold are no
+    question's, and a day past them cannot be counted to."""
+    with pytest.raises(S.Refusal, match="bad_parse"):
+        S.check_parse({"asks": [asked], "about": "owner", "lang": "en"})
+    fine = {**asked, **({"range": {"from": "2027-01-13", "to": "2027-01-13"}} if asked["range"] else
+                        {"slot": {"start": "2027-01-13T10:00", "minutes": 60}})}
+    assert S.check_parse({"asks": [fine], "about": "owner", "lang": "en"})
+
+
 def test_a_reading_is_read_for_the_question_signed_at_its_time(scene):
     """sender.read_for, which desk-core reads the proxy's parse with: the same words asked another day have the same
     hash, so only the time signed with the ask tells their readings apart. A reading signed before the field came
