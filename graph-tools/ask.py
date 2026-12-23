@@ -1173,6 +1173,11 @@ class Asker:
                     lines += found
             lines.append(f"- People note [{rel}]:")
             lines += ["    " + ln for ln in card][:16]
+        # before the meetings: the section is cut at MAX_PERSON, and a dozen meetings alone fill it
+        near = self.person_facts(p, question_vector() if question_vector else None)
+        if near:
+            lines.append("- Graph facts about them closest to the question (dated, oldest first):")
+            lines += near
         # meetings with them: full detail for the most relevant/recent, the rest as a dated list
         forms = list(dict.fromkeys([form, p.name, *p.multi_aliases]))
         mt = meetings_with(self.meetings.load(), forms, self._fold())
@@ -1203,10 +1208,6 @@ class Asker:
             if tl:
                 lines.append(f"- Graph facts about them mentioning {', '.join(topic[:4])} (dated, oldest first):")
                 lines += sorted(tl)[:12]
-        near = self.person_facts(p, question_vector() if question_vector else None)
-        if near:
-            lines.append("- Graph facts about them closest to the question (dated, oldest first):")
-            lines += near
         if self.engine is not None:
             try:
                 g = self.engine.about(p.id, limit=10)

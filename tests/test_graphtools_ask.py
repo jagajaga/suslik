@@ -321,6 +321,16 @@ def test_ask_person_in_oblique_case_gets_card_chat_and_topic_lines(asker):
     assert "Мой_Ассистент" not in out                       # the bot's own chat is never evidence
 
 
+def test_a_persons_facts_are_not_cut_off_by_many_meetings(asker, vault, monkeypatch):
+    """One person's section has a length limit: someone met every week lost every fact about them to the meetings."""
+    many = ask.MeetingIndex(vault).load() * 10
+    monkeypatch.setattr(ask, "meetings_with", lambda *a, **k: many)
+    monkeypatch.setattr(ask, "format_meeting", lambda m, full=False: ["- a long meeting line " + "x" * 300])
+    monkeypatch.setattr(asker, "person_facts", lambda p, vector, limit=8: ["    - [undated] They met at school"])
+    out = asker.ask("Сколько мы считали периметр сарая с Донатом?")
+    assert "a long meeting line" in out and "They met at school" in out
+
+
 def test_ask_identity_email_phone_and_mail(asker):
     out = asker.ask("What's Robin's email?")                    # possessive: «Robin's» is Robin
     assert f"### Robin Quill ({asker.ids['robin']})" in out
