@@ -128,13 +128,8 @@ feeder_wait_resources() {
 
 feeder_cap_paused() {
   FEEDER_CAP_WHY=""
-  local provider=${1:-${GRAPH_LLM_PROVIDER:-}} state=${SUBSCRIPTION_CAP_STATE:-data/graph-subcap/state.json}
-  if [ "$provider" = gateway ] && [ "${GLOBAL_AI_MODE:-}" = codex ]; then
-    state="$(dirname "$state")/codex.json"
-  elif [ "$provider" != claude-subscription ]; then
-    return 1
-  fi
-  FEEDER_CAP_WHY=$(python3 graphiti-feeder/subscription_cap.py status --state "$state" 2>&1)
+  [ "${1:-${GRAPH_LLM_PROVIDER:-}}" = "claude-subscription" ] || return 1
+  FEEDER_CAP_WHY=$(python3 graphiti-feeder/subscription_cap.py status 2>&1)
   [ $? = 2 ]
 }
 
@@ -224,12 +219,6 @@ feeder_paused() {
 feeder_again() {
   local src=$1 sent=${2:-} d until wait_s
   while :; do
-    # A sleeping loop may predate a global account change. Re-read billing on
-    # every wake and let the next pass inherit the current installation settings.
-    if [ -n "${SUSLIK_AI_DIR:-}" ] && [ -f "$SUSLIK_AI_DIR/selected-ai.json" ]; then
-      unset GLOBAL_AI_MODE GRAPH_LLM_PROVIDER GRAPH_LLM_MODEL GRAPH_LLM_BASE_URL AI_PROVIDER
-      unset INC_LLM_PROVIDER INC_LLM_MODEL INC_LLM_BASE_URL
-    fi
     d=$(python3 scripts/memory_import.py next --source "$src" --sent "$sent" 2>>"${LOG:-/dev/null}") \
       || { FEEDER_AGAIN_WHY="the import's status could not be read"; feeder_paused; return 1; }
     case "$d" in

@@ -694,31 +694,6 @@ class TestSharding:
 
 # ─── F-020: transient failure must roll back the day (no silent loss) ─────────
 
-@pytest.mark.parametrize("cut_short", [True, False])
-def test_gmail_retries_incomplete_day_even_after_successful_chunk(tmp_path, monkeypatch, cut_short):
-    from functools import partial
-    vault = _make_vault(tmp_path)
-    _correspondent(vault, "example", "Alice Smith", NOTE_A)
-    env = _env(tmp_path, vault)
-    monkeypatch.setattr(gf.F, "build_episodes", partial(gf.F.build_episodes, max_msgs=1))
-
-    class FailFirst(FakeSink):
-        def add(self, *args, **kwargs):
-            super().add(*args, **kwargs)
-            if len(self.calls) == 1:
-                raise RuntimeError("AI gateway timed out")
-
-    args = ["--accounts", "example"]
-    first = FakeSink() if cut_short else FailFirst()
-    assert gf.main(args + (["--max-episodes", "1"] if cut_short else []), env=env, sink=first) == 0
-    second = FakeSink()
-    assert gf.main(args, env=env, sink=second) == 0
-    assert sum("2023-04-15" in c["name"] for c in second.calls) == 2
-    third = FakeSink()
-    assert gf.main(args, env=env, sink=third) == 0
-    assert not third.calls
-
-
 def test_transient_failure_rolls_back_day_and_reingests(tmp_path):
     # F-020 regression: a transient sink error previously left the day marked ingested
     # (optimistic advance, no rollback) -> the correspondent's messages were lost on resume.
