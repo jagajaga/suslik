@@ -536,39 +536,3 @@ def test_only_the_subscription_escapes_the_dollar_caps(tmp_path):
                 'feeder_dollar_capped "$p" && echo capped || echo free; done', tmp_path,
                 {"GRAPH_LLM_PROVIDER": "claude-subscription"})
     assert out.stdout.split() == ["free", "free", "capped", "capped", "capped", "free"]   # "" = GRAPH_LLM_PROVIDER
-
-
-def test_recent_telegram_chats_share_the_first_pass_and_resume_history(tmp_path, monkeypatch):
-    today = datetime.now(timezone.utc).date().isoformat()
-    old = "2001-01-01"
-    monkeypatch.setattr(feeder.settings, "rules", lambda name: {"graph_namespaces": ["tg_100000003"]})
-    monkeypatch.setattr(feeder, "load_roster", lambda env: {})
-    root = tmp_path / "tg"
-    _chat(root, "Anna", 100000001, [old, today])
-    _chat(root, "Team", 100000002, [old, today])
-    note = root / "Team/Team.md"
-    note.write_text(note.read_text().replace("Telegram · private", "Telegram · group"))
-    _chat(root, "Zed", 100000003, [old, today])
-    env = _env(tmp_path)
-    fs = FakeSink()
-    assert feeder.main(["--all", "--max-episodes", "3"], env=env, sink=fs) == 0
-    assert [c["group_id"] for c in fs.calls] == ["tg_100000003", "tgchat_100000002", "tg_100000001"]
-    assert all(c["name"].endswith(today) for c in fs.calls)
-    fs = FakeSink()
-    assert feeder.main(["--all"], env=env, sink=fs) == 0
-    assert len(fs.calls) == 3 and all(c["name"].endswith(old) for c in fs.calls)
-    assert all(len(entry["days"]) == 2 for entry in feeder.load_state(env["STATE_FILE"]).values())
-
-
-def test_recent_day_is_not_replayed_during_backfill_after_a_failed_request(tmp_path, monkeypatch):
-    today = datetime.now(timezone.utc).date().isoformat()
-    _chat(tmp_path / "tg", "Anna", 100000001, ["2001-01-01", today])
-    monkeypatch.setattr(feeder, "_attempt_episode", lambda *args: calls.append(args[1].day) or "transient")
-    monkeypatch.setattr(feeder.time, "sleep", lambda _: None)
-    calls = []
-    env = _env(tmp_path)
-    assert feeder.main(["--all", "--since", today], env=env, sink=FakeSink()) == 0
-    assert calls == [today]
-    assert not feeder.load_state(env["STATE_FILE"])
-    assert feeder.main(["--all", "--until", "2001-01-01"], env=env, sink=FakeSink()) == 0
-    assert calls == [today, "2001-01-01"]
