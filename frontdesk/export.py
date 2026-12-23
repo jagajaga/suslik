@@ -63,6 +63,9 @@ AUTO = "auto"                           # the label rows graph-tools/contour_par
 PART_ROWS = 400                         # a person's part rows at most, over all of their open questions
 PART_ROWS_PER_ASK = 40                  # a question's part rows at most, the best by BM25
 BM25_K1, BM25_B = 1.2, 0.75
+# a stem in more than this share of his facts picks nothing worth reading ("the", "and" in any language): left out of
+# the search, with no word list. Counts are kept in desk-export's state for DF_KEEP_MS (one pass over the graph).
+DF_COMMON, DF_FLOOR, DF_KEEP_MS = 0.02, 1000, 24 * 3600 * 1000      # never common under DF_FLOOR facts
 NOT_AFTER_MS = 2 * 3600 * 1000
 EVERY_MS = 15 * 60 * 1000
 _SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
@@ -121,6 +124,47 @@ def graph_candidates(driver, words: list) -> dict:
                        "RETURN e.uuid AS uuid, e.fact AS fact", ts=_variants(stems)):
             if r["uuid"]:
                 out[r["uuid"]] = {"text": r["fact"] or "", "envelope": None}
+    return out
+
+
+def graph_df(driver, stems: list) -> dict:
+    """stem -> how many facts hold it (its variants' counts summed: an upper bound), in one pass over the graph."""
+    out = {t: 0 for t in stems}
+    if driver is None or not stems:
+        return out
+    owner = {}
+    for t in stems:
+        for v in _variants([t]):
+            owner.setdefault(v, t)
+    with driver.session() as s:
+        for r in s.run("MATCH ()-[e:RELATES_TO]->() WITH toLower(e.fact) AS f UNWIND $ts AS t WITH t, f "
+                       "WHERE f CONTAINS t RETURN t AS t, count(*) AS n", ts=sorted(owner)):
+            if r["t"] in owner:
+                out[owner[r["t"]]] += int(r["n"] or 0)
+    return out
+
+
+def searched(driver, wants: list, total: int, state_dir: str, now: int) -> list:
+    """The wants with the words desk-export searches by: each word whose stem more than DF_COMMON of his facts hold is
+    left out (the rarest one stays when all are), the counts read from state_dir/df.json while under DF_KEEP_MS old."""
+    path = os.path.join(state_dir, "df.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            kept = {k: v for k, v in json.load(f).items() if isinstance(v, list) and len(v) == 2
+                    and all(isinstance(x, int) for x in v) and 0 <= now - v[1] < DF_KEEP_MS}
+    except (OSError, ValueError, AttributeError):
+        kept = {}
+    need = sorted({WN.stem(x) for w in wants for x in w["words"]} - set(kept))
+    if need:
+        kept.update({t: [n, now] for t, n in graph_df(driver, need).items()})
+        RD.write_json(path, kept)
+    out = []
+    for w in wants:
+        df = {x: kept.get(WN.stem(x), [0, now])[0] for x in w["words"]}
+        words = [x for x in w["words"] if df[x] <= max(DF_COMMON * total, DF_FLOOR)]
+        if not words and w["words"]:
+            words = [min(w["words"], key=lambda x: (df[x], x))]
+        out.append({**w, "words": words})
     return out
 
 
@@ -391,9 +435,10 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
     try:
         others, owner = PE.graph_person_names(driver)
         facts = graph_facts(driver, uuids)
+        total = graph_total(driver) if wanted else 0
+        wanted = searched(driver, wanted, total, state_dir, now) if wanted else []
         for w in wanted:
             candidates.update(graph_candidates(driver, w["words"]))
-        total = graph_total(driver) if wanted else 0
     except Exception as e:               # noqa: BLE001 - the graph is down: release and lapse nothing this run
         raise RD.NotReady("the graph cannot be read") from e
     labels = part_labels(circles_dir, C, sorted(candidates)) if C is not None else None

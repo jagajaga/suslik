@@ -273,7 +273,7 @@ def test_a_card_waits_for_its_facts_and_never_says_no_answer_before_they_were_lo
     kit.parse = OTHER
     a = asked_card(kit, picked=False, text="Is the Northwind budget approved?")
     kit.desk.suggest_again()
-    assert WN.read(kit.dir, a)["words"] == ["northwind", "budget", "approved"]
+    assert {"northwind", "budget", "approved"} <= set(WN.read(kit.dir, a)["words"])
     assert kit.card(a)[0]["suggestion"] == {"state": "drafting", "why": None, "signed": None} and calls == []
     kit.clock.t += CD.WANT_WAIT_MS
     kit.desk.suggest_again()

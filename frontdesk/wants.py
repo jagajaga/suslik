@@ -2,9 +2,11 @@
 """What an open question wants from his memory: desk-core -> desk-export (desk-open/wants/<ask>.json, never backed up).
 
 desk-core writes one for each open ask it would draft (the person placed and confirmed, some part of theirs ticked):
-{v, ask, person, words, at}, `words` the question's own and its translations', casefolded, common words out, at most
-WORDS. desk-export picks that person's part rows by them (export.py compute_parts), says in the person's manifest which wants
-it looked at (`asked`: ask -> at), and desk-core drafts only once it has. The file goes when the ask closes.
+{v, ask, person, words, at}, `words` the question's own and its translations', casefolded, at most WORDS, none under
+MIN_LEN letters. No word list of any language: desk-export leaves out the words too common in his own memory to pick
+anything (export.py DF_COMMON). desk-export picks that person's part rows by them (export.py compute_parts), says in
+the person's manifest which wants it looked at (`asked`: ask -> at), and desk-core drafts only once it has. The file
+goes when the ask closes.
 """
 from __future__ import annotations
 
@@ -17,32 +19,21 @@ import proto as P
 
 DIR = os.path.join(P.OPEN_DIR, "wants")
 WORDS = 24
+MIN_LEN = 4                        # shorter ones are mostly the joining words of a language and match inside others
 STEM_FROM = 6                      # a word this long matches by its first letters, so endings do not hide a fact
 _TOKEN = re.compile(r"[^\W_]+")
 _ASK = re.compile(r"^(?:ak_[A-Z2-7]{16}|[0-9a-f]{32})$")        # a link ask, or a peer's frame id
 _PERSON = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-STOP = frozenset("""
-a an and are as at be but by can could did do does for from had has have he her his how i if in is it its me my no
-not of on or our she so that the their them then there they this to was we were what when where which who whom why
-will with would you your yours about any been just know tell than too very also all some into out up down over
-и в во не что он она они оно на я с со как а то все так его её ее но да ты к у же вы за бы по только мне было вот
-от меня ещё еще нет о из ему теперь когда даже ну ли если уже или ни быть был была были него до вас нибудь опять уж
-вам ведь там потом себя ничего ей может тут где есть надо ней для мы тебя их чем сам чтобы без будто чего раз тоже
-себе под будет ж тогда кто этот того потому этого какой совсем ним здесь этом один почти мой тем чтоб нее сейчас
-куда зачем всех никогда можно при наконец два об другой хоть после над больше тот через эти нас про всего них какая
-много разве три эту моя впрочем хорошо свою этой перед иногда лучше чуть том нельзя такой им более всегда конечно
-всю между ты твой твоя знаешь знаете скажи скажите
-""".split())
 
 
 def words_of(texts) -> list:
     """The words a question is matched by: its own and its translations', casefolded, each once in the order they come,
-    common words and single letters out, at most WORDS."""
+    words of under MIN_LEN letters out, at most WORDS."""
     out, seen = [], set()
     for text in texts:
         for t in _TOKEN.findall(text if isinstance(text, str) else ""):
             w = t.casefold()[:40]
-            if len(w) < 2 or w in STOP or w in seen:
+            if len(w) < MIN_LEN or w in seen:
                 continue
             seen.add(w)
             out.append(w)
@@ -53,7 +44,7 @@ def words_of(texts) -> list:
 
 def stem(w: str) -> str:
     """What a word matches a fact by: a word of STEM_FROM letters or more by its first ones (at least five), so
-    "tennis" finds "tenniscourt" and "клубе" and "клуба" both find "клуб…"."""
+    "booking" finds "booked" and an inflected word finds its other endings."""
     return w[:max(5, len(w) - 3)] if len(w) >= STEM_FROM else w
 
 
@@ -80,7 +71,8 @@ def drop(circles_dir: str, ask: str) -> None:
 
 
 def _ok(w) -> bool:
-    return isinstance(w, dict) and set(w) == {"v", "ask", "person", "words", "at"} and w["v"] == 1 \
+    # exactly what write() makes: five fields, each checked below
+    return isinstance(w, dict) and len(w) == 5 and w.get("v") == 1 and "at" in w \
         and isinstance(w["ask"], str) and _ASK.match(w["ask"]) is not None \
         and isinstance(w["person"], str) and _PERSON.match(w["person"]) is not None \
         and isinstance(w["words"], list) and len(w["words"]) <= WORDS \

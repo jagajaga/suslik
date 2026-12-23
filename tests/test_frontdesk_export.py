@@ -22,6 +22,20 @@ FACT = "Alex plays the cello on weekends."
 UUID = "0f0e0d0c-0000-4000-8000-000000000001"
 
 
+def facts_answer(q: str, kw: dict, texts: dict) -> list:
+    """What the graph answers desk-export's fact queries from `texts` (uuid -> fact), as tests/frontdesk_core_kit.py's
+    does (this file is copied alone into the mutant harness): by uuid, by words (Memgraph's toLower folds Latin letters
+    only), each word's count, and their total."""
+    low = {k: "".join(c.lower() if c.isascii() else c for c in t) for k, t in texts.items()}
+    if "UNWIND $ts" in q:
+        return [{"t": x, "n": sum(1 for v in low.values() if x in v)} for x in kw["ts"]]
+    if "count(e)" in q:
+        return [{"n": len(texts)}]
+    if "ts" in kw:
+        return [{"uuid": k, "fact": texts[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])]
+    return [{"uuid": k, "fact": texts[k], "envelope": None} for k in kw.get("keys", []) if k in texts]
+
+
 class FakeDriver:
     def __init__(self, facts=None, entities=None):
         self.facts = facts or {}
@@ -38,8 +52,7 @@ class FakeDriver:
 
     def run(self, q, **kw):
         if "RELATES_TO" in q:
-            import frontdesk_core_kit as K
-            return K.facts_answer(q, kw, self.facts)
+            return facts_answer(q, kw, self.facts)
         return [{"name": n, "cid": cid, "pid": pid} for n, cid, pid in self.entities]
 
 
