@@ -59,7 +59,7 @@ MIN_TABLE_LETTERS = 16
 ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/installer.py", "EXTRACTION_KEY"): "graph extraction provider identifiers and their required environment keys",
     ("scripts/ai_switch.py", "MODES"): "CLI choices and the corresponding OpenClaw provider, model, runtime and credential types",
-    ("scripts/ai_switch.py", "check_services.files"): "compose service names and paths to check in their images",
+    ("scripts/ai_switch.py", "check_services"): "compose service names and paths to check in their images",
     ("scripts/ai_switch.py", "active_services"): "compose services that read the AI settings on startup",
     ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
     ("connectors/engine/addon.py", "proof.result"): "the add-on proof report's JSON field names",
