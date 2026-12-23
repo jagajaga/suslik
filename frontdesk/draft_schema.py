@@ -86,6 +86,19 @@ def _text(t, langs) -> str:
     return t
 
 
+LATIN = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя", (
+    "a b v g d e yo zh z i y k l m n o p r s t u f kh ts ch sh shch - y - e yu ya").replace("-", "").split(" "),
+    strict=True))
+
+
+def latin(word: str) -> str:
+    """A Russian word in Latin letters; one in any other letters is left out ("…")."""
+    out = "".join(LATIN.get(c, c) for c in word.lower())
+    if not (out.isascii() and out):
+        return "…"
+    return out.capitalize() if word[0].isupper() else out
+
+
 def other_letters(out, owner_lang: str, reply_lang: str) -> list:
     """The words of the model's reply that are in neither language's letters (at most 8), for one more try without
     them; [] for anything that is not a reply."""

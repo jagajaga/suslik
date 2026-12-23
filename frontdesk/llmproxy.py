@@ -76,7 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
-           "draft": "03cb0835a6e01fdaa131a4a6f405d8ab09d91b14c75cf9d9e5aca5144ad3b687"}
+           "draft": "45d59c7ef46fb5f140acd41cd49852a1c7c70c7699403ef651ac0ca1437bf120"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
@@ -595,7 +595,7 @@ class Proxy:
         # this person's own (a widening for one other ask is not this one's); where one of their circles answers the
         # ask by itself, that circle's own policy alone, the one the senders check an automatic answer against
         policy = SND.draft_policy(rel, person, self.reading(req["parse"], rel, h, who))
-        facts, refs, kept, his, dropped = self.facts(req, rel, person, policy, h)
+        facts, refs, kept, his, dropped = self.facts(req, rel, person, policy, h, asked_at)
         unticked = DS.not_ticked(policy)
         ctx = DS.context_sha256(kept, his, unticked)
         one = served_name("draft", name, ctx)
@@ -629,17 +629,18 @@ class Proxy:
                                f"\nReply language: {reply_lang}", facts_block(facts, unticked)))
         res = {"kind": None, "why": "model", "text": None, "preview": None, "used": [], "missing": []}
         try:
-            until, left, more = time.monotonic() + DRAFT_TIMEOUT_S, DRAFT_TIMEOUT_S, ""
+            until, left, again = time.monotonic() + DRAFT_TIMEOUT_S, DRAFT_TIMEOUT_S, False
             while True:
                 out = json.loads(_text(self.provider(
-                    request_body(system + more, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS, self.draft_model),
+                    request_body(system, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS, self.draft_model),
                     timeout=left)))
-                words = [] if more else DS.other_letters(out, owner_lang, reply_lang)
+                words = [] if again else DS.other_letters(out, owner_lang, reply_lang)
                 if not words:
                     break
-                # a nickname copied from a fact in another language: written once more without it, in the same time
-                more = "\n\nWords your first try copied in other letters; write the reply without them: " + \
-                    ", ".join(words)
+                # a nickname copied from a fact in another language: written once more, in the same time, from the facts
+                # with that word in the reply's letters (told not to copy it, the model still did)
+                stems = "|".join(re.escape(w[:-1] if len(w) > 4 else w) for w in words)     # its other endings too
+                again, system = True, re.sub(rf"\b(?:{stems})\w*", lambda m: DS.latin(m[0]), system, flags=re.I)
                 left = max(1, until - time.monotonic())
             res = {**DS.check(out, refs, owner_lang, reply_lang, unticked), "why": None}
         except TimeoutError as e:           # sent, and too slow: it may have been written, so the try counts
@@ -724,7 +725,7 @@ class Proxy:
                     self.heads[signer] = doc
         return {s: d["obj"] for s, d in self.heads.items()}
 
-    def facts(self, req, rel, person: str, policy: dict, ask_hash: str):
+    def facts(self, req, rel, person: str, policy: dict, ask_hash: str, asked_at: int):
         """(the facts, their references, the row objects kept, the his-days statement or None, how many were
         dropped). Every row goes through the senders' own check (sender._rows): its signer, this person, fresh
         against the newest head, within the policy's precision, contours and receivers. A day row also within the
@@ -776,6 +777,7 @@ class Proxy:
             except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
                 dropped += 1
         facts, refs = [], {}
+        year_ago = (dt.datetime.fromtimestamp(asked_at // 1000, dt.UTC).date() - dt.timedelta(days=365)).isoformat()
         order = {k: i for i, k in enumerate(MAX_FACTS)}          # days, trips, quotes, then his part rows
         n = dict.fromkeys(order, 0)
         place = {o["id"]: i for i, o in enumerate(kept)}         # his part rows as desk-core gave them: best first
@@ -784,7 +786,7 @@ class Proxy:
             n[o["k"]] += 1
             ref = f"{o['k'][0]}{n[o['k']]}"
             refs[ref] = o["id"]
-            facts.append(f"[{ref}] {fact_line(o)}")
+            facts.append(f"[{ref}] {fact_line(o, year_ago)}")
         for e in (his or {}).get("parts") or []:
             if isinstance(e, dict) and e.get("reason") is None and e.get("dates") and isinstance(e.get("n"), int):
                 facts.append(f"Part {e['n'] + 1} of the question is about the owner's days "
@@ -811,7 +813,7 @@ def _day_name(d: str) -> str:
 DAY_STATE = {"free": "free", "busy": "busy", "travel": "away, travelling"}
 
 
-def fact_line(o: dict) -> str:
+def fact_line(o: dict, year_ago: str = "") -> str:
     """One row as one line, in a fixed form and in English, from its fields alone. A day row's clock times (`times`,
     `local`) never go in: with the asker's own clock they would tell his time zone, which only the day signer knows."""
     if o["k"] == "day":
@@ -829,6 +831,7 @@ def fact_line(o: dict) -> str:
         return f"Away {_day_name(o['from'])} to {_day_name(o['to'])}: in {where}"
     if o["k"] == "part":                 # not for quoting: what the owner may be asked to approve in a reply
         when = [f"known since {o['since']}"] if o.get("since") else []
+        when += ["over a year ago"] if when and o["since"] < year_ago else []
         when += [f"ended {o['ended']}"] if o.get("ended") else []
         return (f"A fact about the owner, to use in your own words, never quoted{' (' + ', '.join(when) + ')' if when else ''}"
                 f': "{o["text"]}"')
