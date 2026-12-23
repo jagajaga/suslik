@@ -1246,7 +1246,9 @@ class Connector:
         login = None
         if result.get("url"):
             login = {"kind": "oauth2", "state": "open_url", "url": result["url"], "fields": [], "detail": row["detail"]}
-        elif connected:
+        # Only the sign-in endpoint needs a completion event. Installed apps
+        # treat any login object on the extension itself as a pending action.
+        elif connected and kind == "signin":
             login = {"kind": "oauth2", "state": "done", "detail": row["detail"], "fields": []}
         return {**row, "icon": {"sf": "key.fill", "material": "vpn_key"}, "source": "builtin",
                 "account": None, "order": 66, "facets": ["tools", "addon"], "actions": ["signin"],
@@ -1262,7 +1264,7 @@ class Connector:
         if method == "DELETE" and rest == ["accounts", self.proton_account()]:
             return self.proton("ext", "disconnect")
         if (method == "GET" and rest in ([], ["signin"])) or (method == "DELETE" and rest == ["signin"]):
-            row = self.proton("ext", "cancel" if method == "DELETE" else "status")
+            row = self.proton("signin" if rest else "ext", "cancel" if method == "DELETE" else "status")
             if row:
                 return row["signin"] if rest else row
         raise Refused(404, "unknown", "No such Proton Pass action")
