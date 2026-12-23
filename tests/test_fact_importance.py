@@ -103,6 +103,15 @@ def test_call_records_and_a_text_a_newer_fact_repeats_are_noise_without_the_mode
                                                               "Alex's key: his sister Dana lives in Harbourtown"])
 
 
+def test_a_fact_dated_before_1970_is_scored_as_any_other(tmp_path):
+    facts = [fact("k1", "Alex's key: his grandmother Ilse was born", at="1938-05-01T00:00:00Z"),
+             fact("r_old", "Ilse taught at the Belmont school", at="1961-01-01T00:00:00Z"),
+             fact("r_new", "Ilse taught at the Belmont school", at="1964-01-01T00:00:00Z")]
+    w = work(tmp_path, facts)
+    FI.Job(Graph(facts), Model(), w).run()
+    assert scores(w) == {"k1": (5, FI.BY_MODEL), "r_old": (1, FI.BY_RULE), "r_new": (3, FI.BY_MODEL)}
+
+
 def test_only_a_topics_facts_are_scored_once_and_again_when_their_text_changes(tmp_path):
     facts = [fact("a", "Alex said thing a"), fact("b", "Alex said thing b")]
     w = work(tmp_path, facts[:1])

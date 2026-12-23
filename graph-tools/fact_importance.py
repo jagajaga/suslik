@@ -186,7 +186,7 @@ class Job:
             if not key:
                 continue
             sha, at = C.sha256(text), L.epoch_of(r.get("at")) or 0
-            if (at, key) > newest.get(sha, (-1, "")):
+            if sha not in newest or (at, key) > newest[sha]:      # a date before 1970 is below 0
                 newest[sha] = (at, key)
             if key in want and done.get(key) != sha:
                 mine.append((at, key, sha, text, call_record(r.get("name"))))
