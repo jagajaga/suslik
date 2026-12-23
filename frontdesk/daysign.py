@@ -163,15 +163,13 @@ def load_calendar(cal_dir: str, now: int | None = None) -> tuple[list, list, dic
     scripts/calendar-export.py --horizon writes them (each calendar with its `access_role`, `primary`,
     `generated` and `data_owner`, calendar_class). A fetch older than three hours is not used: an event added since
     would be missed. `missing` (scripts/desk-inputs.py, an experimental instance): calendars that had
-    events ahead and could not be read, each with the end of its last known one. While one of those is still to come the
-    fetch is `incomplete`: an event only that calendar holds would not show."""
+    events ahead and could not be read, each with the end of its last known one; the day signer does not read it."""
     try:
         with open(os.path.join(cal_dir, "calendars.json"), encoding="utf-8") as f:
             meta = json.load(f)
         cals = meta["calendars"]
         if now is not None and not now - FETCH_MAX_AGE_MS <= int(meta["fetched_at"]) <= now + 600_000:
             raise RD.NotReady("the calendar fetch is not fresh")
-        meta["incomplete"] = any(int(m["until"]) > (now or 0) for m in meta.get("missing") or [])
         events = []
         with open(os.path.join(cal_dir, "events.jsonl"), encoding="utf-8") as f:
             for line in f:

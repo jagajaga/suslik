@@ -24,7 +24,7 @@ LEFT = [J + f"test_a_leftover_is_gone_before_the_next_start_and_nothing_else_is_
 STOPPED = [x.replace("it still runs", "it has stopped") for x in LEFT]
 DIES = [J + f"test_a_client_that_dies_at_once_leaves_no_container_and_is_a_failure[{c}]" for c in ("desk-dirty", "names")]
 MAY_BE = J + "test_with_a_leftover_that_may_still_be_there_nothing_is_started"
-WAITED = I + "test_a_missing_calendar_is_waited_for_then_flags_every_day_until_it_is_back"
+WAITED = I + "test_a_missing_calendar_is_waited_for_then_named_until_it_is_back"
 ACCOUNT = I + "test_a_missing_account_stops_the_copy_until_it_answers_or_the_owner_says_so"
 CE = "scripts/calendar-export.py"
 ADDR = "test_calendar_horizon.py::test_him_on_each_copy_is_found_by_his_addresses"
@@ -32,7 +32,7 @@ UPCOMING = "test_calendar_horizon.py::test_an_upcoming_record_names_him_by_addre
 ALIAS = "test_calendar_horizon.py::test_his_send_as_aliases_are_his_addresses_too"
 ADDRS = "test_calendar_horizon.py::test_the_horizon_knows_his_addresses_from_every_account_before_it_reads_an_event"
 ROLES_EXPORTED = "test_calendar_horizon.py::test_the_upcoming_export_names_each_calendars_role_for_an_experimental_copy"
-ROLES_COPIED = I + "test_the_main_exports_roles_decide_whose_each_calendar_is_and_an_older_export_flags"
+ROLES_COPIED = I + "test_the_main_exports_roles_decide_whose_each_calendar_is"
 ROLES_STRICT = I + "test_the_roles_are_read_strictly_and_an_unclear_one_is_left_out"
 X = "test_experimental.py::"
 TRIP_RUNS = X + "test_trip_detect_runs_once_and_says_what_it_found"
@@ -144,8 +144,8 @@ MUTANTS = [
      "    return events", [WAITED]),
     ("a missing calendar is forgotten with the next copy", DI, '"missing": meta["missing"]}', '"missing": []}',
      [WAITED]),
-    ("the flag outlasts the last known event", DI, 'not in here and end_ms(e) > now_ms:', "not in here:",
-     [I + "test_the_flag_ends_when_the_last_event_the_missing_calendar_had_is_over"]),
+    ("a missing calendar outlasts its last known event", DI, 'not in here and end_ms(e) > now_ms:', "not in here:",
+     [I + "test_a_missing_calendar_is_let_go_when_the_last_event_it_had_is_over"]),
     ("files of two runs are put together", DI, "    if abs(at - events_mtime) > SAME_RUN_S:", "    if False:",
      [I + f"test_the_files_of_two_runs_are_not_put_together[{x} accounts]" for x in ("older", "newer")]),
     ("accounts read later than the events pass", DI, "    if abs(at - events_mtime) > SAME_RUN_S:",
@@ -167,8 +167,6 @@ MUTANTS = [
     # ---- the day signer
     ("only one missing calendar counts", "frontdesk/daysign.py", 'for m in meta.get("missing") or [])',
      'for m in (meta.get("missing") or [])[1:])', [WAITED]),
-    ("a missing calendar flags for ever", "frontdesk/daysign.py", 'any(int(m["until"]) > (now or 0) for m in', "any(True for m in",
-     [I + "test_the_flag_ends_when_the_last_event_the_missing_calendar_had_is_over"]),
     ("the day the fetch ends in is signed", "frontdesk/daysign.py", "    return end.date() - dt.timedelta(days=1)",
      "    return end.date()", [D + "test_the_last_whole_day_across_a_clock_change", D + "test_a_run_signs_no_day_past_the_fetch_s_own_end"]),
     ("the fetch's end is read in UTC", "frontdesk/daysign.py", "    end = dt.datetime.fromtimestamp(covers_to / 1000, tz)",
