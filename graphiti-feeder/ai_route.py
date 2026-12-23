@@ -80,6 +80,51 @@ def complete(state, system, user, schema=None, *, env=None):
     return data
 
 
+def _compact_node_prompt(prompt):
+    """Factor repeated candidate metadata out of large Graphiti resolution requests.
+
+    Only read the final generated list. The owner's transcript can contain
+    identical markers, code and JSON. Keep that entire prefix byte-for-byte.
+    """
+    if len(prompt) < 48_000:
+        return prompt
+    prefix, start, rest = prompt.rpartition("<EXISTING ENTITIES>")
+    payload, end, suffix = rest.partition("</EXISTING ENTITIES>")
+    if not start or not end:
+        return prompt
+    try:
+        rows = json.loads(payload)
+    except (ValueError, RecursionError):
+        return prompt
+    if not isinstance(rows, list) or not rows or any(
+        not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in rows
+    ):
+        return prompt
+    # Each table represents candidates with exactly the same fields.
+    # Preserve missing vs null fields, repeated names and every attribute.
+    tables = {}
+    for row in rows:
+        keys = tuple(row)
+        tables.setdefault(keys, []).append(list(row.values()))
+    data = []
+    for keys, values in tables.items():
+        fixed = {}
+        columns = list(keys)
+        if "entity_types" in keys:
+            i = keys.index("entity_types")
+            if all(row[i] == values[0][i] for row in values):
+                fixed[columns.pop(i)] = values[0][i]
+                for row in values:
+                    row.pop(i)
+        data.append({"columns": columns, "fields": fixed, "rows": values})
+    packed = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    note = ("\nThe list above uses tables. Each row is one existing entity. Match its values "
+            "to the column names in order and include the shared fields for that table.\n")
+    if len(packed) + len(note) >= len(payload):
+        return prompt
+    return prefix + start + packed + end + note + suffix
+
+
 def graph_client(env, extra_system=""):
     from graphiti_core.llm_client.client import LLMClient
     from graphiti_core.llm_client.config import LLMConfig
@@ -88,6 +133,8 @@ def graph_client(env, extra_system=""):
         async def _generate_response(self, messages, response_model=None, max_tokens=16384, model_size=None, **kwargs):
             system = "\n".join(m.content for m in messages if m.role == "system")
             user = "\n".join(m.content for m in messages if m.role != "system")
+            if getattr(response_model, "__name__", "") == "NodeResolutions":
+                user = _compact_node_prompt(user)
             schema = response_model.model_json_schema() if response_model else {"type": "object"}
             result = await asyncio.to_thread(complete, state_dir(env), system + "\n" + extra_system, user, schema, env=env)
             obj = json.loads(result["text"])
