@@ -12,10 +12,13 @@ user-invocable: false
   build it.
 - **Don't** for a plain fact, for prose, or for a pick between options (that is `suslik_card`). A small
   table of facts stays a markdown table.
-- How: if `suslik_widget` isn't among your direct tools it is in the catalog, callable from `exec`:
-  `const [w] = await catalog.search("suslik_widget"); return await w({ title, html, height });`
-  (`await w.describe()` has its full instructions: phone layout, theme variables, `suslik.save`/`suslik.load`;
-  read them first). One title in the chat's language, one complete self-contained HTML document (≤ 500 KB,
+- Build and verify the widget with the selected model. Follow the tool declaration in the current session.
+  Use `suslik_widget` directly when available. Inside JavaScript exec, use the matching interface.
+  - With `ALL_TOOLS` (Codex), look up `suslik_widget` and call
+    `text(await tools.suslik_widget({ title, html, height }))`. Top-level return is invalid here.
+  - With `catalog.search`, use `const [w] = await catalog.search("suslik_widget");`
+    and inspect `await w.describe()` before `return await w({ title, html, height });`.
+- Check the tool result before claiming success. One title in the chat's language, one complete self-contained HTML document (≤ 500 KB,
   all CSS and JS inline, all data in the document). Then write one short line: the widget shows under it by
   itself. Don't paste the HTML or its code in the text, and don't send it as a file.
 - It runs in a sandbox with no network, no frames and no `document.write`. A game must save after every

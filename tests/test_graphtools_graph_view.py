@@ -286,4 +286,6 @@ def test_the_tool_is_exposed_and_tells_the_bot_not_to_read_the_html():
     m = re.search(r"def graph_view\(.*?\"\"\"(.*?)\"\"\"", src, re.S)
     assert m and "suslik_widget" in m.group(1) and "do NOT read" in m.group(1)
     assert "MCP.graphTools.graphView(" in m.group(1)          # code mode names MCP tools in camelCase
+    assert "tools.graph_tools__graph_view(" in m.group(1)
+    assert "tools.suslik_widget(" in m.group(1)
     assert "ENG.graph_view(" in src
