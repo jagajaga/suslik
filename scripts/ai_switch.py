@@ -4,6 +4,7 @@
 import argparse
 import copy
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import tempfile
 import ai_worker
 import anthropic_failover as host
 import installer
+import openclaw_version
 
 MODES = {
     "codex": ("chatgpt-subscription", "openai/gpt-6.3-astra", "codex", "oauth"),
@@ -37,6 +39,16 @@ BACKUPS = Path(host.STATE_DIR) / "ai-switch"
 def plan(mode):
     provider, model, runtime, _ = MODES[mode]
     return {"mode": mode, "provider": provider, "model": model, "runtime": runtime}
+
+
+def worker_route(mode, profile):
+    # A tool-free modelRun uses OpenClaw's own runtime even when interactive
+    # sessions run in Codex. Pin the background turn to the same OAuth profile.
+    route = dict(plan(mode), generation=secrets.token_hex(16))
+    if mode == "codex":
+        route["runtime"] = "openclaw"
+        route["profileHash"] = "sha256:" + hashlib.sha256(profile.encode()).hexdigest()[:12]
+    return route
 
 
 def settings_for(mode):
@@ -93,7 +105,8 @@ def configure(original, mode, profile):
         if plugin not in plugins.setdefault("allow", []):
             plugins["allow"].append(plugin)
         plugins.setdefault("entries", {}).setdefault(plugin, {})["enabled"] = True
-    if mode == "codex":
+    version = openclaw_version.parse(cfg.get("meta", {}).get("lastTouchedVersion"))
+    if mode == "codex" and (not version or version < (2026, 12, 18)):
         # Older OpenClaw catalogs infer API-key auth for unknown OpenAI
         # models, even with agentRuntime=codex. Scope the transport to Astra.
         openai = cfg.setdefault("models", {}).setdefault("providers", {}).setdefault("openai", {})
@@ -104,6 +117,7 @@ def configure(original, mode, profile):
             row = dict(id=short, name="GPT-6.3-Astra", reasoning=True, input=["text", "image"])
             rows.append(row)
         row.update(api="openai-chatgpt-responses", baseUrl="https://chatgpt.com/backend-api/codex")
+    if mode == "codex":
         codex = cfg["plugins"]["entries"]["codex"].setdefault("config", {})
         codex["appServer"] = {"transport": "stdio", "command": CODEX_COMMAND}
     return cfg
@@ -335,7 +349,7 @@ def switch(mode):
     before = SETTINGS.read_text()
     original = bot.read_config()
     previous = SELECTION.read_text() if SELECTION.exists() else None
-    route = dict(plan(mode), generation=secrets.token_hex(16))
+    route = plan(mode)
     changes = settings_for(mode)
     # Validate the new environment before stopping anything.
     after = installer.merge_env(before, changes)
@@ -366,6 +380,7 @@ def switch(mode):
         host.snapshot(bot, "", str(backup))
         reset_sessions(bot, backup)
         profile = register(bot, mode)
+        route = worker_route(mode, profile)
         new_config = configure(bot.read_config(), mode, profile)
         bot.write_config(new_config)
         offline("openclaw", "config", "validate")

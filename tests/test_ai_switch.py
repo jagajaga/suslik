@@ -68,6 +68,24 @@ def test_astra_uses_subscription_transport_without_changing_api_key_route():
     assert restored["models"] == repeated["models"]
 
 
+def test_modern_codex_uses_native_catalog_and_checks_the_profile(monkeypatch):
+    cfg = ai.configure({"agents": {"defaults": {}}, "meta": {"lastTouchedVersion": "2026.12.18"}}, "codex", "openai:subscription")
+    assert "providers" not in cfg.get("models", {})
+    route = ai.worker_route("codex", "openai:subscription")
+    assert cfg["agents"]["defaults"]["models"][route["model"]]["agentRuntime"]["id"] == "codex"
+    assert route["runtime"] == "openclaw"
+    result = dict(text="READY", model=route["model"], runtime="openclaw", profileHash=route["profileHash"])
+    process = Mock(stdout=json.dumps(result))
+    monkeypatch.setattr(ai_worker.subprocess, "run", Mock(return_value=process))
+    answer = ai_worker.call("gateway", route, "prompt")
+    assert answer["text"] == "READY" and "profileHash" not in answer
+    for changes in (dict(profileHash=None), dict(profileHash=ai.worker_route("codex", "other")["profileHash"]),
+                    dict(runtime="codex"), dict(model="openai/gpt-5.5")):
+        process.stdout = json.dumps({**result, **changes})
+        with pytest.raises(ValueError):
+            ai_worker.call("gateway", route, "prompt")
+
+
 def test_wrong_or_ambiguous_account():
     profiles = {"a": {"provider": "openai", "type": "api_key"}}
     assert ai.choose_profile(profiles, "codex") is None
