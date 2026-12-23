@@ -68,7 +68,7 @@ AUTO = "auto"                           # the label rows graph-tools/contour_par
 PART_ROWS = 2000                        # a person's part rows at most, over all of their open questions
 PART_ROWS_PER_ASK = 120                 # a question's part rows at most, the best by score_of
 NEAR = 600                              # the facts nearest a question's meaning looked at, of all of his
-EMBED_TIMEOUT_S = 20
+EMBED_TIMEOUT_S = 60      # its first question after a start takes longest; nobody waits on this job
 RANK_K = 20                             # how fast a place in one ranking counts less (score_of)
 RECENT_SHARE, RECENT_YEARS = 0.3, 2.0   # the share of a score a fact loses with age, most of it in this many years
 UNDATED_YEARS = 6                       # a fact with no date counts as this old
@@ -417,7 +417,6 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
     how many facts the graph holds (BM25's N)."""
     today = dt.datetime.fromtimestamp((now if now is not None else RD.now_ms()) / 1000, dt.timezone.utc).date()
     defs, rows, at = labels
-    owner_lang = (rel.owner or {}).get("lang") or "en"
     episodes = {k: r for (kind, k), r in rows.items() if kind == "episode"}
     # A fact of an automatic part (graph-tools/contour_parts.py) is not held back for a source whose floor he never
     # confirmed: it is read as no floor (C.release_defs). It goes only through a circle whose policy.set3 ticks it: a
@@ -436,7 +435,7 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
         if got is None:
             continue
         cs = got[0]
-        if any(c in separate for c in cs) or not CN.is_canonical(text, (owner_lang,)):
+        if any(c in separate for c in cs) or not CN.is_canonical(text, CN.packs()):
             continue
         ok.append((-int(at.get(key) or 0), key, text, cs, row.tier, sorted(row.never), C.important(row),
                    row.importance))

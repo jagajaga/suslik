@@ -482,6 +482,20 @@ def test_a_fact_is_found_by_the_questions_meaning_and_this_years_comes_before_an
     assert picked[PERSON][car] == []                             # no search by meaning: by words alone
 
 
+def test_a_fact_in_another_language_than_his_front_desks_is_picked_too(shop):
+    """His front desk speaks English and most of his facts are not in it ("Купил Порше"): the drafter reads them all."""
+    C = EX.contours_rule()
+    texts = {"u-ru": "Алекс купил Порше.", "u-mix": "Alex drives a Порше.", "u-en": "Alex bought a Porsche.",
+             "u-link": "Алекс продаёт Порше на https://x.example", "u-hidden": "Алекс купил\u202e Порше."}
+    labels = _labels(C, [(u, t, ["ct_open"], 1, [], False) for u, t in texts.items()])
+    _set3(shop, ["ct_open"])
+    check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
+    ask = "ak_AAAAAAAAAAAAAAAA"
+    rows, _ = EX.compute_parts(S.release_state(shop.w.state()), C, labels, {u: {"text": t} for u, t in texts.items()}, check,
+                               set(), _want((), ask=ask), near={ask: {u: i for i, u in enumerate(texts)}})
+    assert sorted(r["key"] for r in rows[PERSON]) == ["edge:u-en", "edge:u-mix", "edge:u-ru"]
+
+
 def test_the_embedder_is_asked_for_the_questions_and_a_missing_one_stops_nothing(capsys):
     sent = []
 

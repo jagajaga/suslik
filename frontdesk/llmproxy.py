@@ -76,7 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
-           "draft": "d335b32166ed18988b275ddd066ce802cb2b49faaf343e38df52f6ed47ae7fbb"}
+           "draft": "198882c13d7567f9659227618c9a632f4bb3cdd84b1913c396f1e122e525b773"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
