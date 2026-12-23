@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The automatic parts (graph-tools/contour_parts.py) end to end with PR A's front desk: a circle sharing the clustered
-Tennis part answers a tennis question from it, and a fact on the never-without-asking list never reaches a draft; and
+Tennis part answers a tennis question from it, and a login in a ticked part never reaches a draft; and
 the image and the tests install the numpy it needs at one version. Invented people, places and companies only."""
 import json
 import os
@@ -75,7 +75,7 @@ def test_a_circle_sharing_the_clustered_tennis_part_answers_a_tennis_question(au
     assert system is not None and "Belmont club" in system
     assert "Northwind" not in system and "Northwind" not in json.dumps(calls)
     assert card["suggestion"]["state"] == "ready"
-    # the budgets part, not shared here, answers nothing; a salary fact (money) would not be in it either
+    # the budgets part, not shared here, answers nothing
     card, system = drafted(kit, model, "Find me the email about the Northwind budget", OTHER,
                            {**ANSWER, "kind": "holding", "text": "Let me come back to you on that.", "used": []},
                            topic="Northwind budget")
@@ -85,13 +85,23 @@ def test_a_circle_sharing_the_clustered_tennis_part_answers_a_tennis_question(au
     assert EX.PART_ROWS >= 30
 
 
-def test_a_circle_sharing_the_clustered_budgets_part_never_gets_a_fact_on_the_never_list(auto):
+def test_a_ticked_clustered_part_brings_its_money_facts_and_never_its_logins(auto):
+    """The owner, 2026-12-23: a ticked topic brings its facts about money, health and beliefs with it; a password or a
+    login stays out until he ticks it by itself."""
     kit, proxy, model, calls, ids, kinds = auto
+    con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
+    (login, never), (_, other) = con.execute("SELECT key, never FROM label WHERE kind='edge' AND never <> '[]' AND "
+                                             "contours LIKE ? ORDER BY key", (f"%{ids['Company budgets']}%",)).fetchmany(2)
+    assert json.loads(never) == json.loads(other) == ["money"]
+    con.execute("UPDATE label SET never = '[\"credentials\"]' WHERE key = ?", (login,))
+    con.commit()
+    con.close()
     kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}", {
         "circle": kit.circle, "parts": [ids["Company budgets"]], "facts_off": None, "facts_on": None})
     kit.clock.t += 120_000
     kit.release_run()
-    card, system = drafted(kit, model, "Find me the email about the Northwind budget", OTHER,
+    card, system = drafted(kit, model, "Find me the email about the Northwind budget and the salary", OTHER,
                            {**ANSWER, "text": "The review was approved.", "used": ["p1"]}, topic="Northwind budget")
-    assert system is not None and "was approved by the board" in system
-    assert "salary is part of" not in system and "salary is part of" not in json.dumps(calls) and "tennis" not in system
+    secret = next(f["text"] for f in corpus() if f["key"] == login)
+    assert system is not None and "was approved by the board" in system and "salary is part of" in system
+    assert secret not in system and secret not in json.dumps(calls) and "tennis" not in system
