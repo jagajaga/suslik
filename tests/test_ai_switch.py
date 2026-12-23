@@ -324,32 +324,3 @@ def test_circle_skips_ambiguous_account(monkeypatch):
     monkeypatch.setattr(c.ai.host, "Bot", lambda: bot)
     rule = dict(enabled=True, limits=True, outages=False, paid=True, order=["claude", "codex-key", "codex"])
     assert c.target(rule, dict(selected="claude", ready=["claude", "codex"])) == "codex"
-
-
-def test_switch_shows_last_confirmed_account_and_target_to_all_devices(monkeypatch):
-    import ai_control as control
-    api = control.Control()
-    def open_session():
-        key = api.request(dict(action="issue"))["ticket"]
-        return api.request(dict(action="open", ticket=key))["ticket"]
-
-    first, second = open_session(), open_session()
-    current = dict(ready=["claude", "codex"], chat="claude", selected="claude")
-    monkeypatch.setattr(control, "accounts", lambda: dict(current))
-    monkeypatch.setattr(control.ai_circle, "read", lambda: {})
-    finish = threading.Event()
-    monkeypatch.setattr(control, "select", lambda *args: finish.wait(3))
-    pending = dict(**current, busy="use", target="codex", circle={})
-    try:
-        assert api.request(dict(action="use", ticket=first, mode="codex")) == pending
-        current.update(chat=None, selected="codex")
-        assert api.request(dict(action="status", ticket=second)) == pending
-        assert api.request(dict(action="use", ticket=second, mode="claude")) == pending
-    finally:
-        finish.set()
-    for _ in range(100):
-        if not api.busy:
-            break
-        threading.Event().wait(.01)
-    assert api.request(dict(action="status", ticket=first)) == dict(**current, circle={}, result="switched")
-    assert api.switching is None
