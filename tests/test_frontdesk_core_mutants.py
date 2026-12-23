@@ -741,6 +741,8 @@ MUTANTS = [
     # the digest groups cards by the shared table (frontdesk/vectors/digest_groups.json), one mutant per group
     ("a reason left out of the table", "vectors/digest_groups.json", '  "stale": "review",\n', "", REVIEW,
      "one_digest_group"),
+    ("a new reason never put in the table", "core_desk.py", '            return "stale"\n', '            return "stale_now"\n',
+     REVIEW, "one_digest_group"),
     # a passkey that may have been copied: fd-gate's exact report, flagged until revoked or invited again
     ("a report with another field is taken", "core_desk.py", 'if set(b) != {"type", "cred_sha256"} or ', "if ",
      REVIEW, "may_have_been_copied"),
