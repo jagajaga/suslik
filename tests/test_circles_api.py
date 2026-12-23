@@ -153,7 +153,7 @@ def part_setup(tmp):
     C.add_tier_columns(con)
     v = json.dumps({A: 1, B: 1})
     for key, cs, at, tier, never in (("g1", [[A, 0.9]], 500, 1, []), ("g2", [[A, 0.9]], 400, 2, []),
-                                     ("g3", [[A, 0.9]], 300, 1, ["money"]), ("g4", [[A, 0.9]], 400, 1, []),
+                                     ("g3", [[A, 0.9]], 300, 1, ["credentials"]), ("g4", [[A, 0.9]], 400, 1, []),
                                      ("g5", [[A, 0.5]], 600, 1, []), ("g6", [[A, 0.9]], 700, None, None),
                                      ("g7", [[B, 0.9]], 100, 1, [])):
         con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
@@ -164,6 +164,14 @@ def part_setup(tmp):
     con.commit()
     con.close()
     return API.CirclesApi(str(tmp), FakeTexts({("edge", k): t for k, t in PART_TEXT.items()}), FakePeople())
+
+
+def test_graph_tools_and_the_front_desk_agree_on_what_a_ticked_topic_brings():
+    import contour_label
+    import ticks
+    assert C.WITH_TOPIC == ticks.WITH_TOPIC and C.WITH_TOPIC < set(contour_label.NEVER_IDS)
+    for never in ([], ["money"], ["credentials"], ["credentials", "money"], ["something_new"]):
+        assert C.starts_unticked(never) is ticks.starts_unticked(never) is bool(set(never) - C.WITH_TOPIC)
 
 
 def test_a_parts_facts_come_newest_first_a_page_at_a_time_with_their_private_flag(tmp_path):

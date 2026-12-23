@@ -1656,9 +1656,9 @@ GET    /api/v1/circles/parts/:ct/facts?cursor=<c>&limit=<1..200, default 50>
                                           cursor or limit)
 ```
 
-`parts` are the parts (topics) he ticks: every fact of a ticked part is in, but those in `facts_off`; a fact the
-labeller put in a never-without-asking category (money, health, beliefs, credentials: `private` in the listing) is in
-only when it is also in `facts_on`. `facts_off` and `facts_on` name content rows (sent in the request's `content`, like a
+`parts` are the parts (topics) he ticks: every fact of a ticked part is in, but those in `facts_off`; his facts
+about money, health and beliefs come with their topic; one the labeller marked a password or a login (`credentials`:
+`private` in the listing) is in only when it is also in `facts_on`. `facts_off` and `facts_on` name content rows (sent in the request's `content`, like a
 name) whose text is a JSON array of fact refs, sorted, each once, at most 256 KiB. A fact's `ref` is `edge:<uuid>`, the
 key desk-export signs its part row under. A fact of several parts is in when one of them is ticked. A person in several
 circles gets the union of their circles' facts; a list that blocks wins. A question from someone placed in a circle,

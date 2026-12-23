@@ -101,8 +101,8 @@ def words(lang: str) -> dict:
 #     {circle, parts: [ct_…] sorted, each once, facts_off: sha | null, facts_on: sha | null}, or Blocked:
 #     {circle, parts: [], facts_off: null, facts_on: null, blocked: true}
 # facts_off / facts_on name content rows whose text is a JSON array of fact refs ("edge:<uuid>"), sorted, each once.
-# A fact is in the circle when one of its parts is ticked, it is not in facts_off, and, if the labeller flagged it
-# private (a never-without-asking category), it is in facts_on.
+# A fact is in the circle when one of its parts is ticked, it is not in facts_off, and, if it is private
+# (starts_unticked), it is in facts_on.
 SET3_KEYS = frozenset({"circle", "parts", "facts_off", "facts_on"})
 REFS_MAX = 256 * 1024                    # a refs row's text at most (desk-core refuses a longer one)
 _HEX64 = frozenset("0123456789abcdef")
@@ -162,6 +162,17 @@ def set3_read(body, load) -> dict:
     if off is None:
         return none
     return {"parts": frozenset(body["parts"]), "off": off, "on": on or frozenset(), "blocks": False}
+
+
+# What a ticked topic takes in with it (the owner, 2026-12-23): his facts about money, health and beliefs too. Only a
+# password or a login ("credentials") stays out until he ticks that fact by itself, and so does any category not
+# listed here. He still approves every answer. graph-tools/contours.py holds the same list for the app's checkboxes.
+WITH_TOPIC = frozenset({"money", "health", "beliefs"})
+
+
+def starts_unticked(never) -> bool:
+    """Whether a fact of these never-without-asking categories is private: out of a ticked topic until ticked itself."""
+    return not set(never) <= WITH_TOPIC
 
 
 def fact_in(ref: str, contours, private: bool, parts, off, on) -> bool:

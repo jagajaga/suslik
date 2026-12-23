@@ -257,17 +257,25 @@ def release_defs(defs: Defs, rows) -> Defs:
     return dataclasses.replace(defs, floors={**{s: [] for s in srcs}, **defs.floors})
 
 
+WITH_TOPIC = frozenset({"money", "health", "beliefs"})       # frontdesk/ticks.py WITH_TOPIC, held to it by a test
+
+
+def starts_unticked(never) -> bool:
+    """Whether a fact of these never-without-asking categories stays out of a ticked topic until ticked by itself."""
+    return not set(never) <= WITH_TOPIC
+
+
 def part_fact(row: Row, defs: Defs, auto_defs: Defs, episodes: dict, current_sha: str | None = None):
     """(its parts sorted, private) of a fact as desk-export releases it to a circle that ticks it; None when no circle
     may have it: not a fact, labelled before the tier job, unsorted, of a never-shared part, or of no part. `private`:
-    the labeller put it in a never-without-asking category (money, health, beliefs, credentials); a circle has such a
-    fact only where he ticked it by itself (frontdesk/ticks.py fact_in)."""
+    a password or a login (starts_unticked); a circle has such a fact only where he ticked it by itself
+    (frontdesk/ticks.py fact_in)."""
     if row.kind != "edge" or row.tier is None or row.never is None:
         return None
     eff = effective(row, auto_defs if row.by == BY_AUTO else defs, episodes, current_sha)
     if eff.unsorted or eff.never_out or not eff.contours:
         return None
-    return sorted(eff.contours), bool(row.never)
+    return sorted(eff.contours), starts_unticked(row.never)
 
 
 def releasable(eff: Effective, allowed) -> bool:

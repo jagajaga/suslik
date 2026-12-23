@@ -290,7 +290,7 @@ class CirclesApi:
     def part_facts(self, contour: str, cursor: str = "", limit: int = PART_FACTS_LIMIT) -> dict:
         """The facts of one of his parts, as a circle that ticks it has them: {items: [{ref, text, at, private}], more,
         cursor, total}, newest first. `ref` is "edge:<uuid>", desk-export's key for the fact (a policy.set3's
-        facts_off / facts_on list these); `private`: in a never-without-asking category, so in a circle only where he
+        facts_off / facts_on list these); `private`: a password or a login (contours.starts_unticked), so in a circle only where he
         ticks it by itself. `cursor`: the last page's, "<at>:<key>"; a fact gone from memory since the snapshot is
         left out of its page."""
         defs = self.defs()

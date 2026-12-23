@@ -1164,9 +1164,9 @@ def check_part_row(s, person: str, policy: dict, rel: ReleaseState, head_rel, no
     _need(isinstance(text, str) and CN.is_canonical(text), "not_canonical")
     _need(obj.get("sha256") == P.hx(text.encode("utf-8")), "quote_hash")
     _need(isinstance(never, list) and all(isinstance(c, str) for c in never)
-          and obj.get("private") is bool(never), "never_list")
+          and obj.get("private") is TK.starts_unticked(never), "never_list")
     _need(isinstance(cs, list) and cs and len(set(cs)) == len(cs) and all(isinstance(c, str) for c in cs), "wrong_row")
-    any_circle(policy, lambda one: _part_in(key, cs, bool(never), one, rel))
+    any_circle(policy, lambda one: _part_in(key, cs, TK.starts_unticked(never), one, rel))
     return obj
 
 

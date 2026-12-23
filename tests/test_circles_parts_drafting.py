@@ -28,11 +28,11 @@ TENNIS = "Alex plays tennis with Rafa at the Belem club on Sundays."            
 TENNIS_MAIL = "An email from the Belem club confirms the tennis court booking for Sunday."
 NORTHWIND = "The Northwind budget for the 2027 platform team is approved."
 COACH = "Alex had a lesson with the tennis coach at the Belem club on Thursday."   # one he unticks
-DUES = "Alex paid the Belem tennis club 900 euros in yearly dues."                 # private: money
+DUES = "Alex pays the club dues at Belem with the login rower-four."                # private: a login
 # key -> (text, part, source, names someone else, never categories)
 FACTS = {"u1": (TENNIS, "ct_tennis", "chats", 1, []), "u2": (TENNIS_MAIL, "ct_tennis", "gmail", 0, []),
          "u3": (NORTHWIND, "ct_northwind", "gmail", 0, []), "u4": (COACH, "ct_tennis", "chats", 0, []),
-         "u5": (DUES, "ct_tennis", "gmail", 0, ["money"])}
+         "u5": (DUES, "ct_tennis", "gmail", 0, ["credentials"])}
 REPLACED = set()                # facts a newer one replaced: the graph has their expired_at set
 OTHER = {"asks": [{"intent": "other", "range": None, "slot": None, "topic": None}], "about": "owner", "lang": "en"}
 ABOUT_RAFA = {**OTHER, "about": "someone_else"}
@@ -161,7 +161,7 @@ def test_a_tennis_circle_does_not_answer_a_northwind_budget_question(p):
 
 
 def test_an_unticked_fact_and_an_unticked_private_fact_never_reach_the_writer(p):
-    """Tennis ticked, the coach lesson unticked (facts_off), the club dues (private: money) never ticked by itself:
+    """Tennis ticked, the coach lesson unticked (facts_off), the club login (private) never ticked by itself:
     neither reaches the writer, nor the Northwind fact of a part not ticked; the rest of Tennis does."""
     kit, proxy, model, calls = p
     share(kit, ["ct_tennis"], off=["u4"])
@@ -184,13 +184,37 @@ def test_a_private_fact_he_ticked_by_itself_reaches_the_writer_and_says_it_is_pr
     from core_release import ReleaseStore
     rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
     (dues,) = [r["obj"] for r in rows if r["obj"]["key"] == "edge:u5"]
-    assert dues["private"] is True and dues["never"] == ["money"]
+    assert dues["private"] is True and dues["never"] == ["credentials"]
     # ticked by itself but its part not ticked: still out
     share(kit, ["ct_northwind"], on=["u5"])
     card, system = drafted(kit, model, "How much are the club dues, and is the Northwind budget approved?", OTHER)
     assert system is not None and DUES not in system and NORTHWIND in system
     rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
     assert sorted(r["obj"]["key"] for r in rows) == ["edge:u3"]
+
+
+@pytest.mark.parametrize("never, reaches", [
+    (["money"], True), (["health"], True), (["beliefs"], True), (["health", "money"], True),
+    (["credentials"], False), (["credentials", "money"], False), (["something_new"], False)])
+def test_a_ticked_topic_brings_every_fact_but_passwords_and_logins(p, never, reaches):
+    """The owner, 2026-12-23: ticking a topic ticks its private facts too, except passwords and logins (and a category
+    nobody has decided about yet). One he unticks by itself stays out."""
+    kit, proxy, model, calls = p
+    text = "Alex paid 900 euros to have the racket restrung."
+    con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
+    FACTS["u9"] = (text, "ct_tennis", "chats", 0, never)
+    try:
+        label(con, EX.contours_rule(), "u9", text, "ct_tennis", never=never)
+        con.commit()
+        con.close()
+        share(kit, ["ct_tennis"])
+        card, system = drafted(kit, model, "What did the racket cost, and who plays at the Belem club?", OTHER)
+        assert system is not None and (text in system) is reaches
+        share(kit, ["ct_tennis"], off=["u9"])
+        card, system = drafted(kit, model, "What did the racket cost at the Belem club this year?", OTHER)
+        assert system is not None and text not in system
+    finally:
+        FACTS.pop("u9")
 
 
 def test_someone_in_two_circles_gets_the_union_each_circle_by_its_own_lists(p):
