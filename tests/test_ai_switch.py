@@ -307,3 +307,20 @@ def test_connect_after_another_device_keeps_circle(tmp_path, monkeypatch):
     assert reply == dict(**status, circle=rule, result="connected")
     assert api.request(dict(action="status", ticket=ticket)) == reply
     assert api.busy is None
+
+
+def test_circle_skips_ambiguous_account(monkeypatch):
+    import ai_circle as c
+    bot = Mock()
+    bot.profiles.return_value = {
+        "one": dict(type="api_key", provider="openai"),
+        "two": dict(type="api_key", provider="openai"),
+        "active": dict(type="token", provider="anthropic"),
+        "next": dict(type="oauth", provider="openai"),
+    }
+    bot.usage.side_effect = lambda profile: (
+        dict(cooldownUntil=(c.time.time()+60)*1000, cooldownReason="rate_limit")
+        if profile == "active" else {})
+    monkeypatch.setattr(c.ai.host, "Bot", lambda: bot)
+    rule = dict(enabled=True, limits=True, outages=False, paid=True, order=["claude", "codex-key", "codex"])
+    assert c.target(rule, dict(selected="claude", ready=["claude", "codex"])) == "codex"
