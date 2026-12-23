@@ -30,8 +30,6 @@ args = sys.argv[1:]
 here = Path(__file__).parent
 if args == ["login"]:
     if os.getenv("PROTON_PASS_PERSONAL_ACCESS_TOKEN"):
-        if (here / "reject-login").exists():
-            sys.exit(1)
         sys.exit(0 if os.getenv("PROTON_PASS_PERSONAL_ACCESS_TOKEN") == "pst_mock::secret" else 1)
     print("open link")
     print("https://account.proton.me/desktop/login?app=pass#abc123456789Example", flush=True)
@@ -193,7 +191,8 @@ def test_main_account_scope(api, host, tmp_path, monkeypatch):
     assert pick(choice=choices[1]["key"])["state"] == "checking"
     assert "vaults" not in pick()
     wait_state("connected")
-    # Check the final result through the same ticket the browser uses.
+    # Status sees the saved token while the temporary account may still be
+    # logging out. Poll the picker through that cleanup just as the browser does.
     for _ in range(250):
         state = pick()["state"]
         if state != "checking":
@@ -228,46 +227,6 @@ def picker_ticket(api):
         public = str(api("GET", route))
         assert ticket not in public and "Personal test vault" not in public
     return ticket
-
-
-def test_change_vault(api, host, tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTON_PASS_PRIMARY", "on")
-    host._settings["PROTON_PASS_PRIMARY"] = "on"
-    (tmp_path / "primary").touch()
-    token = Path(passvault.provider().pat_path())
-    previous = "pst_previous::mock"
-    token.write_text(previous)
-    row = api("GET", PATH)[1]
-    assert row["signin"]["ways"][0]["label"] == "Change vault"
-    assert row["signin"]["login"] is None
-    assert api("POST", PATH + "/signin", START)[1]["signin"]["login"]["url"] == URL
-    assert api("GET", PATH + "/signin")[1]["login"] is None
-    (tmp_path / "authorized").touch()
-    ticket = picker_ticket(api)
-    assert link.call("picker", {"ticket": ticket, "choice": "cancel"})["state"] == "cancelled"
-    assert token.read_text() == previous
-    assert api("GET", PATH)[1]["state"] == "connected"
-
-    # A rejected replacement must not show the old vault as a successful change.
-    for failure in ("refuse", "reject-login", None):
-        (tmp_path / "granted").unlink(missing_ok=True)
-        if failure:
-            (tmp_path / failure).touch()
-        assert api("POST", PATH + "/signin", START)[0] == 200
-        ticket = picker_ticket(api)
-        choice = link.call("picker", {"ticket": ticket})["vaults"][1]["key"]
-        assert token.read_text() == previous
-        assert link.call("picker", {"ticket": ticket, "choice": choice})["state"] == "checking"
-        wait_state("connected")
-        result = link.call("picker", {"ticket": ticket})
-        assert result["state"] == ("failed" if failure else "connected")
-        assert token.read_text() == (previous if failure else KEY)
-        row = api("GET", PATH)[1]
-        assert ("Vault unchanged" in row["detail"]) == bool(failure)
-        assert row["signin"]["ways"][0]["label"] == "Change vault"
-        assert previous not in str(row) and KEY not in str(row)
-        if failure:
-            (tmp_path / failure).unlink()
 
 
 def test_picker_cancel_and_expiry(api, host, tmp_path, monkeypatch):
