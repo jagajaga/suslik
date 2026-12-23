@@ -314,10 +314,7 @@ def graph_view(mode: str = "person", subject: str | None = None, source: str | N
     title and/or YYYY-MM-DD). limit = nodes (3-60, default 40); lang is ignored (the widget is in English).
 
     Returns {ok, summary, widget: {title, html, height}, graph}. Pass `widget` to suslik_widget
-    unchanged and do NOT read or print the html (it is ~25 KB). Follow the current exec interface.
-    With ALL_TOOLS (Codex), use `const v = JSON.parse((await tools.graph_tools__graph_view({...})).content[0].text);
-     text({summary: v.summary, ok: v.ok && await tools.suslik_widget(v.widget)});`
-    With catalog.search, use
+    unchanged and do NOT read or print the html (it is ~25 KB): in code mode
     `const v = JSON.parse((await MCP.graphTools.graphView({...})).content[0].text);
      const [w] = await catalog.search("suslik_widget"); return {summary: v.summary, ok: v.ok && await w(v.widget)};`
     Then reply with one line from `summary`. ok=false: say `summary` in text, no widget. Taps on a

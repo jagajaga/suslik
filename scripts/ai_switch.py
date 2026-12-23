@@ -76,8 +76,6 @@ def check_codex_model(profile, model):
                             "/home/node/.openclaw/bin/codex-model.mjs", CODEX_COMMAND, profile,
                             model.removeprefix("openai/")], timeout=40, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)
-    if check.returncode == 2:
-        raise RuntimeError("The Codex tool helper is missing or cannot start. Reinstall the complete Codex package.")
     if check.returncode:
         raise RuntimeError("The Codex client could not confirm GPT-6.3 Astra on this subscription.")
 
