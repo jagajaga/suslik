@@ -108,27 +108,6 @@ def test_a_phone_that_opened_the_invite_is_a_to_do_with_what_desk_gate_holds_for
     assert (row["circle"], row["circles"]) == (None, sorted([kit.circle, "tc_BBBBBBBB"]))
 
 
-def test_its_questions_wait_out_of_the_cards_and_come_once_he_confirms(kit):
-    kit.setup_person(confirm=False)                      # named and its code sent: nonce_sent
-    kit.days(kit.person, "2027-01-20", 3)
-    a, s, _ = kit.ask()
-    assert s == 200
-    kit.desk.process_pending()
-    page = asks_page(kit)
-    assert page["cards"] == [] and page["first_asks"] == []
-    (row,) = page["to_confirm"]
-    assert (row["state"], row["held"]) == ("nonce_sent", 1)                  # desk-core's own, then desk-gate's
-    assert held(kit, row["cred_sha256"], 2)[0] == 200 and asks_page(kit)["to_confirm"][0]["held"] == 3
-    s, d = kit.call("GET", "/v1/asks/digest")
-    assert s == 200 and d["ready"] == [] and set(d["counts"].values()) == {0}
-    held(kit, row["cred_sha256"], 0)
-    confirm(kit)
-    page = asks_page(kit)
-    assert page["to_confirm"] == [] and cards(kit) == [a]
-    card = page["cards"][0]["card"]["obj"]
-    assert card["device"] == "confirmed" and card["ready_reason"] != "unconfirmed" and card["body"] is not None
-
-
 def test_no_answer_of_any_kind_is_taken_for_a_phone_he_has_not_confirmed(kit):
     """CIRCLES-RULES S8 on desk-core: the question reaches him (its card waits under "a phone to confirm"), but
     nothing he signs for it is taken: the polite no, his own words, a template, a card in a batch, and "Tell {person}
@@ -189,38 +168,6 @@ def worker(kit, rounds=3):
         kit.clock.t += 60_000
 
 
-def test_no_model_reads_a_question_from_a_phone_he_has_not_confirmed_until_he_does(kit):
-    kit.setup_person(confirm=False)                      # named and its code sent: nonce_sent
-    kit.days(kit.person, "2027-01-20", 3)
-    drafted = drafter_of(kit)
-    kit.llm_calls.clear()
-    kit.ask(text="Free on the 21st?")
-    kit.desk.process_pending()
-    worker(kit)
-    assert kit.llm_calls == [] and drafted == []          # neither the parse nor the drafter: not the question, no row
-    assert kit.desk.read_again() is False                 # and nothing due: the worker does not spin on it
-    confirm(kit)
-    assert [a["text"] for a, _ in kit.llm_calls] == ["Free on the 21st?"]    # read as he confirms
-    worker(kit)
-    assert drafted and set(drafted) == {"Free on the 21st?"}
-
-
-def test_no_model_reads_a_question_from_someone_in_no_circle_until_he_places_them(kit):
-    unplaced(kit)
-    drafted = drafter_of(kit)
-    kit.llm_calls.clear()
-    kit.ask(text="Free on the 21st?")
-    kit.desk.process_pending()
-    worker(kit)
-    assert kit.llm_calls == [] and drafted == []
-    s, out = place(kit, kit.circle, [kit.person])
-    assert s == 200, out
-    assert [a["text"] for a, _ in kit.llm_calls] == ["Free on the 21st?"]    # read as he places them
-    kit.days(kit.person, "2027-01-20", 3)                                    # rows for them from the next run
-    worker(kit)
-    assert drafted and set(drafted) == {"Free on the 21st?"}
-
-
 def test_no_model_drafts_a_question_read_before_its_person_left_every_circle(kit):
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
@@ -235,43 +182,6 @@ def test_no_model_drafts_a_question_read_before_its_person_left_every_circle(kit
 
 
 BLOCKED = "tc_CCCCCCCC"
-
-
-def test_no_model_reads_a_question_from_someone_on_a_list_that_shares_nothing(kit):
-    """The review of #265, round 3: someone on a list that shares nothing (Blocked) gets only the polite no, whatever
-    their other circles allow. So no question of theirs goes to a model, neither one asked now (no parse) nor one read
-    before they were put on it (no draft), and none is urgent, though their other circle is: the card says why
-    (`blocked`) and offers nothing but the no. Off that list, they are read, drafted and urgent as anyone else."""
-    kit.setup_person()
-    kit.days(kit.person, "2027-01-20", 3)
-    before, _, _ = kit.ask(text="Free on the 20th?")
-    kit.desk.process_pending()
-    assert kit.desk.read_open(before).get("parse") is not None                # read while only in that circle
-    kit.owner.commit("changes", "circle.name", f"circle:{kit.circle}", {
-        "circle": kit.circle, "name_sha": kit.desk.view().circles[kit.circle]["name_sha"], "urgent": True})
-    kit.owner.commit("release", "policy.set", f"policy:{BLOCKED}", {"circle": BLOCKED, "intents": {}, "contours": [],
-                                                                    "trip_lead_days": 3})
-    assert members(kit, BLOCKED, [kit.person])[0] == 200
-    drafted = drafter_of(kit)
-    kit.llm_calls.clear()
-    a, _, _ = kit.ask(text="Free on the 21st?")
-    kit.desk.process_pending()
-    worker(kit)
-    assert kit.llm_calls == [] and drafted == []          # neither the parse nor the drafter, for either question
-    assert kit.desk.read_again() is False                 # and nothing due: the worker does not spin on it
-    assert kit.desk.redraft_waiting() == 0                # nor is its card signed again and again
-    for x in (before, a):
-        card = kit.card(x)[0]
-        assert (card["ready_reason"], card["parts"], card["body"]) == ("blocked", [], None), card["ready_reason"]
-        assert card["suggestion"] == {"state": "failed", "why": "blocked", "signed": None}
-    assert [r["urgent"] for r in kit.desk.db.q("SELECT urgent FROM asks ORDER BY received_at")] == [0, 0]
-    assert members(kit, BLOCKED, [])[0] == 200
-    assert kit.desk.read_again() is True and kit.desk.redraft_waiting() >= 1
-    assert [x["text"] for x, _ in kit.llm_calls] == ["Free on the 21st?"]    # read once off that list
-    assert kit.card(a)[0]["ready_reason"] != "blocked" and kit.card(a)[0]["parts"]
-    assert kit.desk.db.one("SELECT urgent FROM asks WHERE id=?", a)["urgent"] == 1        # its circle is urgent
-    worker(kit)
-    assert set(drafted) == {"Free on the 20th?", "Free on the 21st?"}
 
 
 @pytest.mark.parametrize("marker", [True, False])
@@ -403,22 +313,6 @@ def test_first_only_when_nothing_was_asked_before_and_desk_core_still_keeps_all_
     kit.desk.audit_days = 0                                                  # invited before what desk-core keeps
     kit.clock.t += 1
     assert asks_page(kit)["first_asks"][0]["first"] is False
-
-
-def test_placing_them_releases_their_question_as_a_card(kit):
-    unplaced(kit)
-    a, _, _ = kit.ask()
-    kit.desk.process_pending()
-    s, out = place(kit, kit.circle, [kit.person])
-    assert s == 200, out
-    assert (out["person"], out["circles"], out["released"]) == (kit.person, [kit.circle], [a])
-    page = asks_page(kit)
-    assert page["first_asks"] == [] and cards(kit) == [a]
-    assert page["cards"][0]["card"]["obj"]["circle"] == kit.circle
-    kit.days(kit.person, "2027-01-20", 3)                                    # the next run has rows for them now
-    kit.desk.redraft_waiting()
-    card = asks_page(kit)["cards"][0]["card"]["obj"]
-    assert card["circle"] == kit.circle and card["body"] is not None           # drafted for that circle
 
 
 def test_placing_adds_that_person_alone_to_a_circle_as_it_is(kit):

@@ -349,7 +349,7 @@ MUTANT_TARGETS = {
         "tests/test_circles_every_question.py", "tests/test_circles_late_flag.py", "tests/test_circles_open_list.py",
         "tests/test_circles_standing.py", "tests/test_circles_reading.py", "tests/test_circles_own_keys.py",
         "tests/test_circles_release_hold.py", "tests/test_circles_asked_day.py",
-        "tests/test_circles_removed_device.py", "tests/test_frontdesk_core.py", "tests/test_frontdesk_llm.py"),
+        "tests/test_frontdesk_core.py", "tests/test_frontdesk_llm.py"),
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py",
                                        "graph-tools/trip_detect.py", "tests/test_trip_detect.py",
                                        "graph-tools/circles_api.py", "tests/test_circles_api.py",

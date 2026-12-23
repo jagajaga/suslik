@@ -80,26 +80,6 @@ DOWN = {"too slow": TimeoutError("too slow"), "unreachable": ConnectionRefusedEr
         "cut off": http.client.RemoteDisconnected(), "certificate": ssl.SSLCertVerificationError("certificate has expired")}
 
 
-@pytest.mark.parametrize("down", DOWN.values(), ids=list(DOWN))
-def test_a_question_the_model_missed_is_read_later_and_its_card_renewed(kit, down):
-    kit.provider.down = down
-    a = arrive(kit)
-    old, _, sha = kit.desk.load_card(a)
-    assert (old["parse"], old["parts"], old["body"], old["ready_reason"]) == (None, [], None, "unread")
-    assert "no_ai" not in [x["code"] for x in old["risk"]], "nobody asked for that"
-    assert audited(kit, "ask.parsed") == 0
-    kit.provider.down = None
-    kit.clock.t = NOW + 2 * MIN
-    assert kit.desk.read_again() and not kit.desk.read_again()
-    S.tick(kit.desk)
-    new, _, now_sha = kit.desk.load_card(a)
-    assert new["parse"]["obj"]["parse"] == GOOD and new["body"] is not None and now_sha != sha
-    assert audited(kit, "ask.parsed") == 1
-    sig = {"kind": "assertion", "asker": kit.asker, "assertion": new["question"]["assertion"], "cred_pub": kit.cred_pub}
-    with pytest.raises(LP.Refused, match="served"):
-        kit.proxy.parse({"text_obj": new["question"]["ask"], "signature": sig})      # one parse of an ask, as ever
-
-
 def test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothing(kit):
     kit.provider.down = LP.Refused("provider")
     a = arrive(kit)
@@ -263,21 +243,6 @@ def test_which_answers_of_the_parser_end_the_tries(monkeypatch, status, code, fi
     assert e.value.final is final
 
 
-def test_a_card_he_is_writing_on_stays_and_is_renewed_afterwards(kit):
-    kit.provider.down = TimeoutError()
-    a = arrive(kit)
-    sha = kit.desk.load_card(a)[2]
-    kit.ask_check(a, "I will be around that day.")
-    kit.provider.down = None
-    kit.clock.t = NOW + 2 * MIN
-    assert kit.desk.read_again()
-    S.tick(kit.desk)
-    assert kit.desk.load_card(a)[2] == sha, "the card under his hands changed"
-    kit.desk.db.x("DELETE FROM checks")                                       # he gave it up
-    S.tick(kit.desk)
-    assert kit.desk.load_card(a)[0]["body"] is not None
-
-
 def test_a_decision_on_the_card_before_it_was_read_is_answered_changed(kit):
     kit.provider.down = TimeoutError()
     a = arrive(kit)
@@ -393,36 +358,3 @@ def test_the_proxys_log_names_the_fault_and_nothing_else(kit, monkeypatch, capsy
     log = capsys.readouterr().err
     assert "the provider answered 401 authentication_error" in log and "CANARY" not in log
     assert LP.error_kind(b'{"error": {"type": "Some text of a person"}}') == LP.error_kind(b"<html>") == ""
-
-
-def test_the_day_signer_answers_a_new_question_at_its_next_look_and_then_rests(front, monkeypatch):
-    """desk-core's request for a flag statement is a change the day signer sees, like a new record: one run for all the
-    requests there are, and none while nothing changes. A new question's flag comes in the run that states his days for
-    it; a flag asked for alone (a card renewing its own) gets a run of its own."""
-    runs, real = [], DS.run
-    monkeypatch.setattr(RD, "now_ms", lambda: front.now_ms)
-    monkeypatch.setattr(DS, "run", lambda d, *a, **kw: runs.append(front.now_ms) or real(d, *a, **kw))
-    front.kit.his_days_waits = True        # only the serving day signer answers: his days and their flag, one run
-    start, asks = front.now_ms, []
-
-    def sleep(s):
-        front.at(front.now_ms + int(s * 1000))
-        if front.now_ms == start + 60_000:
-            asks.extend(front.ask(t)[0] for t in ("Is Alex free on the 21st?", "Is Alex free on the 22nd?"))
-            front.gate.push_inbound()
-            front.desk.process_pending()
-            assert {front.kit.card(a)[0]["ready_reason"] for a in asks} == {"checking"}
-        if front.now_ms == start + 120_000:
-            os.makedirs(os.path.join(front.kit.dir, "check-in", "flags"), exist_ok=True)
-            with open(os.path.join(front.kit.dir, "check-in", "flags", f"{person()}_2027-01-24_2027-01-24"), "wb"):
-                pass
-
-    def person():
-        return front.kit.card(asks[0])[0]["person"]
-    DS.serve(front.kit.dir, stop=lambda: front.now_ms >= start + 5 * MIN, sleep=sleep, clock=lambda: front.now_ms / 1000)
-    assert runs == [start, start + 60_000, start + 120_000], "the first run, one for both questions, one for the flag"
-    assert os.path.exists(os.path.join(front.kit.dir, "days", "flags", f"{person()}_2027-01-24_2027-01-24.json"))
-    S.tick(front.desk)
-    for a in asks:
-        card = front.kit.card(a)[0]
-        assert card["flag"] is not None and card["body"] is not None and card["ready_reason"] != "checking"

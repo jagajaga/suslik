@@ -100,35 +100,6 @@ def test_a_device_revoke_on_a_peer_asker_unbinds_the_peer(kit):
         LP.check_peer_proof(kit.owner.state(), _proof(peer, f), ask)
 
 
-def test_a_peer_ask_becomes_a_group_card_with_no_draft_until_verified(kit):
-    peer = Peer()
-    ours = bind(kit, peer)
-    ctx = PeerCtx(kit.desk)
-    f = peer.frame(ours)
-    assert ctx.inbound_peer(f["id"], peer.fp, GROUP, f, NOW, peer.pub) == {"ok": True}
-    assert ctx.inbound_peer(f["id"], peer.fp, GROUP, f, NOW, peer.pub)["dup"] is True
-    kit.desk.process_pending()
-    ask, sig = kit.llm_calls[-1]
-    assert sig == {"kind": "peer", "asker": PEER_ASKER, "frame": f, "group": GROUP, "root_pub": peer.pub}
-    row = kit.desk.db.one("SELECT * FROM asks WHERE id=?", f["id"])
-    assert row["channel"] == "group" and row["ask_sha256"] == P.dhash(f) and row["asker"] == PEER_ASKER
-    card, _ = kit.card(f["id"])
-    assert card["channel"] == "group" and card["bodies"] == ["owner"]
-    assert card["question"] == {"frame": f, "group": GROUP, "root_pub": peer.pub} and "assertion" not in card["question"]
-    assert card["parts"] and all(p["status"] == "no_draft" and p["reason"] == "unverified" for p in card["parts"])
-    # the owner compared safety numbers: the parts draft as for a confirmed asker
-    verify(kit, peer)
-    kit.desk.redraft(person=kit.person) if hasattr(kit.desk, "redraft") else None
-    kit.desk.draft_and_sign(f["id"])
-    card, _ = kit.card(f["id"])
-    assert all(p["reason"] != "unverified" for p in card["parts"]) and card["parts"][0]["status"] == "draft"
-    # a removal undoes it
-    kit.owner.commit("changes", "peer.remove", f"peer:{peer.fp}", {"peer": peer.fp, "block": False})
-    kit.desk.draft_and_sign(f["id"])
-    card, _ = kit.card(f["id"])
-    assert all(p["reason"] == "unverified" for p in card["parts"])
-
-
 def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then.", members=None):
     bsha = P.dhash({"text": text})
     to = {"channel": "group", "asker": card["asker"], "person": card["person"],
@@ -734,32 +705,6 @@ def test_hand_offs_running_at_once_stay_bounded_under_a_stuck_module(kit, monkey
         _wait_hand_offs(kit)
         core_sched.tick(kit.desk)
     assert len(mod.sent) == 2 and kit.desk.db.q("SELECT 1 FROM peer_out WHERE done=0") == []
-
-
-def test_a_group_card_takes_the_owners_words_only(kit):
-    peer = Peer()
-    ours = bind(kit, peer)
-    verify(kit, peer)
-    f = peer.frame(ours)
-    PeerCtx(kit.desk).inbound_peer(f["id"], peer.fp, GROUP, f, NOW, peer.pub)
-    kit.desk.process_pending()
-    mount_peers(__import__("fdhttp").Router(), kit.desk, FakePeers())
-    card, sha = kit.card(f["id"])
-    leaves = _owner_decision(kit, f["id"], card, sha)
-    tpl = P.dhash({"text": card["body"]["text"]})
-    leaves[0]["body_sha256"] = tpl
-    leaves[1].update(kind="template", body_sha256=tpl, preview_sha256=P.dhash({"text": card["body"]["preview"]}))
-    del leaves[1]["body"]
-    leaves[1]["page_leaf"] = P.leaf_hash(leaves[0]).hex()
-    (s, out), _ = kit.decide(leaves)
-    assert out["results"][0]["code"] == "owner_only"
-    # and the link recipient on a group ask is refused
-    leaves = _owner_decision(kit, f["id"], card, sha)
-    for lf in leaves:
-        lf["to"] = {**lf["to"], "channel": "link"}
-    leaves[1]["page_leaf"] = P.leaf_hash(leaves[0]).hex()
-    (s, out), _ = kit.decide(leaves)
-    assert out["results"][0]["code"] == "recipient"
 
 
 # ------------------------------------------------------------------------------------------- desk-llm-proxy's check

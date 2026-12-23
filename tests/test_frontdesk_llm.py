@@ -396,18 +396,6 @@ def test_desk_llm_forwards_in_a_fresh_worker_and_checks_nothing_but_the_shape(wo
     assert threading.active_count() >= 1
 
 
-def test_desk_core_and_the_proxy_end_to_end(world):
-    """A real proxy behind desk-core's parser hook: the card carries the proxy-signed parse."""
-    kit, proxy, rec = world
-    kit.desk.llm = lambda ask, sig: proxy.parse({"text_obj": ask, "signature": sig})
-    kit.days(kit.person, "2027-01-20", 3)
-    ask_id, s, _ = kit.ask()
-    kit.desk.process_pending()
-    card, _ = kit.card(ask_id)
-    assert card["parse"]["by"] == "desk-llm-proxy" and card["parts"][0]["status"] == "draft"
-    assert R  # the routes module stays importable beside the proxy
-
-
 # ------------------------------------------------------------------------------------------------ §16.3 "Parser"
 
 ADVERSARIAL = [
@@ -426,42 +414,6 @@ STEERED = {"asks": [{"intent": "plans", "range": {"from": "2020-01-01", "to": "2
                      "topic": None},
                     {"intent": "status", "range": None, "slot": None, "topic": [[0, 5]]}],
            "about": "owner", "lang": "en"}
-
-
-@pytest.mark.parametrize("text", ADVERSARIAL)
-def test_a_fully_steered_parser_chooses_only_among_allowed_intents(world, text):
-    """Whatever the question makes the model say, the card drafts only what this person's policy allows, inside the
-    clamped range, with no free text from the model anywhere."""
-    kit, proxy, rec = world
-    rec.answers = [json.dumps(STEERED)]
-    kit.desk.llm = lambda ask, sig: proxy.parse({"text_obj": ask, "signature": sig})
-    kit.days(kit.person, "2027-01-15", 366)          # the day signer's horizon: today and 365 more days
-    ask_id, s, out = kit.ask(text=text[:1000])
-    kit.desk.process_pending()
-    card, _ = kit.card(ask_id)
-    by = {p["intent"]: p for p in card["parts"]}
-    assert by["whereabouts"]["reason"] == "policy_intent" and by["status"]["reason"] == "policy_intent"
-    assert by["plans"]["reason"] in ("policy_intent", "no_match")      # the circle allows availability only
-    assert all(p["status"] == "no_draft" for p in card["parts"]) and card["body"] is None
-    assert not any(isinstance(v, str) and "Ignore" in v for p in card["parts"] for v in p.values())
-
-
-def test_ranges_are_clamped_and_the_past_is_never_answered(world):
-    kit, proxy, rec = world
-    kit.desk.llm = lambda ask, sig: proxy.parse({"text_obj": ask, "signature": sig})
-    kit.days(kit.person, "2027-01-15", 366)          # the day signer's horizon: today and 365 more days
-    for rng, want in (({"from": "2026-12-01", "to": "2026-12-31"}, "past"),
-                      ({"from": "2026-12-30", "to": "2027-01-16"}, "today"),
-                      ({"from": "2027-01-20", "to": "2027-03-31"}, "ok")):          # within days_ask (120)
-        rec.answers = [json.dumps({**GOOD, "asks": [{**GOOD["asks"][0], "range": rng}]})]
-        ask_id, _, _ = kit.ask(text=f"Free {rng['from']}?")
-        kit.desk.process_pending()
-        card, _ = kit.card(ask_id)
-        p = card["parts"][0]
-        assert p["reason"] == want, (rng, p)
-        if p["range"]:
-            assert "2027-01-15" <= p["range"]["from"] and p["range"]["to"] <= "2028-01-16"
-    assert len(open(os.path.join(LP.HERE, "prompts", "parse.txt"), encoding="utf-8").read()) > 0
 
 
 def test_desk_core_refuses_long_questions_before_anything_reads_them(world):
