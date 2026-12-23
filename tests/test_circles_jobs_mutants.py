@@ -110,7 +110,7 @@ MUTANTS = [
     ("a missing calendar does not fail the doctor", JS, "all(fine(r) for r in got) and not lacks else 1", "all(fine(r) for r in got) else 1",
      [I + "test_what_is_missing_fails_the_doctor_and_reaches_no_app"]),
     # ---- the minute check
-    ("the readers start before the set-up", DY, "    go = set_up(circles) and due(", "    go = due(",
+    ("the readers start before the set-up", DY, "    go = set_up(circles) and (due(", "    go = (due(",
      [J + "test_before_the_set_up_and_with_nothing_due_the_minute_job_looks_and_starts_nothing"]),
     ("a reader that waits for a signature starts every minute", DY, "0 <= now_ms - last[\"at\"] < WAIT_S * 1000:", "False:",
      [J + "test_after_a_restore_the_readers_look_every_ten_minutes_or_when_something_was_signed"]),

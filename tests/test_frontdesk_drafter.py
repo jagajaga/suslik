@@ -480,7 +480,7 @@ def part_facts(kit, monkeypatch, facts=None):
     class Graph(K._NoGraph):
         def run(self, q, **kw):
             if "RELATES_TO" in q:
-                return [{"uuid": k, "fact": facts[k][0], "envelope": None} for k in kw["keys"] if k in facts]
+                return K.facts_answer(q, kw, {k: f[0] for k, f in facts.items()})
             return []
     monkeypatch.setattr(K, "_NoGraph", Graph)
     C = EX.contours_rule()
@@ -549,11 +549,22 @@ def d(w, monkeypatch):
     return kit, proxy, model, calls
 
 
-def asked_card(kit, **kw):
+def asked_card(kit, picked=True, **kw):
+    """An ask, its card signed; `picked`: and its facts picked, as desk-core and desk-dirty do within a minute or two:
+    desk-core writes what the question wants (its words, wants.py) and desk-export runs and picks by them."""
     ask_id, s, out = kit.ask(**kw)
     assert s == 200, out
     kit.desk.process_pending()
+    if picked:
+        want(kit, ask_id)
     return ask_id
+
+
+def want(kit, ask_id):
+    """desk-core's want for the ask (written at its first look) and desk-export's next run, which picks its facts."""
+    r, o = kit.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id), kit.desk.read_open(ask_id)
+    if r is not None and o is not None and kit.desk.want(r, o) is not None:
+        kit.release_run()
 
 
 def test_every_question_gets_a_suggestion_on_its_card_kept_out_of_circles_db(d):
@@ -700,7 +711,7 @@ def test_a_ready_draft_whose_facts_he_unticks_is_withdrawn_after_the_third(d):
 def unticked(kit, model, answer):
     """A ready draft written as `answer` from Calls (it cites the call fact); then he unticks the video one, which
     it was given too, and the signers run."""
-    a = asked_card(kit, text="Video or phone, and when?")
+    a = asked_card(kit, text="Video or phone calls, and when?")
     model.answers = [answer]
     kit.desk.suggest_again()
     assert kit.card(a)[0]["suggestion"]["state"] == "ready"

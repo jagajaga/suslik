@@ -18,8 +18,10 @@ import export as EX
 import frontdesk_core_kit as K
 import proto as P
 import sender as SND
+import core_desk as CD
 import ticks as TK
-from test_frontdesk_drafter import ANSWER, Model, asked_card, d, w  # noqa: F401  (fixtures)
+import wants as WN
+from test_frontdesk_drafter import ANSWER, Model, asked_card, d, w, want  # noqa: F401  (fixtures)
 
 TENNIS = "Alex plays tennis with Rafa at the Belem club on Sundays."               # names someone else
 TENNIS_MAIL = "An email from the Belem club confirms the tennis court booking for Sunday."
@@ -37,6 +39,15 @@ DAYS = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to"
 NO_ANSWER = "No answer in what you share. Write your own or decline."
 
 
+def label(con, C, key, text, part, source="chats", others=0, never=(), at=0):
+    """The labeller's row of one fact of his: sorted into `part`, its never-without-asking categories, when it is."""
+    con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                "states_detail, source, episodes, at, labelled_at, tier, never) VALUES ('edge', ?, ?, ?, 'model', "
+                "0.9, ?, 0, ?, 0, ?, '[]', ?, 1, 1, ?)",
+                (key, C.sha256(text), json.dumps([[part, 0.9]]), json.dumps({part: 1}), others, source, at,
+                 json.dumps(list(never))))
+
+
 @pytest.fixture
 def p(d, monkeypatch):
     """Two parts of his, each sorted from his memory and his mail: Tennis (an interest) and Northwind budgets (work)."""
@@ -45,7 +56,7 @@ def p(d, monkeypatch):
     class Graph(K._NoGraph):
         def run(self, q, **kw):
             if "RELATES_TO" in q:
-                return [{"uuid": k, "fact": FACTS[k][0], "envelope": None} for k in kw["keys"] if k in FACTS]
+                return K.facts_answer(q, kw, {k: f[0] for k, f in FACTS.items()})
             return []
     monkeypatch.setattr(K, "_NoGraph", Graph)
     # the registry names Rafa: the old people check would have kept the tennis fact from every circle
@@ -67,11 +78,7 @@ def p(d, monkeypatch):
                     "states_detail, source, labelled_at) VALUES ('event', ?, '', ?, ?, ?, '{}', 0, ?, 0, 'calendar', 1)",
                     [(k, cs, by, conf, mo) for k, cs, conf, mo, by in events])
     for i, (key, (text, part, source, others, never)) in enumerate(FACTS.items()):
-        con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
-                    "states_detail, source, episodes, at, labelled_at, tier, never) VALUES ('edge', ?, ?, ?, 'model', "
-                    "0.9, ?, 0, ?, 0, ?, '[]', ?, 1, 1, ?)",
-                    (key, C.sha256(text), json.dumps([[part, 0.9]]), json.dumps({part: 1}), others, source, i,
-                     json.dumps(never)))
+        label(con, C, key, text, part, source, others, never, i)
     con.commit()
     con.close()
     with open(os.path.join(kit.dir, "defs", "defs.json"), "w", encoding="utf-8") as f:
@@ -127,7 +134,7 @@ def drafted(kit, model, text, parse, answer=None, topic=None):
 def test_a_tennis_circle_answers_where_he_knows_rafa_from_its_memory_and_mail_and_shows_the_quotes(p):
     kit, proxy, model, calls = p
     share(kit, ["ct_tennis"])
-    card, system = drafted(kit, model, "Where do you know Rafa from?", ABOUT_RAFA,
+    card, system = drafted(kit, model, "Where do you know Rafa from, the tennis club?", ABOUT_RAFA,
                            {**ANSWER, "text": "We play tennis together at the Belem club on Sundays.", "used": ["p1"]},
                            topic="Rafa")
     assert system is not None and TENNIS in system and TENNIS_MAIL in system and COACH in system
@@ -178,7 +185,7 @@ def test_a_private_fact_he_ticked_by_itself_reaches_the_writer_and_says_it_is_pr
     assert dues["private"] is True and dues["never"] == ["money"]
     # ticked by itself but its part not ticked: still out
     share(kit, ["ct_northwind"], on=["u5"])
-    card, system = drafted(kit, model, "How much are the club dues, again?", OTHER)
+    card, system = drafted(kit, model, "How much are the club dues, and is the Northwind budget approved?", OTHER)
     assert system is not None and DUES not in system and NORTHWIND in system
     rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
     assert sorted(r["obj"]["key"] for r in rows) == ["edge:u3"]
@@ -195,7 +202,8 @@ def test_someone_in_two_circles_gets_the_union_each_circle_by_its_own_lists(p):
     kit.owner.commit("release", "policy.set3", f"policy:{work}", {
         "circle": work, "parts": ["ct_northwind"], "facts_off": None, "facts_on": None})
     kit.clock.t += 120_000
-    kit.release_run()
+    card, system = drafted(kit, model, "How much are the club dues, and is the Northwind budget approved?", OTHER)
+    assert system is not None and DUES in system and NORTHWIND in system and COACH not in system
     from core_release import ReleaseStore
     store = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock())
     rows = store.parts(kit.person)
@@ -204,8 +212,97 @@ def test_someone_in_two_circles_gets_the_union_each_circle_by_its_own_lists(p):
     pol, head = rel.policy_for(kit.person), store.export_head["obj"]
     for r in rows:                              # the proxy's own check takes each one, through its own circle
         SND.check_part_row(r, kit.person, pol, rel, head, kit.clock())
-    card, system = drafted(kit, model, "How much are the club dues, and is the Northwind budget approved?", OTHER)
-    assert system is not None and DUES in system and NORTHWIND in system and COACH not in system
+
+
+# ------------------------------------------------------------------------------------------------ picked by the question
+
+def test_an_old_fact_behind_hundreds_of_newer_ones_in_its_part_still_answers_the_question(p, monkeypatch):
+    """His tennis part holds the Rafa fact and, newer, more facts than a person's rows hold: the question's words pick
+    it all the same (desk-export picks by the question, not the newest), and it reaches the writer."""
+    kit, proxy, model, calls = p
+    C = EX.contours_rule()
+    con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
+    for i in range(EX.PART_ROWS + 10):
+        key, text = f"n{i:04d}", f"Alex had lunch number {i} at the office near the club."
+        monkeypatch.setitem(FACTS, key, (text, "ct_tennis", "chats", 0, []))
+        label(con, C, key, text, "ct_tennis", at=1000 + i)
+    con.commit()
+    con.close()
+    share(kit, ["ct_tennis"])
+    card, system = drafted(kit, model, "Where do you know Rafa from?", ABOUT_RAFA,
+                           {**ANSWER, "text": "We play tennis together at the Belem club on Sundays.", "used": ["p1"]},
+                           topic="Rafa")
+    assert system is not None and TENNIS in system
+    assert card["suggestion"]["state"] == "ready"
+
+
+def test_two_peoples_questions_never_see_each_others_facts(p):
+    """Two people, each in a circle ticking both parts, ask at once, one about tennis and one about Northwind: each
+    one's rows are the facts their own question picks, never the other's, though one desk-export run picked both."""
+    kit, proxy, model, calls = p
+    share(kit, ["ct_northwind", "ct_tennis"])
+    kit.parse = OTHER
+    first = kit.person
+    a = asked_card(kit, picked=False, text="Who coaches tennis at the Belem club?")
+    second = kit.setup_person(person="pe_BBBBBBBB", circle="tc_BBBBBBBB", asker="as_BBBBBBBB")
+    kit.owner.commit("release", "policy.set3", "policy:tc_BBBBBBBB", {
+        "circle": "tc_BBBBBBBB", "parts": ["ct_northwind", "ct_tennis"], "facts_off": None, "facts_on": None})
+    b = asked_card(kit, picked=False, text="Is the Northwind budget approved?")
+    want(kit, a)
+    want(kit, b)
+    from core_release import ReleaseStore
+    store = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock())
+    keys = {who: sorted(r["obj"]["key"] for r in store.parts(who)) for who in (first, second)}
+    assert keys[first] and "edge:u3" not in keys[first] and set(keys[first]) <= {"edge:u1", "edge:u2", "edge:u4",
+                                                                                 "edge:u5"}
+    assert keys[second] == ["edge:u3"]
+    model.answers = [{**ANSWER, "text": "From what I have: see the facts.", "used": []}] * 2
+    kit.desk.suggest_again()
+    kit.desk.suggest_again()
+    (_, _, rows_a, _, _), (_, _, rows_b, _, _) = sorted(calls, key=lambda c: c[2][0]["obj"]["person"])
+    assert {r["obj"]["person"] for r in rows_a} == {first} and NORTHWIND not in json.dumps(rows_a)
+    assert {r["obj"]["person"] for r in rows_b} == {second} and TENNIS not in json.dumps(rows_b)
+
+
+def test_a_card_waits_for_its_facts_and_never_says_no_answer_before_they_were_looked_for(p):
+    """desk-core writes what the question wants and drafts nothing until desk-export has looked: the card says it is
+    being written, then, after WANT_WAIT_MS, that its facts are late, never "no answer"; once desk-export has run, a
+    question no ticked fact answers gets "No answer in what you share"."""
+    kit, proxy, model, calls = p
+    share(kit, ["ct_tennis"])
+    kit.parse = OTHER
+    a = asked_card(kit, picked=False, text="Is the Northwind budget approved?")
+    kit.desk.suggest_again()
+    assert {"northwind", "budget", "approved"} <= set(WN.read(kit.dir, a)["words"])
+    assert kit.card(a)[0]["suggestion"] == {"state": "drafting", "why": None, "signed": None} and calls == []
+    kit.clock.t += CD.WANT_WAIT_MS
+    kit.desk.suggest_again()
+    assert kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "facts_late", "signed": None} and calls == []
+    kit.release_run()
+    kit.clock.t += CD.WANT_LOOK_MS
+    kit.desk.suggest_again()
+    assert kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "no_facts", "signed": None} and calls == []
+    assert CR.words("en")["suggestion.failed.facts_late"] and CR.words("ru")["suggestion.failed.facts_late"]
+
+
+@pytest.mark.parametrize("how", ["send", "decline"])
+def test_the_want_goes_when_the_ask_is_sent_or_declined(p, how):
+    kit, proxy, model, calls = p
+    share(kit, ["ct_tennis"])
+    kit.parse = ABOUT_RAFA
+    model.answers = [{**ANSWER, "text": "We play tennis together at the Belem club on Sundays.", "used": ["p1"]}]
+    a = asked_card(kit, text="Where do you know Rafa from?")
+    kit.desk.suggest_again()
+    assert WN.read(kit.dir, a) is not None
+    if how == "send":
+        text = kit.card(a)[0]["suggestion"]["signed"]["obj"]["text"]
+        (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=text, preview_text=text,
+                                                     extra={"body": {"text": text}}))
+    else:
+        rb = kit.desk.refusal_body(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+        (s, out), _ = kit.decide(kit.decision_leaves(a, kind="refusal", body_text=rb["text"], preview_text=rb["preview"]))
+    assert s == 200, out
+    assert not os.path.exists(WN.path(kit.dir, a))
 
 
 def test_the_proxy_drops_a_part_row_his_circle_no_longer_ticks(p):
@@ -213,6 +310,7 @@ def test_the_proxy_drops_a_part_row_his_circle_no_longer_ticks(p):
     drops it before the writer reads it, whatever desk-core hands it."""
     kit, proxy, model, calls = p
     share(kit, ["ct_tennis"])
+    drafted(kit, model, "What do you do at the Belem club?", OTHER)
     from core_release import ReleaseStore
     rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
     assert "edge:u4" in {r["obj"]["key"] for r in rows}

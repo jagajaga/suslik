@@ -79,6 +79,33 @@ def held_after_restore(circles_dir: str, reader: str, heads_file: str, now_ms: i
 
 
 HEAD_OF = {"desk-export": os.path.join("release-head", "head.json"), "day-signer": os.path.join("days", "head.json")}
+WANTS = os.path.join("desk-open", "wants")                # frontdesk/wants.py DIR (proto.OPEN_DIR)
+
+
+def wants_due(circles_dir: str) -> bool:
+    """desk-export is due at once for an open question whose facts its last run did not pick: a want (desk-core's,
+    frontdesk/wants.py) its person's manifest does not list in `asked` at that time. Read as a trigger only: desk-core
+    checks the signed manifest. The time from a question to its draft is then the scheduler's minute, desk-export's run
+    and desk-core's next look (core_desk.WANT_LOOK_MS), about one to two minutes."""
+    d = os.path.join(circles_dir, WANTS)
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".json"))
+    except OSError:
+        return False
+    for name in names:
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                w = json.load(f)
+            person, ask, at = w["person"], w["ask"], w["at"]
+            if not isinstance(person, str) or "/" in person or person.startswith("."):
+                continue
+            with open(os.path.join(circles_dir, "release", person, "manifest.json"), encoding="utf-8") as f:
+                asked = json.load(f)["obj"].get("asked") or {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return True
+        if asked.get(ask) != at:
+            return True
+    return False
 
 
 def main(argv: list[str]) -> int:
@@ -86,7 +113,8 @@ def main(argv: list[str]) -> int:
     circles, reader, heads, period = argv[0], argv[1], argv[2], int(argv[3])
     if reader not in HEAD_OF:
         return 2
-    go = set_up(circles) and due(circles, reader, heads, HEAD_OF[reader], period * 1000, now)
+    go = set_up(circles) and (due(circles, reader, heads, HEAD_OF[reader], period * 1000, now)
+                              or reader == "desk-export" and wants_due(circles))
     return 0 if go and not held_after_restore(circles, reader, heads, now) else 3
 
 

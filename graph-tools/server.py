@@ -547,6 +547,20 @@ import circles_api as _circles_api
 _CIRCLES = _circles_api.CirclesApi(os.environ.get("CIRCLES_DIR", "/circles"), _circles_api.Texts(ENG.driver))
 
 
+# The parts' counts (GET /api/v1/trust-circles asks on every open of the app's circles page) are worked out as soon as
+# a new labels snapshot or new definitions are there, so no open waits the seconds that takes at 270k facts.
+def _parts_warmer():
+    while True:
+        try:
+            _CIRCLES._part_facts()
+        except Exception as e:  # noqa: BLE001 - the routes work it out themselves then
+            print(f"parts count: not worked out ({type(e).__name__})", file=sys.stderr)
+        _time.sleep(30)
+
+
+_threading.Thread(target=_parts_warmer, name="parts-count", daemon=True).start()
+
+
 async def _circles(request, fn):
     import anyio
     from starlette.responses import JSONResponse

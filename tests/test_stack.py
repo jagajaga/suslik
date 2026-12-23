@@ -2180,7 +2180,7 @@ DESK_MOUNT_SOURCES = {
                    "C/day-signer": RW},
     "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/defs": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
                     "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
-                    "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW,
+                    "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW, "C/desk-open/wants": RO,
                     "./openclaw/skills/people-registry/people_names.py": RO, "./graph-tools/contours.py": RO},
     "desk-edge": {"./stack/public/asker-edge.Caddyfile": RO, "./stack/public/asker": RO},
 }
@@ -3139,9 +3139,12 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     kept = {d for d, b in dirs if b}
     assert {"anchor", "log", "log/content", "core", "desk", "pub", "labels", "day-signer", "desk-export"} <= kept \
         and not kept & set(excludes)
-    # desk-core writes its open asks under that very name, and no other service mounts it
+    # desk-core writes its open asks under that very name, and no other service mounts it but desk-export, which reads
+    # the open questions' wants alone (frontdesk/wants.py), read-only
     assert f"${{DATA_DIR}}/circles/{P.OPEN_DIR}:/circles/{P.OPEN_DIR}" in _mounts("desk-core")
-    assert [n for n in SERVICES if any(f"/circles/{P.OPEN_DIR}" in m for m in _mounts(n))] == ["desk-core"]
+    others = {n: [m for m in _mounts(n) if f"/circles/{P.OPEN_DIR}" in m] for n in SERVICES if n != "desk-core"}
+    assert {n: ms for n, ms in others.items() if ms} == {
+        "desk-export": [f"${{DATA_DIR}}/circles/{P.OPEN_DIR}/wants:/circles/{P.OPEN_DIR}/wants:ro"]}
 
 
 def test_circles_refuses_where_it_may_not_run():

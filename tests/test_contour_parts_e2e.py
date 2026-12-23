@@ -41,7 +41,7 @@ def auto(d, monkeypatch, tmp_path):
     class Graph(K._NoGraph):
         def run(self, q, **kw):
             if "RELATES_TO" in q:
-                return [{"uuid": k, "fact": texts[k], "envelope": None} for k in kw["keys"] if k in texts]
+                return K.facts_answer(q, kw, texts)
             return []
     monkeypatch.setattr(K, "_NoGraph", Graph)
     circles = Path(kit.dir)

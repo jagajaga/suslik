@@ -23,8 +23,8 @@ MUTANTS = [
      ["test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_still_hold"]),
     # circles are independent sets: a row goes through each circle of the person's that ticks it, by its own lists
     ("desk-export signs a part row through the person's first circle only", "export.py",
-     "            if any(part_ok(one, f\"edge:{key}\", cs, bool(never), rel) for one in S.each(pol)):",
-     "            if part_ok(next(iter(S.each(pol))), f\"edge:{key}\", cs, bool(never), rel):",
+     "and any(part_ok(one, f\"edge:{key}\", cs, bool(never), rel) for one in S.each(pol)):",
+     "and part_ok(next(iter(S.each(pol))), f\"edge:{key}\", cs, bool(never), rel):",
      ["test_rows_for_someone_in_two_circles_go_through_each_circle_that_ticks_them"]),
     ("desk-export signs a quote by the union of the person's circles", "export.py",
      "            if not any(quote_ok(rel, person, one, m, kind == \"fact\") for one in S.each(pol)):",
