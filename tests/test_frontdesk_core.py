@@ -805,3 +805,316 @@ def test_desk_core_never_works_out_his_dates_itself():
         assert not {"hisdays", "daysign"} & names, f.name
     for fn in (core_desk.Desk.draft, core_desk.Desk._part, core_desk.Desk.render_body):
         assert "home_tz" not in inspect.getsource(fn), fn.__name__
+
+
+# ------------------------------------------------------------------------------- his Send, in a circle of ticked facts
+# A question about him, in a circle that ticks one part of his facts (policy.set3): its card is signed with Suslik's
+# draft written from those facts, and he sends it as his own words (kind "owner"), edited or not. Everything below is
+# what happens to that Send on its way out: the checks desk-core makes, what the senders accept, re-issue, undo and the
+# late refusals. Invented facts only.
+
+SUNDAYS = "Alex plays tennis at the Quillfeather club on Sundays."
+BOOKED = "Alex booked a tennis court at the Quillfeather club for Sunday morning."
+SET3_ANSWER = {"kind": "answer", "text": "On Sundays I play tennis at the club.", "preview": "", "used": ["p1"],
+               "missing": []}
+SET3_QUESTION = "What does Alex do on Sundays?"
+
+
+@pytest.fixture
+def fk(tmp_path, monkeypatch):
+    """The person's circle ticks Tennis (policy.set3), the drafter writes through the real desk-llm-proxy."""
+    kit = Kit(tmp_path)
+    kit.setup_person()
+    return ticked_facts(kit, monkeypatch)
+
+
+def ticked_facts(kit, monkeypatch):
+    """Two facts of his sorted into Tennis, the person's circle ticking Tennis (policy.set3), the signers' run, and
+    the drafter through the real desk-llm-proxy."""
+    import sqlite3
+
+    import export as EX
+    import frontdesk_core_kit as K
+    kit.days(kit.person, "2027-01-20", 3)
+    facts = {"f1": SUNDAYS, "f2": BOOKED}
+
+    class Graph(K._NoGraph):
+        def run(self, q, **kw):
+            return K.facts_answer(q, kw, facts) if "RELATES_TO" in q else []
+    monkeypatch.setattr(K, "_NoGraph", Graph)
+    C = EX.contours_rule()
+    path = os.path.join(kit.dir, "labels", "labels.db")
+    os.unlink(path)
+    con = sqlite3.connect(path)
+    con.executescript(C.SCHEMA)
+    C.add_tier_columns(con)
+    for i, (key, text) in enumerate(facts.items()):
+        con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                    "states_detail, source, episodes, at, labelled_at, tier, never) VALUES ('edge', ?, ?, ?, 'model', "
+                    "0.9, ?, 0, 0, 0, 'chats', '[]', ?, 1, 1, '[]')",
+                    (key, C.sha256(text), json.dumps([["ct_tennis", 0.9]]), json.dumps({"ct_tennis": 1}), i))
+    con.commit()
+    con.close()
+    with open(os.path.join(kit.dir, "defs", "defs.json"), "w", encoding="utf-8") as f:
+        json.dump({"seq": 1, "floors": {"chats": []}, "contours": [{"id": "ct_tennis", "name": "Tennis", "version": 1}]}, f)
+    kit.owner.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_tennis", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False, "kind": None}]})
+    kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}",
+                     {"circle": kit.circle, "parts": ["ct_tennis"], "facts_off": None, "facts_on": None})
+    kit.clock.t += 120_000
+    kit.release_run()
+    kit.drafting(SET3_ANSWER)
+    return kit
+
+
+def asked(kit, text=SET3_QUESTION):
+    """A question, its card, its facts picked (desk-core's want, desk-export's run) and Suslik's draft written."""
+    a, s, out = kit.ask(text=text)
+    assert s == 200, out
+    kit.desk.process_pending()
+    r, o = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a), kit.desk.read_open(a)
+    if kit.desk.want(r, o) is not None:
+        kit.release_run()
+    kit.desk.suggest_again()
+    return a
+
+
+def drafted(kit, a) -> str:
+    sug = kit.card(a)[0]["suggestion"]
+    assert sug["state"] == "ready", sug
+    return sug["signed"]["obj"]["text"]
+
+
+def his_leaves(kit, a, text=None, **extra):
+    """His Send of `text` (Suslik's draft unless given) as his own words."""
+    text = drafted(kit, a) if text is None else text
+    return kit.decision_leaves(a, kind="owner", body_text=text, preview_text=text, extra={"body": {"text": text}, **extra})
+
+
+def sends(kit, a, text=None, **kw):
+    """His Send: (the result of its one card, the signed envelope)."""
+    (s, out), signed = kit.decide(his_leaves(kit, a, text), **kw)
+    assert s == 200, out
+    return out["results"][0], signed
+
+
+def test_an_ask_becomes_a_signed_card_with_a_draft(fk):
+    a = asked(fk)
+    card, sha = fk.card(a)
+    signed = fk.desk.load_card(a)[1]
+    assert P.component_verify(P.pub_of(fk.owner.comp_keys["desk-core"]), "desk-core", "card", card, signed)
+    assert P.dhash(card) == sha
+    assert drafted(fk, a) == SET3_ANSWER["text"] and card["suggestion"]["quotes"][0]["text"] == SUNDAYS
+    assert card["body"] is None                          # no template answers: only Suslik's draft, sent as his words
+    assert card["first"] is True and card["device"] == "confirmed"
+    (ask, sig), = fk.llm_calls                           # the parser got the question and its assertion, nothing else
+    assert set(ask) == {"text", "owner_only", "lang", "tz"} and sig["kind"] == "assertion"
+
+
+def test_his_send_queues_an_answer_and_forgets_the_question(fk):
+    a = asked(fk)
+    res, signed = sends(fk, a)
+    assert res["state"] == "queued" and res["slot_at"] is None            # desk-gate draws the time
+    expires = fk.desk.db.one("SELECT expires_at FROM asks WHERE id=?", a)["expires_at"]
+    S.drop_sent(fk.desk, expires - 1)
+    assert fk.desk.read_open(a) is not None
+    S.drop_sent(fk.desk, expires)
+    assert fk.desk.read_open(a) is None and fk.desk.load_card(a) is None
+    (it,) = answers(fk, a)
+    assert it["decision"]["C"] == P.commitment(signed["env"]).hex() and it["decision"]["sender"]["leaf"]["kind"] == "owner"
+    assert it["decision"]["sender"]["leaf"]["body"] == {"text": SET3_ANSWER["text"]} and it["rows"] == []
+
+
+def test_the_sender_accepts_what_desk_core_hands_it(fk):
+    """The real check (frontdesk/sender.py) over the item desk-core built from his signed Send, and nothing desk-core
+    could change in it without the sender refusing."""
+    a = asked(fk)
+    state = sender_state(fk, a)
+    assert sends(fk, a)[0]["state"] == "queued"
+    (it,) = answers(fk, a)
+    assert SND.check_outbound(it, state, SND.Ledger(), NOW).ok
+    for path, value in ((("decision", "sender", "leaf", "body", "text"), "Alex is free all month."),
+                        (("decision", "sender", "leaf", "to", "asker"), "as_ZZZZZZZZ"),
+                        (("ask",), "ak_" + "A" * 16)):
+        bad = json.loads(json.dumps(it))
+        x = bad
+        for k in path[:-1]:
+            x = x[k]
+        x[path[-1]] = value
+        assert not SND.check_outbound(bad, state, SND.Ledger(), NOW).ok, path
+
+
+def test_a_decision_replayed_moved_or_on_a_changed_card_is_refused(fk):
+    a = asked(fk)
+    leaves = his_leaves(fk, a)
+    bad = [dict(x, to={**x["to"], "asker": "as_ZZZZZZZZ"}) for x in leaves]          # moved to another asker
+    bad[1]["page_leaf"] = P.leaf_hash(bad[0]).hex()
+    (s, out), _ = fk.decide(bad)
+    assert out["results"][0]["code"] == "recipient"
+    words = his_leaves(fk, a)                                                         # words other than those hashed
+    words[1]["body"] = {"text": "Alex is free all month."}
+    (s, out), _ = fk.decide(words)
+    assert out["results"][0]["code"] == "bad_leaf"
+    (s, out), _ = fk.decide(his_leaves(fk, a, card_sha256="0" * 64))                  # a card desk-core no longer shows
+    assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card")
+    (s, out), signed = fk.decide(leaves)
+    assert out["results"][0]["state"] == "queued"
+    s, out = fk.call("POST", "/v1/asks/decisions", signed)
+    assert s == 409 and out["code"] == "replay"
+    (s, out), _ = fk.decide(his_leaves(fk, a))
+    assert out["results"][0]["code"] == "decided"
+
+
+def test_a_change_leaf_in_a_batch_is_refused(fk):
+    a1, a2 = asked(fk), asked(fk, "And what does Alex do on Saturdays?")
+    widen = fk.owner.change("release", "policy.widen", f"widen:{fk.person}:availability",
+                            {"person": fk.person, "intent": "availability", "contour": None,
+                             "precision": "segments", "from_ask": a1, "once": True, "void": False})
+    (s, out), _ = fk.decide(his_leaves(fk, a1) + his_leaves(fk, a2) + [widen])
+    assert s == 422 and out["code"] == "batch_change"
+    assert answers(fk, a1) == answers(fk, a2) == []
+
+
+def test_tell_them_no_after_a_decline_sends_the_polite_no_and_nothing_else(fk):
+    """A card he declined just now takes "Tell {person} no" (the polite no, under his signature) and nothing else:
+    not his words, nor Suslik's draft."""
+    a = asked(fk)
+    s, out = fk.call("POST", "/v1/asks/dismiss", {"asks": [a]})
+    assert s == 200 and out["dismissed"] == [a]
+    (s, out), _ = fk.decide(his_leaves(fk, a))
+    assert out["results"][0]["code"] == "declined" and answers(fk, a) == []
+    rb = fk.desk.refusal_body(fk.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+    (s, out), _ = fk.decide(fk.decision_leaves(a, kind="refusal", body_text=rb["text"], preview_text=rb["preview"]))
+    assert out["results"][0]["state"] == "queued", out
+    (it,) = answers(fk, a)
+    assert it["decision"]["sender"]["leaf"]["kind"] == "refusal" and it["rows"] == []
+
+
+def test_a_refusal_after_a_signer_run_reissues_the_same_decision(fk):
+    """The senders refuse an item whose slices a newer run superseded; desk-core re-queues his signed decision
+    unchanged, a bounded number of times, and logs each."""
+    a = asked(fk)
+    sends(fk, a)
+    (old,) = answers(fk, a)
+    fk.clock.t += 60_000
+    fk.release_run()
+    s, out = fk.notice("refused", a, code="older_than_head")
+    assert s == 200 and out["state"] == "reissued", out
+    new = answers(fk, a)[-1]
+    assert new["decision"] == old["decision"] and SND.check_outbound(new, sender_state(fk, a), SND.Ledger(),
+                                                                     fk.clock()).ok
+    assert fk.desk.db.one("SELECT COUNT(*) AS n FROM audit WHERE ask_id=? AND kind='message.sent'", a)["n"] == 1
+    for _ in range(D.MAX_REISSUES - 1):
+        assert fk.notice("refused", a, code="older_than_head")[1]["state"] == "reissued"
+    assert fk.notice("refused", a, code="older_than_head")[1]["state"] == "changed"     # he looks again instead
+    assert fk.notice("refused", "ak_" + "A" * 16, code="stale")[1]["state"] == "unknown"
+
+
+def test_a_signer_run_that_changes_the_facts_puts_the_card_back_and_never_sends(fk):
+    """He unticks the part after his Send, and the senders refuse the answer for what no re-issue fixes: the ask is his
+    again, with a card drafted from what the circle ticks now, and nothing more is queued or told."""
+    a = asked(fk)
+    sends(fk, a)
+    n = len(answers(fk, a))
+    fk.owner.commit("release", "policy.set3", f"policy:{fk.circle}",
+                    {"circle": fk.circle, "parts": [], "facts_off": None, "facts_on": None})
+    fk.clock.t += 120_000
+    fk.release_run()
+    s, out = fk.notice("refused", a, code="policy_part")
+    assert out["state"] == "changed", out
+    assert len(answers(fk, a)) == n
+    assert fk.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert fk.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "changed"
+    assert fk.desk.db.one("SELECT COUNT(*) AS n FROM released WHERE ask_id=?", a)["n"] == 0
+    assert any(e["kind"] == "changed" for e in fk.desk.events_after(0))
+    assert fk.desk.load_card(a) is not None
+
+
+def test_undo_until_the_slot(fk):
+    a = asked(fk)
+    sends(fk, a)
+    s, out = fk.call("POST", f"/v1/asks/{a}/undo", fk.signed([("release", "asks.undo", f"undo:{a}", {"ask": a})]))
+    assert s == 200 and out["decided"]["state"] == "undoing", out
+    assert fk.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "decided"
+    assert _outbound(fk)[-1]["type"] == "narrow"
+    s, out = fk.notice("undone", a)                       # desk-gate's word
+    assert s == 200 and out["state"] == "undone", out
+    assert fk.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert fk.desk.db.one("SELECT COUNT(*) AS n FROM released")["n"] == 0
+
+
+def test_a_refusal_after_the_copy_has_gone_puts_the_card_back(fk):
+    """desk-gate may refuse late (it was down at the slot): with the queued copy gone, the ask is open again with a
+    fresh card and he is told, never lost as "unknown"."""
+    a = asked(fk)
+    sends(fk, a)
+    s, ob = fk.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=fk.gate)
+    fk.call("GET", "/v1/outbound", query={"after": str(ob["cursor"]), "wait": "0"}, router=fk.gate)   # handled
+    slot = fk.slot_drawn(a)
+    fk.clock.t = slot + D.REISSUE_WINDOW_MS + 1
+    S.tick(fk.desk)
+    assert not os.listdir(os.path.join(fk.desk.open_dir, "out"))           # the copy has gone
+    s, r = fk.notice("refused", a, code="stale")
+    assert r["state"] == "changed", r
+    assert fk.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert fk.desk.load_card(a) is not None
+    assert any(e["kind"] == "changed" for e in fk.desk.events_after(0))
+
+
+def test_a_decision_is_good_for_24_hours_and_goes_at_once(fk):
+    """The senders refuse a decision older than 24 hours: desk-core refuses one a second past them, and one a second
+    inside them is queued with no slot and passes the senders' check."""
+    from core_desk import DAY_MS
+    a = asked(fk)
+    now = fk.clock()
+    (s, out), _ = fk.decide(his_leaves(fk, a), ts=now - DAY_MS - 1000)
+    assert s == 422 and out["code"] == "expired", out
+    assert answers(fk, a) == []
+    res, _ = sends(fk, a, ts=now - DAY_MS + 1000)
+    assert res["state"] == "queued" and res["slot_at"] is None, res
+    (it,) = answers(fk, a)
+    assert SND.check_outbound(it, sender_state(fk, a), SND.Ledger(), now).ok
+
+
+def test_after_his_sends_no_question_or_body_is_left_in_clear(fk):
+    """Two questions answered in his words, desk-gate acknowledging and sending them, and the slots past by the
+    re-issue window: no question, draft or body of his sits in clear anywhere under DATA_DIR/circles."""
+    from pathlib import Path
+    q1, q2 = "Where does Alex play on Sundays, Brindlemoor?", "And who coaches Alex at Brindlemoor?"
+    a1, a2 = asked(fk, q1), asked(fk, q2)
+    mine = "Sundays at the club with Jordan Placeholder, usually."
+    sends(fk, a1, mine)
+    sends(fk, a2)
+    s, ob = fk.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=fk.gate)
+    fk.call("GET", "/v1/outbound", query={"after": str(ob["cursor"]), "wait": "0"}, router=fk.gate)
+    for a in (a1, a2):
+        assert fk.notice("sent", a)[1]["state"] == "sent"
+    fk.clock.t += D.REISSUE_WINDOW_MS + D.OUTBOUND_KEEP_MS
+    S.tick(fk.desk)
+    secrets = [q1, q2, "Brindlemoor", mine, "Jordan Placeholder", SET3_ANSWER["text"]]
+    found = [(str(p.relative_to(fk.dir)), x) for p in Path(fk.dir).rglob("*") if p.is_file()
+             for x in secrets if x.encode() in p.read_bytes()]
+    assert found == []
+
+
+def test_an_automatic_answer_names_the_owners_switch_and_carries_its_rows(fk, monkeypatch):
+    """The automatic path as it stands: no card is drafted from a template any more, so a card never passes its
+    template rules (_auto_blocker) and no answer of his is a template proof (load_approval). Past those two, the item
+    handed to the senders names the switch he signed for the circle and carries the rows Suslik's draft was written
+    from, exactly."""
+    a = asked(fk)
+    fk.owner.commit("release", "auto_switch.set", f"auto:{fk.circle}:availability",
+                    {"circle": fk.circle, "intent": "availability", "on": True})
+    monkeypatch.setattr(S, "_auto_blocker", lambda card, v, circle: None)
+    monkeypatch.setattr(D, "load_approval", lambda desk, person: {"C": "00" * 32})
+    got = []
+    monkeypatch.setattr(SND, "auto_draft", lambda item, *rest: got.append(item))
+    r, o = fk.desk.db.one("SELECT * FROM asks WHERE id=?", a), fk.desk.read_open(a)
+    ctx = fk.desk.context_rows(r, o, fk.desk._parse_of_open(r, o))
+    assert ctx["current"] and ctx["rows"]
+    why, item = S.auto_item(fk.desk, r, fk.card(a)[0], o)
+    assert why is None and got == [item]
+    switch = SND.release_state(fk.owner.state()).auto_on(fk.circle, "availability")
+    assert item["switches"] == [switch["hash"]]
+    assert item["rows"] == ctx["rows"] and item["draft"] == o["suggestion"]["signed"]
