@@ -1054,9 +1054,11 @@ services:
     networks:
       mcp:
       egress:
+      # The Telegram backup and the add-ons' side reach it by an alias that exists on their own network only: plain
+      # `google-actions` may resolve to its `egress` address, where containers cannot reach each other.
       contacts:
-      # The add-ons' side reaches it by this alias, which exists on `addonmail` only: plain `google-actions` may resolve
-      # to its `egress` address, where containers cannot reach each other.
+        aliases:
+          - google-actions.contacts
       addonmail:
         aliases:
           - google-actions.addonmail
@@ -1169,7 +1171,7 @@ services:
       RCLONE_BIN: /usr/local/bin/rclone
       RCLONE_CONFIG: ${DATA_DIR}/media/config/rclone.conf
       # the contact sync's Google Contacts calls (bin/sync-google-contacts.py); it holds no Google credential
-      GOOGLE_ACTIONS_URL: http://google-actions:8000
+      GOOGLE_ACTIONS_URL: http://google-actions.contacts:8000   # its alias on `contacts` alone
       TZ: ${OWNER_TZ:-UTC}
     volumes:
       - *config

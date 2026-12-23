@@ -723,6 +723,10 @@ def test_networks_are_split():
     assert members("contacts") == {"google-actions", "telegram-backup"}
     assert SERVICES["google-actions"]["environment"]["GOOGLE_ACTIONS_CONTACTS_NET"] == \
         nets["contacts"]["ipam"]["config"][0]["subnet"]
+    # by an alias on that network alone, like the add-ons below: both are on egress too, and the contact sync got that
+    # address and was skipped every day
+    assert SERVICES["google-actions"]["networks"]["contacts"]["aliases"] == ["google-actions.contacts"]
+    assert SERVICES["telegram-backup"]["environment"]["GOOGLE_ACTIONS_URL"] == "http://google-actions.contacts:8000"
     # the add-ons' trusted side reaches google-actions' add-on mail operations, and only those (google-actions/addonmail.py);
     # never the assistant, never a sandbox
     assert members("addonmail") == {"google-actions", "scheduler", "suslik-connect"}
