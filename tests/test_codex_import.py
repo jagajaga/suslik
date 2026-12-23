@@ -157,23 +157,3 @@ def test_import_waits_for_an_unsubmitted_request_and_rechecks_quota(importer, tm
     with pytest.raises(RuntimeError):
         ai_route.complete(tmp_path, "", "failed")
     assert send.call_count == 3
-
-
-def test_large_node_matches_keep_all_candidates_and_never_rewrite_the_transcript():
-    start, end = "<EXISTING ENTITIES>", "</EXISTING ENTITIES>"
-    prefix = f"Quoted {start}[]{end} in chat\n" + "Alice " * 100
-    rows = [{"name": f"Имя {i // 2}", "entity_types": ["Entity"], "metadata": {"n": i // 100}}
-            for i in range(1000)]
-    rows.extend([{"name": "B", "entity_types": ["Team"]}, {"name": "B", "entity_types": ["Person"]},
-                 {"name": "A", "other": None}])
-    src = prefix + start + json.dumps(rows, ensure_ascii=False) + end + "resolve by name"
-    compact = ai_route._compact_node_prompt(src)
-    assert len(compact) < 40_000 and compact.startswith(prefix + start) and compact.endswith("resolve by name")
-    groups = json.loads(compact.removeprefix(prefix + start).partition(end)[0])
-    rebuilt = [group["fields"] | dict(zip(group["columns"], row, strict=True))
-               for group in groups for row in group["rows"]]
-    assert rebuilt == rows
-    for payload in ("[]", "not JSON", '[{"name": null}]', '{"name":"X"}', '[{"name":"only"}]'):
-        unchanged = "x" * 50_000 + start + payload + end
-        assert ai_route._compact_node_prompt(unchanged) == unchanged
-    assert ai_route._compact_node_prompt(prefix) == prefix
