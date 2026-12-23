@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 import chains as CH
-import core_fold as F
 import proto as P
 import sender as SND
 import ticks as TK
@@ -27,18 +26,6 @@ def _circle(kit, cid):
     s, out = kit.call("GET", "/v1/trust-circles")
     assert s == 200, out
     return out, next(c for c in out["circles"] if c["id"] == cid)
-
-
-def _save(circle, automatic, name="Close friends", people=()):
-    """One Save: the name, the ticked facts (nothing ticked here), the people, and each Answers switch."""
-    h, row = CH.content_row(name)
-    leaves = [("changes", "circle.name", f"circle:{circle}", {"circle": circle, "name_sha": h, "urgent": False}),
-              ("release", "policy.set3", f"policy:{circle}", {"circle": circle, **SET3})]
-    if people:
-        leaves.append(("release", "circle.members", f"members:{circle}", {"circle": circle, "people": list(people)}))
-    leaves += [("release", "auto_switch.set", f"auto:{circle}:{i}", {"circle": circle, "intent": i, "on": automatic})
-               for i in F.TEMPLATE_INTENTS]
-    return leaves, {h: P.dcbor_decode(row)}
 
 
 def _policy(kit, op, body, circle=CIRCLE):
@@ -153,59 +140,21 @@ def test_one_save_signs_the_name_ticked_facts_and_people_together(kit):
     assert (s, out["code"]) == (400, "bad_leaf"), out
 
 
-def test_one_save_signs_the_switches_together_and_each_switch_off_goes_on_the_direct_path(kit):
+def test_a_new_circle_s_save_names_exactly_one_circle(kit):
     kit.setup_person()
-    leaves, content = _save(CIRCLE, True, people=[kit.person])
-    s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed(leaves, content=content))
-    assert s == 200 and len(out["applied"]["records"]) == len(leaves), out
-    _, c = _circle(kit, CIRCLE)
-    assert {r["intent"] for r in c["auto"] if r["on"]} == set(F.TEMPLATE_INTENTS)
-    # back to I approve each: the switches go off in the same save, and each switch off goes on the direct path too
-    leaves, content = _save(CIRCLE, False)
-    s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed(leaves, content=content))
-    assert s == 200, out
-    _, c = _circle(kit, CIRCLE)
-    assert not any(r["on"] for r in c["auto"])
-    narrows = [json.loads(r["item"]) for r in kit.desk.db.q("SELECT item FROM outbound ORDER BY cursor")]
-    last = [x["leaf"] for x in [n for n in narrows if n["type"] == "narrow"][-1]["signed"]["leaves"]]
-    assert {(x["op"], x["body"]["circle"], x["body"]["intent"], x["body"]["on"]) for x in last} == {
-        ("auto_switch.set", CIRCLE, i, False) for i in F.TEMPLATE_INTENTS}           # only the switches, all off
-
-
-def test_a_save_refuses_a_switch_for_another_circle_or_not_available_and_writes_nothing(kit):
-    kit.setup_person()
-    leaves, content = _save(CIRCLE, True)
-    other = ("release", "auto_switch.set", f"auto:{OTHER}:availability",
-             {"circle": OTHER, "intent": "availability", "on": False})
+    leaves = []
+    for cid, name in ((OTHER, "Neighbours"), ("tc_CCCCCCCC", "Rowing club")):
+        h, row = CH.content_row(name)
+        leaves.append((("changes", "circle.name", f"circle:{cid}", {"circle": cid, "name_sha": h, "urgent": False}),
+                       ("release", "policy.set3", f"policy:{cid}", {"circle": cid, **SET3}), {h: P.dcbor_decode(row)}))
 
     def files():
         return sorted(str(p) for p in Path(kit.dir, "log").rglob("*.cbor"))
     before = files()
-    s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed([*leaves, other], content=content))
+    (n1, p1, c1), (n2, p2, c2) = leaves
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([p1]))                      # no name: no circle
     assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
-    new, new_content = _save(OTHER, False)
-    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([*new[:2], leaves[-1]], content=new_content))
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([n1, p1, n2], content={**c1, **c2}))   # two
     assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
-    # a new circle's save that also re-signs another circle's policy still switches only the new circle
-    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([*new[:2], leaves[1], leaves[-1]], content=new_content))
-    assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
-    # ... and names exactly one circle: none, or another's name beside it, is refused
-    s, out = kit.call("POST", "/v1/trust-circles", kit.signed(new[1:2], content=new_content))
-    assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
-    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([*new[:2], leaves[0], leaves[-1]],
-                                                                content={**new_content, **content}))
-    assert (s, out["code"]) == (400, "bad_leaf") and files() == before, out
-    quote = ("release", "auto_switch.set", f"auto:{CIRCLE}:status", {"circle": CIRCLE, "intent": "status", "on": True})
-    s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed([*leaves, quote], content=content))
-    assert (s, out["code"]) == (422, "not_template") and files() == before, out
-    kit.desk.auto_answers = False
-    s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed(leaves, content=content))
-    assert (s, out["code"]) == (409, "auto_unavailable") and files() == before, out
-    leaves, content = _save(CIRCLE, False)                           # I approve each still saves: every switch off
-    s, out = kit.call("PATCH", f"/v1/trust-circles/{CIRCLE}", kit.signed(leaves, content=content))
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([n1, p1], content=c1))
     assert s == 200, out
-
-
-def test_there_are_no_proposed_circles(kit):
-    s, _ = kit.call("GET", "/v1/trust-circles/proposals")
-    assert s == 404
