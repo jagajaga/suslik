@@ -501,19 +501,33 @@ def live_files(s: dict[str, str], d: Path) -> list[tuple[str, Path]]:
     return out
 
 
-def _episodes_in(path: Path) -> tuple[int, str | None]:
-    """How many episodes a pass's output says it started, and the day of the last one. Nothing else is kept."""
-    n, day = 0, None
+# Telegram and WhatsApp report completed batches. Gmail only confirms writes at the end of a shard.
+BATCH_WRITES = re.compile(rb"^  .+\): ingested (\d{1,12})(?: of \d+|(?:, skipped \d+)? \(watermark -> )")
+FINAL_WRITES = re.compile(rb"^(?:done: (\d{1,12}) episode\(s\)|aborted: stopped after (\d{1,12})) ingested\b")
+
+
+def _episodes_in(path: Path) -> tuple[int, str | None, bool]:
+    """Only feeder acknowledgements count. The bullet before sink.add indicates work in flight."""
+    n, day, active = 0, None, False
     try:
         with open(path, "rb") as f:
             for line in f:
-                m = EPISODE_LINE.match(line)
-                if m:
-                    n += 1
+                if not line.endswith(b"\n"):
+                    break
+                if m := EPISODE_LINE.match(line):
+                    active = True
                     day = m.group(1).decode() if m.group(1) else day
+                elif m := FINAL_WRITES.match(line):
+                    return int(m.group(1) or m.group(2)), day, False   # includes earlier batches
+                elif m := BATCH_WRITES.match(line):
+                    n += int(m.group(1))
+                    active = False
+                elif line.lstrip().startswith((b"! ", b"~ paused at ", b"fastpath skip ", b"gmail-feeder:",
+                                               b"done:", b"abort:", b"Traceback ", b"Error response from daemon:")):
+                    active = False
     except OSError:
-        pass
-    return n, day
+        return 0, None, False
+    return n, day, active
 
 
 def live(s: dict[str, str], d: Path, now: float) -> dict:
@@ -522,6 +536,8 @@ def live(s: dict[str, str], d: Path, now: float) -> dict:
     output grew by since the last (live.json); the first call only takes the baseline."""
     with _locked(d):
         prev = _load_json(d / "live.json")
+        if prev.get("version") != 2:  # earlier live files counted attempts, including failed writes
+            prev = {}
         seen = prev.get("files") if isinstance(prev.get("files"), dict) else {}
         sends = [e for e in prev.get("sends") or []
                  if isinstance(e, list) and len(e) == 3 and 0 <= now - _float(e[0], -1e18) <= 86400]
@@ -536,17 +552,18 @@ def live(s: dict[str, str], d: Path, now: float) -> dict:
                 continue
             old = seen.get(str(f)) if isinstance(seen.get(str(f)), dict) else None
             if old and _float(old.get("mtime"), 0.0) == mtime:
-                n, day = int(old.get("n") or 0), old.get("day")
+                n, day, active = int(old.get("n") or 0), old.get("day"), old.get("active")
             else:
-                n, day = _episodes_in(f)
-            files[str(f)] = {"mtime": mtime, "n": n, "day": day}
+                n, day, active = _episodes_in(f)
             was = int(old.get("n") or 0) if old else 0
             grew = n - was if n >= was else n            # a shard's log started over for the next run
             if grew > 0 and not first:
                 sends.append([now, src, grew])
-            if n:
-                last_at = max(last_at or 0.0, mtime)
-            if now - mtime <= LIVE_ACTIVE_S:
+            written = mtime if grew else (old or {}).get("written")
+            files[str(f)] = {"mtime": mtime, "n": n, "day": day, "active": active, "written": written}
+            if written:
+                last_at = max(last_at or 0.0, written)
+            if active and now - mtime <= LIVE_ACTIVE_S:
                 e = sending.setdefault(src, {"source": src, "passes": 0, "episodes": 0, "day": None, "_t": 0.0})
                 e["passes"] += 1
                 e["episodes"] += n
@@ -567,13 +584,14 @@ def live(s: dict[str, str], d: Path, now: float) -> dict:
             "per_hour": {"last_hour": hour, "last_day": round(day_total / 24, 1)},
             "updated": int(now),
         }
-        _save_json(d / "live.json", {"at": now, "files": files, "sends": sends, "view": view})
+        _save_json(d / "live.json", {"version": 2, "at": now, "files": files, "sends": sends, "view": view})
         return view
 
 
 def live_view(d: Path, now: float) -> dict | None:
     """The live part as the last `live` call left it; None when it is older than a few minutes (not running)."""
-    v = _load_json(d / "live.json").get("view")
+    snapshot = _load_json(d / "live.json")
+    v = snapshot.get("view") if snapshot.get("version") == 2 else None
     return v if isinstance(v, dict) and now - _float(v.get("updated"), 0.0) <= 300 else None
 
 

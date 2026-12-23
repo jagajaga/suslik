@@ -102,6 +102,14 @@ def test_missing_usage_stops_import_before_inference_but_not_chat(importer, tmp_
             monkeypatch.delenv("FEEDER_LLM_PROVIDER")
             assert ai_route.complete(tmp_path, "", "chat")["text"] == "reply"
             handler.assert_called_once()
+            handler.side_effect = ValueError()
+            prompt = {"generation": ROUTE["generation"], "prompt": "history"}
+            assert ai_route.request(importer, prompt) == {}
+            assert 0 < ai_route.request(importer, prompt)["retry_after"] <= 60
+            assert handler.call_count == 2
+            server.route.write_text(json.dumps(dict(ROUTE, generation="next")))
+            handler.side_effect = None
+            assert ai_route.request(importer, dict(prompt, generation="next"))["text"] == "reply"
         finally:
             server.shutdown()
             thread.join()
@@ -134,3 +142,18 @@ def test_status_next_and_shell_guard_follow_the_current_week(importer, tmp_path)
     refreshed = json.loads((tmp_path / "status.json").read_text())
     assert refreshed["state"] == "importing" and refreshed["cap"] == {"share": 0.85}
     assert refreshed["spent"] == {"share": 0.32}
+
+
+def test_import_waits_for_an_unsubmitted_request_and_rechecks_quota(importer, tmp_path, monkeypatch):
+    cap = Mock()
+    sleep = Mock()
+    send = Mock(side_effect=[{"retry_after": 56}, dict(ROUTE, text="ok"), {}])
+    monkeypatch.setattr(ai_route, "request", send)
+    monkeypatch.setattr(ai_route, "check_import_cap", cap)
+    monkeypatch.setattr(time, "sleep", sleep)
+    assert ai_route.complete(tmp_path, "", "sample")["text"] == "ok"
+    sleep.assert_called_once_with(56.1)
+    assert cap.call_count == 2 and send.call_args_list[0] == send.call_args_list[1]
+    with pytest.raises(RuntimeError):
+        ai_route.complete(tmp_path, "", "failed")
+    assert send.call_count == 3

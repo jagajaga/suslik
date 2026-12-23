@@ -69,11 +69,16 @@ class Worker(socketserver.StreamRequestHandler):
                     self.wfile.write(json.dumps(answer).encode() + b"\n")
                     return
                 prompt = request["prompt"]
-                if (self.server.paused_until < time.monotonic() and route["generation"] == request["generation"]
-                        and isinstance(prompt, str) and prompt):
+                if route["generation"] == request["generation"] and isinstance(prompt, str) and prompt:
+                    remaining = self.server.paused_until - time.monotonic()
+                    if remaining > 0 and getattr(self.server, "paused_generation", None) == route["generation"]:
+                        # This request never reached the provider. Let importers wait outside the slot and switch lock.
+                        self.wfile.write(json.dumps({"retry_after": remaining}).encode() + b"\n")
+                        return
                     try:
                         answer = call(self.server.container, route, prompt)
                     except (OSError, ValueError, subprocess.SubprocessError):
+                        self.server.paused_generation = route["generation"]
                         self.server.paused_until = time.monotonic() + 60
         except (ValueError, KeyError, TypeError, OSError):
             pass

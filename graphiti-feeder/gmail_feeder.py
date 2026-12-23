@@ -154,7 +154,7 @@ def _llm_complete(prompt: str, env) -> str:
     model = F.extraction_model(env)
     if provider == "gateway":
         import ai_route
-        return ai_route.complete(ai_route.state_dir(env), "", prompt, {"type": "object"})["text"]
+        return ai_route.complete(ai_route.state_dir(env), "", prompt, {"type": "object"}, env=env)["text"]
     if provider == "claude-subscription":     # the owner's subscription, under the feeders' cap
         import subscription_llm
         return subscription_llm.complete_sync(prompt, env, model)
