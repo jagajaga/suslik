@@ -210,8 +210,7 @@ export class OpenClawClient extends EventEmitter {
       const hello = await this.rawRequest(ws, 'connect', {
         minProtocol: 4, maxProtocol: 4,
         client: { id: CLIENT.id, version: CLIENT.version, platform: CLIENT.platform, mode: CLIENT.mode, deviceFamily: CLIENT.deviceFamily, displayName: CLIENT.displayName },
-        // Without this capability OpenClaw silently omits live tool events for our runs.
-        role: 'operator', scopes: SCOPES, caps: ['tool-events'], auth,
+        role: 'operator', scopes: SCOPES, caps: [], auth,
         device: { id: id.deviceId, publicKey: id.pub, signature, signedAt: ts, nonce },
       }, 20_000);
       const newToken = hello?.auth?.deviceToken;

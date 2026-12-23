@@ -107,12 +107,6 @@ export function toolStep (name, args) {
   const lower = tool.toLowerCase();
   const step = (kind, label) => ({ kind, label: sanitizeLabel(label) || fallbackLabel(kind) });
   switch (lower) {
-    case 'suslik_widget':
-    case 'openclaw.suslik_widget':
-    case 'openclaw_direct.suslik_widget':
-      return step('tool', 'Creating a widget');
-    case 'exec_command':
-    case 'functions.exec':
     case 'exec':
     case 'bash': {
       // The bot's own title says what the command does; the kind stays a command (no guessing from its words).

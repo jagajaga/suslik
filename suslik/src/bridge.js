@@ -938,7 +938,6 @@ export class Bridge extends EventEmitter {
       case 'session.message': {
         const chat = this.store.chatByKey(p.sessionKey);
         if (chat && !chat.deleted) {
-          this.onActivityRow(chat, p);
           const msg = this.ingestRow(chat, p.message);
           const run = p.message?.__openclaw?.runId && this.runs.get(p.message.__openclaw.runId);
           if (run && msg && p.message.role === 'assistant' && run.msgId === msg.id) {
@@ -972,33 +971,6 @@ export class Bridge extends EventEmitter {
       }
       default:
         break;
-    }
-  }
-
-  /** Some runtimes publish a tool only in a live transcript row. Never start a run from
-   * a row, replay history, or forward arguments, tool output or private reasoning blocks.
-   * The call id joins these rows to the same steps as the structured event stream. */
-  onActivityRow (chat, p) {
-    const row = p.message;
-    const runId = row?.__openclaw?.runId || p.runId;
-    const run = this.activity.runs.get(runId);
-    if (!run || run.chatId !== chat.id || run.phase === 'done' || p.isHeartbeat || row?.__openclaw?.isHeartbeat) return;
-    if (p.runId && p.runId !== runId) return;
-    const at = Number(p.ts) || Date.now();
-    if (row?.role === 'toolResult' && row.toolCallId) {
-      this.activity.toolEnd(runId, { toolCallId: row.toolCallId, isError: row.isError === true }, at);
-      return;
-    }
-    if (row?.role !== 'assistant' || !Array.isArray(row.content)) return;
-    // A row can follow its richer tool event or arrive twice. Don't restart
-    // commentary for a tool already on screen or overwrite its live label.
-    const known = row.content.some((b) => b?.type === 'toolCall' && run.byTool.has(b.id));
-    for (const b of row.content) {
-      if (!known && b?.type === 'text' && isCommentary(b) && !isStatusNotice(b) && typeof b.text === 'string') {
-        this.activity.thinking(runId, chat.id, b.text, at);
-      } else if (b?.type === 'toolCall' && b.id && typeof b.name === 'string') {
-        this.activity.toolStart(runId, chat.id, { toolCallId: b.id, parentToolCallId: b.parentToolCallId, name: b.name }, at);
-      }
     }
   }
 
