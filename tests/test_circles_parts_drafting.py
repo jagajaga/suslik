@@ -217,6 +217,14 @@ def test_a_ticked_topic_brings_every_fact_but_passwords_and_logins(p, never, rea
         FACTS.pop("u9")
 
 
+def test_graph_tools_and_the_front_desk_agree_on_what_a_ticked_topic_brings():
+    """The app's checkboxes (graph-tools) and what is signed and checked (the front desk) follow one list."""
+    C = EX.contours_rule()
+    assert C.WITH_TOPIC == TK.WITH_TOPIC == {"money", "health", "beliefs"}
+    for never in ([], ["money"], ["credentials"], ["credentials", "money"], ["something_new"]):
+        assert C.starts_unticked(never) is TK.starts_unticked(never) is bool(set(never) - C.WITH_TOPIC)
+
+
 def test_someone_in_two_circles_gets_the_union_each_circle_by_its_own_lists(p):
     """Circles are equal selections of facts. Someone in a tennis circle (the coach lesson unticked, the dues ticked
     by themselves) and a Northwind circle gets what each one ticks, every fact by the lists of the circle it comes

@@ -166,14 +166,6 @@ def part_setup(tmp):
     return API.CirclesApi(str(tmp), FakeTexts({("edge", k): t for k, t in PART_TEXT.items()}), FakePeople())
 
 
-def test_graph_tools_and_the_front_desk_agree_on_what_a_ticked_topic_brings():
-    import contour_label
-    import ticks
-    assert C.WITH_TOPIC == ticks.WITH_TOPIC and C.WITH_TOPIC < set(contour_label.NEVER_IDS)
-    for never in ([], ["money"], ["credentials"], ["credentials", "money"], ["something_new"]):
-        assert C.starts_unticked(never) is ticks.starts_unticked(never) is bool(set(never) - C.WITH_TOPIC)
-
-
 def test_a_parts_facts_come_newest_first_a_page_at_a_time_with_their_private_flag(tmp_path):
     api = part_setup(tmp_path)
     first = api.part_facts(A, "", 2)
