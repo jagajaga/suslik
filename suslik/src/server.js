@@ -188,7 +188,7 @@ export function buildInternalServer ({ auth, bridge, pairing = null, setupLinks 
 // A /pair link carries the pairing code in its query: the request log keeps the path and drops the query (contract §5),
 // both in the request line and in any message that quotes the URL (a 404 names the route it did not find). So does
 // Google's answer to "Link account" (its code), and the setup page's one-time Google link (its token).
-const PAIR_QUERY = /(\/pair[^\s?]*|\/api\/v1\/connect\/[a-z]+\/(?:callback|from-setup))\?\S*/g;
+const PAIR_QUERY = /(\/oauth\/mcp\/callback|\/pair[^\s?]*|\/api\/v1\/connect\/[a-z]+\/(?:callback|from-setup))\?\S*/g;
 const redactPairQuery = (s) => (typeof s === 'string' ? s.replace(PAIR_QUERY, '$1') : s);
 function loggerOptions (log) {
   if (!log) return false;
@@ -369,6 +369,37 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   registerGoogleSetupLink(app, connect, setupLinks);
   // A connector's OAuth sign-in comes back here, the same way (connectors.js).
   registerConnectorCallback(app, connectors);
+
+  // A phone browser returns here without an app session. Only OpenClaw can
+  // validate the single-use state and finish the exchange for its requester.
+  app.get('/oauth/mcp/callback', { exposeHeadRoute: false }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer')
+      .header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'").type('text/plain; charset=utf-8');
+    auth.checkRate(req.ip);
+    const retry = 'Sign-in did not finish. Ask for a new sign-in button in the same Suslik chat.';
+    const { state, code, error, iss } = req.query;
+    if (Buffer.byteLength(req.url) > 8192 || typeof state !== 'string' || !state ||
+        (code != null) === (error != null) || typeof (code ?? error) !== 'string' || !(code ?? error) ||
+        (iss != null && typeof iss !== 'string')) return reply.code(400).send(retry);
+    try {
+      const url = new URL('/oauth/mcp/callback', bridge.oc.url);
+      url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+      url.searchParams.set('state', state);
+      if (code) url.searchParams.set('code', code);
+      if (error) url.searchParams.set('error', error);
+      if (iss) url.searchParams.set('iss', iss);
+      const response = await fetch(url, {
+        headers: { 'X-Forwarded-For': req.ip, 'X-Forwarded-Proto': 'https' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(30000)
+      });
+      await response.body?.cancel();
+      if (response.status === 200) return 'Connected. Return to Suslik and continue in the same chat.';
+      return reply.code(response.status === 404 ? 404 : 400).send(retry);
+    } catch {
+      return reply.code(502).send(retry);
+    }
+  });
 
   // The QR code's landing page: static, never reads or spends the code (a link preview must not).
   app.get('/pair', async (req, reply) => {
