@@ -27,6 +27,7 @@ class SortModel(L.Model):
     def __init__(self, answers=None, off=()):
         super().__init__("anthropic", "claude-haiku-5-5")
         self.answers, self.off, self.requests = dict(answers or {}), set(off), []
+        self.cost = COST
 
     def call(self, system, user, schema, max_tokens=400):
         self.requests.append({"system": system, "user": user, "schema": schema})
@@ -36,7 +37,7 @@ class SortModel(L.Model):
                 out[i] = "Tennis | 9 | none"
                 continue
             out[i] = next((a for w, a in self.answers.items() if w in text), "none | 3 | none")
-        return out, COST
+        return out, self.cost
 
     def asked(self):
         return [t for r in self.requests for t in re.findall(r"^\[[a-z]+\] (.*)$", r["user"], re.M)]
@@ -135,17 +136,18 @@ def test_an_answer_off_the_form_is_asked_again_and_never_guessed(tmp_path):
 def test_the_budget_over_all_runs_stops_the_sorting_and_says_so(tmp_path, monkeypatch):
     facts = corpus(noise=4) + [fact(f"m{i:03d}", f"Something else came up, {i}", None, np.random.default_rng(i),
                                     (f"e_m{i}", None)) for i in range(60)]
-    s = SortModel()
-    probe = FS.Sorter(s, store(tmp_path))
-    monkeypatch.setattr(FS, "TOTAL_USD", probe.per_call(2) * 2.5)
+    s, s2 = SortModel(), SortModel()
+    cost = s.cost = s2.cost = FS.Sorter(s, store(tmp_path)).per_call(2)    # each call costs what is reckoned
+    monkeypatch.setattr(FS, "TOTAL_USD", cost * 2.5)
     st = job(tmp_path, facts, s, sorting="all").run()
-    assert len(s.requests) == 2 and "budget" in st["sorting"]["stopped"]
-    assert st["sorting"]["left"] > 0 and store(tmp_path).meta(FS.SPENT) == pytest.approx(2 * COST)
+    # one call, or two (a second is started only while the first's dollars are not yet booked): never a third
+    assert len(s.requests) in (1, 2) and "budget" in st["sorting"]["stopped"] and st["sorting"]["left"] > 0
     assert any("sorting stopped" in n for n in st["sorting"]["notes"])
-    # another run starts from what every run spent: nothing more fits
-    s2 = SortModel()
+    # another run starts from what every run spent: two calls fit in all, and the dollars never pass the budget
     st = job(tmp_path, facts, s2, sorting="all").run()
-    assert s2.requests == [] and "budget" in st["sorting"]["stopped"]
+    assert len(s.requests) + len(s2.requests) == 2 and "budget" in st["sorting"]["stopped"]
+    spent = store(tmp_path).meta(FS.SPENT)
+    assert spent == pytest.approx(2 * cost) and spent <= FS.TOTAL_USD
 
 
 def test_a_fact_whose_text_changed_is_asked_again_and_no_other(tmp_path):
