@@ -1318,6 +1318,23 @@ def test_hours_go_only_to_someone_who_may_hear_the_city(scene):
     assert row_code(scene, *scene.rows(hours=True)) == "row_precision"
 
 
+def test_an_override_with_an_unknown_placeholder_is_ignored():
+    """The owner's wording of the polite no may name only what the code supplies ({owner}): one that names anything
+    else is ignored and the pack's sentence goes instead, on both sides alike (render._T)."""
+    assert R.render_refusal("en", {"en": {"refusal": "{owner} is away."}}, "Alex", "en") == ("Alex is away.",) * 2
+    assert R.render_refusal("en", {"en": {"refusal": "{owner} {secret}"}}, "Alex", "en") == \
+        ("Alex can't answer this one.",) * 2
+
+
+def test_the_polite_no_is_in_the_askers_language_and_its_preview_in_the_owners():
+    """One render makes the asker's body and the owner's preview, each in its own language and in canonical form; an
+    asker's language without a pack gets the owner's (render.body_lang)."""
+    body, preview = R.render_refusal(R.body_lang("en-GB", "ru"), {}, "Alex", "ru")
+    assert (body, preview) == ("Alex can't answer this one.", "Alex не может ответить на этот вопрос.")
+    assert CN.canonical(body, ["en", "ru"]) == body and CN.canonical(preview, ["ru"]) == preview
+    assert R.body_lang("xx", "ru") == "ru"
+
+
 def test_a_row_past_not_after_or_older_than_the_head_is_refused(scene):
     rows = scene.rows()
     assert row_code(scene, *rows, now=NOW + 3 * HOUR) == "stale"

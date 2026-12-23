@@ -410,6 +410,11 @@ MUTANTS = [
      '"row", item["manifest"]["obj"], item["manifest"]["sig"]) else '
      '_signed(item.get("manifest"), "manifest", rel, "day-signer")',
      ['test_a_forged_component_signature_is_refused_on_every_signed_input']),
+    ("an override's placeholders are not checked", "render.py",
+     "        if not isinstance(tpl, str) or any(m not in vals for m in _PH.findall(tpl)):",
+     "        if not isinstance(tpl, str):", ["test_an_override_with_an_unknown_placeholder_is_ignored"]),
+    ("the polite no goes in the owner's language", "render.py", '    for cand in (asked, (asked or "").split("-")[0]):',
+     "    for cand in ():", ["test_the_polite_no_is_in_the_askers_language_and_its_preview_in_the_owners"]),
     ("hours show for a country", "render.py", 'return rank("whereabouts", where) >= rank("whereabouts", "city")',
      'return rank("whereabouts", where) >= 1', ["test_hours_go_only_to_someone_who_may_hear_the_city"]),
     ("a reading at the calendar's end passes", "render.py",
