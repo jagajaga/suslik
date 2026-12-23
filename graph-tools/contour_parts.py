@@ -44,6 +44,11 @@ waits for the next run: names are not made, facts stay unasked, and the status s
 refused: parts.json is written all the same (it is written before the sorting starts), so he can confirm the parts;
 their facts stay unasked, and desk-export signs nothing unasked.
 
+Before its rows are written, the pass sorts the current facts it left in no part (fact_sorting.py): each into the part
+it is about where that is also its nearest, else into one more part, Everything else, with a score and private
+categories, on DESK_LLM_API_KEY alone under its own budget over all runs. Only once a run by hand (`contour_label.py
+sort`) has ended with nothing left; until then none is asked, and a fact not sorted is in no part.
+
 Then the pass scores how much each new fact matters (fact_importance.py, under its own budget over all runs), on the
 same store and model, before the snapshot is published.
 
@@ -73,6 +78,7 @@ import numpy as np
 import contour_label as L
 import contours as C
 import fact_importance as FI
+import fact_sorting as FS
 import rawindex as R
 
 
@@ -549,7 +555,8 @@ COUNT = f"MATCH ()-[r:RELATES_TO]->() WHERE {FACT_FILTER} RETURN count(r) AS n"
 SAMPLE = f"MATCH ()-[r:RELATES_TO]->() WHERE {FACT_FILTER} AND r.uuid STARTS WITH $head RETURN r.fact_embedding AS emb"
 FACTS = (f"MATCH (a:Entity)-[r:RELATES_TO]->(b:Entity) WHERE {FACT_FILTER} RETURN r.uuid AS key, r.group_id AS g, "
          "r.fact AS text, toString(coalesce(r.valid_at, r.created_at)) AS at, a.uuid AS a, b.uuid AS b, "
-         "a.canonical_id AS ac, a.person_id AS ap, b.canonical_id AS bc, b.person_id AS bp, r.fact_embedding AS emb")
+         "a.canonical_id AS ac, a.person_id AS ap, b.canonical_id AS bc, b.person_id AS bp, r.fact_embedding AS emb, "
+         "r.name AS name, r.expired_at IS NULL AS current")
 
 WORK_PARTS = """
 CREATE TABLE IF NOT EXISTS fact_check (sha256 TEXT PRIMARY KEY, tier INTEGER NOT NULL, never TEXT NOT NULL,
@@ -571,6 +578,8 @@ class Facts:
     ends: np.ndarray               # entity numbers, -1: none
     x: np.ndarray
     projection: Projection | None
+    calls: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))     # a call record (fact_importance)
+    current: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))   # not replaced (expired_at unset)
 
 
 def read_facts(graph, sources) -> Facts:
@@ -587,7 +596,7 @@ def read_facts(graph, sources) -> Facts:
     del sample
     width = proj.basis.shape[1]
     x = np.empty((max(n0, 1), width), dtype=np.float32)
-    keys, shas, texts, at, src, others, ends, entity = [], [], [], [], [], [], [], {}
+    keys, shas, texts, at, src, others, ends, entity, calls, current = [], [], [], [], [], [], [], {}, [], []
     batch = []
 
     def flush():
@@ -612,21 +621,28 @@ def read_facts(graph, sources) -> Facts:
         src.append(sources.of(r.get("g") or ""))
         others.append(L.graph_names_others(r))
         ends.append([entity.setdefault(e, len(entity)) if e else -1 for e in (r.get("a"), r.get("b"))])
+        calls.append(FI.call_record(r.get("name")))
+        current.append(r.get("current") is not False)
         batch.append(np.asarray(emb, dtype=np.float32))
         if len(batch) >= 2000:
             flush()
     flush()
     return Facts(keys, shas, texts, np.asarray(at, dtype=np.int64), src, np.asarray(others, dtype=bool),
-                 np.asarray(ends, dtype=np.int32).reshape(-1, 2), x[:len(keys)], proj)
+                 np.asarray(ends, dtype=np.int32).reshape(-1, 2), x[:len(keys)], proj, np.asarray(calls, dtype=bool),
+                 np.asarray(current, dtype=bool))
 
 
 class Job:
     def __init__(self, graph, model, sources, circles: Path = L.CIRCLES_DIR, state: Path = L.STATE_DIR,
                  owner: str = "", lang: str = "en", vault=L.VAULT_DIR, embed=embed_texts, run_usd: float = RUN_USD,
                  day_usd: float = DAY_USD, seconds: int = SECONDS, workers: int = WORKERS, clock=time.time,
-                 importance: bool = True):
+                 importance: bool = True, sorting: str = "new", sort_model=None):
         self.graph, self.model, self.sources = graph, model, sources
         self.importance = importance
+        # the facts in no part (fact_sorting.py): "all" sorts them all (by hand: `contour_label.py sort`), "new" only
+        # once such a run has ended with nothing left (the daily pass), "" none; on DESK_LLM_API_KEY alone, or
+        # `sort_model`
+        self.sorting, self.sort_model = sorting, sort_model
         self.circles, self.labels_dir, self.state = Path(circles), Path(circles) / "labels", Path(state)
         self.owner, self.lang = owner or "the owner", lang
         self.vault = Path(vault) if vault else None
@@ -672,6 +688,14 @@ class Job:
         # fails) never keeps them from him; their facts stay unasked until it runs
         parts = [{"id": pid, "name": named[pid]["name"], "description": named[pid]["description"],
                   "facts": cl.sizes[p]} for p, pid in enumerate(ids) if pid in named]
+        # Everything else (fact_sorting.py): the same id every pass, made by the first sorting run, listed last
+        other = self.work.meta(FS.ELSE_ID)
+        if other is None and self.sorting == "all":
+            other = stable_ids(np.zeros(0, np.int64), [], {}, 1, taken=set(defs.contours) | set(named) | set(ids))[0]
+            self.work.set_meta(FS.ELSE_ID, other)
+        if other is not None:
+            parts.append({"id": other, "name": FS.EVERYTHING_ELSE, "description": FS.EVERYTHING_ELSE_ABOUT,
+                          "facts": 0})
         L.write_json(self.labels_dir / "parts.json", {"v": 1, "made": L.now_s(), "parts": parts})
         # what each part's facts are labelled with: its id, through his merges; none when he deleted it or it has no
         # name yet (a name is what the gateway needs to add it)
@@ -684,7 +708,11 @@ class Job:
         checked = self.check(facts, cl, target, start, budget)
         units = self.units(facts.projection, cl.centroids, target)
         self.charge()
-        wrote = self.write_rows(defs, facts, cl, target, checked, units, rows)
+        sorted_, sorting = self.sort(facts, cl, ids, target, named, defs, other)
+        if other is not None:                          # Everything else's count, now that it is known
+            parts[-1]["facts"] = sum(1 for cid, _ in sorted_.values() if cid == sorting.get("everything_else_id"))
+            L.write_json(self.labels_dir / "parts.json", {"v": 1, "made": L.now_s(), "parts": parts})
+        wrote = self.write_rows(defs, facts, cl, target, checked, units, rows, sorted_)
         # how much each fact matters, for the new ones (fact_importance.py: its own budget over all runs), before the
         # snapshot that carries it
         facts.x = None                  # the vectors (400 MB for 400k facts) are done with: room for its read
@@ -693,6 +721,7 @@ class Job:
         self.work.publish(self.labels_dir / "labels.db")
         status = self.status(facts, cl, ids, target, checked, units, wrote, start)
         status["importance"] = imp
+        status["sorting"] = sorting
         self.write_status(facts, status)
         return status
 
@@ -787,6 +816,43 @@ class Job:
                     self.work.db.commit()
         return done
 
+    # the facts in no part
+    def sort(self, facts: Facts, cl: Clustering, ids: list, target: list, named: dict, defs: C.Defs, other) -> tuple:
+        """({fact number: (contour id, [private category])} for the facts in no part that fact_sorting put in a part or
+        in Everything else (`other`), a summary or None). The topics offered: the parts with a name he has not
+        deleted, each contour once, none whose facts are mostly call records."""
+        if other is None:                              # no sorting has run yet: none asked, none kept
+            return {}, None
+        sorter = FS.Sorter(None, self.work, owner=self.owner, total_usd=FS.TOTAL_USD, run_usd=FS.RUN_USD,
+                           seconds=FS.SECONDS, workers=FS.WORKERS, clock=self.clock)
+        ask = self.sorting == "all" or (self.sorting == "new" and bool(self.work.meta(FS.DONE)))
+        if ask:
+            sorter.model = self.sort_model if self.sort_model is not None else FS.key_model(self.model)
+        topics, seen = {}, set()
+        for p, pid in enumerate(ids):
+            cid = target[p]
+            mine = cl.member == p
+            if cid is None or cid in seen or not mine.any() or facts.calls[mine].mean() > FS.CALL_SHARE:
+                continue
+            c = defs.contours.get(cid)
+            name, about = (c.name, c.description) if c is not None else (named[pid]["name"], named[pid]["description"])
+            if FS.topic_name(name).casefold() in {FS.topic_name(t.name).casefold() for t in topics.values()}:
+                continue
+            seen.add(cid)
+            topics[p] = FS.Topic(name, about, cid)
+        got, summary = sorter.run(facts, cl.member, ids, cl.centroids, topics, ask, self.clock())
+        if self.sorting == "all" and summary["left"] == 0 and not summary["stopped"]:
+            self.work.set_meta(FS.DONE, True)
+        else_cid = defs.resolve(other) if other in defs.contours else other
+        where = {pid: target[p] for p, pid in enumerate(ids)}
+        out = {}
+        for f, (pid, never) in got.items():
+            cid = where.get(pid) or else_cid               # Everything else, or a part since gone or deleted
+            if cid is not None:
+                out[f] = (cid, never)
+        summary["everything_else_id"] = else_cid
+        return out, summary
+
     def charge(self) -> None:
         """Book what this run's calls cost, for the day's budget (contour_label's spend table: one budget a day)."""
         u = self.model.usage if self.model is not None else None
@@ -840,7 +906,7 @@ class Job:
 
     # the rows
     def write_rows(self, defs: C.Defs, facts: Facts, cl: Clustering, target: list, checked: dict, units: list,
-                   rows: dict) -> int:
+                   rows: dict, sorted_: dict | None = None) -> int:
         """A label row (by "auto") for each fact and unit in a part with a name; rows the labeller made are left as
         they are; this job's rows of items in no part now are removed. A fact the model has not been asked about has
         no tier and no never list: desk-export signs nothing of it (export.compute_parts)."""
@@ -852,12 +918,14 @@ class Job:
             c = defs.contours.get(cid)
             return c.version if c is not None else 1
 
-        for f in np.flatnonzero(cl.member >= 0):
-            cid = target[int(cl.member[f])]
+        edges = [(f, target[int(cl.member[f])], checked.get(facts.shas[f], (None, None)))
+                 for f in np.flatnonzero(cl.member >= 0)]
+        # the facts in no part that the sorting put in one, or in Everything else (fact_sorting.py)
+        edges += [(f, cid, (FS.TIER, never)) for f, (cid, never) in sorted((sorted_ or {}).items())]
+        for f, cid, (tier, never) in edges:
             r = rows.get(("edge", facts.keys[f]))
             if cid is None or (r is not None and r["by"] != AUTO):
                 continue
-            tier, never = checked.get(facts.shas[f], (None, None))
             mo = bool(facts.others[f])
             out.append(("edge", facts.keys[f], facts.shas[f], json.dumps([[cid, 1.0]]), AUTO, 1.0,
                         json.dumps({cid: version(cid)}), known, int(mo), 1, facts.source[f], "[]", int(facts.at[f]),
@@ -913,20 +981,27 @@ class Job:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=["run", "count"], help="count: read and cluster only, no model, nothing written")
+    ap.add_argument("cmd", choices=["run", "count", "sort"],
+                    help="count: read and cluster only, no model, nothing written; sort: run, with every fact in no "
+                         "part sorted (fact_sorting.py)")
     a = ap.parse_args(argv)
     sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or "/opt/mybot/config")
     import instance_settings as settings  # noqa: E402
     owner = settings.get("OWNER_FIRST_NAME") or settings.get("OWNER_NAME") or ""
     langs = settings.get_list("OWNER_LANGUAGES") or ["en"]
-    model = model_from_settings() if a.cmd == "run" else None
-    job = Job(L.Graph(), model, L.Sources(), owner=owner, lang=langs[0])
+    model = model_from_settings() if a.cmd != "count" else None
+    job = Job(L.Graph(), model, L.Sources(), owner=owner, lang=langs[0], sorting="all" if a.cmd == "sort" else "new")
     if a.cmd == "count":
         print(json.dumps(job.count()))
         return 0
     st = job.run()
     L.log(f"parts: {json.dumps({k: v for k, v in st.items() if k != 'per_part'})}")
-    print(f"RESULT {st['parts']} part")
+    so = st.get("sorting") or {}
+    if a.cmd == "sort":
+        print(f"RESULT {so.get('sorted', 0)} sorted, {so.get('left', 0)} left, ${so.get('usd_total', 0):.2f} of "
+              f"${FS.TOTAL_USD:.2f}" + (f"; stopped: {so['stopped']}" if so.get("stopped") else ""))
+    else:
+        print(f"RESULT {st['parts']} part")
     return 0
 
 

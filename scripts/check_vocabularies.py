@@ -69,6 +69,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("graph-tools/contour_label.py", "PROPOSE_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
     ("graph-tools/trip_detect.py", "SCHEMA"): "a JSON schema: its keywords and the answer's field names",
     ("graph-tools/contour_parts.py", "NAME_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
+    ("graph-tools/fact_sorting.py", "SORT_PROMPT"): "instructions to a model: the form of its answer and examples of "
+                                                    "that form, not words matched against text",
     ("graph-tools/contour_seal.py", "Sealer._pass.stats"): "the JSON field names of a sealing pass's counts",
     ("graph-tools/sealed_copy.py", "run_pass.stats"): "the pass's report counters: names its JSON output defines, not "
                                                       "words matched against text",

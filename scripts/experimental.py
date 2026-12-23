@@ -64,6 +64,12 @@
         DATA_DIR/circles/labels/labels.db. On this instance's front-desk key alone (never the subscription the owner's
         drafts use first), 8 calls at a time, under a budget over all runs (IMPORTANCE_ENV). Resumable: a pass cut
         short leaves what it scored. The same guards as parts. Exit 0: ran (or off); 2: skipped; 1: failed.
+    experimental.py sort [--dry-run]
+        on the machine, by hand only (never the ship or cron): one parts pass with every current fact in no part
+        sorted (`contour-label sort`, graph-tools/fact_sorting.py): into the part it is about where that is also its
+        nearest, else into Everything else, with its score and private categories. On the front-desk key alone, 8
+        calls at a time, under its own budget over all runs (SORT_ENV). Once one has ended with nothing left, the
+        daily parts pass sorts the new facts. The same guards as parts. Exit 0: ran (or off); 2: skipped; 1: failed.
     experimental.py cron-block
         prints those crontab lines for this checkout, and the daily ones (parts, trip-detect), between two marker
         lines. It writes no crontab.
@@ -595,7 +601,7 @@ PARTS_MEMORY = "1536m"         # contour-label's mem_limit (stack/compose.yml), 
 
 
 def contour_label_guards(what: str) -> int | None:
-    """parts' and importance's guards (trip-detect's: no live call, disk and memory, the graph loaded and checked, the
+    """parts', importance's and sort's guards (trip-detect's: no live call, disk and memory, the graph loaded and checked, the
     folders it writes this instance's user's): None when the run may go, else its exit code, said why."""
     problems = settings_problems(current_settings())
     if problems:
@@ -638,9 +644,15 @@ def contour_label_guards(what: str) -> int | None:
 IMPORTANCE_ENV = {"FACT_IMPORTANCE_KEY": "1", "FACT_IMPORTANCE_TOTAL_USD": "4.59", "FACT_IMPORTANCE_WORKERS": "8"}
 
 
-def importance_env() -> list:
+# the facts in no part (graph-tools/fact_sorting.py), always on the front-desk key alone: its own budget over all runs,
+# apart from importance's (the owner's $3.50, 2026-12-23), and calls at a time. Each a setting of the same name
+# overrides.
+SORT_ENV = {"FACT_SORT_TOTAL_USD": "3.5", "FACT_SORT_WORKERS": "8"}
+
+
+def importance_env(table: dict | None = None) -> list:
     out = []
-    for k, v in IMPORTANCE_ENV.items():
+    for k, v in (IMPORTANCE_ENV if table is None else table).items():
         out += ["-e", f"{k}={get(k) or v}"]
     return out
 
@@ -656,8 +668,8 @@ def parts(dry_run: bool, runner=None) -> int:
     if dry_run:
         log("dry run: would run contour-label parts; guards fine")
         return 0
-    r = (runner or stack)("run", "--rm", "--no-deps", *importance_env(), "contour-label", "parts", check=False,
-                          capture=True)
+    r = (runner or stack)("run", "--rm", "--no-deps", *importance_env(), *importance_env(SORT_ENV), "contour-label",
+                          "parts", check=False, capture=True)
     result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
     if r.returncode != 0:
         log(f"parts failed (exit {r.returncode}); see docker logs of the run")
@@ -683,6 +695,27 @@ def importance(first: str, dry_run: bool, runner=None) -> int:
         log(f"importance failed (exit {r.returncode}); see docker logs of the run")
         return 1
     log(f"importance: {result[-1][7:] if result else 'done'}")
+    return 0
+
+
+def sort(dry_run: bool, runner=None) -> int:
+    """One parts pass with every current fact in no part sorted (graph-tools/fact_sorting.py: `contour-label sort`),
+    behind parts' guards, on the front-desk key alone (SORT_ENV). By hand only: the ship and cron never start it; once
+    one has ended with nothing left, the daily parts pass sorts the new facts. Resumable: a run cut short keeps what it
+    sorted, and the next asks only the rest."""
+    code = contour_label_guards("sort")
+    if code is not None:
+        return code
+    if dry_run:
+        log("dry run: would run contour-label sort; guards fine")
+        return 0
+    r = (runner or stack)("run", "--rm", "--no-deps", *importance_env(), *importance_env(SORT_ENV), "contour-label",
+                          "sort", check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"sort failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"sort: {result[-1][7:] if result else 'done'}")
     return 0
 
 
@@ -1128,6 +1161,7 @@ def main(argv: list[str]) -> int:
     im = sub.add_parser("importance")
     im.add_argument("--first", default="", help="names of parts whose facts are scored first, comma-separated")
     im.add_argument("--dry-run", action="store_true")
+    sub.add_parser("sort").add_argument("--dry-run", action="store_true")
     sub.add_parser("cron-block")
     sub.add_parser("accept-calendars")
     fd = sub.add_parser("front-desk")
@@ -1160,6 +1194,8 @@ def main(argv: list[str]) -> int:
         return parts(a.dry_run)
     if a.cmd == "importance":
         return importance(a.first, a.dry_run)
+    if a.cmd == "sort":
+        return sort(a.dry_run)
     if a.cmd == "accept-calendars":
         return accept_calendars()
     if a.cmd == "cron-block":

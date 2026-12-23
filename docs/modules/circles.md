@@ -40,6 +40,12 @@ pass scores the new facts; `contour_label.py importance` (on an experimental ins
 importance`) scores the rest, under a budget over all runs (`FACT_IMPORTANCE_TOTAL_USD`, $5). With
 `FACT_IMPORTANCE_KEY=1` its calls go to DESK_LLM_API_KEY alone, never to the subscription your drafts use first.
 
+The facts the parts leave in no part are sorted by hand once (graph-tools/fact_sorting.py: `contour_label.py sort`, on
+an experimental instance `scripts/experimental.py sort`): each goes into the part it is about where that is also its
+nearest part, else into one more part, Everything else, which no circle ticks until you do; with a score and the
+private categories it touches. A fact not sorted is in no part. Afterwards the daily parts pass sorts the new ones.
+Its calls go to DESK_LLM_API_KEY alone, under a budget of its own over all runs (`FACT_SORT_TOTAL_USD`, $3.50).
+
 Set `ASKER_PUBLIC_NAME` to a host name of its own (not `SUSLIK_PUBLIC_NAME`) and point it at this machine: the
 public edge then serves the asker page there, with its own headers on `/v1/*`. Without the name there is no asker
 site.
