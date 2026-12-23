@@ -25,7 +25,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
@@ -435,6 +435,51 @@ def lane_order(items, lane):
     return items[start:] + items[:start]
 
 
+def _recent_first(chats, lane, state, since, until, now):
+    """Offer the newest pending day per active chat before resuming the ordinary backfill.
+    Only day-key watermarks allow this. This plan is a hint: the worker still locks each
+    namespace and checks its current watermark before sending anything.
+    """
+    from itertools import zip_longest
+
+    try:
+        own = settings.rules("own_chat").get("graph_namespaces") or ()
+    except (OSError, ValueError):
+        own = ()
+    # The daily backup may arrive a day late. Avoid parsing years of idle chats twice.
+    floor = (now - timedelta(days=2)).replace(hour=0, minute=0, second=0, microsecond=0)
+    floor = max(floor, since) if since else floor
+    days = [(now - timedelta(days=i)).strftime("%Y-%m-%d").encode() for i in range(3)]
+    buckets = ([], [], [])  # assistant, groups, direct messages
+    heads = {}
+    for ref in chats:
+        try:
+            files = (Path(p).read_bytes() for p in ref.paths)
+            if not any(day in data for data in files for day in days):
+                continue
+        except OSError:
+            continue  # the normal scan below reports unreadable files
+        doc = parse_chat(ref)
+        key = str(doc.chat_id) if doc.chat_id is not None else ref.dir_name
+        recent = build_episodes(doc.name, doc.messages, since=floor, until=until,
+                                ingested_days=load_dayset(state, key), day_upto=load_dayupto(state, key))
+        if recent:
+            bucket = 1
+            if doc.kind == "private":
+                bucket = 0 if f"tg_{key}" in own else 2
+            buckets[bucket].append((recent[-1].ref_ts, ref))
+            heads[ref.dir_name] = recent[-1].day
+    # Rotate within each source, so no lane starts behind the entire history of a busy chat.
+    streams = [lane_order(sorted(rows, key=lambda row: -row[0]), lane) for rows in buckets]
+    for row in zip_longest(*streams):
+        for item in row:
+            if item:
+                ref = item[1]
+                yield ref, heads[ref.dir_name], True
+    for ref in lane_order(chats, lane):
+        yield ref, heads.get(ref.dir_name), False
+
+
 def namespace_lock(lock_dir, namespace):
     """A held non-blocking lock on one namespace, or None when another feeder holds it."""
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(namespace))[:150] or "_"
@@ -633,6 +678,22 @@ KEEP_LANGUAGE = ('Write every natural-language value you produce (entity names, 
                  'must be in Russian.')
 
 
+def _gateway_history(rows, limit=24_000):
+    """Keep the newest complete context that fits, in Graphiti's original order.
+    Ten previous chat batches can add >230k characters to a single extraction.
+    This budget applies only to optional history, never to the episode being saved.
+    """
+    if sum(len(r.content) for r in rows) <= limit:
+        return rows
+    selected = set()
+    for i in sorted(range(len(rows)), key=lambda i: rows[i].valid_at, reverse=True):
+        limit -= len(rows[i].content)
+        if limit < 0:
+            break
+        selected.add(i)
+    return [r for i, r in enumerate(rows) if i in selected]
+
+
 class GraphitiCoreSink:
     """Writes episodes straight to Graphiti (Memgraph) with a real reference_time.
 
@@ -748,7 +809,12 @@ class GraphitiCoreSink:
         else:
             oai = AsyncOpenAI(api_key=c["api_key"], timeout=c["http_timeout"], max_retries=2)
             llm = OpenAIClient(config=LLMConfig(api_key=c["api_key"], model=c["llm_model"]), client=oai)
-        self._g = Graphiti(
+        class GatewayGraphiti(Graphiti):
+            async def retrieve_episodes(self, *args, **kwargs):
+                return _gateway_history(await super().retrieve_episodes(*args, **kwargs))
+
+        graph_class = GatewayGraphiti if c["llm_provider"] == "gateway" else Graphiti
+        self._g = graph_class(
             c["uri"], c["user"], c["password"],
             llm_client=llm,
             embedder=OpenAIEmbedder(
@@ -1207,7 +1273,11 @@ def main(argv=None, env=None, sink=None):
     stopped = None    # why the run stopped early (graceful stop between days)
     held = None       # this chat's namespace lock
     try:
-        for ref in lane_order(chats, lane):
+        if mode == "daykey" and args.all and not args.dry_run and not stop_requested(env):
+            plan = _recent_first(chats, lane, state, since, until, datetime.now(timezone.utc))
+        else:
+            plan = ((ref, None, False) for ref in lane_order(chats, lane))
+        for ref, head_day, priority in plan:
             if held is not None:
                 held.release()
                 held = None
@@ -1242,6 +1312,10 @@ def main(argv=None, env=None, sink=None):
                 after = v if isinstance(v, int) else 0  # guard: ignore a daykey dict if seen in maxts mode
                 episodes = build_episodes(doc.name, doc.messages, since=since, until=until,
                                           after_ts=after, max_msgs=max_msgs, source=source)
+            if head_day:
+                # A deferred day stays pending for the next pass. Never retry a failed
+                # chunk in this pass or send the day's other chunks out of order.
+                episodes = [ep for ep in episodes if (ep.day == head_day) == priority]
             if args.dry_run:               # what of this chat is in the graph already (memory_import.py's "done")
                 sent_before += max(0, len(build_episodes(doc.name, doc.messages, since=since, until=until,
                                                          max_msgs=max_msgs, source=source)) - len(episodes))
