@@ -346,10 +346,10 @@ def test_the_writer_reads_the_facts_that_hold_most_of_the_question_first(p, monk
     those it reads. desk-llm-proxy lets as many through as desk-core picks."""
     import llmproxy
     kit, proxy, model, calls = p
-    assert CD.CONTEXT_ROWS == llmproxy.MAX_FACTS["part"] < EX.PART_ROWS_PER_ASK
+    assert CD.CONTEXT_ROWS == llmproxy.MAX_FACTS["part"] <= EX.PART_ROWS_PER_ASK <= llmproxy.MAX_ROWS_IN
     C = EX.contours_rule()
     con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
-    texts = [(f"a{i:03d}", f"The Vespa in photo {i} is for you and me to find, I need it up.") for i in range(60)]
+    texts = [(f"a{i:03d}", f"The Vespa in photo {i} is for you and me to find, I need it up.") for i in range(140)]
     texts += [("z1", "The Eastport garage sent an email: the Vespa is ready to pick up on Friday."),
               ("z2", "Alex will pick up the Vespa in Eastport.")]
     for at, (key, text) in enumerate(texts):

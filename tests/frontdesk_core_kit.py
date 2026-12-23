@@ -25,6 +25,8 @@ from core_release import ReleaseStore
 from fdhttp import HttpError
 from frontdesk_kit import Owner
 
+os.environ.setdefault("EMBEDDER_URL", "http://127.0.0.1:9/")      # no embedder in the tests: refused at once
+
 HOST = "ask.example.test"
 COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
 NOW = 1_800_000_000_000                       # 2027-01-15, an invented now

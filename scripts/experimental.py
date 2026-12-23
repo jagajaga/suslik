@@ -971,7 +971,7 @@ grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}'
 FRONT_DESK_PROFILE = "experimental-circles"
 # Each service after those it calls: the way out, the model's path, desk-core, the day signer (no network), then what
 # the world reaches.
-FRONT_DESK = ("desk-egress", "desk-llm-proxy", "desk-llm", "desk-core", "day-signer", "desk-gate", "desk-edge")
+FRONT_DESK = ("embedder", "desk-egress", "desk-llm-proxy", "desk-llm", "desk-core", "day-signer", "desk-gate", "desk-edge")
 FRONT_DESK_HEALTHY_S = 180
 RELEASE_IMAGES_GB = 3         # what the pull of one release's images may add to Docker's disk, counted in full
 COMPOSE_FILES = ("stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")

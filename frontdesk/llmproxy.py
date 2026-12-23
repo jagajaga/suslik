@@ -99,7 +99,7 @@ DRAFT_KEYS = REQUEST_KEYS | {"rows", "manifest", "hisdays", "parse"}
 DRAFTS_PER_ASK = 3                         # a new draft only for new facts, and at most this many per signed ask
 DRAFT_KEEP_MS = 15 * 60_000                # a signed draft is given again for the same ask and facts, in memory only
 DRAFTS_KEPT = 256
-MAX_FACTS = dict(day=14, trip=4, quote=20, part=40)       # by row kind, in the order the writer reads them
+MAX_FACTS = dict(day=14, trip=4, quote=20, part=120)       # by row kind, in the order the writer reads them
 QUOTE_CHARS = 500
 MAX_ROWS_IN = 200
 READ_CHAINS = ("approvers", "askers", "release")       # what it mounts and verifies: never `changes`
@@ -768,7 +768,9 @@ class Proxy:
         facts, refs = [], {}
         order = {k: i for i, k in enumerate(MAX_FACTS)}          # days, trips, quotes, then his part rows
         n = dict.fromkeys(order, 0)
-        for o in sorted(kept, key=lambda o: (order[o["k"]], o.get("date") or o.get("from") or "", o["id"])):
+        place = {o["id"]: i for i, o in enumerate(kept)}         # his part rows as desk-core gave them: best first
+        for o in sorted(kept, key=lambda o: (order[o["k"]], o.get("date") or o.get("from") or "",
+                                             place[o["id"]] if o["k"] == "part" else 0, o["id"])):
             n[o["k"]] += 1
             ref = f"{o['k'][0]}{n[o['k']]}"
             refs[ref] = o["id"]

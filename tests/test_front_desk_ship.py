@@ -363,17 +363,17 @@ def test_the_caps_are_read_as_yaml_reads_them():
         assert exp.memory_caps(text) == want and len(want) > 1
 
 
-CAPS = {"desk-gate": "256m", "desk-core": "512m", "desk-llm": "192m", "desk-llm-proxy": "256m", "desk-egress": "128m",
-        "day-signer": "512m", "desk-edge": "64m"}                    # 1920 MB
+CAPS = {"embedder": "2600m", "desk-gate": "256m", "desk-core": "512m", "desk-llm": "192m", "desk-llm-proxy": "256m",
+        "desk-egress": "128m", "day-signer": "512m", "desk-edge": "64m"}      # 4520 MB
 FLOORS = {"memory": 4 * GB, "docker": 5 * GB, "data": 8 * GB}
 
 
 @pytest.mark.parametrize("memory,docker,data,caps,why", [
-    (6 * GB, 8 * GB, 8 * GB, {}, None),
-    (4 * GB + 1920 * 1024 ** 2, 8 * GB, 8 * GB, {}, None),                      # exactly the floor is enough
-    (4 * GB + 1920 * 1024 ** 2 - 1, 8 * GB, 8 * GB, {}, "memory"),
-    (6 * GB, 8 * GB - 1, 8 * GB, {}, "Docker"),
-    (6 * GB, 8 * GB, 8 * GB - 1, {}, "this instance writes"),
+    (9 * GB, 8 * GB, 8 * GB, {}, None),
+    (4 * GB + 4520 * 1024 ** 2, 8 * GB, 8 * GB, {}, None),                      # exactly the floor is enough
+    (4 * GB + 4520 * 1024 ** 2 - 1, 8 * GB, 8 * GB, {}, "memory"),
+    (9 * GB, 8 * GB - 1, 8 * GB, {}, "Docker"),
+    (9 * GB, 8 * GB, 8 * GB - 1, {}, "this instance writes"),
     (60 * GB, 80 * GB, 80 * GB, {"desk-llm": ""}, "no memory cap this check can read for desk-llm"),
     (60 * GB, 80 * GB, 80 * GB, {"desk-gate": "${SOME:-1g}"}, "for desk-gate"),
 ])

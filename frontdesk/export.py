@@ -25,8 +25,11 @@ labeller sorted (labels/labels.db, the owner's definitions defs/defs.json, by gr
 a login (ticks.starts_unticked), only when in its facts_on). Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a
 draft from it goes only with the owner's approval of that answer. Picked by the person's open questions only
 (desk-core's wants, desk-open/wants/, wants.py): the graph's facts that hold a word of the question (a long word by its
-first letters), ranked by BM25 with idf over the whole graph, the best PART_ROWS_PER_ASK a question that one of the
-person's circles shares; the manifest's `asked` says which questions this run looked at. No question: no part row. A
+first letters), ranked by BM25 with idf over the whole graph, and the facts nearest the question's meaning (the graph's
+vector index, asked with the question's vector from the graph's own embedder: "car" finds the fact that says "Porsche",
+in any of his languages), the two rankings joined (score_of), the best PART_ROWS_PER_ASK a question that one of the
+person's circles shares; no embedder: by words alone. The manifest's `asked` says which questions this run looked at,
+its `picked` which rows it picked for each, best first. No question: no part row. A
 part in separate storage gives none. Only the labels of those facts are read, by key.
 
 Layout written (frontdesk/core_release.py reads it): release/<person>/quotes/<sha256(id)>.json,
@@ -35,6 +38,7 @@ release/<person>/parts/<sha256(id)>.json, release/<person>/manifest.json, releas
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import http.client
 import importlib.util
@@ -44,6 +48,7 @@ import os
 import re
 import socket
 import sys
+import urllib.request
 
 import canonical as CN
 import chains as CH
@@ -60,10 +65,15 @@ import wants as WN
 
 NAME = "desk-export"
 AUTO = "auto"                           # the label rows graph-tools/contour_parts.py makes (its AUTO)
-PART_ROWS = 400                         # a person's part rows at most, over all of their open questions
-PART_ROWS_PER_ASK = 80                  # a question's part rows at most, the best by BM25
+PART_ROWS = 2000                        # a person's part rows at most, over all of their open questions
+PART_ROWS_PER_ASK = 120                 # a question's part rows at most, the best by score_of
+NEAR = 600                              # the facts nearest a question's meaning looked at, of all of his
+EMBED_TIMEOUT_S = 20
+RANK_K = 20                             # how fast a place in one ranking counts less (score_of)
+RECENT_SHARE, RECENT_YEARS = 0.3, 2.0   # the share of a score a fact loses with age, most of it in this many years
+UNDATED_YEARS = 6                       # a fact with no date counts as this old
 BM25_K1, BM25_B = 1.2, 0.75
-IMPORTANCE_LIFT = 0.05                  # a fact's BM25 score, times 1 + this a step of importance above 3 (5: +10%)
+IMPORTANCE_LIFT = 0.05                  # a fact's score, times 1 + this a step of importance above 3 (5: +10%)
 # a stem in more than this share of his facts picks nothing worth reading ("the", "and" in any language): left out of
 # the search, with no word list. Counts are kept in desk-export's state for DF_KEEP_MS (one pass over the graph).
 DF_COMMON, DF_FLOOR, DF_KEEP_MS = 0.02, 1000, 24 * 3600 * 1000      # never common under DF_FLOOR facts
@@ -135,6 +145,52 @@ def graph_candidates(driver, words: list) -> dict:
                 out[r["uuid"]] = {"text": r["fact"] or "", "envelope": None, "since": day_of(r.get("since")),
                                   "ended": day_of(r.get("ended"))}
     return out
+
+
+def question_vectors(wants: list, url: str | None = None, opener=urllib.request.urlopen) -> dict:
+    """ask -> the vector of its question's text, from the graph's own embedder (stack/compose.yml `embedder`, on the
+    internal graph network); {} without one: the facts are then picked by words alone."""
+    asked = [w for w in wants if w["text"]]
+    if not asked:
+        return {}
+    url = url or os.environ.get("EMBEDDER_URL") or "http://embedder:8000/v1/embeddings"
+    try:
+        req = urllib.request.Request(url, json.dumps({"model": "voyage-4-nano", "input": [w["text"] for w in asked]}).encode(),
+                                     {"content-type": "application/json"})
+        with opener(req, timeout=EMBED_TIMEOUT_S) as r:
+            data = json.load(r)["data"]
+        got = {asked[d["index"]]["ask"]: [float(x) for x in d["embedding"]] for d in data}
+    except (OSError, ValueError, KeyError, TypeError, IndexError, http.client.HTTPException) as e:
+        print(f"desk-export: no embedder ({type(e).__name__}): facts are picked by words alone")
+        return {}
+    return got
+
+
+def graph_nearest(driver, vector: list) -> dict:
+    """uuid -> {text, since, ended, near} of the NEAR facts nearest a question's vector, `near` their place in that
+    order (0: the nearest), replaced ones left out. {} when the graph has no such index."""
+    out: dict = {}
+    try:
+        with driver.session() as s:
+            for r in s.run('CALL vector_search.search_edges("edge_fact_embedding", $k, $v) YIELD edge, similarity '
+                           "WITH edge, similarity WHERE edge.expired_at IS NULL "
+                           "RETURN edge.uuid AS uuid, edge.fact AS fact, toString(edge.valid_at) AS since, "
+                           "toString(edge.invalid_at) AS ended ORDER BY similarity DESC", k=NEAR, v=vector):
+                if r["uuid"]:
+                    out[r["uuid"]] = {"text": r["fact"] or "", "envelope": None, "since": day_of(r.get("since")),
+                                      "ended": day_of(r.get("ended")), "near": len(out)}
+    except Exception as e:               # noqa: BLE001 - the words' own search still answers, or says the graph is down
+        print(f"desk-export: no search by meaning ({type(e).__name__})")
+        return {}
+    return out
+
+
+def score_of(word_place, near_place, imp: int, since: str | None, today: dt.date) -> float:
+    """One fact's score for one question: its places in the two rankings (None: not in it), a little more for an
+    important fact and for a recent one ("which car do you drive": this year's, not the one from 2020)."""
+    places = sum(1 / (RANK_K + p) for p in (word_place, near_place) if p is not None)
+    years = max(0, (today - dt.date.fromisoformat(since)).days) / 365 if since else UNDATED_YEARS
+    return places * (1 + IMPORTANCE_LIFT * (imp - 3)) * (1 - RECENT_SHARE + RECENT_SHARE * math.exp(-years / RECENT_YEARS))
 
 
 def graph_df(driver, stems: list) -> dict:
@@ -354,10 +410,12 @@ def part_people(rel: S.ReleaseState) -> dict:
 
 
 def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.PersonCheck, separate: set,
-                  wants: list, total: int | None = None) -> dict:
-    """{person: [part row objects]}, for the people of `wants` (wants.py) only. `labels`: part_labels of `facts`;
-    `facts`: uuid -> {text}, every fact of the graph that holds a stem of a want's words (graph_candidates); `total`:
+                  wants: list, total: int | None = None, near: dict | None = None, now: int | None = None) -> tuple:
+    """({person: [part row objects]}, {person: {ask: [row ids, best first]}}), for the people of `wants` (wants.py)
+    only. `labels`: part_labels of `facts`; `facts`: uuid -> {text}, every fact of the graph that holds a stem of a
+    want's words (graph_candidates) or is near its meaning (`near`: ask -> {uuid: place}, graph_nearest); `total`:
     how many facts the graph holds (BM25's N)."""
+    today = dt.datetime.fromtimestamp((now if now is not None else RD.now_ms()) / 1000, dt.timezone.utc).date()
     defs, rows, at = labels
     owner_lang = (rel.owner or {}).get("lang") or "en"
     episodes = {k: r for (kind, k), r in rows.items() if kind == "episode"}
@@ -389,8 +447,10 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
     avgdl = (sum(len(t.split()) for t in folded.values()) / len(folded)) if folded else 1.0
     df: dict = {}
     out: dict = {}
+    picked: dict = {}
     people = part_people(rel)
     for w in wants:
+        close = (near or {}).get(w["ask"]) or {}
         pol = people.get(w["person"])
         if pol is None:
             continue
@@ -410,21 +470,27 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
                     score += idf[t] * tf * (BM25_K1 + 1) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * dl / avgdl))
             ref = f"edge:{key}"
             # an unimportant fact (C.important) only through a circle where he ticked it by itself
-            if score > 0 and any(part_ok(one, ref, cs, TK.starts_unticked(never), rel)
+            if (score > 0 or key in close) and any(part_ok(one, ref, cs, TK.starts_unticked(never), rel)
                                  and (important or ref in (one.get("facts_on") or ())) for one in S.each(pol)):
-                score *= 1 + IMPORTANCE_LIFT * ((imp or C.IMPORTANT_FROM) - C.IMPORTANT_FROM)
-                scored.append((-score, when, key, text, cs, tier, never))
+                scored.append((-score, when, key, text, cs, tier, never, imp or C.IMPORTANT_FROM))
         scored.sort()
+        words = {x[2]: i for i, x in enumerate(x for x in scored if x[0] < 0)}      # its place by words, then by meaning
+        nearest = {k: i for i, k in enumerate(sorted((x[2] for x in scored if x[2] in close), key=close.get))}
+        scored.sort(key=lambda x: (-score_of(words.get(x[2]), nearest.get(x[2]), x[7], facts[x[2]].get("since"), today),
+                                   x[1], x[2]))
         mine = out.setdefault(w["person"], [])
         have = {o["key"] for o in mine}
-        for _, _, key, text, cs, tier, never in scored[:PART_ROWS_PER_ASK]:
+        best = picked.setdefault(w["person"], {}).setdefault(w["ask"], [])
+        for _, _, key, text, cs, tier, never, _ in scored[:PART_ROWS_PER_ASK]:
             if f"edge:{key}" not in have and len(mine) < PART_ROWS:
                 have.add(f"edge:{key}")
                 mine.append({"v": 1, "k": "part", "id": f"p:{w['person']}:edge:{key}", "person": w["person"],
                              "key": f"edge:{key}", "contours": cs, "tier": tier, "never": never,
                              "private": TK.starts_unticked(never), "text": text, "sha256": C.sha256(text),
                              "since": facts[key].get("since"), "ended": facts[key].get("ended")})
-    return out
+            if f"edge:{key}" in have:
+                best.append(f"p:{w['person']}:edge:{key}")
+    return out, picked
 
 
 def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | None = None) -> dict:
@@ -447,7 +513,7 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
     wants = WN.read_all(circles_dir)
     wanted = [w for w in wants if w["person"] in people]
     C = contours_rule() if wanted else None
-    candidates, total = {}, 0
+    candidates, near, total = {}, {}, 0
     try:
         others, owner = PE.graph_person_names(driver)
         facts = graph_facts(driver, uuids)
@@ -455,6 +521,10 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
         wanted = searched(driver, wanted, total, state_dir, now) if wanted else []
         for w in wanted:
             candidates.update(graph_candidates(driver, w["words"]))
+        for ask, vector in question_vectors(wanted).items():
+            found = graph_nearest(driver, vector)
+            near[ask] = {u: f["near"] for u, f in found.items()}
+            candidates.update({u: f for u, f in found.items() if u not in candidates})
     except Exception as e:               # noqa: BLE001 - the graph is down: release and lapse nothing this run
         raise RD.NotReady("the graph cannot be read") from e
     labels = part_labels(circles_dir, C, sorted(candidates)) if C is not None else None
@@ -472,9 +542,9 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
                                                for u in uuids])
     separate = defs_separate(circles_dir)
     out = compute(st, circles_dir, check, facts, separate, keyring)
-    parts = compute_parts(rel, C, labels, candidates, check, separate | {c for c, d in rel.contours.items()
+    parts, picked = compute_parts(rel, C, labels, candidates, check, separate | {c for c, d in rel.contours.items()
                                                                          if d.get("separate_storage")},
-                          wanted, total) if C else {}
+                          wanted, total, near, now) if C else ({}, {})
     asked: dict = {}
     for w in wants:          # what desk-core waits for before it drafts (core_desk context_rows); every one, so a
         asked.setdefault(w["person"], {})[w["ask"]] = w["at"]      # question with nothing ticked keeps no run due
@@ -494,7 +564,7 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
         RD.write_json(path, compkey.sign_obj(priv, NAME, "manifest", {
             "v": 1, "k": "manifest", "person": person, "from": None, "to": None, "trips": [],
             "quotes": [o["id"] for o in rows], "parts": [o["id"] for o in parts.get(person, [])],
-            "asked": asked.get(person, {}),
+            "asked": asked.get(person, {}), "picked": picked.get(person, {}),
             "quote_stats": {"n": len(rows), "avgdl": (sum(words) * 1000 // len(words)) if words else 0},
             **fresh}))
         keep.add(path)

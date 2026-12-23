@@ -1250,7 +1250,9 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     set_up = off - set(SERVICES)
     assert set_up == {"circles-setup", "circles-login", "circles-enrol"}
     off -= set_up
-    assert would_start - off == EXPERIMENTAL_RUNS and off <= set(SERVICES) and not off & EXPERIMENTAL_RUNS
+    # (the embedder is the front desk's here: on with it only)
+    assert svcs["embedder"]["profiles"] == ["experimental-circles"]
+    assert would_start - off - {"embedder"} == EXPERIMENTAL_RUNS and off <= set(SERVICES) and not off & EXPERIMENTAL_RUNS
     assert text.count('profiles: !override ["experimental-off"]') == 1
     for name in EXPERIMENTAL_RUNS:
         svc = svcs[name]
@@ -3232,7 +3234,7 @@ def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(t
     assert piece["public-edge"]["profiles"] == ["experimental-off"]
     text = open(os.path.join(ROOT, "stack", "optional", "suslik", f"{EXPERIMENTAL}.yml"), encoding="utf-8").read()
     # the cost the overlay and docs/CHANNELS.md state is the sum of the caps of what the profile starts
-    on = [n for n in (*DESK_SERVICES, "desk-edge")]
+    on = [n for n in (*DESK_SERVICES, "desk-edge", "embedder")]
     mem = sum(int((piece.get(n) or {}).get("mem_limit", SERVICES.get(n, {}).get("mem_limit", "0m"))[:-1]) for n in on)
     cpus = sum(float((piece.get(n) or {}).get("cpus", SERVICES.get(n, {}).get("cpus", 0))) for n in on)
     gb = f"about {round(mem / 1024 * 2) / 2:g} GB"

@@ -88,8 +88,8 @@ the same stack (`stack/compose.yml`) as a second compose project, with a setting
   it is disposable.
 - **Only three services:** memgraph, graph-tools and suslik-gateway. Every other always-on service of the stack
   (the assistant, the scheduler and its jobs, the Docker proxy, the feeders' MCP server, the connector, the
-  proxies, the embedder) is switched off by the fragment, so there is no second assistant, no second bot token,
-  no job, no backup and no feeder. A trial that needs another service switches it on in its own pull request
+  proxies) is switched off by the fragment, so there is no second assistant, no second bot token,
+  no job, no backup and no feeder. The embedder runs only as a part of the front desk (below). A trial that needs another service switches it on in its own pull request
   and says what it costs.
 - **The main instance's data, read-only.** The vault (and with it the calendar), the people registry, the roster
   and the connectors' registry are mounted read-only from the main instance. The graph too (below).
@@ -149,10 +149,10 @@ the day signer, plus desk-edge. The run-on-demand jobs (desk-export, desk-inputs
 
 What it costs when on:
 
-- **Memory:** caps of about 2 GB in all, with no swap: desk-gate 256 MB, desk-core 512 MB, desk-llm 192 MB,
-  desk-llm-proxy 256 MB, desk-egress 128 MB, the day signer 512 MB, desk-edge 64 MB. The kernel takes them first if
-  the machine runs out.
-- **CPU:** caps of 3.75 cores in all.
+- **Memory:** caps of about 4.5 GB in all, with no swap: the embedder 2600 MB, desk-gate 256 MB, desk-core 512 MB,
+  desk-llm 192 MB, desk-llm-proxy 256 MB, desk-egress 128 MB, the day signer 512 MB, desk-edge 64 MB. The kernel
+  takes them first if the machine runs out.
+- **CPU:** caps of 4.75 cores in all.
 - **Disk:** a few MB in this instance's own `DATA_DIR/circles`. Nothing lives in its Memgraph.
 - **Money:** one model call per question that allows it: on the Claude subscription of the main instance's
   assistant (its token, read-only) when this instance's settings say it runs on one (`AI_PROVIDER=claude-subscription`),
