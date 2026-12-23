@@ -285,6 +285,29 @@ def test_a_fact_a_newer_one_replaced_never_answers_and_its_replacement_does(p, m
     assert system is not None and new in system and old not in system
 
 
+def test_the_writer_reads_the_facts_that_hold_most_of_the_question_first(p, monkeypatch):
+    """"Find me the email about the Vespa, I need to pick it up for you": more facts hold the Vespa than a writer reads,
+    and those that also hold "me", "to", "it" are no nearer: the ones about the email and the pick-up are among
+    those it reads. desk-llm-proxy lets as many through as desk-core picks."""
+    import llmproxy
+    kit, proxy, model, calls = p
+    assert CD.CONTEXT_ROWS == llmproxy.MAX_FACTS["part"] < EX.PART_ROWS_PER_ASK
+    C = EX.contours_rule()
+    con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
+    texts = [(f"a{i:03d}", f"The Vespa in photo {i} is for you and me to find, I need it up.") for i in range(60)]
+    texts += [("z1", "The Eastport garage sent an email: the Vespa is ready to pick up on Friday."),
+              ("z2", "Alex will pick up the Vespa in Eastport.")]
+    for at, (key, text) in enumerate(texts):
+        monkeypatch.setitem(FACTS, key, (text, "ct_tennis", "chats", 0, []))
+        label(con, C, key, text, "ct_tennis", at=at)
+    con.commit()
+    con.close()
+    share(kit, ["ct_tennis"])
+    card, system = drafted(kit, model, "Find me the email about the Vespa, I need to pick it up for you", OTHER)
+    assert system is not None and texts[-2][1] in system and texts[-1][1] in system
+    assert sum(t in system for t in [TENNIS_MAIL] + [t for _, t in texts]) == CD.CONTEXT_ROWS     # his other email too
+
+
 def test_two_peoples_questions_never_see_each_others_facts(p):
     """Two people, each in a circle ticking both parts, ask at once, one about tennis and one about Northwind: each
     one's rows are the facts their own question picks, never the other's, though one desk-export run picked both."""

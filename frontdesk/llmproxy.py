@@ -99,7 +99,7 @@ DRAFT_KEYS = REQUEST_KEYS | {"rows", "manifest", "hisdays", "parse"}
 DRAFTS_PER_ASK = 3                         # a new draft only for new facts, and at most this many per signed ask
 DRAFT_KEEP_MS = 15 * 60_000                # a signed draft is given again for the same ask and facts, in memory only
 DRAFTS_KEPT = 256
-MAX_FACTS = dict(day=14, trip=4, quote=20, part=20)       # by row kind, in the order the writer reads them
+MAX_FACTS = dict(day=14, trip=4, quote=20, part=40)       # by row kind, in the order the writer reads them
 QUOTE_CHARS = 500
 MAX_ROWS_IN = 200
 READ_CHAINS = ("approvers", "askers", "release")       # what it mounts and verifies: never `changes`
