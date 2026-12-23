@@ -151,9 +151,6 @@ def _llm_complete(prompt: str, env) -> str:
     import urllib.request
     provider = F.llm_provider(env)
     model = F.extraction_model(env)
-    if provider == "gateway":
-        import ai_route
-        return ai_route.complete(ai_route.state_dir(env), "", prompt, {"type": "object"})["text"]
     if provider == "claude-subscription":     # the owner's subscription, under the feeders' cap
         import subscription_llm
         return subscription_llm.complete_sync(prompt, env, model)
@@ -220,9 +217,6 @@ def llm_sender_tiers(profiles: list[dict], env, complete=None, batch: int = 40) 
 
 def llm_configured(env) -> bool:
     """A key for the feeder's provider is present (the same choice _llm_complete makes)."""
-    if F.llm_provider(env) == "gateway":
-        import ai_route
-        return (ai_route.state_dir(env) / "selected-ai" / "selected-ai.sock").is_socket()
     if F.llm_provider(env) == "claude-subscription":
         import subscription_llm
         return bool(subscription_llm.token_store(env).token())

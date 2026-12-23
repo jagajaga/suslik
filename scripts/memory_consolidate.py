@@ -180,9 +180,6 @@ def llm_config(env=None) -> dict:
     model = env.get("MEMORY_CONSOLIDATE_MODEL") or settings.get("MEMORY_CONSOLIDATE_MODEL") or \
         env.get("GRAPH_LLM_MODEL") or settings.get("GRAPH_LLM_MODEL") or ""
     base = env.get("GRAPH_LLM_BASE_URL") if "GRAPH_LLM_BASE_URL" in env else settings.get("GRAPH_LLM_BASE_URL", "")
-    if provider == "gateway":
-        return {"provider": provider, "model": model, "key": "", "root": settings.get("PROJECT_ROOT") or
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}
     if provider == SUBSCRIPTION:
         return {"provider": SUBSCRIPTION, "model": model, "root": env.get("BOT_ROOT") or ROOT,
                 "openclaw_dir": settings.get("OPENCLAW_CONFIG_DIR", "")}
@@ -220,11 +217,6 @@ class Unreadable(ValueError):
 
 def complete(cfg: dict, system: str, user: str, max_tokens: int = 4000) -> str:
     """One answer from the configured model. Raises Paused while the feeders' cap holds."""
-    if cfg["provider"] == "gateway":
-        sys.path.insert(0, os.path.join(cfg["root"], "graphiti-feeder"))
-        import ai_route
-        state = os.path.join(settings.openclaw_home(cfg["root"]), "state")
-        return ai_route.complete(state, system, user, {"type": "object"})["text"]
     if cfg["provider"] == SUBSCRIPTION:
         d = os.path.join(cfg["root"], "graphiti-feeder")
         if d not in sys.path:

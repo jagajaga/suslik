@@ -252,22 +252,3 @@ def test_from_env_binds_the_user(tmp_path, monkeypatch):
     assert llm.Claude.from_env(None).key_allowed is False
     assert llm.Claude.from_env(None, user_id=2).key_allowed is False
     assert llm.Claude.from_env(None, user_id=llm.OWNER_USER_ID).key_allowed is True
-
-
-def test_global_model_skips_local_credentials(monkeypatch):
-    import sys
-    calls = []
-
-    def complete(path, system, messages, schema):
-        calls.append((path, system, schema))
-        return {"text": "answer", "model": "openai/gpt-5.5"}
-
-    monkeypatch.setitem(sys.modules, "ai_route", SimpleNamespace(state_dir=lambda env: "/state", complete=complete))
-    monkeypatch.setenv("SUSLIK_GLOBAL_AI_MODE", "codex")
-    kwargs = dict(system="summarize", messages=[{"role": "user", "content": "text"}],
-                  output_config={"format": {"schema": {"type": "object"}}})
-    with pytest.raises(RuntimeError, match="owner-only"):
-        llm.Claude(None, "unused", user_id=llm.OWNER_USER_ID + 1).message(**kwargs)
-    result = llm.Claude(None, "unused", user_id=llm.OWNER_USER_ID).message(**kwargs)
-    assert result.content[0].text == "answer"
-    assert calls == [("/state", "summarize", {"type": "object"})]

@@ -136,7 +136,7 @@ feeder_cap_paused() {
 feeder_dollar_capped() {
   local p="${1:-${GRAPH_LLM_PROVIDER:-openai}}"
   p=$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-  [ "$p" != "claude-subscription" ] && ! { [ "$p" = gateway ] && [ "${GLOBAL_AI_MODE:-}" = codex ]; }
+  [ "$p" != "claude-subscription" ]
 }
 
 IMPORT_GRANT=""

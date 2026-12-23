@@ -283,11 +283,10 @@ export function loadConfig (env = process.env) {
        * Claude calls go through the owner's Claude subscription first (src/claude.js): the token of OpenClaw's
        * auth profile anthropic:manual, in its state database (mounted read-only at /oc-state). Empty = API key only.
        */
-      selectedDir: env.SUSLIK_GLOBAL_AI_MODE ? '/oc-state/selected-ai' : '',
       claudeTokenDb: env.SUSLIK_CLAUDE_TOKEN_DB ?? '/oc-state/openclaw.sqlite',
       /** Fallback only: used when there is no subscription token or it is refused (401) or rate-limited (429). */
       anthropicKey: keyFile(env.SUSLIK_ANTHROPIC_KEY, env.SUSLIK_ANTHROPIC_KEY_FILE),
-      openaiKey: env.SUSLIK_GLOBAL_AI_MODE ? '' : keyFile(env.SUSLIK_OPENAI_KEY, env.SUSLIK_OPENAI_KEY_FILE),
+      openaiKey: keyFile(env.SUSLIK_OPENAI_KEY, env.SUSLIK_OPENAI_KEY_FILE),
       namingModel: env.SUSLIK_NAMING_MODEL || 'claude-haiku-4-5',
       namingFallbackModel: env.SUSLIK_NAMING_FALLBACK_MODEL || 'gpt-4o-mini',
       namingPerDay: Number(env.SUSLIK_NAMING_PER_DAY ?? 300),
