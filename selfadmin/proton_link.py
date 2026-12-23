@@ -71,15 +71,11 @@ class Login:
 
     def status(self):
         from . import logins
-        # Allow concurrent readers to finish, but never make a short status
-        # poll wait for pass-cli to start or verify a token under this lock.
-        if not self.lock.acquire(timeout=0.05):
-            return {"state": "connecting", "detail": "Checking Proton Pass access…"}
-        try:
-            field = logins.proton_field()
-            if not field:
-                return {}
-            primary = store.cfg("PROTON_PASS_PRIMARY") == "on"
+        field = logins.proton_field()
+        if not field:
+            return {}
+        primary = store.cfg("PROTON_PASS_PRIMARY") == "on"
+        with self.lock:
             if field["set"]:
                 return {"state": "connected", "detail": "Connected to your selected vault." if primary else "Connected to the shared vault."}
             if self.current and self.picker:
@@ -92,8 +88,6 @@ class Login:
                 return {"state": "failed", "detail": self.error}
             return {"state": "needs_signin", "detail": "Sign in with your main Proton account." if primary
                     else "Sign in with the account that can read the shared vault."}
-        finally:
-            self.lock.release()
 
     def cancel(self):
         with self.lock:

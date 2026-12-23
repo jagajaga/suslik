@@ -4,7 +4,6 @@
 import argparse
 import copy
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +17,6 @@ import tempfile
 import ai_worker
 import anthropic_failover as host
 import installer
-import openclaw_version
 
 MODES = {
     "codex": ("chatgpt-subscription", "openai/gpt-6.3-astra", "codex", "oauth"),
@@ -39,16 +37,6 @@ BACKUPS = Path(host.STATE_DIR) / "ai-switch"
 def plan(mode):
     provider, model, runtime, _ = MODES[mode]
     return {"mode": mode, "provider": provider, "model": model, "runtime": runtime}
-
-
-def worker_route(mode, profile):
-    # A tool-free modelRun uses OpenClaw's own runtime even when interactive
-    # sessions run in Codex. Pin the background turn to the same OAuth profile.
-    route = dict(plan(mode), generation=secrets.token_hex(16))
-    if mode == "codex":
-        route["runtime"] = "openclaw"
-        route["profileHash"] = "sha256:" + hashlib.sha256(profile.encode()).hexdigest()[:12]
-    return route
 
 
 def settings_for(mode):
@@ -105,17 +93,6 @@ def configure(original, mode, profile):
         if plugin not in plugins.setdefault("allow", []):
             plugins["allow"].append(plugin)
         plugins.setdefault("entries", {}).setdefault(plugin, {})["enabled"] = True
-    if mode == "codex" and not native_catalog(cfg):
-        # Older OpenClaw catalogs infer API-key auth for unknown OpenAI
-        # models, even with agentRuntime=codex. Scope the transport to Astra.
-        openai = cfg.setdefault("models", {}).setdefault("providers", {}).setdefault("openai", {})
-        rows = openai.setdefault("models", [])
-        short = model.partition("/")[2]
-        row = next((item for item in rows if item["id"] == short), None)
-        if row is None:
-            row = dict(id=short, name="GPT-6.3-Astra", reasoning=True, input=["text", "image"])
-            rows.append(row)
-        row.update(api="openai-chatgpt-responses", baseUrl="https://chatgpt.com/backend-api/codex")
     if mode == "codex":
         codex = cfg["plugins"]["entries"]["codex"].setdefault("config", {})
         codex["appServer"] = {"transport": "stdio", "command": CODEX_COMMAND}
@@ -190,24 +167,7 @@ def save(path, text):
     os.replace(f.name, path)
 
 
-def native_catalog(config):
-    version = openclaw_version.parse(config.get("meta", {}).get("lastTouchedVersion"))
-    return bool(version and version >= (2026, 12, 18))
-
-
-def follows_route(model, profile, target, modern):
-    wanted, account = target
-    if modern:
-        # Legacy user pins apply only to their own provider. Without a model
-        # override, a different provider inherits the configured default.
-        if not model and (not profile or profile.partition(":")[0] != wanted.partition("/")[0]):
-            return True
-        return (not model or host.strip_profile(model) == wanted) and (not profile or profile == account)
-    return profile == account and host.strip_profile(model or "") == wanted
-
-
-def jobs(bot, target=None):
-    modern = native_catalog(bot.read_config())
+def jobs(bot):
     with sqlite3.connect("file:" + bot.state_db + "?mode=ro", uri=True) as db:
         data = db.execute("SELECT job_json FROM cron_jobs").fetchall()
     for (raw,) in data:
@@ -218,25 +178,9 @@ def jobs(bot, target=None):
         if payload.get("kind") == "agentTurn" and job.get("sessionTarget") != "main":
             if job.get("runtimeAuthority"):
                 raise ValueError("A scheduled task has its own runtime. Resolve it before switching.")
-            model = payload.get("model")
-            binding = job.get("inferenceBinding") or {}
-            profile = binding.get("profileId")
-            if modern:
-                # The gateway now stores explicit model@profile pins in the
-                # payload and removes inferenceBinding when a model is edited.
-                base = host.strip_profile(model or "")
-                if model and model != base:
-                    profile = model[len(base) + 1:]
-                elif profile and (binding.get("source") != "user" or
-                                  binding.get("provider") != profile.partition(":")[0]):
-                    raise ValueError("Unrecognized scheduled account binding.")
-                if target and job.get("ownerProfileId") and not follows_route(model, profile, target, True):
-                    if job.get("enabled") is False:
-                        continue  # preserve an inactive owner's explicit selection
-                    raise ValueError("An active automation needs its signed-in owner to clear its account override.")
-            elif not profile:
+            if not (job.get("inferenceBinding") or {}).get("profileId"):
                 raise ValueError("One scheduled task has no restorable account. Bind it before switching.")
-            yield job["id"], model, profile
+            yield job["id"], payload.get("model"), (job.get("inferenceBinding") or {}).get("profileId")
 
 
 def unpin(entry):
@@ -286,7 +230,7 @@ for (const [id, models] of edits) {
 def edit_jobs(system, edits):
     if not edits:
         return True
-    if len(edits) == 1 and edits[0][1] != [None]:
+    if len(edits) == 1:
         job, models = edits[0]
         return all(system.job_edit(job, model)[0] for model in models)
     try:
@@ -308,16 +252,12 @@ def restore_jobs(system, bot, changed, default):
         current = {j: (m, p) for j, m, p in jobs(bot)}
     except (RuntimeError, ValueError, sqlite3.Error):
         current = {}
-    modern = native_catalog(bot.read_config())
     edits = []
     for job, model, profile in reversed(changed):
         if current.get(job) == (model, profile):
             continue
-        if modern and (not profile or (model and model != host.strip_profile(model))):
-            edits.append((job, [model]))
-            continue
         models = [host.strip_profile(model or default) + "@" + profile]
-        if not model and not modern:
+        if not model:
             models.append(None)  # restore inheritance after rebinding the account
         edits.append((job, models))
     if edit_jobs(system, edits):
@@ -385,7 +325,7 @@ def switch(mode):
     before = SETTINGS.read_text()
     original = bot.read_config()
     previous = SELECTION.read_text() if SELECTION.exists() else None
-    route = plan(mode)
+    route = dict(plan(mode), generation=secrets.token_hex(16))
     changes = settings_for(mode)
     # Validate the new environment before stopping anything.
     after = installer.merge_env(before, changes)
@@ -400,8 +340,7 @@ def switch(mode):
         raise ValueError("Connect your Claude subscription first.")
     if mode == "codex" and profile:
         check_codex_model(profile, route["model"])
-    modern = native_catalog(original)
-    automations = list(jobs(bot, (route["model"], profile)))
+    automations = list(jobs(bot))
     changed = []
     BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
     backup = Path(tempfile.mkdtemp(prefix="switch-", dir=BACKUPS))
@@ -417,7 +356,6 @@ def switch(mode):
         host.snapshot(bot, "", str(backup))
         reset_sessions(bot, backup)
         profile = register(bot, mode)
-        route = worker_route(mode, profile)
         new_config = configure(bot.read_config(), mode, profile)
         bot.write_config(new_config)
         offline("openclaw", "config", "validate")
@@ -429,16 +367,13 @@ def switch(mode):
         probe = ai_worker.call(host.OPENCLAW_CONTAINER, route, "Answer only SUSLIK_READY.")
         if probe["text"].strip() != "SUSLIK_READY":
             raise RuntimeError("The selected model did not complete its test.")
-        target = (route["model"], profile)
-        changed = [(j, m, p) for j, m, p in automations if not follows_route(m, p, target, modern)]
-        # Clear conflicting overrides once. Future switches follow the global
-        # model without editing, reauthorizing or restarting the automations.
-        override = None if modern else route["model"] + "@" + profile
-        if not edit_jobs(system, [(j, [override]) for j, _, _ in changed]):
+        target = route["model"] + "@" + profile
+        changed = [(j, m, p) for j, m, p in automations if p != profile or m not in (target, route["model"])]
+        if not edit_jobs(system, [(j, [target]) for j, _, _ in changed]):
             raise RuntimeError("Scheduled task switch failed.")
-        actual = {j: (m, p) for j, m, p in jobs(bot, target)}
+        actual = {j: (m, p) for j, m, p in jobs(bot)}
         if set(actual) != {j for j, _, _ in automations} or any(
-                not follows_route(m, p, target, modern) for m, p in actual.values()):
+                p != profile or host.strip_profile(m or "") != route["model"] for m, p in actual.values()):
             raise RuntimeError("A scheduled task kept its old account or model.")
         if SETTINGS.read_text() != before:
             raise RuntimeError("Settings changed while switching.")

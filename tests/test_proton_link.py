@@ -126,27 +126,6 @@ def test_browser_to_scoped_vault_and_disconnect(api, tmp_path):
             assert KEY.encode() not in f.read_bytes() and URL.encode() not in f.read_bytes()
 
 
-def test_status_does_not_wait_for_token_verification(api, tmp_path, monkeypatch):
-    entered, release = threading.Event(), threading.Event()
-    change = logins.change_proton
-
-    def slow_change(*args, **kwargs):
-        entered.set()
-        if not release.wait(10):
-            raise ValueError("Verification timed out")
-        return change(*args, **kwargs)
-
-    monkeypatch.setattr(logins, "change_proton", slow_change)
-    assert api("POST", PATH + "/signin", START)[0] == 200
-    (tmp_path / "authorized").touch()
-    try:
-        assert entered.wait(10)
-        assert link.call()["state"] == "connecting"
-    finally:
-        release.set()
-    wait_state("connected")
-
-
 def test_cancel_timeout_and_rejected_grant(api, tmp_path, monkeypatch):
     assert api("POST", PATH + "/signin", START)[0] == 200
     assert api("DELETE", PATH + "/signin")[0] == 200
