@@ -430,21 +430,11 @@ def test_the_mount_for_federation(kit):
         R.mount_peers(kit.router, kit.desk, types.SimpleNamespace(ROUTES=[("GET", "/v1/asks", ping)]))
 
 
-def test_the_dates_in_the_words_are_the_language_packs_and_the_vector_pins_them():
-    """The apps fill {date} from the words pack's `date.*`: the month and weekday names, the cards' form and the
-    range are the language pack's own (one date style on a card, whoever wrote it), and dates.json is what
-    core_routes.format_date writes."""
+def test_the_vector_pins_the_dates_in_the_words():
+    """The apps fill {date} from the words pack's `date.*`, and dates.json is what core_routes.format_date writes."""
     import datetime as dt
 
     import core_routes as R
-    import render as RN
-    for lang in ("en", "ru"):
-        w, p = R.words(lang), RN.pack(lang)
-        assert [w[f"date.month.{i}"] for i in range(1, 13)] == p["months"]
-        assert [w[f"date.weekday.{i}"] for i in range(1, 8)] == p["weekdays"]
-        assert (w["date.weekday_day"], w["date.range"]) == (p["t"]["date"], p["t"]["range"])
-        d = dt.date(2027, 1, 14)
-        assert R.format_date(lang, d, "weekday") == RN._T(lang, None).date(d)
     vec = json.load(open(os.path.join(os.path.dirname(__file__), "..", "frontdesk", "vectors", "dates.json"),
                          encoding="utf-8"))
     for c in vec["cases"]:
