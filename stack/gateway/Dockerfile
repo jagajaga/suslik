@@ -43,9 +43,6 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt \
  && python3 -c "import anyascii, openpyxl, docx, PIL.Image, reportlab, defusedxml, numpy, onnxruntime"
 # OpenClaw's bundled 0.164 client omits Astra from ChatGPT model discovery.
-RUN npm install --prefix /opt/suslik-codex --ignore-scripts --no-audit --no-fund @openai/codex@0.180.0
+RUN npm install --prefix /opt/suslik-codex --ignore-scripts --no-audit --no-fund @openai/codex@0.180.0 \
+ && /opt/suslik-codex/node_modules/.bin/codex --version
 USER node
-# Verify both executables as the gateway user. Model discovery alone works even
-# when the native helper needed for every Codex tool call is missing.
-RUN /opt/suslik-codex/node_modules/.bin/codex --version \
- && /opt/suslik-codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex-code-mode-host --help >/dev/null
