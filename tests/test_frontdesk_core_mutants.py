@@ -25,7 +25,7 @@ TICKS = "test_circles_ticks.py"                    # a circle's ticks: the table
 FIRST = "test_circles_first_askers.py"             # the to-dos above the cards: a phone to confirm, a person to place
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS, FED)      # PEERS uses FED's stand-in federation
 # what copy_tree copies, for the planner (scripts/ci-changes.py MUTANT_TARGETS); the kits and tests come from tests/
-COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
+COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json", "graph-tools/contours.py")
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
 # and those that read the docs or the backup descriptions beside frontdesk/
 SELECT = {ENTRY: "not no_deployment_sets", GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",
@@ -924,7 +924,7 @@ MUTANTS = [
      "substitute or widening"),
     ("the item's rows ignore the decision's widening", "core_decide.py",
      '        policy, parse = desk.with_pending(rel, policy, parse, pending, card["person"], card["ask"])',
-     "        pass", REVIEW, "widening"),
+     "        pass", REVIEW, "substitute or widening"),       # with_pending: a substitute reading and a widening
     ("a polite no is recorded as told", "core_decide.py", '    if kind == "refusal":\n        return []\n', "", REVIEW,
      "polite"),
     ("a group decision may name any roots", "core_decide.py",
@@ -1155,6 +1155,8 @@ def copy_tree(tmp_path):
     os.makedirs(tmp_path / "tests", exist_ok=True)
     os.makedirs(tmp_path / "scripts", exist_ok=True)
     shutil.copy(ROOT / "scripts" / "qr_text.py", tmp_path / "scripts" / "qr_text.py")     # the genesis draws its QR
+    os.makedirs(tmp_path / "graph-tools", exist_ok=True)                                 # desk-export's one rule
+    shutil.copy(ROOT / "graph-tools" / "contours.py", tmp_path / "graph-tools" / "contours.py")
     os.makedirs(tmp_path / "connectors" / "platform" / "circles", exist_ok=True)          # the backup exclude test
     shutil.copy(ROOT / "connectors" / "platform" / "circles" / "connector.json",
                 tmp_path / "connectors" / "platform" / "circles" / "connector.json")
