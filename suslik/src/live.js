@@ -12,7 +12,7 @@
 // sockets can join (live.join): it then follows his live sessions as they happen (transcript, questions and answers,
 // the end) and may ask too: the phone as a companion of a call on the Mac.
 import crypto from 'node:crypto';
-import { displayText, extractText } from './bridge.js';
+import { displayText, messageText } from './bridge.js';
 import { briefText } from './live-memory.js';
 
 export const LIVE_SCHEMA = `
@@ -633,12 +633,12 @@ export class LiveSessions {
       const on = (name, p) => {
         if (name !== 'chat' || !p || p.sessionKey !== key) return;
         if (p.state === 'delta') {
-          const snap = p.message ? extractText(p.message.content) : acc + (p.deltaText || '');
+          const snap = p.message ? messageText(p.message) : acc + (p.deltaText || '');
           acc = p.replace && !snap ? '' : snap;
           const shown = displayText(acc).trim();
           if (shown) onText(shown);
         } else if (p.state === 'final') {
-          const text = displayText(p.message ? extractText(p.message.content) : acc).trim();
+          const text = displayText(p.message ? messageText(p.message) : acc).trim();
           finish(null, text);
         } else if (p.state === 'error' || p.state === 'aborted') {
           if (p.errorMessage) this.log(`live: the bot failed: ${String(p.errorMessage).slice(0, 300)}`);   // its words: the log only

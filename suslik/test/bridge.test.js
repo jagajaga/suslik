@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, Store } from '../src/db.js';
-import { Bridge, extractText } from '../src/bridge.js';
+import { Bridge, extractText, messageText } from '../src/bridge.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw, row, telegramThread } from './fake-openclaw.js';
 import { until } from './wait.js';
@@ -748,4 +748,18 @@ test('files: every file both ways, newest first, by kind, name and chat, paged; 
 
   bridge.store.updateChat(a.id, { deleted: 1 });
   assert.deepEqual(bridge.listFiles(1).files.map((x) => x.name), ['note.ogg', 'Deck v3.pdf'], 'a deleted chat leaves the list');
+});
+
+test('only marked commentary is filtered, independent of the words, provider and replay order', () => {
+  const content = [{ type: 'text', text: 'Checking the calendar.' }];
+  const openclawStreamFallback = { source: 'segment', itemId: 'step1' };
+  const note = { role: 'assistant', content, openclawStreamFallback };
+  assert.equal(messageText(note), '');
+  for (const change of [
+    { role: 'user' }, { __openclaw: { runTerminal: true } }, { phase: 'final_answer' },
+    { stopReason: 'error' }, { openclawStreamFallback: { source: 'segment' } },
+    { openclawStreamFallback: { source: 'other', itemId: 'step1' } },
+    { content: [{ ...content[0], textSignature: '{"phase":"final_answer"}' }] },
+    { openclawStreamFallback: undefined },
+  ]) assert.equal(messageText({ ...note, ...change }), content[0].text);
 });

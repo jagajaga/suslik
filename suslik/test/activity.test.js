@@ -319,3 +319,43 @@ test('native Codex shows setup and public notes before a tool, even without sign
   assert.ok(snapshots.at(-1).messageId);
   assert.ok(!JSON.stringify(snapshots).includes('PRIVATE'));
 });
+
+test('Codex preambles stay in activity through live delivery, final and history replay', async () => {
+  const store = new Store(openDb(':memory:'));
+  const oc = new FakeOpenClaw();
+  const bridge = new Bridge({ store, oc, config: loadConfig() });
+  oc.connect();
+  await settle();
+  const sessionKey = 'agent:main:dashboard:notes';
+  const chat = store.createChat({ sessionKey });
+  const turn = { sessionKey, runId: 'native' };
+  const sent = [];
+  bridge.on('message', (m) => sent.push(m.text));
+  const history = [];
+  oc.push('chat', { ...turn, state: 'status' });
+  for (const [itemId, text] of [['one', 'Checking the calendar.'], ['two', 'Comparing times.']]) {
+    const note = {
+      role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop',
+      openclawStreamFallback: { source: 'segment', itemId, replacementText: text },
+      __openclaw: { id: itemId, runId: turn.runId },
+    };
+    history.push(note);
+    oc.push('agent', { ...turn, stream: 'item', data: { phase: 'end', source: 'codex-app-server', kind: 'preamble', itemId, progressText: text } });
+    oc.push('session.message', { ...turn, message: note });
+    oc.push('chat', { ...turn, state: 'delta', message: note });
+  }
+  assert.deepEqual(sent, []);
+  const answer = { role: 'assistant', content: [{ type: 'text', text: 'Tuesday works.' }], __openclaw: { id: 'answer', runId: turn.runId, runTerminal: true } };
+  oc.push('chat', { ...turn, state: 'delta', message: answer });
+  oc.push('session.message', { ...turn, message: answer });
+  oc.push('chat', { ...turn, state: 'final', message: answer });
+  oc.histories.set(sessionKey, [...history, answer]);
+  await bridge.syncChat(chat);
+  await bridge.resyncChat(chat.id);
+  const rows = store.messagesBefore(chat.id, Number.MAX_SAFE_INTEGER, 30);
+  assert.deepEqual(rows.map(m => m.text), ['Tuesday works.']);
+  assert.ok(sent.length && sent.every(m => m === 'Tuesday works.'));
+  const [activity] = bridge.activity.current([chat.id]);
+  assert.deepEqual(activity.steps.map(s => s.summary), ['Checking the calendar', 'Comparing times']);
+  assert.equal(activity.messageId, rows[0].id);
+});
