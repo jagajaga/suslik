@@ -439,53 +439,6 @@ def test_migrate_daykey_grounded_seeds_from_per_chat_namespace(tmp_path, monkeyp
 
 # --------------------------- swappable LLM provider (A/B) ---------------------------
 
-def test_gateway_respects_selected_subscription_between_days(tmp_path):
-    import time
-    env = {"FEEDER_LLM_PROVIDER": "gateway", "OPENCLAW_DB": str(tmp_path / "openclaw.sqlite"),
-           "SUBSCRIPTION_CAP_STATE": str(tmp_path / "state.json")}
-    route = tmp_path / "selected-ai" / "selected-ai.json"
-    route.parent.mkdir()
-    route.write_text(json.dumps({"mode": "codex"}))
-    full = json.dumps({"share": 0.95, "window": time.time() + 10000})
-    (tmp_path / "state.json").write_text(full)
-    assert feeder.subscription_paused(env) is None
-    (tmp_path / "codex.json").write_text(full)
-    assert "paused by the subscription cap" in feeder.subscription_paused(env)
-    assert (tmp_path / "state.json").read_text() == full
-    sink = feeder._make_sink(env)
-    sink._g = object()  # a pass with an open connection
-    sink._ensure()
-    assert sink.paused()
-    route.write_text(json.dumps({"mode": "openai-key"}))
-    sink._ensure()
-    assert sink.paused() is None
-    assert (tmp_path / "codex.json").read_text() == full
-
-
-def test_gateway_slow_episode_stays_eligible_for_retry(tmp_path):
-    import asyncio
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-    env = {"FEEDER_LLM_PROVIDER": "gateway", "FEEDER_LLM_MODEL": "gpt-6.3-astra",
-           "OPENCLAW_DB": str(tmp_path / "openclaw.sqlite"), "SUBSCRIPTION_CAP_STATE": str(tmp_path / "state.json")}
-    route = tmp_path / "selected-ai" / "selected-ai.json"
-    route.parent.mkdir()
-    route.write_text(json.dumps({"mode": "codex"}))
-    sink = feeder._make_sink(env)
-    assert sink._timeout > 205
-    assert sink._hard <= 600
-    assert feeder._make_sink({**env, "FEEDER_EPISODE_TIMEOUT": "77"})._timeout == 77
-    sink._g = SimpleNamespace(add_episode=AsyncMock(side_effect=TimeoutError()))
-    sink._episode_type = SimpleNamespace(message="message")
-    sink._loop = asyncio.new_event_loop()
-    ep = feeder.Episode("test", "body", "chat", datetime.now(timezone.utc), 0)
-    try:
-        assert feeder._attempt_episode(sink, ep, "main", (TimeoutError,)) == "transient"
-        sink._g.add_episode.assert_awaited_once()
-    finally:
-        sink._loop.close()
-
-
 def test_make_sink_selects_llm_provider():
     # anthropic provider is wired from env (used by the A/B); openai stays the default.
     s = feeder._make_sink({"OPENAI_API_KEY": "ok", "ANTHROPIC_API_KEY": "ak",

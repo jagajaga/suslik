@@ -3,7 +3,7 @@
 // GET /api/v1/memory-import: how far the server got reading the owner's history (Telegram, WhatsApp, mail) into the
 // memory graph, what is left, how long and how much more it takes at the owner's cap, and whether that cap pauses it
 // now. The host writes the answer (scripts/memory_import.py, every 15 minutes and after each feeder pass) to
-// status.json in SUSLIK_MEMORY_IMPORT_DIR. A cap saved between counts takes effect on the next read.
+// status.json in SUSLIK_MEMORY_IMPORT_DIR; this only serves it, fixing up a pause that has run out since.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -118,21 +118,16 @@ export class MemoryImport {
     try { return parseCap(JSON.parse(fs.readFileSync(this.capFile, 'utf8')).cap); } catch { return null; }
   }
 
-  effectiveCap (v) {
+  /** What the cap page shows: the kind of AI, the cap in force and where it comes from, the choices, and the estimate. */
+  capView () {
+    if (!this.capFile) throw new CapError(501, 'The cap cannot be changed from the app on this server');
+    const v = this.view();
     const owner = this.ownerCap();
     const mode = v.ai || (this.ai === 'subscription' || this.ai === 'api-key' ? this.ai : (owner && 'share' in owner ? 'subscription' : 'api-key'));
     const fits = (c) => c && (mode === 'subscription' ? 'share' in c : 'usd' in c);
-    if (fits(owner)) return { mode, cap: owner, source: 'owner' };
-    if (fits(v.cap)) return { mode, cap: v.cap, source: 'setup' };
-    return { mode, cap: DEFAULT_CAP[mode], source: 'default' };
-  }
-
-  capView () {
-    if (!this.capFile) throw new CapError(501, 'The cap cannot be changed from the app on this server');
-    const v = this.snapshot();
-    const { mode, cap, source } = this.effectiveCap(v);
+    const cap = fits(owner) ? owner : fits(v.cap) ? v.cap : DEFAULT_CAP[mode];
     return {
-      mode, cap, source,
+      mode, cap, source: fits(owner) ? 'owner' : fits(v.cap) ? 'setup' : 'default',
       choices: mode === 'subscription' ? { shares: CAP_SHARES, min: 0.01, max: 0.99 } : { periods: CAP_PERIODS, min: 1, max: 999999 },
       // the estimate at the cap the host last counted with: the apps scale it to a new cap as he changes it
       estimate: { ...v.estimate, cap: v.cap },
@@ -163,36 +158,13 @@ export class MemoryImport {
     return this.capView();
   }
 
-  snapshot () {
+  view () {
     let raw = null;
     let problem = this.file ? null : 'not_set_up';
     if (this.file) {
       try { raw = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch (e) { problem = e?.code === 'ENOENT' ? 'not_counted_yet' : 'unreadable'; }
     }
     return memoryImportView(raw, Math.floor(this.clock() / 1000), problem);
-  }
-
-  view () {
-    const v = this.snapshot();
-    const { cap, source } = this.effectiveCap(v);
-    if (source !== 'owner' || v.problem) return v;
-    const old = v.cap;
-    if (cap.share === old?.share && cap.usd === old?.usd && cap.period === old?.period) return v;
-
-    // The host will recompute duration and spend at the next count. Keep the
-    // old estimate paired with its original cap only on the settings page.
-    v.cap = cap;
-    if (v.episodes.left) v.estimate.seconds = null;
-    if (v.spent?.period !== cap.period) v.spent = null;
-    // A provider hold or independent monthly limit can survive a cap change.
-    // Wait for the worker to confirm progress before reporting a restart.
-    const shareFreed = v.paused_reason === 'subscription' && v.spent?.share >= old?.share && v.spent.share < cap.share;
-    const dollarsFreed = v.paused_reason === 'cap' && (old?.period !== cap.period || cap.usd > v.spent?.usd);
-    if (shareFreed || dollarsFreed) {
-      v.state = 'waiting';
-      v.paused_reason = v.paused_until = v.next_run = null;
-    }
-    return v;
   }
 }
 

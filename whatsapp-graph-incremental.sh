@@ -60,12 +60,8 @@ log "whatsapp-graph START ($LANES lane(s))"
 # Wait for a running import to finish rendering first.
 exec 8>>"$WA_DATA/.daily.lock"
 flock -w 7200 8 || log "WhatsApp import still running after 2h; using the notes as they are"
-stores=()
-for db in "$WA_DATA"/backups/*-decrypted/Databases/msgstore.db; do
-  [ ! -f "$db" ] || stores+=(--msgstore "$db")
-done
 nice -n 19 python3 graphiti-feeder/whatsapp_feeder.py --write-meta "$META" \
-  "${stores[@]}" \
+  --msgstore "$WA_DATA"/backups/*-decrypted/Databases/msgstore.db \
   --people-db "${OPENCLAW_CONFIG_DIR:-${OPENCLAW_DIR:-openclaw}}/people-registry/people.db" --roster "$(python3 config/instance_settings.py roster .)" >> "$LOG" 2>&1 \
   || { log "whatsapp-graph meta FAILED (keeping the previous $META)"; [ -s "$META" ] || { log "whatsapp-graph END"; exit 1; }; }
 exec 8>&-
