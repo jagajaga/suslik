@@ -70,7 +70,9 @@ try {
     }
     for (const src of found.broken) say(`picture did not load: ${src}`);
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.screenshot({ path: join(out, `site-${width}.png`), fullPage: true, animations: 'disabled' });
+    // the checks are done: this picture is for a person. Drawn on two cores of a busy runner, a full page can take
+    // longer than Playwright's 30 s
+    await page.screenshot({ path: join(out, `site-${width}.png`), fullPage: true, animations: 'disabled', timeout: 80_000 });
     console.log(`${width}x${height}: checked, ${join(out, `site-${width}.png`)}`);
     await page.close();
   }
