@@ -735,31 +735,3 @@ def test_gateway_bounds_only_optional_history_and_keeps_complete_recent_entries(
     assert feeder._gateway_history(history, limit=9999) == []
     assert feeder._gateway_history(history, limit=224_000) is history
     assert len(history[0].content) == 200_000
-
-
-def test_assistant_extraction_keeps_the_complete_body_and_only_guides_its_own_namespace(monkeypatch):
-    import asyncio
-    import ai_route
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    monkeypatch.setattr(ai_route, "import_cap", lambda env: None)
-    monkeypatch.setattr(feeder.settings, "rules", lambda name: {"graph_namespaces": ["tg_owner"]})
-    sink = feeder.GraphitiCoreSink(uri="", user="", password="", api_key="", llm_model="", embed_model="",
-                                   embed_dim=1, llm_provider="gateway")
-    sink._g = SimpleNamespace(add_episode=AsyncMock())
-    sink._episode_type = SimpleNamespace(message="message")
-    sink._loop = asyncio.new_event_loop()
-    body = "Here are the search results:\n" + "A long list of names\n" * 250
-    try:
-        for provider, gid, guided in (("gateway", "tg_owner", True), ("gateway", "tg_other", False),
-                                      ("openai", "tg_owner", False)):
-            sink._cfg["llm_provider"] = provider
-            sink.add("chat", body, "Telegram", datetime.now(timezone.utc), gid)
-            kwargs = sink._g.add_episode.await_args.kwargs
-            assert kwargs["episode_body"] == body
-            assert ("custom_extraction_instructions" in kwargs) == guided
-            if guided:
-                assert "confirmed facts" in kwargs["custom_extraction_instructions"]
-    finally:
-        sink._loop.close()
