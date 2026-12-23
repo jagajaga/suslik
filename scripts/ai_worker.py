@@ -21,10 +21,6 @@ def call(container, route, prompt):
     result = json.loads(process.stdout)
     if result.get("model") != route["model"] or result.get("runtime") != route["runtime"] or not result.get("text"):
         raise ValueError("wrong route")
-    if route.get("mode") == "codex" and (
-            not route.get("profileHash") or result.get("profileHash") != route["profileHash"]):
-        raise ValueError("wrong account")
-    result.pop("profileHash", None)
     return result
 
 

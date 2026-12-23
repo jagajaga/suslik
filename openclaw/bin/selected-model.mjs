@@ -19,7 +19,7 @@ async function run () {
       meta.credentialSource?.kind !== 'profile' || meta.fallbackAttempts?.length) throw new Error('route');
   const text = result.payloads.filter(p => !p.isError).map(p => p.text).filter(Boolean).join('\n');
   if (!text) throw new Error('empty');
-  return { text, model, runtime, usage: meta.usage, profileHash: meta.authProfileIdHash };
+  return { text, model, runtime, usage: meta.usage };
 }
 
 run().then(result => process.stdout.write(JSON.stringify(result))).catch(() => { process.exitCode = 1; });
