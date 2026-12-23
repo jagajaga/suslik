@@ -107,8 +107,7 @@ export function bundle(entry, { prerelease = false } = {}) {
     if (mods.has(file)) return;
     if (!existsSync(file)) fail(`missing module ${relative(here, file)}`);
     const inSrc = file.startsWith(join(here, 'src') + sep), inVendor = file.startsWith(join(here, 'vendor') + sep);
-    const sharedChoices = file === resolve(here, '../suslik/assets/choice-list.js');
-    if (!inSrc && !inVendor && !sharedChoices) fail(`${relative(here, file)}: modules may only come from src/ or vendor/`);
+    if (!inSrc && !inVendor) fail(`${relative(here, file)}: modules may only come from src/ or vendor/`);
     const mod = parseModule(file);
     mods.set(file, mod);
     stack.push(file);

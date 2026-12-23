@@ -1,7 +1,0 @@
-# SPDX-License-Identifier: AGPL-3.0-only
-services:
-  suslik-gateway:
-    environment:
-      SUSLIK_AI_CONTROL_SOCKET: /ai-control/control.sock
-    volumes:
-      - ${SUSLIK_AI_CONTROL_DIR:?}:/ai-control:ro
