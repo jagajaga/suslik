@@ -244,30 +244,13 @@ def phone_people(people_db_path, roster) -> dict:
         db.close()
 
 
-def build_meta(msgstore_paths, people_db_path, roster, now=None, *, previous_path=None) -> dict:
+def build_meta(msgstore_paths, people_db_path, roster, now=None) -> dict:
     groups = {}
-    readable = 0
     for p in msgstore_paths:
-        try:
-            sizes = group_sizes(p)
-        except sqlite3.DatabaseError as exc:
-            print(f"warning: skipped unreadable WhatsApp database ({type(exc).__name__})", file=sys.stderr)
-            continue
-        readable += 1
-        for gid, g in sizes.items():
+        for gid, g in group_sizes(p).items():
             old = groups.get(gid)
             if old is None or (g["members"] or 0) > (old["members"] or 0):
                 groups[gid] = g
-    if msgstore_paths and not readable:
-        raise sqlite3.DatabaseError("no readable WhatsApp database")
-    if readable < len(msgstore_paths) and previous_path:
-        # A missing phone might have supplied a larger count. Never admit a group
-        # on a smaller partial count or use stale evidence to admit an unknown one.
-        previous = load_meta(previous_path) or {}
-        for gid, g in groups.items():
-            old = previous.get("groups", {}).get(gid, {}).get("members")
-            if g["members"] and old and old > g["members"]:
-                g["members"] = old
     phones = phone_people(people_db_path, roster) if people_db_path and os.path.exists(people_db_path) else {}
     return {"generated": (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "groups": groups, "phones": phones}
@@ -420,15 +403,12 @@ def main(argv=None, env=None, sink=None):
                 roster = json.loads(Path(args.roster).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 print(f"warning: roster unreadable ({exc}); names come from the registry", file=sys.stderr)
-        stores = args.msgstore
+        stores = [p for p in args.msgstore if os.path.exists(p)]
         if not stores:
             print("error: no readable --msgstore (group sizes unknown: every group would be left out)", file=sys.stderr)
             return 2
         try:
-            meta = build_meta(stores, args.people_db, roster, previous_path=args.write_meta)
-        except sqlite3.DatabaseError as exc:
-            print(f"error: WhatsApp metadata unavailable ({type(exc).__name__})", file=sys.stderr)
-            return 2
+            meta = build_meta(stores, args.people_db, roster)
         except IncrementUnreadable as exc:
             print(f"error: a daily WhatsApp increment is unreadable ({exc}); group sizes would stop at the last full "
                   "backup", file=sys.stderr)
