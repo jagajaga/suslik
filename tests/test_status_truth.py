@@ -184,7 +184,7 @@ def _healthcheck(monkeypatch, tmp_path):
 
 
 def _importer(tmp_path, *, status: dict | None, on_disk: str | None, own_key: bool, said_uploading: bool = False,
-              download: bool = False):
+              download: bool = False, restore="fail"):
     """whatsapp-importer/import.sh for a phone whose download fails (its backup mid-upload on Drive; said_uploading:
     wabdd said so in the download's own log), or (download) whose download works and whose decrypt fails."""
     wa = tmp_path / "wa"
@@ -201,10 +201,26 @@ def _importer(tmp_path, *, status: dict | None, on_disk: str | None, own_key: bo
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     said = 'echo "Backup clients/wa/backups/$WHATSAPP_BACKUP_NAME is still uploading, skipping"\n' if said_uploading else ""
-    py = ("exit 0" if download else
+    reported = "15550000101" if restore == "other" else n
+    py = (f'echo "Backup: {reported} (2026-12-07T10:00:00Z)"' if download else
           said + 'if [ -n "${LIST_ONLY:-}" ]; then echo "clients/wa/backups/$WHATSAPP_BACKUP_NAME uploading"; exit 0; fi\nexit 1')
     # wabdd decrypt: "MAC does not match" on the database, as the shared key gives on a phone with its own
     wabdd = 'echo "Error: MAC does not match" >&2\nexit 1'
+    if restore in ("bad", "good"):
+        old = wa / "backups" / f"{n}-decrypted" / "Databases"
+        old.mkdir(parents=True)
+        (old / "msgstore.db").write_bytes(b"previous")
+        (old / "msgstore-increment-1.db").write_bytes(b"increment")
+        (wa / f"result.{n}.json").write_text("previous")
+        wabdd = 'mkdir -p "${!#}/Databases"\necho garbage > "${!#}/Databases/msgstore.db"'
+        if restore == "good":
+            wabdd = """mkdir -p "${!#}/Databases"
+python3 -c 'import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute("CREATE TABLE chat(id)")' "${!#}/Databases/msgstore.db"
+"""
+            script = script.replace("/work/whatsapp-importer/", str(ROOT / "whatsapp-importer") + "/")
+            (tmp_path / "import.sh").write_text(script)
+            (bin_ / "wtsexporter").write_text('#!/bin/bash\nwhile [ "$1" != --json ]; do shift; done\necho "{}" > "$2"\n')
+            (bin_ / "wtsexporter").chmod(0o755)
     for name, body in (("python", py), ("sleep", "exit 0"), ("wabdd", wabdd)):
         (bin_ / name).write_text("#!/usr/bin/env bash\n" + body + "\n")
         (bin_ / name).chmod(0o755)
@@ -411,3 +427,16 @@ def _healthcheck_module():
     mod = importlib.util.module_from_spec(sp)
     sp.loader.exec_module(mod)
     return mod
+
+
+def test_restore_validates_the_phone_and_database_before_replacing_the_last_export(tmp_path):
+    opts = dict(status=None, on_disk="msgstore.db.crypt15", own_key=False, download=True)
+    assert _importer(tmp_path / "other", restore="other", **opts) == (1, "wrong_backup")
+    for mode, expected in (("bad", (4, "wrong_key")), ("good", (0, ""))):
+        assert _importer(tmp_path / mode, restore=mode, **opts) == expected
+        wa = tmp_path / mode / "wa"
+        db = wa / "backups/15550000303-decrypted/Databases"
+        assert (db / "msgstore.db").read_bytes().startswith(b"previous" if mode == "bad" else b"SQLite")
+        assert (db / "msgstore-increment-1.db").exists() == (mode == "bad")
+        assert (wa / "result.15550000303.json").read_text().strip() == ("previous" if mode == "bad" else "{}")
+        assert not list(wa.glob(".restore.*"))

@@ -319,3 +319,21 @@ def test_the_new_group_reaches_the_graph_once_its_size_is_known(tmp_path):
     sink = FakeSink()
     assert W.main(["--all", "--chats", "Trip"], env=env, sink=sink) == 0
     assert [c["group_id"] for c in sink.calls] == ["wachat_120363000000000009"]
+
+
+def test_corrupt_phone_does_not_block_others_or_lower_known_group_size(tmp_path, capsys):
+    good, bad, meta = tmp_path / "ok.db", tmp_path / "private-number.db", tmp_path / "meta.json"
+    _full_db(good)
+    bad.write_bytes(b"not sqlite")
+    W.write_meta(meta, {"groups": {"111-222": {"members": 35}, "old": {"members": 2}}})
+    args = ["--write-meta", str(meta), "--msgstore", str(bad)]
+    old = meta.read_bytes()
+    assert W.main(args) == 2 and meta.read_bytes() == old
+    assert W.main(args + ["--msgstore", str(good)]) == 0
+    err = capsys.readouterr().err
+    assert "unreadable WhatsApp database" in err and bad.name not in err
+    groups = W.load_meta(meta)["groups"]
+    assert groups["111-222"]["members"] == 35 and groups["333-444"]["members"] == 40
+    assert "old" not in groups
+    assert W.main(["--write-meta", str(meta), "--msgstore", str(good)]) == 0
+    assert W.load_meta(meta)["groups"]["111-222"]["members"] == 3

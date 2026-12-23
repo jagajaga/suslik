@@ -60,6 +60,7 @@ def summary(statuses: dict[str, dict]) -> str | None:
 # why a phone did not import, in the owner's words (the importer's one-word reason: whatsapp-importer/import.sh)
 WHY = {
     "not_found": "its backup is not on Google Drive",
+    "wrong_backup": "the download did not confirm the requested phone",
     "decrypt_failed": "its own backup key does not open its backup",
     "increments_unread": "its daily backups could not be read",
     "no_account": "it has no Google account set",

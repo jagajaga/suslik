@@ -54,7 +54,6 @@ crypt14_only() {
 # WhatsApp keeps a FULL msgstore.db plus daily msgstore-increment-<k>.db deltas and renumbers them
 # whenever it uploads a new full DB. wabdd never deletes local files, so drop the old increments
 # (a few KB each, re-downloaded) — otherwise stale ones from the previous cycle linger.
-rm -f "${OUT}-decrypted"/Databases/msgstore-increment-*
 rm -f "$WA/.backup-time.$N" "$WA/.increments.$N.json"     # this run's freshness evidence only
 if [ "$SKIP_DOWNLOAD" = 1 ]; then
   echo "── [$N] download skipped (WHATSAPP_SKIP_DOWNLOAD=1): using the backup already in $OUT"
@@ -69,8 +68,14 @@ DL=(--master-token "$MASTER" --output "$OUT")
 ok=0
 for attempt in $(seq 1 8); do
   if WHATSAPP_BACKUP_NAME="$N" WHATSAPP_APP="$APP" python /work/whatsapp-importer/wabdd_download.py "${DL[@]}" 2>&1 | tee "$DLLOG"; then
+    if ! grep -q "^Backup: $N (" "$DLLOG"; then
+      echo "[$N] download did not confirm the requested phone"
+      because wrong_backup
+      exit 1
+    fi
     ok=1; break
   fi
+  grep -q "backups/$N is still uploading" "$DLLOG" && break
   # auth rejection is PERMANENT (Google revoked the master token, e.g. after a password
   # change) — retrying only wastes 8×20s and then misreports "backup NOT FOUND"
   if grep -q "AuthException: Login failed" "$DLLOG"; then
@@ -154,27 +159,36 @@ not_opened() {   # the key did not open the database: a number on the default ke
   exit 1
 }
 echo "── [$N] decrypt"
-DEC="${OUT}-decrypted"
-# wabdd reports a file it cannot decrypt (a wrong key) and still exits 0, leaving the previous run's
-# database in place: only a database written by THIS decrypt counts.
-STAMP="$(mktemp "$WA/.decrypt-start.XXXXXX")"
-trap 'rm -f "$KEYFILE" "$DLLOG" "$STAMP"' EXIT
-wabdd decrypt --key-file "$KEYFILE" dump "$OUT" || not_opened      # writes to ${OUT}-decrypted/
-
-# The decrypted DB lands in $DEC/Databases/msgstore.db and contacts in $DEC/Backups/wa.db. Media of
-# an E2E backup is <sha256>.mcrypt1 in $OUT/Media and decrypts (real names) into $DEC/Media; older
-# backups keep plaintext media in $OUT/Media. media_root picks the readable tree (empty = none).
-DB="$(find "$DEC" -name 'msgstore.db' -newer "$STAMP" | head -1)"
-if [ ! -f "$DB" ]; then
-  if find "$OUT/Databases" -name 'msgstore*.crypt14' 2>/dev/null | grep -q .; then
-    echo "[$N] backup is CRYPT14 (older, Google-account-key encrypted) — the 64-hex key only"
-    echo "      decrypts CRYPT15 (E2E) backups. To import this number: enable 'End-to-end"
-    echo "      encrypted backup' with a 64-character key in WhatsApp on that phone, let one backup"
-    echo "      run, then add ITS 64-character key. Skipping $N."
-    because crypt14
-    exit 4
+# wabdd can exit 0 with no database or with unreadable bytes. Stage the new database
+# and increments together so a failed restore never replaces the last good set.
+LIVE="${OUT}-decrypted"
+DEC="$(mktemp -d "$WA/.restore.XXXXXX")"
+cleanup() {
+  rm -f "$KEYFILE" "$DLLOG"
+  if [ -d "$DEC/previous" ] && [ ! -e "$LIVE/Databases" ]; then
+    mv "$DEC/previous" "$LIVE/Databases" || return 1
   fi
-  echo "[$N] msgstore.db not written in $DEC (decrypt produced nothing)"
+  rm -rf -- "$DEC"
+}
+trap cleanup EXIT
+# Reuse the media cache without making a second copy of every attachment.
+mkdir -p "$LIVE/Media"
+ln -s "$LIVE/Media" "$DEC/Media"
+wabdd decrypt --key-file "$KEYFILE" dump "$OUT" --output "$DEC" || not_opened
+DB="$DEC/Databases/msgstore.db"
+if [ ! -s "$DB" ] || ! python3 - "$DB" <<'PYTHON'
+import sqlite3
+import sys
+from pathlib import Path
+
+try:
+    with sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+        db.execute("SELECT 1 FROM chat LIMIT 1").fetchone()
+except sqlite3.DatabaseError:
+    sys.exit(1)
+PYTHON
+then
+  echo "[$N] restore did not produce a readable WhatsApp database"
   not_opened
 fi
 WADB="$(find "$DEC" -name 'wa.db' | head -1 || true)"
@@ -189,15 +203,15 @@ echo "── [$N] parse -> result.$N.json (media root: ${MROOT:-none})"
 # never one cut back to the last full backup.
 NEW="$WA/result.$N.json.new"
 rm -f "$NEW"
-# Bring the decrypted DB into $OUT (scratch copy, removed below).
-cd "$OUT"
-cp -f "$DB" ./msgstore.db
-[ -n "$WADB" ] && cp -f "$WADB" ./wa.db || true
+# Keep exporter scratch files inside this restore, away from earlier downloads.
+cd "$DEC"
 # -m points the parser at the folder containing the READABLE Media/ so present media resolves to real
 # file paths (…/Media/WhatsApp Images/IMG-….jpg); absent (old) media is correctly marked missing.
-wtsexporter -a -d msgstore.db $([ -f ./wa.db ] && echo "-w ./wa.db") -m "${MROOT:-$OUT}" \
+contacts=()
+[ -z "$WADB" ] || contacts=(-w "$WADB")
+wtsexporter -a -d "$DB" "${contacts[@]}" -m "${MROOT:-$OUT}" \
   --json "$NEW" --no-html --no-banner
-rm -f ./msgstore.db ./wa.db
+cd "$WA"
 
 echo "── [$N] apply incremental backups (msgstore-increment-*.db)"
 # Every downloaded increment must be decrypted and readable: otherwise this number fails (its health says why)
@@ -208,6 +222,12 @@ if ! python /work/whatsapp-importer/wa_increments.py "$NEW" "$DEC/Databases" --e
   rm -f "$NEW" "$WA/.increments.$N.json"
   because increments_unread
   exit 1
+fi
+if [ -d "$LIVE/Databases" ]; then mv "$LIVE/Databases" "$DEC/previous"; fi
+mv "$DEC/Databases" "$LIVE/Databases"
+if [ -d "$DEC/Backups" ]; then
+  mkdir -p "$LIVE/Backups"
+  cp -a "$DEC/Backups/." "$LIVE/Backups/"
 fi
 mv -f "$NEW" "$WA/result.$N.json"
 
