@@ -841,7 +841,7 @@ class Job:
             seen.add(cid)
             topics[p] = FS.Topic(name, about, cid)
         got, summary = sorter.run(facts, cl.member, ids, cl.centroids, topics, ask, self.clock())
-        if self.sorting == "all" and summary["left"] == 0 and not summary["stopped"]:
+        if self.sorting == "all" and sorter.model is not None and not summary["stopped"]:   # a fact never answered: no matter
             self.work.set_meta(FS.DONE, True)
         else_cid = defs.resolve(other) if other in defs.contours else other
         where = {pid: target[p] for p, pid in enumerate(ids)}

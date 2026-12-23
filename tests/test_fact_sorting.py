@@ -123,14 +123,41 @@ def test_an_answer_off_the_form_is_asked_again_and_never_guessed(tmp_path):
     st = job(tmp_path, facts, s, sorting="all").run()
     assert s.asked().count("A thing happened, 2") == FS.TRIES
     assert ("edge", "n002") not in rows(tmp_path / "circles")                      # in no topic
-    assert st["sorting"]["left"] == 1 and store(tmp_path).meta(FS.DONE) is None
+    assert st["sorting"]["left"] == 1 and store(tmp_path).meta(FS.DONE) is True      # every fact was asked about
     s = SortModel()
-    job(tmp_path, facts, s).run()                         # the daily pass waits for a run by hand that ends
-    assert s.requests == [] and ("edge", "n002") not in rows(tmp_path / "circles")
+    job(tmp_path, facts, s).run()                         # so the daily pass asks for the one left, and only it
+    assert s.asked() == ["A thing happened, 2"] and ("edge", "n002") in rows(tmp_path / "circles")
     for bad in ("Tennis | 4", "Sailing | 4 | none", "none | 6 | none", "none | 3 | passwords", "none|3|"):
         assert FS.parse_sorts({"abc": bad}, ["abc"], ["Tennis"]) == {}
     assert FS.parse_sorts({"abc": " tennis | 4 | Money ", "abd": "none | 1 | none"}, ["abc", "abd"], ["Tennis"]) == \
         {"abc": (0, 4, ["money"]), "abd": (None, 1, [])}
+
+
+class Refusing(SortModel):
+    """Refuses a whole call when one of its facts holds `word`; `dead`: the provider refuses every call."""
+
+    def __init__(self, word="", dead=False):
+        super().__init__()
+        self.word, self.dead = word, dead
+
+    def call(self, system, user, schema, max_tokens=400):
+        got = super().call(system, user, schema, max_tokens)
+        if self.dead:
+            raise L.ModelError("the provider answered 401")
+        if self.word in user:
+            raise L.NoAnswer("the model refused")
+        return got
+
+
+def test_one_refused_fact_costs_no_other_fact_its_answer(tmp_path):
+    facts = corpus(noise=FS.BATCH + 5)
+    s = Refusing("happened, 7")
+    st = job(tmp_path / "a", facts, s, sorting="all").run()
+    left = [k for k in noise_keys(facts) if ("edge", k) not in rows(tmp_path / "a" / "circles")]
+    assert left == ["n007"] and st["sorting"]["left"] == 1 and store(tmp_path / "a").meta(FS.DONE) is True
+    s = Refusing(dead=True)                               # no answer about any text: never halved, and not done
+    st = job(tmp_path / "b", corpus(noise=FS.BATCH * 1), s, sorting="all").run()
+    assert len(s.requests) == 1 and st["sorting"]["sorted"] == 0
 
 
 def test_the_budget_over_all_runs_stops_the_sorting_and_says_so(tmp_path, monkeypatch):
