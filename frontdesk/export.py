@@ -61,7 +61,7 @@ import wants as WN
 NAME = "desk-export"
 AUTO = "auto"                           # the label rows graph-tools/contour_parts.py makes (its AUTO)
 PART_ROWS = 400                         # a person's part rows at most, over all of their open questions
-PART_ROWS_PER_ASK = 40                  # a question's part rows at most, the best by BM25
+PART_ROWS_PER_ASK = 80                  # a question's part rows at most, the best by BM25
 BM25_K1, BM25_B = 1.2, 0.75
 # a stem in more than this share of his facts picks nothing worth reading ("the", "and" in any language): left out of
 # the search, with no word list. Counts are kept in desk-export's state for DF_KEEP_MS (one pass over the graph).

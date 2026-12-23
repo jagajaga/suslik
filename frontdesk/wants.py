@@ -3,13 +3,16 @@
 
 desk-core writes one for each open ask it would draft (the person placed and confirmed, some part of theirs ticked):
 {v, ask, person, words, at}, `words` the question's own and its translations', casefolded, at most WORDS, none under
-MIN_LEN letters. No word list of any language: desk-export leaves out the words too common in his own memory to pick
-anything (export.py DF_COMMON). desk-export picks that person's part rows by them (export.py compute_parts), says in
+MIN_LEN letters, the language packs' helper words out (lang/*.json `helper_words`: "where", "know", "find"), which
+would rank facts that merely hold them above the ones about the question's subject. desk-export also leaves out the
+words too common in his own memory to pick anything (export.py DF_COMMON). desk-export picks that person's part rows by them (export.py compute_parts), says in
 the person's manifest which wants it looked at (`asked`: ask -> at), and desk-core drafts only once it has. The file
 goes when the ask closes.
 """
 from __future__ import annotations
 
+import functools
+import glob
 import json
 import os
 import re
@@ -24,22 +27,40 @@ STEM_FROM = 6                      # a word this long matches by its first lette
 _TOKEN = re.compile(r"[^\W_]+")
 _ASK = re.compile(r"^(?:ak_[A-Z2-7]{16}|[0-9a-f]{32})$")        # a link ask, or a peer's frame id
 _PERSON = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+_SENTENCE_END = re.compile(r"[.!?\u2026\n]\W*$")
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+@functools.lru_cache(maxsize=1)
+def helper_words() -> frozenset:
+    """Every language pack's helper words, casefolded: a question's translations come in other languages than its own.
+    A pack that cannot be read is an error (the image ships them all; a silent gap would bring the junk back)."""
+    out = set()
+    for path in sorted(glob.glob(os.path.join(HERE, "lang", "*.json"))):
+        with open(path, encoding="utf-8") as f:
+            out.update(w.casefold() for w in json.load(f).get("helper_words", []))
+    return frozenset(out)
 
 
 def words_of(texts) -> list:
     """The words a question is matched by: its own and its translations', casefolded, each once in the order they come,
-    words of under MIN_LEN letters out, at most WORDS."""
-    out, seen = [], set()
+    words of under MIN_LEN letters out, and helper words, except one written with a capital inside a sentence (a name:
+    "did Will call"), at most WORDS. A question of helper words alone keeps them (desk-export then keeps the rarest)."""
+    helpers = helper_words()
+    out, all_, seen = [], [], set()
     for text in texts:
-        for t in _TOKEN.findall(text if isinstance(text, str) else ""):
+        text = text if isinstance(text, str) else ""
+        for m in _TOKEN.finditer(text):
+            t = m.group()
             w = t.casefold()[:40]
             if len(w) < MIN_LEN or w in seen:
                 continue
             seen.add(w)
-            out.append(w)
-            if len(out) >= WORDS:
-                return out
-    return out
+            all_.append(w)
+            name = t[0].isupper() and text[:m.start()].strip() != "" and not _SENTENCE_END.search(text[:m.start()])
+            if w not in helpers or name:
+                out.append(w)
+    return (out or all_)[:WORDS]
 
 
 def stem(w: str) -> str:
