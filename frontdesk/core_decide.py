@@ -19,6 +19,7 @@ import desk_todo as TD
 import proto as P
 import render as R
 import sender as SND
+import wants as WN
 from core_desk import DAY_MS, DECISION_VALID_MS, NONCE_KEEP_MS, Desk, channel_of, unconfirmed
 from fdhttp import HttpError
 
@@ -281,6 +282,7 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
              json.dumps({"cursor": cur, "C": P.item_commitment(item)}), "queued", None, desk.clock(), kind, r["person"],
              json.dumps(sorted({p["intent"] for p in eff["parts"]})), unedited)
         db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), ask_id)
+        WN.drop(desk.dir, ask_id)                    # its facts are picked no more (wants.py)
         for intent, ids, values in _told(desk, kind, eff, rows_obj, sl.get("parts")):
             db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                  "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], intent, "[]", json.dumps(ids), json.dumps(values),
@@ -782,6 +784,7 @@ def dismiss(desk: Desk, asks) -> list:
         link = channel_of(r) == "link"
         desk.db.x("UPDATE asks SET state=?, decided_at=? WHERE id=?", "declined" if link else "dismissed",
                   desk.clock(), a)
+        WN.drop(desk.dir, a)                         # its facts are picked no more (wants.py)
         desk.audit.append("owner.decided", r["person"], a, {"do": "deny"}, now_ms=desk.clock())
         if not link:
             desk.drop_open(a)
