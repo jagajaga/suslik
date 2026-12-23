@@ -57,11 +57,10 @@ class Refusal(Exception):
 class ReleaseState:
     """What log/release/ (and the askers bindings) say now. Built only from verified records."""
     chains: CH.State
-    contours: dict = field(default_factory=dict)        # id -> {version, never_out, quotable_ok, separate_storage,
-    #                                                     kind (a part kind of the registry, or None)}
+    contours: dict = field(default_factory=dict)        # id -> {version, never_out, quotable_ok, separate_storage}
     contours_seq: int = 0
     policies: dict = field(default_factory=dict)        # circle -> {intents, contours, trip_lead_days, seq, blocks}; from
-    #                                                     a policy.set2 also {parts, kinds, form: 2, set2: its body}
+    #                                                     a policy.set3 also {parts, facts_off, facts_on}
     members: dict = field(default_factory=dict)         # circle -> set(person): its newest circle.members
     joined: dict = field(default_factory=dict)          # (person, circle) -> seq of the record that put them there
     widenings: dict = field(default_factory=dict)       # person -> {obj: {intents, contours, seq}}
@@ -103,10 +102,10 @@ class ReleaseState:
         return sorted(c for c, ppl in self.members.items() if person in ppl)
 
     def blocked_by(self, person: str) -> list:
-        """The person's circles whose policy, as signed, blocks (ticks.blocks: a policy.set2 carrying the signed marker
-        `blocked`, as the registry's Blocked circle signs it, or an old-form policy.set that shares nothing, until he
-        saves it again). A policy.set2 that shares nothing with no marker is no block: it adds nothing, and its people
-        get what their other circles allow. A list that blocks is not a circle that adds nothing: anyone
+        """The person's circles whose policy, as signed, blocks (ticks.blocks: a policy.set3, or an older policy.set2,
+        carrying the signed marker `blocked`, as Blocked signs it, or an old-form policy.set that shares nothing, until
+        he saves it again). A policy.set3 that shares nothing with no marker is no block: it adds nothing, and its
+        people get what their other circles allow. A list that blocks is not a circle that adds nothing: anyone
         on it gets nothing from ANY circle, however many others they are in. No data, no automatic answer and no
         widening; only the polite no. The day signer, the senders and desk-core all ask this through `policy_for` and
         `auto_circle`, and desk-core shows the owner each such person in several circles (`several`)."""
@@ -134,7 +133,7 @@ class ReleaseState:
                 "facts_off": pol.get("facts_off") or frozenset(), "facts_on": pol.get("facts_on") or frozenset()}
 
     def policy_for(self, person: str, ask: str | None = None) -> dict:
-        """{intents: {intent: precision}, contours: set, where, trip_lead_days, circles, parts: {contour: level},
+        """{intents: {intent: precision}, contours: set, where, trip_lead_days, circles, parts: {contour: 1},
         each: [one circle's policy]}. A person in no circle gets nothing; one in several gets the union of what each
         allows, and no more:
 
@@ -143,10 +142,10 @@ class ReleaseState:
           circle allows all of it alone (`any_circle`): a part never reaches someone through a circle that has it
           off because another circle of theirs tells something else (its whereabouts, say).
         - the rest is the union, for what has no part: each intent at the finest any circle allows (a part of an
-          answer is one intent), `where`, every contour any circle allows and each part at its highest level (for
+          answer is one intent), `where`, every contour any circle allows and each part any circle ticks (for
           what the drafter is told is not ticked), the shortest lead.
 
-        `parts` only from a policy.set2: a circle signed in the old form lets the drafter read no unmarked fact.
+        `parts` only from a policy.set3: a circle signed in an older form lets the drafter read no fact.
         Widenings made before the person's newest join into a circle they are in now are void, as is one naming a
         contour that is gone, merged, split or never_out. Monotonic: every contour must still be allowed by the newest
         contours.set. Someone on a list that blocks (`blocked`, blocked_by) gets nothing at all, as someone in
@@ -294,20 +293,23 @@ def release_state(st: CH.State) -> ReleaseState:
                     flags = {k: bool(c.get(k)) for k in ("never_out", "quotable_ok", "separate_storage", "deleted")}
                     changed = old is None or old.get("version") != c.get("version") or old.get("deleted") != \
                         flags["deleted"]
-                    new[cid] = {"version": c.get("version"), **flags, "kind": TK.part_kind(cid, {cid: c}),
+                    new[cid] = {"version": c.get("version"), **flags,
                                 "seq_changed": seq if changed else old.get("seq_changed", 0)}
                 rs.contours, rs.contours_seq = new, seq
             elif op == "policy.set":
+                # the oldest form: the day signer's and the senders' intents (no calendar answer is drafted from
+                # it: desk-core drafts only from the facts a policy.set3 ticks)
                 intents = {i: p for i, p in (b.get("intents") or {}).items() if i in R.LADDER and p in R.LADDER[i]}
                 rs.policies[b["circle"]] = {"intents": intents, "contours": _ids(b.get("contours")), "seq": seq,
                                             "blocks": TK.blocks(op, b),       # the old form: it shares nothing
                                             "trip_lead_days": int(b.get("trip_lead_days", 3)),
                                             "quotes_auto": bool(b.get("quotes_auto")),
-                                            # saved in the registry's form (ticks.policy_body): its version
                                             "registry": b["registry"] if isinstance(b.get("registry"), int)
                                             and not isinstance(b["registry"], bool) else None}
-            elif op == "policy.set2":      # read by the registry once every contours.set is in (below)
-                rs.policies[b["circle"]] = {**TK.derive(None, {}), "seq": seq, "set2": b}
+            elif op == "policy.set2":
+                # an older form, read by a registry that is gone: it releases nothing until he saves the circle again
+                # with policy.set3; an old Blocked record (its signed marker, ticks.blocks) keeps blocking until then
+                rs.policies[b["circle"]] = {**SET3_BASE, "seq": seq, "blocks": TK.blocks(op, b)}
             elif op == "policy.set3":
                 # his ticked parts and facts (ticks.set3_read): the drafter's part rows only, nothing else
                 got = TK.set3_read(b, lambda h: CH.load_content(st.dir, h) if st.dir else None)
@@ -390,11 +392,6 @@ def release_state(st: CH.State) -> ReleaseState:
                 rs.undone[b["ask"]] = seq
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
-    for circle, pol in rs.policies.items():  # a policy.set2's levels mean what the registry says, by today's parts
-        if "set2" in pol:
-            # its parts no longer reach the drafter: his facts go only where a policy.set3 ticks them
-            rs.policies[circle] = {**TK.derive(pol["set2"], rs.contours), "seq": pol["seq"], "set2": pol["set2"],
-                                   "parts": {}, "blocks": TK.blocks("policy.set2", pol["set2"])}  # its signed marker
     for (p, circle), seq in member_since.items():
         if p in rs.members.get(circle, set()):
             rs.joined[(p, circle)] = seq
@@ -1295,7 +1292,7 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
 def _auto_policy(item: dict, rel: ReleaseState, person: str, parse: dict) -> tuple[dict, dict, list]:
     """(owner, parse, policy) of an automatic answer: every part's intent a template intent with a verified switch on
     for the person's circle, named by the item; the circle's own policy, never a widening (an automatic answer is at
-    the circle's own level), with the parts of a policy.set2 the drafter reads from. The circle is auto_circle's, one
+    the circle's own level), with the parts of a policy.set3 the drafter reads from. The circle is auto_circle's, one
     of the person's with every switch the item names on, never the union of their circles, and none for someone on a
     list that blocks."""
     _need(any(c in rel.policies for c in rel.circles_of(person)), "policy_intent")
@@ -1327,7 +1324,7 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
     - `rows`: each passes the senders' own row check now under that policy (check_draft_row: signer, person,
       freshness, precision, parts, receivers), a day row within the manifest after today, a trip row listed in it
       and never a found one, a quote or part row only where the circle lets quotes go by themselves (`quotes_auto`,
-      which policy.set2 never sets: `auto_quote`); and together with `hisdays` and the parts not shared they say exactly what the draft
+      which policy.set3 never sets: `auto_quote`); and together with `hisdays` and the parts not shared they say exactly what the draft
       was written from (its `context_sha256`), so not one fact changed, left or came since;
     - the day signer's flag statement, `flag: false` and `auto: true`, over every day it may tell (the parts' and
       the rows'), and the budgets.
@@ -1393,7 +1390,7 @@ def auto_draft(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang
 
 def auto_policy(rel: ReleaseState, circle: str) -> dict:
     """What an automatic answer through `circle` may tell: that circle's own policy alone (no widening, never the
-    union of the person's circles), and the parts of a policy.set2 the drafter reads from. Every row of the answer is
+    union of the person's circles), and the parts of a policy.set3 the drafter reads from. Every row of the answer is
     checked against it (auto_draft): a day row carrying another circle's whereabouts (its country) or clock hours is
     refused, and desk-core runs auto_draft itself before it hands the answer on."""
     own = rel.policies[circle]

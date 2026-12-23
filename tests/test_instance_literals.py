@@ -24,6 +24,10 @@ def load(script):
 
 
 def test_graph_tools_take_the_own_chat_and_writing_folders_from_the_rules():
+    # read now, under this run's rules: another test may have imported them under its own settings
+    # (test_sealed_units_routes.py imports graph-tools/server.py with GRAPH_TOOLS_ASK_SKIP_DIRS empty)
+    for name in ("ask", "engine"):
+        sys.modules.pop(name, None)
     import ask
     import engine
     assert ask.SKIP_DIRS == ("Telegram/Мой_Ассистент/",)

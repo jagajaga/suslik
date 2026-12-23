@@ -17,7 +17,6 @@ import core_ops as OPS
 import proto as P
 import render as R
 import sender as S
-import ticks as TK
 from release_world import HOUR, NOW, World, det, key
 
 PERSON, ASKER, CIRCLE = "pe_dana", "as_dana", "tc_friends"
@@ -27,8 +26,8 @@ NEW_PERSON, NEW_ASKER, NEW_CIRCLE = "pe_bo", "as_bo", "tc_work"     # a circle s
 SET_PERSON, SET_ASKER, SET_WHERE, SET_JOB = "pe_kim", "as_kim", "tc_where", "tc_job"
 # someone in SET_JOB and on Blocked's list (Blocked signs the marker, so its list blocks: nothing from any circle)
 BLK_PERSON, BLK_ASKER, BLOCKED = "pe_lev", "as_lev", "tc_blocked"
-# the signed marker (ticks.blocks): someone in SET_JOB and on a policy.set2 list with `blocked: true` gets nothing;
-# someone in SET_JOB and in a policy.set2 circle that shares nothing with no marker gets SET_JOB's share
+# the signed marker (ticks.blocks): someone in SET_JOB and on an older policy.set2 list with `blocked: true` gets
+# nothing; someone in SET_JOB and in a policy.set2 circle that shares nothing with no marker gets SET_JOB's share
 MRK_PERSON, MRK_ASKER, MARKED = "pe_mia", "as_mia", "tc_marked"
 EMP_PERSON, EMP_ASKER, EMPTY = "pe_ned", "as_ned", "tc_empty"
 TODAY = "2027-01-11"
@@ -246,8 +245,10 @@ def sender_vectors() -> dict:
         w.confirm_device(BLK_ASKER, "d1" * 32)
         for circle, person, asker, blocked, n in ((MARKED, MRK_PERSON, MRK_ASKER, True, "d2"),
                                                   (EMPTY, EMP_PERSON, EMP_ASKER, False, "d3")):
-            w.commit("release", "policy.set2", f"policy:{circle}",
-                     TK.set2_body(circle, {"levels": {}, "parts": {}, **({"blocked": True} if blocked else {})}, {}))
+            # an older record (policy.set2): its signed marker still blocks; without it, it shares nothing
+            w.commit("release", "policy.set2", f"policy:{circle}", {
+                "circle": circle, "kinds": {"availability": "ask", "whereabouts": "ask", "contact": "ask"},
+                "parts": {}, "registry": 3, **({"blocked": True} if blocked else {})})
             w.commit("release", "circle.members", f"members:{circle}", {"circle": circle, "people": [person]})
             w.commit("askers", "asker.invite", asker, {"asker": asker, "person": person, "token_sha256": n * 32,
                                                        "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bd" * 32})

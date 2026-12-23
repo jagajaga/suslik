@@ -1896,23 +1896,27 @@ def test_clock_hours_need_the_segments_and_the_city_from_one_circle(cal):
     assert all(r["times"] and r["local"] for r in out["people"]["pe_ivy"]["days"] if r["segs"])
 
 
-@pytest.mark.parametrize("form", ["old", "set2", "empty"])
+@pytest.mark.parametrize("form", ["old", "set2", "set3", "empty"])
 def test_someone_on_blocked_and_in_another_circle_gets_no_rows(cal, form):
     """A list that blocks (sender.blocked_by): Dana is in Friends, which shares her days and country, and on Blocked's
     list (an old move that never re-signed the list it left), signed with the marker `blocked: true` or an old-form
-    record that shares nothing. The day signer signs her nothing: no day, no trip, no manifest, as for someone in no
-    circle. Eve, in a circle of her own, is untouched; off Blocked's list, Dana's rows come back. A policy.set2 with
-    nothing ticked and no marker (`empty`) is no block: her rows come as Friends allows."""
-    import ticks as TK
+    record that shares nothing (an older policy.set2 with the marker too). The day signer signs her nothing: no day,
+    no trip, no manifest, as for someone in no circle. Eve, in a circle of her own, is untouched; off Blocked's list,
+    Dana's rows come back. A policy.set3 with nothing ticked and no marker (`empty`) is no block: her rows come as
+    Friends allows."""
     cal.ready()
     _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_open",))
     assert PERSON in cal.compute()["people"]
     if form == "old":
         cal.w.commit("release", "policy.set", "policy:tc_blocked", {
             "circle": "tc_blocked", "intents": {}, "contours": [], "trip_lead_days": 3})
+    elif form == "set2":
+        cal.w.commit("release", "policy.set2", "policy:tc_blocked", {
+            "circle": "tc_blocked", "kinds": {}, "parts": {}, "registry": 3, "blocked": True})
     else:
-        [(_, choice)] = TK.template("blocked") if form == "set2" else [(None, {"levels": {}, "parts": {}})]
-        cal.w.commit("release", "policy.set2", "policy:tc_blocked", TK.set2_body("tc_blocked", choice, {}))
+        cal.w.commit("release", "policy.set3", "policy:tc_blocked", {
+            "circle": "tc_blocked", "parts": [], "facts_off": None, "facts_on": None,
+            **({"blocked": True} if form == "set3" else {})})
     cal.w.commit("release", "circle.members", "members:tc_blocked", {"circle": "tc_blocked", "people": [PERSON]})
     out = cal.compute()
     if form == "empty":
@@ -1922,71 +1926,3 @@ def test_someone_on_blocked_and_in_another_circle_gets_no_rows(cal, form):
     cal.w.commit("release", "circle.members", "members:tc_blocked", {"circle": "tc_blocked", "people": []})
     out = cal.compute()
     assert out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
-
-
-@pytest.mark.parametrize("kind,part", [("work", "ct_job"), ("personal_life", "ct_fam"), ("interests", "ct_row")])
-def test_each_proposals_reason_says_exactly_what_its_circle_lets_the_day_signer_sign(cal, kind, part):
-    """The review's P6: a proposed circle, accepted as offered, and what the day signer then signs for someone in it,
-    against what its reason (`proposal.<kind>.why`) says. A work circle asks before telling where he is, so no trip
-    goes and a day he travels is plain busy: its reason claims no travel days. The family circle tells his city: its
-    own trips and those of no part go with their city, a trip of another part is busy, and every day row carries
-    clock times, which its reason says. A hobby circle tells free or busy each day and nothing of trips."""
-    import ticks as TK
-    cs = {"ct_open": {}, part: {"kind": kind}, "ct_other": {"kind": "work" if kind != "work" else "interests"}}
-    cal.w.commit("release", "contours.set", "contours", {"contours": [
-        {"id": c, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False, "deleted": False,
-         **({"kind": x["kind"]} if x else {})} for c, x in cs.items()]})
-    [pr] = [p for p in TK.proposals(cs) if p["part"] == part]
-    cal.w.commit("release", "policy.set2", "policy:tc_prop", TK.set2_body("tc_prop", pr["ticks"], cs))
-    cal.w.commit("release", "circle.members", "members:tc_prop", {"circle": "tc_prop", "people": ["pe_ivy"]})
-    cal.ready()
-    _trip(cal, "2027-01-25", "2027-01-27", contours=(part,))             # a trip of the proposal's own part
-    _trip(cal, "2027-02-08", "2027-02-09", contours=())                  # a trip of no part
-    _trip(cal, "2027-02-15", "2027-02-16", contours=("ct_other",))       # a trip of another part
-    out = cal.compute()
-    trips = sorted(t["from"] for t in out["people"]["pe_ivy"]["trips"])
-    states = {d: cal.day(out, "pe_ivy", d)["state"] for d in ("2027-01-26", "2027-02-08", "2027-02-15")}
-    hours = any(r["times"] for r in out["people"]["pe_ivy"]["days"])
-    en, ru = TK.words("en")[pr["why"]["key"]], TK.words("ru")[pr["why"]["key"]]
-    if kind == "personal_life":
-        assert trips == ["2027-01-25", "2027-02-08"] and all(
-            t["city"] for t in out["people"]["pe_ivy"]["trips"]), out["people"]["pe_ivy"]["trips"]
-        assert states == {"2027-01-26": "travel", "2027-02-08": "travel", "2027-02-15": "busy"}
-        assert hours
-        assert "clock times" in en and "trips with their city, except trips of your other parts" in en \
-            and "show as busy" in en
-        assert "с точным временем" in ru and "поездки с городом" in ru
-    else:
-        assert trips == [] and set(states.values()) == {"busy"} and not hours
-        assert not any(w in en for w in ("travel)", "which days you travel", "clock", "your trips", "city"))
-        assert not any(w in ru for w in ("дни в поездках", "точным временем", "город"))
-        if kind == "work":
-            assert "a day you travel shows as busy" in en and "день в поездке виден как занятый" in ru
-
-
-@pytest.mark.parametrize("where", ["ask", 1])
-def test_availability_level_2_says_free_or_busy_by_part_of_day_and_claims_no_travel_days(cal, where):
-    """type.availability.2 against what the day signer signs for a circle at that level (the review of #273, round 2:
-    its words claimed travel days). Every day row says free or busy for the morning, the afternoon and the evening.
-    A day he travels shows as travel only where the circle also tells where he is (type.whereabouts, "Whereabouts and
-    travel"); at Ask it is plain busy and no trip goes. So the level's own words name the parts of the day and no
-    travel."""
-    import ticks as TK
-    choice = {"levels": {"availability": 2, "whereabouts": where}, "parts": {"ct_open": 1}}
-    cal.w.commit("release", "policy.set2", "policy:tc_lvl2",
-                 TK.set2_body("tc_lvl2", choice, {"ct_open": {"never_out": False, "deleted": False}}))
-    cal.w.commit("release", "circle.members", "members:tc_lvl2", {"circle": "tc_lvl2", "people": ["pe_ivy"]})
-    cal.ready()
-    _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_open",))
-    out = cal.compute()
-    rows = out["people"]["pe_ivy"]["days"]
-    assert rows and all(r["precision"] == "segments" and set(r["segs"]) == {"morning", "afternoon", "evening"}
-                        for r in rows)
-    trips, state = out["people"]["pe_ivy"]["trips"], cal.day(out, "pe_ivy", "2027-01-26")["state"]
-    assert (bool(trips), state) == ((False, "busy") if where == "ask" else (True, "travel"))
-    en, ru = TK.words("en"), TK.words("ru")
-    assert all(w in en["type.availability.2"] for w in ("morning", "afternoon", "evening")) \
-        and all(w in ru["type.availability.2"] for w in ("утром", "днём", "вечером"))
-    assert "travel" not in en["type.availability.2"].lower() and not any(
-        w in ru["type.availability.2"].lower() for w in ("дорог", "поезд"))
-    assert "travel" in en["type.whereabouts"].lower() and "поездки" in ru["type.whereabouts"]

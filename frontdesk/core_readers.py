@@ -104,8 +104,6 @@ def unset(desk, w: dict) -> list:
     out = []
     if not desk.view().owner_name:
         out.append({"id": "owner_name", "line": w["displayName.unset"]})
-    if desk.home_tz() is None:
-        out.append({"id": "home_zone", "line": w["homeTimeZone.unset"]})
     return out
 
 

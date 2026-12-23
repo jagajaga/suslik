@@ -1,333 +1,23 @@
 {
- "about": "The circles registry: the one table of circles, kinds of data and their levels, presets and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A kind with `per: \"kind\"` has one level per circle; a kind with `per: \"part\"` holds the owner's own parts (his contours: each job, each hobby), each with its own level per circle, and a part never set is Off in every circle. A level with `enforced: false` is not available yet: the apps never offer it and show level.notYet beside it. An enforced level's `grants` are what it signs into policy.set (intent -> precision); `check` says what holds its detail: `server` (the senders refuse anything finer) or `approval` (answers drafted from that part, each sent only with his approval; such a level is worded by its `facts` tier, level.marked for 0 and level.facts1-3 above, never as a detail the server does not check). A part level's `facts` is the finest tier of his facts in that part (1 general, 2 specific, 3 detailed, of `fact_tiers`; 0 none) the drafter may read for a circle signed with policy.set2: desk-export signs a part row only for such a fact and the drafter's proxy checks it again; facts he marked \"may be quoted\" go at any level, as before; a circle signed with policy.set gets none of them, only what he marked. A circle's cell is a level (a ceiling: the finest enforced level at or below it goes), `ask` (nothing is released; the question comes to him), `off` (a part's: the same) or `never` (`cells` says whether it is enforced, and what it falls back to). A circle template's `parts` sets every part of a kind; `per_part` makes one circle for each part of that kind, with that part at `own` and the kind's other parts off. `when` holds cells under a condition; a condition not enforced makes the circle take the coarser cell. `rules` are the release rules the circles rest on, each enforced or not. `part_kinds`: whether the server knows each part's kind (`kind` on its contours.set entry); a part of no kind gets no unmarked facts and no per-part circle. A preset shifts the levels of the circles it names by `shift` (below 1 becomes ask or off; ask, off and never never move; never past the kind's top). `never`: data never shared without asking, in any circle or preset, `enforced` when it is kept from the drafter, `by` what finds it: the labeller's categories, a part he marked never shared, or the people check. `proposals`: the circles Suslik proposes when he first opens Circles, one for each of his parts of a kind listed here (each job, each hobby, each family group): that part on at `own`, every other part off, and these `levels`; their words name the part and say why (`proposal.<kind>`, `proposal.<kind>.why`), from nothing but the part's own name and the kind he gave it; the short lines under a proposal's name are `proposal.shares` and `proposal.asksFirst` ({what}: the app's list of the registry's kind and part words) and `proposal.people` ({people}: the people it suggests). The ready-made `blocked` circle signs policy.set2 with `blocked: true` (ticks.blocks): anyone on its list gets nothing from any circle; any other circle that shares nothing simply shares nothing. Circles are independent sets: none contains another, and a person in several gets the union of what each allows.",
- "version": 3,
- "kinds": [
-  {
-   "id": "availability",
-   "levels": [
-    {
-     "n": 1,
-     "enforced": true,
-     "check": "server",
-     "grants": {
-      "availability": "free_busy_day",
-      "plans": "free_busy_day",
-      "meeting_request": "free_busy_day"
-     }
-    },
-    {
-     "n": 2,
-     "enforced": true,
-     "check": "server",
-     "grants": {
-      "availability": "segments",
-      "plans": "segments",
-      "meeting_request": "segments"
-     }
-    },
-    {
-     "n": 3,
-     "enforced": false
-    },
-    {
-     "n": 4,
-     "enforced": false
-    }
-   ],
-   "per": "kind"
-  },
-  {
-   "id": "whereabouts",
-   "levels": [
-    {
-     "n": 1,
-     "enforced": true,
-     "check": "server",
-     "grants": {
-      "whereabouts": "city"
-     }
-    },
-    {
-     "n": 2,
-     "enforced": false
-    },
-    {
-     "n": 3,
-     "enforced": false
-    }
-   ],
-   "per": "kind"
-  },
-  {
-   "id": "work",
-   "levels": [
-    {
-     "n": 1,
-     "enforced": true,
-     "check": "approval",
-     "grants": {
-      "recommendation": "quotable",
-      "preference": "quotable",
-      "status": "quotable"
-     },
-     "facts": 1
-    },
-    {
-     "n": 2,
-     "enforced": true,
-     "check": "approval",
-     "grants": {
-      "recommendation": "quotable",
-      "preference": "quotable",
-      "status": "quotable"
-     },
-     "facts": 2
-    },
-    {
-     "n": 3,
-     "enforced": true,
-     "check": "approval",
-     "grants": {
-      "recommendation": "quotable",
-      "preference": "quotable",
-      "status": "quotable"
-     },
-     "facts": 3
-    }
-   ],
-   "per": "part"
-  },
-  {
-   "id": "interests",
-   "levels": [
-    {
-     "n": 1,
-     "enforced": true,
-     "check": "approval",
-     "grants": {
-      "recommendation": "quotable",
-      "preference": "quotable",
-      "status": "quotable"
-     },
-     "facts": 1
-    },
-    {
-     "n": 2,
-     "enforced": true,
-     "check": "approval",
-     "grants": {
-      "recommendation": "quotable",
-      "preference": "quotable",
-      "status": "quotable"
-     },
-     "facts": 3
-    }
-   ],
-   "per": "part"
-  },
-  {
-   "id": "personal_life",
-   "levels": [
-    {
-     "n": 1,
-     "enforced": true,
-     "check": "approval",
-     "grants": {
-      "recommendation": "quotable",
-      "preference": "quotable",
-      "status": "quotable"
-     },
-     "facts": 0
-    },
-    {
-     "n": 2,
-     "enforced": true,
-     "check": "approval",
-     "grants": {
-      "recommendation": "quotable",
-      "preference": "quotable",
-      "status": "quotable"
-     },
-     "facts": 1
-    },
-    {
-     "n": 3,
-     "enforced": true,
-     "check": "approval",
-     "grants": {
-      "recommendation": "quotable",
-      "preference": "quotable",
-      "status": "quotable"
-     },
-     "facts": 3
-    }
-   ],
-   "per": "part"
-  },
-  {
-   "id": "contact",
-   "levels": [
-    {
-     "n": 1,
-     "enforced": false
-    },
-    {
-     "n": 2,
-     "enforced": false
-    },
-    {
-     "n": 3,
-     "enforced": false
-    }
-   ],
-   "per": "kind"
-  }
- ],
- "cells": {
-  "ask": {
-   "enforced": true
-  },
-  "off": {
-   "enforced": true
-  },
-  "never": {
-   "enforced": false,
-   "until": "ask"
-  }
- },
- "part_kinds": {
-  "enforced": true
- },
- "rules": [
-  {
-   "id": "other_parts_busy",
-   "enforced": true
-  },
-  {
-   "id": "outside_work_hours",
-   "enforced": false
-  }
- ],
- "automatic": [
-  "availability",
-  "whereabouts",
-  "plans",
-  "meeting_request"
- ],
- "trip_lead_days": 3,
- "quotes_auto": false,
+ "about": "The circles registry: the ready-made circles Suslik can suggest a first-time asker into (matched by the name he gave a circle, frontdesk/desk_todo.py), the Blocked circle, and the never list, with their words (frontdesk/ticks.py; the apps take it from frontdesk/vectors/ticks.json, never from a server answer). A circle is its people and the facts it ticks (policy.set3: ticked parts, facts_off, facts_on); the registry holds no levels, kinds or templates. `never`: data never shared without asking, `enforced` when it is kept from a circle unless he ticks the fact itself, `by` what finds it: the labeller's categories, a part he marked never shared, or the people check. Blocked signs policy.set3 with `blocked: true` and nothing ticked (ticks.blocks): anyone on its list gets nothing from any circle. Circles are independent sets: a person in several gets the union of the facts each ticks.",
+ "version": 4,
  "circles": [
   {
-   "id": "inner",
-   "levels": {
-    "availability": 4,
-    "whereabouts": 3,
-    "contact": 3
-   },
-   "parts": {
-    "work": 2,
-    "interests": 2,
-    "personal_life": 3
-   }
+   "id": "inner"
   },
   {
-   "id": "family_friends",
-   "levels": {
-    "availability": 2,
-    "whereabouts": 2,
-    "contact": 2
-   },
-   "parts": {
-    "work": 2,
-    "interests": 2,
-    "personal_life": 2
-   }
+   "id": "family_friends"
   },
   {
-   "id": "work",
-   "per_part": "work",
-   "levels": {
-    "availability": 3,
-    "whereabouts": 1,
-    "contact": 1
-   },
-   "own": 2,
-   "parts": {
-    "work": "off",
-    "interests": 1,
-    "personal_life": 1
-   },
-   "when": {
-    "outside_work_hours": {
-     "levels": {
-      "availability": 1,
-      "whereabouts": "ask",
-      "contact": 1
-     },
-     "own": 1,
-     "parts": {
-      "work": "off",
-      "interests": 1,
-      "personal_life": 1
-     }
-    }
-   }
+   "id": "work"
   },
   {
-   "id": "known",
-   "levels": {
-    "availability": 1,
-    "whereabouts": 1,
-    "contact": 1
-   },
-   "parts": {
-    "work": 1,
-    "interests": 1,
-    "personal_life": 1
-   }
+   "id": "known"
   }
  ],
  "blocked": {
-  "id": "blocked",
-  "levels": {
-   "availability": "ask",
-   "whereabouts": "ask",
-   "contact": "ask"
-  },
-  "parts": {
-   "work": "off",
-   "interests": "off",
-   "personal_life": "off"
-  },
-  "refusal": {
-   "enforced": false
-  }
+  "id": "blocked"
  },
- "presets": [
-  {
-   "id": "private",
-   "shift": -1,
-   "circles": [
-    "family_friends",
-    "work",
-    "known"
-   ]
-  },
-  {
-   "id": "balanced",
-   "shift": 0,
-   "circles": [],
-   "default": true
-  },
-  {
-   "id": "open",
-   "shift": 1,
-   "circles": [
-    "family_friends",
-    "work"
-   ]
-  }
- ],
  "never": [
   {
    "id": "credentials",
@@ -372,74 +62,13 @@
    "circle.known.line": "Everyone else you know",
    "circle.blocked": "Blocked",
    "circle.blocked.line": "No circle shares anything with them. Their questions still come to you.",
-   "type.availability": "Availability",
-   "type.availability.1": "Free or busy",
-   "type.availability.2": "Free or busy in the morning, afternoon and evening",
-   "type.availability.3": "Titles and places",
-   "type.availability.4": "Full details",
-   "type.whereabouts": "Whereabouts and travel",
-   "type.whereabouts.1": "City or country",
-   "type.whereabouts.2": "Area",
-   "type.whereabouts.3": "Exact place",
-   "type.work": "Work",
-   "type.work.1": "What you marked, and general facts from this part; you approve each answer",
-   "type.work.2": "What you marked, and general or specific facts from this part; you approve each answer",
-   "type.work.3": "What you marked, and every fact from this part, details too; you approve each answer",
-   "type.interests": "Interests and tastes",
-   "type.interests.1": "What you marked, and general facts from this part; you approve each answer",
-   "type.interests.2": "What you marked, and every fact from this part, details too; you approve each answer",
-   "type.personal_life": "Personal life",
-   "type.personal_life.1": "What you marked in this part; you approve each answer",
-   "type.personal_life.2": "What you marked, and general facts from this part; you approve each answer",
-   "type.personal_life.3": "What you marked, and every fact from this part, details too; you approve each answer",
-   "type.contact": "Contact details",
-   "type.contact.1": "Work channels",
-   "type.contact.2": "Personal phone and email",
-   "type.contact.3": "Home address",
-   "cell.ask": "Ask me",
-   "cell.ask.line": "Nothing is shared. The question comes to you.",
-   "cell.never": "Never",
-   "level.notYet": "Not available yet",
-   "level.byApproval": "Suslik drafts these answers from your facts in this part, up to this level, and you approve each one",
-   "preset.private": "Private",
-   "preset.private.line": "Everyone but your inner circle gets one level less",
-   "preset.balanced": "Balanced",
-   "preset.balanced.line": "Recommended",
-   "preset.open": "Open",
-   "preset.open.line": "Friends and family, and work, get one level more",
-   "preset.custom": "Custom",
    "never.title": "Never shared without asking",
    "never.credentials": "Passwords, codes, ID and account numbers",
    "never.money": "Money: income, balances, debts, purchases",
    "never.health": "Health details: diagnoses, mental health, medication",
    "never.beliefs": "Beliefs, politics, sex life, legal matters",
    "never.marked_private": "Anything you marked private",
-   "never.others": "Other people's private matters",
-   "parts.title": "Your parts",
-   "part.new": "New parts start off for every circle",
-   "cell.off": "Off",
-   "circle.work.one": "Work: {part}",
-   "rule.other_parts_busy": "In a circle for one job, events and trips of your other parts show only as busy",
-   "rule.outside_work_hours": "Outside working hours, work circles get less",
-   "level.marked": "What you marked in this part; you approve each answer",
-   "level.facts1": "What you marked, and general facts from this part; you approve each answer",
-   "level.facts2": "What you marked, and general or specific facts from this part; you approve each answer",
-   "level.facts3": "What you marked, and every fact from this part, details too; you approve each answer",
-   "proposal.work": "{part}",
-   "proposal.work.why": "{part} is a job in your parts of data. This circle shares {part}, and when you're free or busy (morning, afternoon, evening) across your whole calendar, with no details; a day you travel shows as busy. Nothing from your other parts; for where you are and your contacts, it asks you first.",
-   "proposal.interests": "{part}",
-   "proposal.interests.why": "{part} is a hobby in your parts of data. This circle shares {part}, and whether you're free or busy each day across your whole calendar, with no details. Nothing from your other parts; for where you are and your contacts, it asks you first.",
-   "proposal.personal_life": "{part}",
-   "proposal.personal_life.why": "{part} is part of your personal life in your parts of data. This circle shares {part}, and when you're free or busy (morning, afternoon, evening, with their clock times) across your whole calendar, with no details; your country on days you're home; and your trips with their city, except trips of your other parts, whose days show as busy. Nothing else from your other parts; for your contacts, it asks you first.",
-   "proposal.people.why": "Named in your facts in {part}",
-   "proposal.shares": "Shares: {what}",
-   "proposal.asksFirst": "Asks you first: {what}",
-   "proposal.people": "Suggested people: {people}",
-   "proposal.none": "Suslik found no jobs, hobbies or family in your data yet. Make a circle yourself.",
-   "proposal.title": "Circles Suslik found in your data",
-   "proposal.accept": "Add this circle",
-   "proposal.rename": "Rename",
-   "proposal.delete": "Delete"
+   "never.others": "Other people's private matters"
   },
   "ru": {
    "circle.inner": "Самые близкие",
@@ -452,101 +81,13 @@
    "circle.known.line": "Все остальные, кого вы знаете",
    "circle.blocked": "Заблокированные",
    "circle.blocked.line": "Ни один круг ничего им не открывает. Их вопросы всё равно приходят вам.",
-   "type.availability": "Занятость",
-   "type.availability.1": "Свободны или заняты",
-   "type.availability.2": "Свободны или заняты утром, днём и вечером",
-   "type.availability.3": "Названия и места",
-   "type.availability.4": "Все подробности",
-   "type.whereabouts": "Где вы и поездки",
-   "type.whereabouts.1": "Город или страна",
-   "type.whereabouts.2": "Район",
-   "type.whereabouts.3": "Точное место",
-   "type.work": "Работа",
-   "type.work.1": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
-   "type.work.2": "То, что вы отметили, и общие или конкретные факты из этой части; вы одобряете каждый ответ",
-   "type.work.3": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ",
-   "type.interests": "Интересы и вкусы",
-   "type.interests.1": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
-   "type.interests.2": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ",
-   "type.personal_life": "Личная жизнь",
-   "type.personal_life.1": "То, что вы отметили в этой части; вы одобряете каждый ответ",
-   "type.personal_life.2": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
-   "type.personal_life.3": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ",
-   "type.contact": "Контакты",
-   "type.contact.1": "Рабочие каналы",
-   "type.contact.2": "Личный телефон и почта",
-   "type.contact.3": "Домашний адрес",
-   "cell.ask": "Спросить меня",
-   "cell.ask.line": "Ничего не сообщается. Вопрос приходит вам.",
-   "cell.never": "Никогда",
-   "level.notYet": "Пока недоступно",
-   "level.byApproval": "Suslik пишет эти ответы из ваших фактов в этой части, до этого уровня, и вы одобряете каждый",
-   "preset.private": "Закрыто",
-   "preset.private.line": "Все, кроме самых близких, получают на уровень меньше",
-   "preset.balanced": "Сбалансировано",
-   "preset.balanced.line": "Рекомендуется",
-   "preset.open": "Открыто",
-   "preset.open.line": "Друзья и семья, а также работа получают на уровень больше",
-   "preset.custom": "Своё",
    "never.title": "Никогда без вашего согласия",
    "never.credentials": "Пароли, коды, номера документов и счетов",
    "never.money": "Деньги: доходы, остатки, долги, покупки",
    "never.health": "Здоровье: диагнозы, психическое здоровье, лекарства",
    "never.beliefs": "Убеждения, политика, интимная жизнь, юридические дела",
    "never.marked_private": "Всё, что вы отметили как личное",
-   "never.others": "Чужие личные дела",
-   "parts.title": "Ваши части",
-   "part.new": "Новые части выключены во всех кругах",
-   "cell.off": "Выключено",
-   "circle.work.one": "Работа: {part}",
-   "rule.other_parts_busy": "В круге одной работы события и поездки других ваших частей видны только как «занят»",
-   "rule.outside_work_hours": "В нерабочее время рабочие круги получают меньше",
-   "level.marked": "То, что вы отметили в этой части; вы одобряете каждый ответ",
-   "level.facts1": "То, что вы отметили, и общие факты из этой части; вы одобряете каждый ответ",
-   "level.facts2": "То, что вы отметили, и общие или конкретные факты из этой части; вы одобряете каждый ответ",
-   "level.facts3": "То, что вы отметили, и все факты из этой части, включая подробности; вы одобряете каждый ответ",
-   "proposal.work": "{part}",
-   "proposal.work.why": "«{part}» — работа в ваших частях данных. Этот круг видит «{part}» и то, когда вы свободны или заняты (утро, день, вечер), по всему календарю, без подробностей; день в поездке виден как занятый. Ничего из других частей; где вы и ваши контакты — сначала спросит вас.",
-   "proposal.interests": "{part}",
-   "proposal.interests.why": "«{part}» — увлечение в ваших частях данных. Этот круг видит «{part}» и то, свободны вы или заняты в каждый день, по всему календарю, без подробностей. Ничего из других частей; где вы и ваши контакты — сначала спросит вас.",
-   "proposal.personal_life": "{part}",
-   "proposal.personal_life.why": "«{part}» — личная жизнь в ваших частях данных. Этот круг видит «{part}» и то, когда вы свободны или заняты (утро, день, вечер, с точным временем), по всему календарю, без подробностей; вашу страну в дни, когда вы дома; и ваши поездки с городом, кроме поездок других частей: их дни видны как занятые. Больше ничего из других частей; ваши контакты — сначала спросит вас.",
-   "proposal.people.why": "Упоминаются в ваших фактах из «{part}»",
-   "proposal.shares": "Видит: {what}",
-   "proposal.asksFirst": "Сначала спросит вас: {what}",
-   "proposal.people": "Предложенные люди: {people}",
-   "proposal.none": "Suslik пока не нашёл в ваших данных ни работ, ни увлечений, ни семьи. Создайте круг сами.",
-   "proposal.title": "Круги, которые Suslik нашёл в ваших данных",
-   "proposal.accept": "Добавить круг",
-   "proposal.rename": "Переименовать",
-   "proposal.delete": "Удалить"
-  }
- },
- "fact_tiers": 3,
- "proposals": {
-  "work": {
-   "levels": {
-    "availability": 2,
-    "whereabouts": "ask",
-    "contact": "ask"
-   },
-   "own": 2
-  },
-  "interests": {
-   "levels": {
-    "availability": 1,
-    "whereabouts": "ask",
-    "contact": "ask"
-   },
-   "own": 2
-  },
-  "personal_life": {
-   "levels": {
-    "availability": 2,
-    "whereabouts": 1,
-    "contact": "ask"
-   },
-   "own": 2
+   "never.others": "Чужие личные дела"
   }
  }
 }

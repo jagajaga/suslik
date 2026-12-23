@@ -273,9 +273,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     `asker.peer` leaves her none, as every reader keeps one token per asker (`vectors/askers-fold.json`). A
     whole-asker revoke keeps her link shut until a re-invite replaces it.
 - `release`:
-  - `policy.set` (its optional `registry`: saved in the registry's form; only such a circle gets a confirmed trip of
-    no contour), `policy.set2` (the same circle's levels themselves: `{circle, kinds, parts, registry}`, and
-    `blocked: true` for a circle that blocks; read below),
+  - `policy.set3` (the facts a circle ticks: `{circle, parts, facts_off, facts_on}`, and `blocked: true` for a
+    circle that blocks; read below), the older forms `policy.set` and `policy.set2` (read only as below),
     `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;
   - `statement.mark`, `quote.mark`, `trip.confirm` (hashes, contours, receivers: `"by_part"` names every circle whose
@@ -310,26 +309,21 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 
 - The newest record of an `obj` replaces the one before. A body not of the documented shape is skipped, which only
   ever releases less.
-- `policy.set`'s `intents` map each intent to a precision: `availability`, `plans` and `meeting_request` on `none`,
-  `free_busy_day`, `free_busy_travel_day`, `segments`; `whereabouts` on `none`, `country`, `city`; the quote intents
-  on `none`, `quotable`. A missing intent is `none`. A contour not in the newest `contours.set`, deleted or
-  `never_out` is never allowed.
-- `policy.set2` and `policy.set` share the obj `policy:<circle>`: the newest of either is the circle's policy. A
-  `policy.set2` signs the levels the owner ticked: `kinds` maps each kind of frontdesk/circle_parts.json to a level
-  number or `ask`/`never`, `parts` each part that is on (a contour id) to its level, `registry` the table's version (an
-  int, never a bool). Every reader derives its `intents` and `contours` with `ticks.derive` against the newest
-  `contours.set` at the end of the fold (so a later `contours.set` applies to it): each level capped to what the
-  table enforces, each part by its contour's `kind` (a part whose kind changed since keeps at most the new kind's
-  finest level), a part deleted or `never_out` dropped. A body of any other shape (a level that is not a number or
-  `ask`/`off`/`never`, a map or a list included; an unknown kind, level or part) releases nothing and fails no
-  reader; it never falls back to an older record of the circle. desk-core refuses such a body before it is
-  appended (422 `bad_policy`, `ticks.readable`). The one optional key is the Blocked marker, `blocked`: exactly
-  `true`, with every kind `ask`, `off` or `never` and `parts` `{}` (anything ticked beside it is no body: 422
-  `bad_policy`, and a reader releases nothing for it). Every other circle's body has no `blocked` key at all, never
-  `blocked: false`. `contours.set` entries carry an optional `kind` (`work`, `interests`,
-  `personal_life`, or `null`). Only a circle signed with `policy.set2` gets part rows (below): its part levels say how
-  detailed a fact (`facts`, the table's tier 1 to `fact_tiers`) may be; a circle signed with `policy.set` gets only
-  the facts the owner marked.
+- `policy.set3`, `policy.set2` and `policy.set` share the obj `policy:<circle>`: the newest of any is the circle's
+  policy. A `policy.set3` signs the facts the owner ticked for that circle (`ticks.set3_read`): `parts` the sorted
+  part ids (contour ids) he ticked, `facts_off` and `facts_on` each the sha256 of a content row (or `null`) holding a
+  sorted JSON list of fact refs (`edge:<uuid>`) he unticked inside a ticked part, or ticked although private. A fact
+  goes through that circle when one of its parts is ticked, it is not in `facts_off`, and, if private, it is in
+  `facts_on` (`ticks.fact_in`). A body of any other shape releases nothing and fails no reader; it never falls back
+  to an older record of the circle, and desk-core refuses it before it is appended (422 `bad_policy`). The one
+  optional key is the Blocked marker, `blocked`: exactly `true`, with `parts` `[]` and both lists `null`. Every
+  other circle's body has no `blocked` key at all, never `blocked: false`. A `policy.set3` tells no intent and no
+  contour: its facts reach the drafter alone, as part rows (below).
+- The older forms are read as follows. A `policy.set2` releases nothing; its `blocked` marker still blocks (below).
+  A `policy.set`'s `intents` map each intent to a precision (a missing intent is `none`; its optional int `registry`
+  lets a confirmed trip of no contour through), read by the senders and the day signer only; desk-core drafts nothing
+  from it. A contour not in the newest `contours.set`, deleted or
+  `never_out` is never allowed. `contours.set` entries may carry a `kind` from older builds, which no one reads.
 - `circle.members` is the whole list, exactly `{circle, people}` with `circle` the one its obj `members:<circle>`
   names and `people` a list of person ids, each once (`ticks.members_of`). A body of any other shape empties the
   circle: it never falls back to the list signed before; desk-core refuses one before it is appended (422
@@ -340,8 +334,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   their circles allows (an answer's part is one intent), so the day rows' availability and country; clock hours
   (`times`, `local`) only where ONE circle tells both the segments and the city (`sender.hours_allowed`). Whatever
   has his parts is checked against one circle at a time and goes when ONE circle allows all of it alone
-  (`sender.any_circle`): a trip (whereabouts, every part of it, the registry's form for a trip of no part, the
-  receivers, the lead time), a found trip, a quote (a quote intent, every contour of the mark, the receivers) and a
+  (`sender.any_circle`): a trip (whereabouts, every part of it, the receivers, the lead time), a found trip, a quote (a quote intent, every contour of the mark, the receivers) and a
   part row (every part at its tier). So a part never reaches someone through a circle that has it off because another
   circle of theirs tells something else: in a circle that tells where he is and has job A off, and one that has job A
   on and tells nothing of where he is, a trip of job A goes to nobody. When no circle lets it go, the refusal is
@@ -361,26 +354,20 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   circle's budgets alone, then the person's own (`ReleaseState.budget(person, circle)`). A person in no circle gets
   nothing.
 - **A list that blocks** (`sender.ReleaseState.blocked_by`, `ticks.blocks`, the one check every reader runs): a
-  circle whose newest policy record is a `policy.set2` carrying the signed marker `blocked` (as the registry's
+  circle whose newest policy record is a `policy.set3` or `policy.set2` carrying the signed marker `blocked` (as the
   Blocked circle signs it), or an old-form `policy.set` that turns nothing on (no intent above `none` and no
-  contour), is a block list. A `policy.set2` decides by the marker alone: one with no `blocked` key never blocks, even
-  when every kind and part is `ask`, `off` or `never`. Such a circle simply shares nothing, and its people get what
+  contour), is a block list. A `policy.set3` or `policy.set2` decides by the marker alone: one with no `blocked` key
+  never blocks, even when nothing is ticked. Such a circle simply shares nothing, and its people get what
   their other circles allow, so a new or emptied circle cuts nobody off. A `blocked` key of any value blocks (desk-core
   takes only `true`; fail closed). The old form has no marker: one that shares nothing keeps blocking until the owner
-  saves that circle again, and desk-core reads it back as `form: "old"` (`ticks.form_of`) with `blocked: true` and
-  nothing ticked (`ticks.ticks_of`), so the app asks him whether it blocks (he signs `policy.set2` with
-  `blocked: true`) or simply shares nothing (with no `blocked`), and a choice signed back as it reads keeps the block.
+  saves that circle again with `policy.set3`.
   A `policy.set` never carries `blocked`: desk-core refuses one that does (422 `bad_policy`), and one signed anyway
   blocks, whatever else it turns on (fail closed). The marker is signed, so a server can neither add nor remove it.
-  Before deploying the marker, `scripts/circles-blocked-audit.py` lists (read-only, counts and circle ids only) every
-  circle whose newest policy record is a `policy.set2` that shares nothing with no marker: it blocked before, not
-  since.
   Anyone on it gets nothing from any circle, however many others they are in: `policy_for` gives them
   nothing (no widening counts either) and `auto_circle` no circle, in the senders, the day signer (no rows) and
   desk-core alike; only the polite no goes. What he signed decides, never what it releases today, so a circle
   whose parts were deleted since is no block. desk-core lists such a person under `several` with `blocked`, under
-  each circle's `blocked` and in the people list's `blocked` (the lists that block them), and refuses them in an
-  accepted proposal (409 `blocked_member`). No question of theirs reaches a model (no parse, no draft, the card's
+  each circle's `blocked` and in the people list's `blocked` (the lists that block them). No question of theirs reaches a model (no parse, no draft, the card's
   `ready_reason` is `blocked` and its suggestion `failed` with `why: "blocked"`), and none is urgent.
 - A `policy.widen` signed before the person's newest join into a circle they are in now is void, as is one naming a
   contour whose version changed, or that was deleted, merged or split, after it was signed. `once` widenings count
@@ -559,9 +546,8 @@ release objects:
   - One of his facts as the labeller sorted it (graph-tools/contour_label.py): `contours` its parts, `tier` how
     detailed it is (1 general to 3 specific), `never` the never-without-asking categories it touches (only an empty
     list is ever signed). `sha256` is hex(H(UTF-8 text)).
-  - desk-export signs one for each person in a circle signed with `policy.set2` when every one of its parts is on
-    there, in that one circle, at a level whose `facts` is at least `tier` (a fact of two parts goes to someone in
-    two circles only where one of them has both); never one about someone else, naming someone, in separate
+  - desk-export signs one for each person in a circle signed with `policy.set3` that ticks it (`ticks.fact_in`: a
+    part of it ticked, the fact not unticked there, a private one ticked by itself), in that one circle; never one about someone else, naming someone, in separate
     storage, unsorted, labelled before the labeller asked its tier, or not canonical; the newest 400 at most.
   - It is for the drafter alone: desk-llm-proxy and desk-core read it only through `sender.check_part_row` (the same
     rules against the person's policy now), and a sender refuses it in any answer (`wrong_row`). The drafter tells it
@@ -970,10 +956,10 @@ The body is the draft's `text` exactly, and `sender.auto_draft` also requires, b
 - the draft's `used` names at least one of the rows in `rows` and no other row (`auto_uncited`): an answer that
   tells nothing of the owner's data never goes by itself;
 - every row in `rows` passes the senders' own row check now, under the circle's own policy (`check_draft_row`:
-  signer, this person, fresh, precision, the parts of a `policy.set2` and their tiers, receivers): a day row after
+  signer, this person, fresh, precision, the facts a `policy.set3` ticks, receivers): a day row after
   today and within the manifest (`today`), a trip row listed in the manifest (`outside_manifest`) and never a found
   one (`auto_found_trip`), a quote or part row (desk-export's) only where the circle's policy has `quotes_auto`
-  (`auto_quote`; `policy.set2` never sets it, so in practice never): desk-core writes such a circle's draft without
+  (`auto_quote`; `policy.set3` never sets it, so in practice never): desk-core writes such a circle's draft without
   his own words and parts;
 - `draft_schema.context_sha256` over those rows, the his-days statement (`hisdays`, fresh, for this ask and person)
   and the parts the circle's policy does not share equals the draft's `context_sha256` (`auto_context`): every fact it

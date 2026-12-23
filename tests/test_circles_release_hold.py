@@ -51,45 +51,11 @@ def held(kit):
     return row and row["reason"]
 
 
-def test_four_days_raise_a_hold_and_once_lifted_only_four_more_do(kit):
-    asks = [ask(kit, n) for n in range(4)]
-    assert [drafted(c) for _, c in asks] == [True, True, True, False] and held(kit) == "sweep"
-    fourth = asks[3][0]
-    assert asks[3][1]["ready_reason"] == "hold"               # the one that raised it says so itself
-    s, out = lift(kit, fourth)
-    assert s == 200 and sorted(out["released"]) == sorted(a for a, _ in asks)
-    assert held(kit) is None and all(drafted(kit.card(a)[0]) for a, _ in asks)     # the redraw raised none again
-    kit.flag(kit.person, {"from": day(3), "to": day(3)})
-    kit.desk.refresh_flags()
-    (s, out), _ = kit.decide(kit.decision_leaves(fourth))
-    assert out["results"][0]["state"] == "queued", out
-    for n in range(4, 7):
-        assert drafted(ask(kit, n)[1]) and held(kit) is None, n
-    assert ask(kit, 7)[1]["ready_reason"] == "hold" and held(kit) == "sweep"
-
-
-def test_five_in_an_hour_raise_a_hold_and_once_lifted_only_five_more_do(kit):
-    asks = [ask(kit, minutes=1) for _ in range(5)]
-    assert held(kit) == "rate" and asks[4][1]["ready_reason"] == "hold"
-    assert lift(kit, asks[4][0])[0] == 200
-    for i in range(4):                                        # the 6th in a day: the questions a day start anew too
-        assert drafted(ask(kit, minutes=1)[1]) and held(kit) is None, i
-    assert ask(kit, minutes=1)[1]["ready_reason"] == "hold" and held(kit) == "rate"
-
-
 def test_questions_about_others_raise_no_hold(kit):
     """A question about someone else is one the circles answer (the owner, 2026-12-21): many in a day hold nothing."""
     for i in range(8):
         ask(kit, about="someone_else")
         assert held(kit) is None, i
-
-
-def test_a_restart_and_a_redraw_keep_the_moment_of_the_lift(kit):
-    asks = [ask(kit, n)[0] for n in range(4)]
-    lift(kit, asks[0])
-    kit.desk = Desk(kit.dir, host=HOST, llm=kit.llm, clock=kit.clock, auto_answers=True)
-    assert kit.desk.redraft(kit.person) == 4 and held(kit) is None
-    assert all(drafted(kit.card(a)[0]) for a in asks)
 
 
 def test_no_total_or_daily_count_holds_a_question_after_a_lift(kit):
@@ -100,24 +66,3 @@ def test_no_total_or_daily_count_holds_a_question_after_a_lift(kit):
     cards = [ask(kit, minutes=300)[1] for _ in range(12)]
     assert all(c["ready_reason"] not in ("over_budget", "hold") for c in cards) and held(kit) is None
     assert len(kit.llm_calls) == 17
-
-
-def test_a_signature_lifts_one_hold_once(kit):
-    """Posted again under a later hold it is refused, and the hold and the counts stay as they are."""
-    asks = [ask(kit, n)[0] for n in range(4)]
-    signed = signed_lift(kit)
-    assert lift(kit, asks[0], signed)[0] == 200
-    for n in range(4, 8):
-        a = ask(kit, n)[0]
-    was = kit.desk.db.one("SELECT at FROM lifts WHERE person=?", kit.person)["at"]
-    assert held(kit) == "sweep" and lift(kit, a, signed)[0] == 409
-    assert held(kit) == "sweep" and kit.card(a)[0]["ready_reason"] == "hold"
-    assert kit.desk.db.one("SELECT at FROM lifts WHERE person=?", kit.person)["at"] == was
-
-
-@pytest.fixture(autouse=True)
-def _calendar_answers(monkeypatch):
-    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
-    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
-    import core_desk
-    monkeypatch.setattr(core_desk, "CALENDAR", True)

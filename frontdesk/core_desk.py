@@ -39,14 +39,13 @@ DAY_MS = 86400_000
 DEFAULT_TTL_MS = 7 * DAY_MS
 DECISION_VALID_MS = DAY_MS                 # a decision may be queued offline for 24 hours (§8.2)
 NONCE_KEEP_MS = 2 * DAY_MS
-QUOTE_THRESHOLD = 1.0
 LANGS = ("en", "ru")
 # how long after each failed try a question is read again: then every hour, until the ask ends
 READ_AGAIN_MS = (60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000)
 WAITING_PER_TICK = 20               # cards redraft_waiting drafts again in one pass of the clock
-# the drafter (suggest): the days a draft may be told, the owner's own words it may read, how often new facts are
-# looked for, and how many drafts one ask may have (the proxy keeps the same limit, llmproxy.DRAFTS_PER_ASK)
-CONTEXT_DAYS, CONTEXT_FIRST_DAYS, CONTEXT_QUOTES = 14, 7, 20
+# the drafter (suggest): the facts it may read, how often new facts are looked for, and how many drafts one ask may
+# have (the proxy keeps the same limit, llmproxy.DRAFTS_PER_ASK)
+CONTEXT_QUOTES = 20
 SUGGEST_LOOK_MS = 60_000
 DRAFTS_PER_ASK = 3
 FACTS_WAIT_MS = 5 * 60_000          # a person's rows not there now (his midnight, a signer down): look again after this
@@ -59,9 +58,6 @@ RENEW_MS = 30 * 60_000              # a card's flag statement this near its end 
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES = 5, 3, 4
 POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
-# calendar answers (template parts, day rows, his-days statements): off while a circle is one set of ticked facts
-# (policy.set3); the drafter writes every answer from those facts alone
-CALENDAR = False
 HELD_MAX = 20                       # the most asks desk-gate holds for one asker (gate.HELD_PER_ASKER)
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
 _TOKEN = re.compile(r"[^\W_]+")
@@ -1143,15 +1139,7 @@ class Desk:
         proof = group or first or self.has_approval(person)
         risk, parts, rows_used, quotes_by_n = [], [], {}, {}
         circles = v.circles_of(person)
-        hisdays, his = None, None
-        # no calendar answers for now (one circle of ticked facts): nothing asks the day signer about his days
-        if CALENDAR and not group and not preview and \
-                any(SND.day_bound(a.get("intent")) for a in (parse or {}).get("asks") or []):
-            # which of HIS days each part is about: only the day signer knows his zone (PROTOCOL.md §9). A reading
-            # the owner substituted has none in this version: its parts that tell days get no draft
-            hisdays = None if sub is not None else self.his_statement(store, r, o, signed_parse)
-            his = "no_statement" if sub is not None else "stale" if hisdays is None else \
-                {e["n"]: e for e in hisdays["obj"]["parts"]}
+        hisdays, his = None, None        # no calendar answers: nothing asks the day signer about his days
         for n, a in enumerate((parse or {}).get("asks") or []):
             parts.append(self._part(n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day,
                                     prior, o, rows_used, quotes_by_n, stale, r["tz"], his))
@@ -1352,14 +1340,9 @@ class Desk:
 
     def context_rows(self, r, o: dict, parse: dict | None = None) -> dict:
         """What the writer may read for this ask (the drafter design §2): {rows, manifest, hisdays}, signed objects
-        from the release store only, for the asking person only, never free text. desk-llm-proxy checks each again
-        against the policy and drops what fails, so this can narrow and never widen.
-
-        - day rows for the days the question names (the parse's ranges, and his days for them in the his-days
-          statement), from his today for at most CONTEXT_DAYS; none named: his today and the next six. The day signer
-          signs rows for a person only where the policy allows a day intent, at its precision;
-        - trip rows overlapping those days (signed only where the person may be told the trip);
-        - the owner's own parts: own_part_rows."""
+        from the release store only, for the asking person only, never free text: the part rows desk-export signed
+        for the facts the person's circles tick, the CONTEXT_QUOTES nearest the question. desk-llm-proxy checks each
+        again against the policy and drops what fails, so this can narrow and never widen."""
         st = self.state()
         store = ReleaseStore(self.dir, st.components, self.clock())
         person = r["person"]
@@ -1369,53 +1352,19 @@ class Desk:
         reading = self._auto_reading(r, o)
         policy = SND.draft_policy(rel, person, ((reading or {}).get("obj") or {}).get("parse"))
         unticked = DS.not_ticked(policy)
-        manifest = store.day_manifest(person)
-        first = dt.date.fromisoformat(manifest["obj"]["from"]) if manifest else self.today(r["tz"])
-        last = first + dt.timedelta(days=CONTEXT_DAYS - 1)
-        his = None if channel_of(r) == "group" else store.hisdays(person, r["id"])
-        named, days = False, set()
-        spans = [a.get("range") for a in (parse or {}).get("asks") or []]
-        spans += [{"from": e["dates"][0], "to": e["dates"][-1]} for e in ((his or {}).get("obj") or {}).get("parts") or []
-                  if e.get("dates")]
-        for rg in spans:
-            if not isinstance(rg, dict):
-                continue
-            named = True
-            try:
-                a, b = max(dt.date.fromisoformat(rg["from"]), first), min(dt.date.fromisoformat(rg["to"]), last)
-            except (KeyError, TypeError, ValueError):
-                continue
-            days |= {a + dt.timedelta(days=i) for i in range((b - a).days + 1)}
-        if not named:
-            days = {first + dt.timedelta(days=i) for i in range(CONTEXT_FIRST_DAYS)}
-        days = sorted(days)[:CONTEXT_DAYS]
-        late = False
-        if not CALENDAR:
-            # circles of ticked facts (policy.set3): only the facts the person's circles tick that desk-export picked
-            # for this person's questions by their words (wants.py), as it signed them; no day row, no trip, no
-            # his-days statement, no quote. Current once desk-export has looked at this question's want: before that
-            # no draft, and never "no answer in what you share". Nothing ticked: nothing to wait for.
-            manifest, his, days = None, None, []
-            rows = self._nearest(store.parts(person), o)
-            want = WN.read(self.dir, r["id"]) if policy.get("parts") else None
-            asked = (((store.manifest(person) or {}).get("obj") or {}).get("asked") or {}) if want else {}
-            current = store.export_head is not None and (not policy.get("parts")
-                                                         or (want is not None and asked.get(r["id"]) == want["at"]))
-            # late: no run for WANT_WAIT_MS, or a want that could not be written (its folder not writable)
-            late = not current and bool(policy.get("parts")) and \
-                (want is None or self.clock() - want["at"] >= WANT_WAIT_MS)
-        else:
-            rows = [x for x in (store.day(person, d.isoformat()) for d in days) if x is not None]
-            if days:
-                rows += store.trips(person, {"from": days[0].isoformat(), "to": days[-1].isoformat()})[:4]
-            if not self.auto_without_parts(r, parse):
-                rows += self.own_part_rows(store, person, parse, o)
-            # the signers' word for this person is there now: at his midnight every day row and the manifest end
-            # together and are signed again minutes later, and a draft written in between would be written from
-            # nothing
-            days_out = "calendar" not in unticked or "travel" not in unticked
-            current = not (days_out and (manifest is None or not store.heads_ok())) and \
-                not ("own_parts" not in unticked and store.export_head is None)
+        # circles of ticked facts (policy.set3): only the facts the person's circles tick that desk-export picked for
+        # this person's questions by their words (wants.py), as it signed them; no day row, no trip, no his-days
+        # statement, no quote. Current once desk-export has looked at this question's want: before that no draft, and
+        # never "no answer in what you share". Nothing ticked: nothing to wait for.
+        manifest, his, days = None, None, []
+        rows = self._nearest(store.parts(person), o)
+        want = WN.read(self.dir, r["id"]) if policy.get("parts") else None
+        asked = (((store.manifest(person) or {}).get("obj") or {}).get("asked") or {}) if want else {}
+        current = store.export_head is not None and (not policy.get("parts")
+                                                     or (want is not None and asked.get(r["id"]) == want["at"]))
+        # late: no run for WANT_WAIT_MS, or a want that could not be written (its folder not writable)
+        late = not current and bool(policy.get("parts")) and \
+            (want is None or self.clock() - want["at"] >= WANT_WAIT_MS)
         # the rows the person may be told now, by the senders' own check under the policy as it is now (the proxy's)
         heads, checked = (store.day_head or {}).get("obj"), {}
         told = {"trips": [], "from": manifest["obj"]["from"]} if manifest else {"trips": []}   # a found trip's lead
@@ -1438,28 +1387,6 @@ class Desk:
         if channel_of(r) != "link" or self.view().substitutes.get(r["id"]) is not None:
             return None
         return o.get("parse")
-
-    def auto_without_parts(self, r, parse: dict | None) -> bool:
-        """An ask one of its person's circles answers by itself (sender.auto_circle: every intent asked switched on
-        there): its draft may go without him, so it is written without his own words and parts unless that circle
-        lets quotes go by themselves (`quotes_auto`, which policy.set2 never sets). The senders refuse such rows in it
-        (sender.auto_draft)."""
-        if channel_of(r) != "link":
-            return False
-        v = self.view()
-        intents = [a.get("intent") for a in (parse or {}).get("asks") or []]
-        circle = SND.auto_circle(SND.release_state(self.state()), r["person"], intents)   # the one it goes through
-        if not circle:
-            return False
-        return not ((v.circles.get(circle) or {}).get("policy") or {}).get("quotes_auto")
-
-    def own_part_rows(self, store, person: str, parse: dict | None, o: dict) -> list:
-        """The owner's own parts the writer may read: the statements he wrote and the facts he marked "may be quoted",
-        as desk-export signed them for this person (in the contours the circle allows, never never_out, never naming
-        others), and, for a circle signed with policy.set2, his part rows: the facts sorted into a part that circle
-        has on, up to the tier its level allows and on no category of the never list (sender.check_part_row, which
-        the proxy runs again). The CONTEXT_QUOTES of each nearest the question; nothing else reads his memory."""
-        return self._nearest(store.quotes(person), o) + self._nearest(store.parts(person), o)
 
     @staticmethod
     def _nearest(quotes: list, o: dict) -> list:
@@ -1517,8 +1444,7 @@ class Desk:
         o = self.read_open(ask_id)
         if r is None or o is None or r["state"] != "open" or not self._drafts(r):
             return False
-        if not CALENDAR:
-            self.want(r, o)
+        self.want(r, o)
         ctx = self.context_rows(r, o, self._parse_of_open(r, o))
         if not ctx["current"]:                                     # wait for the signers; no try is spent
             waiting = WN.read(self.dir, ask_id) is not None        # for desk-export to pick its facts
@@ -1540,9 +1466,7 @@ class Desk:
         key, facts = self._context_key(ctx), self._facts_of(ctx)
         # any question, of any kind: only the facts his circles tick answer it (no template, no calendar). None of
         # them may be told to this person: no draft, and nothing goes to the model
-        free = True if not CALENDAR else self.free_form(r, o)
-        if free and not (self._covering(ctx, o, r) if CALENDAR else any(
-                x["obj"].get("k") == "part" and x["obj"].get("id") in ctx["checked"] for x in ctx["rows"])):
+        if not any(x["obj"].get("k") == "part" and x["obj"].get("id") in ctx["checked"] for x in ctx["rows"]):
             # a question only the parts his circles share could answer, and none of their facts touches it: the card
             # comes with no draft, and nothing goes to the model (the owner, 2026-12-21: "don't invent")
             with self.person_lock(r["person"]):
@@ -1589,8 +1513,8 @@ class Desk:
                 sug.update(key=key, facts=facts, n=had.get("n", 0) + 1, tries=0, next_at=None)
                 # a ready draft stays for one that failed, while every fact it was written from may still be told;
                 # else the new draft (or none) replaces it, kept with the facts it was given as they passed the check
-                # a free-form question the facts do not answer gets no draft, not a "holding" reply
-                none = free and obj["kind"] == "holding"
+                # a question the facts do not answer gets no draft, not a "holding" reply
+                none = obj["kind"] == "holding"
                 if none and not ready:
                     sug.update(state="failed", why="no_facts", signed=None)
                 elif not (ready and not obj["kind"]):
@@ -1611,30 +1535,6 @@ class Desk:
             if not self._writing(ask_id) and self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", ask_id):
                 self.draft_and_sign(ask_id)
         return obj is not None
-
-    def free_form(self, r, o: dict) -> bool:
-        """A question no template answers from his calendar: no part of its reading asks about the owner's days or
-        whereabouts (one about someone else, a request, a question of any other kind), or one with no reading. Only
-        the facts of the parts his circles share can answer it (own_part_rows)."""
-        parse = self._parse_of_open(r, o) or {}
-        return not (parse.get("about") == "owner" and any(a.get("intent") in R.DAY_INTENTS + ("whereabouts",)
-                                                          for a in parse.get("asks") or []))
-
-    def _covering(self, ctx: dict, o: dict, r) -> bool:
-        """Some fact of his own the person may be told (a part row or a quote, as checked for them now) shares a word
-        with what the question is about: the topic spans its reading names (the reader marks what it is about, in
-        any language; the words it is asked with are not among them). A reading that names none: the writer reads
-        all the shared facts, and a "holding" reply from it is no draft either."""
-        shared = [x["obj"].get("text") or "" for x in ctx["rows"]
-                  if x["obj"].get("k") in ("part", "quote") and x["obj"].get("id") in ctx["checked"]]
-        text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
-        parse = self._parse_of_open(r, o) or {}
-        spans = [sp for a in parse.get("asks") or [] for sp in a.get("topic") or []]
-        if not shared or not spans:
-            return bool(shared)
-        # words of four letters or more: a span's articles and prepositions say nothing of what it is about
-        words = {t.casefold() for t in _TOKEN.findall(" ".join(text[a:b] for a, b in spans)) if len(t) >= 4}
-        return any(words & {t.casefold() for t in _TOKEN.findall(x)} for x in shared)
 
     @staticmethod
     def _quotes(ctx: dict, obj: dict) -> list:
@@ -1779,22 +1679,6 @@ class Desk:
             return None
         return {"text": text, "preview": preview}
 
-    def his_statement(self, store, r, o: dict, signed_parse):
-        """The day signer's his-days statement for this question, only if it was made for this very question and
-        reading, as every sender will check it (sender.hisdays_code); else None, and desk-core asks for it: the day
-        signer answers at its next poll, and redraft_waiting drafts the card again."""
-        if signed_parse is None:
-            return None
-        asked_at = o["assertion"]["ts"]
-        s = store.hisdays(r["person"], r["id"])
-        question = {"ask": r["id"], "ask_sha256": r["ask_sha256"], "asked_at": asked_at, "tz": r["tz"]}
-        reading = {"kind": "proxy", "sha256": P.dhash(signed_parse["obj"])}
-        intents = [a.get("intent") for a in signed_parse["obj"]["parse"]["asks"]]
-        if s is not None and SND.hisdays_code(s["obj"], question, r["person"], reading, intents) == "ok":
-            return s
-        store.request_hisdays(r["person"], r["id"], asked_at, signed_parse)
-        return None
-
     def _part(self, n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day, prior, o, rows_used,
               quotes_by_n, stale, tz, his=None) -> dict:
         intent = a.get("intent")
@@ -1808,77 +1692,9 @@ class Desk:
             return no(held)
         if dev != "confirmed":
             return no("unconfirmed")
-        # a question about someone else, or of no template kind, has no template answer: the drafter writes one from
-        # the parts his circles share (suggest), or the card comes with no draft. Never refused for being about others
-        # one circle of ticked facts: no template answers for now, of any kind or about anyone (CALENDAR)
-        if not CALENDAR or (parse or {}).get("about") != "owner" or intent not in R.LADDER or intent == "other":
-            return no("other")
-        allowed = policy["intents"].get(intent, "none")
-        part["precision"] = allowed
-        if allowed == "none":
-            return no("policy_intent")
-        if v.stopped:
-            return no("hold")
-        quotes = []
-        if intent in F.QUOTE_INTENTS:
-            qs = self._rank_quotes(store.quotes(person), a, o)
-            if not qs:
-                return no("no_match" if not stale else "stale")
-            quotes = [q["obj"]["id"] for q in qs]
-            quotes_by_n[str(n)] = quotes
-        entry = None
-        if his is not None and SND.day_bound(intent):
-            if isinstance(his, str):
-                return no(his)                 # no statement yet ("stale"), or none for a substituted reading
-            entry = his[n]
-            if entry["reason"] is not None:    # his night, two or another of his dates it can't tell, away, past:
-                # the card names the day signer's reason (sender.HISDAYS_REASONS); a part with no dates, no_dates
-                return no("no_dates" if entry["reason"] == "no_range" else entry["reason"])
-        try:
-            (res,) = SND.resolve_parts(parse, [{"n": n}], policy, quotes_by_n, first_day,
-                                       his if isinstance(his, dict) else None)
-        except SND.Refusal as e:
-            return no({"past": "past", "no_range": "no_dates", "policy_intent": "policy_intent",
-                       "no_template": "other"}.get(e.code, "other"))
-        part["range"], part["quotes"] = res["range"], quotes
-        if self.over(part["range"] if entry is None else a.get("range"), tz):
-            # a hold or an unread question can outlast the day it was about. A part drafted from the statement tells
-            # his dates: it is over once the asked days are where the asker is ("past", as the next statement says)
-            return no("past")
-        if intent in F.QUOTE_INTENTS:
-            for q in qs:
-                rows_used[q["obj"]["id"]] = q
-            part["status"], part["reason"] = "draft", "quotable"
-            return part
-        if stale:
-            return no("stale")
-        days = store.days(person, res["range"])
-        if days is None:
-            # whose each calendar is, the day signer decides: rows it signed mean his calendar is read
-            return no("beyond_calendar" if res["range"]["to"] > manifest["obj"]["to"] else "stale")
-        if any(R.rank("availability", d["obj"].get("precision", "segments")) >
-               R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
-                                          key=lambda p: R.rank("availability", p))) for d in days):
-            return no("policy_precision")
-        if not SND.hours_allowed(policy) and any(d["obj"].get("times") is not None or d["obj"].get("local") is not None
-                                                 for d in days):
-            return no("stale")         # signed under a wider rule: the senders would refuse it. The next rows are near
-        for d in days:
-            date, s = d["obj"]["date"], d["obj"]["state"]
-            if date in prior and prior[date] != s:
-                return no("told_changed")
-        trips = [t for t in (store.trip(person, tid) for tid in manifest["obj"].get("trips") or [])]
-        if any(t is None for t in trips):
-            return no("stale")
-        rows = ([] if intent == "whereabouts" else days) + trips
-        part["rows"] = [x["obj"]["id"] for x in rows]
-        for x in rows:
-            rows_used[x["obj"]["id"]] = x
-        if res["range"]["from"] <= first_day <= res["range"]["to"]:
-            part["status"], part["reason"] = "draft", "today"
-            return part
-        part["status"], part["reason"] = "draft", "ok"
-        return part
+        # no template answers, of any kind or about anyone: the drafter writes one from the facts his circles tick
+        # (suggest), or the card comes with no draft
+        return no("other")
 
     @staticmethod
     def _values(rows: dict) -> dict:
@@ -1890,35 +1706,6 @@ class Desk:
             elif o.get("k") == "trip":
                 trips.append({"from": o["from"], "to": o["to"], "country": o.get("country")})
         return {"days": days, "trips": trips}
-
-    def _rank_quotes(self, quotes: list, part: dict, o: dict) -> list:
-        """BM25 against the topic spans, and the parse's translations of the question (§6.3); the top three by score,
-        ties by id; below the threshold, nothing. No word list: tokens are runs of letters and digits."""
-        text = o["ask"]["text"]
-        spans = part.get("topic") or []
-        query = " ".join(text[a:b] for a, b in spans) if spans else ""
-        tr = ((o.get("parse") or {}).get("obj") or {}).get("translations") or []
-        query = " ".join([query] + [t.get("text", "") for t in tr if isinstance(t, dict)])
-        qt = [t.casefold() for t in _TOKEN.findall(query)]
-        if not qt or not quotes:
-            return []
-        docs = [[t.casefold() for t in _TOKEN.findall(q["obj"].get("text", ""))] for q in quotes]
-        n = len(docs)
-        avg = sum(len(d) for d in docs) / n or 1.0
-        import math
-        df = {t: sum(1 for d in docs if t in d) for t in set(qt)}
-        scored = []
-        for q, d in zip(quotes, docs):
-            s = 0.0
-            for t in set(qt):
-                f = d.count(t)
-                if f:
-                    idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
-                    s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * len(d) / avg))
-            if s >= QUOTE_THRESHOLD:
-                scored.append((-s, q["obj"]["id"], q))
-        scored.sort(key=lambda x: (x[0], x[1]))
-        return [q for _, _, q in scored[:3]]
 
     @staticmethod
     def _ready_reason(parts, body, flag, first, dev, v, circles, stale, told=False, held=None, proof=True,

@@ -18,10 +18,6 @@ MUTANTS = [
      "        if blocked:\n            return out", "        if False:\n            return out",
      ["test_someone_on_blocked_and_in_another_circle_gets_no_rows"]),
     # the signed Blocked marker: the day signer reads it as the senders do (ticks.blocks)
-    ("the day signer reads a policy.set2 by what it shares, not its marker", "sender.py",
-     '"parts": {}, "blocks": TK.blocks("policy.set2", pol["set2"])}',
-     '"parts": {}, "blocks": TK.shares_nothing("policy.set2", pol["set2"])}',
-     ["test_someone_on_blocked_and_in_another_circle_gets_no_rows"]),
     ("the day signer misses the Blocked marker", "ticks.py",
      '        return isinstance(body, dict) and "blocked" in body', "        return False",
      ["test_someone_on_blocked_and_in_another_circle_gets_no_rows"]),
