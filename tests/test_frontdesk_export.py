@@ -22,7 +22,7 @@ FACT = "Alex plays the cello on weekends."
 UUID = "0f0e0d0c-0000-4000-8000-000000000001"
 
 
-def facts_answer(q: str, kw: dict, texts: dict) -> list:
+def facts_answer(q: str, kw: dict, texts: dict, expired=()) -> list:
     """What the graph answers desk-export's fact queries from `texts` (uuid -> fact), as tests/frontdesk_core_kit.py's
     does (this file is copied alone into the mutant harness): by uuid, by words (Memgraph's toLower folds Latin letters
     only), each word's count, and their total."""
@@ -32,7 +32,9 @@ def facts_answer(q: str, kw: dict, texts: dict) -> list:
     if "count(e)" in q:
         return [{"n": len(texts)}]
     if "ts" in kw:
-        return [{"uuid": k, "fact": texts[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])]
+        live = "expired_at IS NULL" in q                # `expired`: facts a newer one replaced (expired_at set)
+        return [{"uuid": k, "fact": texts[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])
+                and not (live and k in expired)]
     return [{"uuid": k, "fact": texts[k], "envelope": None} for k in kw.get("keys", []) if k in texts]
 
 

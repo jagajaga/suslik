@@ -114,14 +114,15 @@ def _variants(stems: list) -> list:
 
 def graph_candidates(driver, words: list) -> dict:
     """uuid -> {text} of every RELATES_TO edge whose text holds one of the words' stems (wants.stem): all of them, so
-    a stem's count among them is its count in the whole graph (BM25's idf)."""
+    a stem's count among them is its count in the whole graph (BM25's idf). A fact a newer one replaced (expired_at
+    set) is left out; one about something that has ended (invalid_at) stays, a good answer to "how was it"."""
     stems = sorted({WN.stem(w) for w in words})
     out = {}
     if driver is None or not stems:
         return out
     with driver.session() as s:
-        for r in s.run("MATCH ()-[e:RELATES_TO]->() WHERE any(t IN $ts WHERE toLower(e.fact) CONTAINS t) "
-                       "RETURN e.uuid AS uuid, e.fact AS fact", ts=_variants(stems)):
+        for r in s.run("MATCH ()-[e:RELATES_TO]->() WHERE e.expired_at IS NULL "
+                       "AND any(t IN $ts WHERE toLower(e.fact) CONTAINS t) RETURN e.uuid AS uuid, e.fact AS fact", ts=_variants(stems)):
             if r["uuid"]:
                 out[r["uuid"]] = {"text": r["fact"] or "", "envelope": None}
     return out

@@ -8,6 +8,7 @@ nothing goes to the model. Blocked still wins. Invented names, ids and keys only
 import json
 import os
 import sqlite3
+import sys
 
 import pytest
 
@@ -32,6 +33,7 @@ DUES = "Alex paid the Belem tennis club 900 euros in yearly dues."              
 FACTS = {"u1": (TENNIS, "ct_tennis", "chats", 1, []), "u2": (TENNIS_MAIL, "ct_tennis", "gmail", 0, []),
          "u3": (NORTHWIND, "ct_northwind", "gmail", 0, []), "u4": (COACH, "ct_tennis", "chats", 0, []),
          "u5": (DUES, "ct_tennis", "gmail", 0, ["money"])}
+REPLACED = set()                # facts a newer one replaced: the graph has their expired_at set
 OTHER = {"asks": [{"intent": "other", "range": None, "slot": None, "topic": None}], "about": "owner", "lang": "en"}
 ABOUT_RAFA = {**OTHER, "about": "someone_else"}
 DAYS = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-20"}, "slot": None,
@@ -56,7 +58,7 @@ def p(d, monkeypatch):
     class Graph(K._NoGraph):
         def run(self, q, **kw):
             if "RELATES_TO" in q:
-                return K.facts_answer(q, kw, {k: f[0] for k, f in FACTS.items()})
+                return K.facts_answer(q, kw, {k: f[0] for k, f in FACTS.items()}, REPLACED)
             return []
     monkeypatch.setattr(K, "_NoGraph", Graph)
     # the registry names Rafa: the old people check would have kept the tennis fact from every circle
@@ -263,6 +265,24 @@ def test_a_question_of_helper_words_and_a_name_is_searched_by_the_name(p, monkey
     store = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock())
     assert sorted(r["obj"]["key"] for r in store.parts(kit.person)) == sorted(f"edge:{k}" for k in ilvana)
     assert system is not None and all(t in system for t in ilvana.values()) and "Pim" not in system
+
+
+def test_a_fact_a_newer_one_replaced_never_answers_and_its_replacement_does(p, monkeypatch):
+    """His memory said the club's coach was Bruno, then a newer fact replaced it (the graph sets the old one's
+    expired_at): asked who coaches there, the writer reads the newer fact and never the replaced one."""
+    kit, proxy, model, calls = p
+    old, new = "The Belem tennis club coach is Bruno.", "The Belem tennis club coach is Dario since March."
+    C = EX.contours_rule()
+    con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
+    for i, (key, text) in enumerate((("r0", old), ("r1", new))):
+        monkeypatch.setitem(FACTS, key, (text, "ct_tennis", "chats", 0, []))
+        label(con, C, key, text, "ct_tennis", at=1000 + i)
+    con.commit()
+    con.close()
+    monkeypatch.setattr(sys.modules[__name__], "REPLACED", {"r0"})
+    share(kit, ["ct_tennis"])
+    card, system = drafted(kit, model, "Who coaches at the Belem tennis club?", OTHER)
+    assert system is not None and new in system and old not in system
 
 
 def test_two_peoples_questions_never_see_each_others_facts(p):

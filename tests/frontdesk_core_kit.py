@@ -43,7 +43,7 @@ def _write_key(d, component, priv):
     CH.write_atomic(os.path.join(d, "keys", component, "key"), scalar.encode(), mode=0o600)
 
 
-def facts_answer(q: str, kw: dict, texts: dict) -> list:
+def facts_answer(q: str, kw: dict, texts: dict, expired=()) -> list:
     """What the graph answers desk-export's fact queries from `texts` (uuid -> fact): by uuid (graph_facts), by words
     (graph_candidates: Memgraph's toLower folds Latin letters only, as here), and their count (graph_total)."""
     low = {k: "".join(c.lower() if c.isascii() else c for c in t) for k, t in texts.items()}
@@ -52,7 +52,9 @@ def facts_answer(q: str, kw: dict, texts: dict) -> list:
     if "count(e)" in q:
         return [{"n": len(texts)}]
     if "ts" in kw:
-        return [{"uuid": k, "fact": texts[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])]
+        live = "expired_at IS NULL" in q                # `expired`: facts a newer one replaced (expired_at set)
+        return [{"uuid": k, "fact": texts[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])
+                and not (live and k in expired)]
     return [{"uuid": k, "fact": texts[k], "envelope": None} for k in kw.get("keys", []) if k in texts]
 
 
