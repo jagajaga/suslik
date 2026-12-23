@@ -13,7 +13,8 @@ function setup () {
   const calls = [];
   const cards = { close () {}, create (input) { calls.push(input); return { id: 'card' + calls.length }; } };
   const db = new DatabaseSync(':memory:');
-  const bridge = { createChat: async () => ({ id: 8 }) };
+  let chat = 1000;
+  const bridge = { createChat: async () => ({ id: ++chat }) };
   const agents = new PersonalAgents({ db, bridge, cards, zone: () => 'UTC', now: () => start });
   const oc = { async request (method, spec) {
     calls.push({ method, spec });
@@ -182,8 +183,8 @@ test('owner chat drafts via the plugin API, then a real app card starts only its
   assert.equal(cancel.json().message.role, 'user');
   assert.equal(cancel.json().message.text, 'Cancel');
   assert.equal((await app.inject({ url, headers })).json().agent.state, 'running');
-  const propose = agent => bot.inject({ method: 'POST', url: '/internal/agents/draft',
-    headers: { authorization: 'Bearer local' }, payload: { sessionKey: payload.sessionKey, agent } });
+  const propose = (agent, source = chat.id) => bot.inject({ method: 'POST', url: '/internal/agents/draft',
+    headers: { authorization: 'Bearer local' }, payload: { sessionKey: store.chatById(source).session_key, agent } });
   assert.equal((await propose(payload.agent)).json().id, id, 'an exact retry after Start returns the running agent');
   const pause = await app.inject({ method: 'POST', url: url + '/pause', headers, payload: {} });
   assert.equal(pause.statusCode, 200, pause.body);
@@ -191,28 +192,48 @@ test('owner chat drafts via the plugin API, then a real app card starts only its
   assert.equal(retry.statusCode, 200, retry.body);
   assert.equal(retry.json().id, id, 'an exact retry leaves the previous schedule paused');
   const revision = { reviseId: id, goal: 'New goal' };
-  const replaced = await propose(revision);
-  assert.equal(replaced.statusCode, 200, replaced.body);
-  const replacement = bridge.personalAgents.get(replaced.json().id).bundle;
+  const update = await propose(revision);
+  assert.equal(update.statusCode, 200, update.body);
+  assert.equal(update.json().id, id);
+  assert.equal(update.json().approval, 'update and resume');
+  const updateCard = bridge.personalAgents.get(id).card;
   const again = await propose(revision);
   assert.equal(again.statusCode, 200, again.body);
-  assert.equal(again.json().id, replacement.agent.id);
+  assert.equal(again.json().id, id);
+  assert.equal(bridge.personalAgents.get(id).card, updateCard);
   assert.equal(bridge.personalAgents.get(id).bundle.agent.state, 'paused');
   assert.equal((await propose({ ...revision, separate: true })).statusCode, 400, 'contradictory intent is invalid');
   cards.attachPending(chat.id, null);
-  const replacementCard = bridge.personalAgents.get(replacement.agent.id).card;
-  const approve = { ...answer, url: answer.url.replace(card, replacementCard),
+  const approve = { ...answer, url: answer.url.replace(card, updateCard),
     payload: { ...answer.payload, clientId: 'approve-revision' } };
+  assert.equal((await app.inject(approve)).statusCode, 200);
+  assert.equal(bridge.personalAgents.get(id).bundle.agent.state, 'running');
+  assert.equal(bridge.personalAgents.get(id).bundle.agent.goal, revision.goal);
+
+  // The agent's dedicated chat is a second valid entry point, even when it has an active job.
   const working = bridge.personalAgents.get(id);
   working.job = { id: 'existing' };
   bridge.personalAgents.save(working);
-  assert.equal((await app.inject(approve)).statusCode, 409);
-  assert.equal(cards.row(replacementCard).state, 'open');
-  working.job = null;
-  bridge.personalAgents.save(working);
-  assert.equal((await app.inject(approve)).statusCode, 200);
-  assert.equal(bridge.personalAgents.get(id).bundle.agent.state, 'stopped');
-  assert.equal(bridge.personalAgents.get(replacement.agent.id).bundle.agent.state, 'running');
+  const own = await propose({ goal: 'Only nonstop flights' }, started.chatId);
+  assert.equal(own.statusCode, 200, own.body);
+  assert.equal(own.json().id, id);
+  assert.equal(own.json().approval, 'update');
+  const ownCard = bridge.personalAgents.get(id).card;
+  cards.attachPending(started.chatId, null);
+  assert.equal(cards.row(ownCard).chat_id, started.chatId);
+  assert.equal(bridge.personalAgents.get(id).bundle.agent.goal, revision.goal);
+  const save = { ...answer, url: '/api/v1/chats/' + started.chatId + '/cards/' + ownCard + '/answer',
+    payload: { ...answer.payload, clientId: 'approve-in-own-chat' } };
+  const saved = await app.inject(save);
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual((await app.inject(save)).json().message, saved.json().message);
+  const updated = bridge.personalAgents.get(id);
+  assert.equal(updated.bundle.agent.goal, 'Only nonstop flights');
+  assert.equal(updated.bundle.agent.chatId, started.chatId);
+  assert.equal(updated.bundle.agent.createdFrom, chat.id);
+  assert.equal(updated.job.id, 'existing');
+  assert.equal(bridge.personalAgents.list().length, 2);
+  assert.match(store.chatById(started.chatId).meeting_context, /Only nonstop flights/);
 });
 
 test('only changed media counts as a new revision and invalid galleries roll back', async () => {
@@ -340,37 +361,68 @@ test('Edit is bound to the source chat, expires, and never starts a schedule', a
   await assert.rejects(agents.draft({ template: 'fares', goal: 'New plan' }, 12), /separate/);
 });
 
-test('only an approved revision retires a schedule and carries spending even across midnight', async () => {
-  const { agents, calls } = setup();
-  const old = (await agents.draft({ template: 'research', budget: { perDay: 1, total: 3 } }, 8)).agent.id;
-  agents.command(old, 'start');
-  const cancel = await agents.draft({ reviseId: old, goal: 'Not this' }, 8);
-  assert.match(calls.at(-1).card.text, /Replaces/);
-  assert.equal(calls.at(-1).card.options[0].label, 'Replace and start');
-  agents.command(cancel.agent.id, 'stop');
-  assert.equal(agents.get(old).bundle.agent.state, 'running');
-  const proposal = await agents.draft({ reviseId: old, goal: 'Keep this' }, 8);
-  const next = await agents.draft({ reviseId: old, goal: 'Keep the latest' }, 8);
-  const card = agents.get(next.agent.id).card;
-  const active = agents.get(old);
-  active.job = { id: 'existing' };
-  agents.save(active);
-  assert.throws(() => agents.beforeAnswer(card, { option: 'start' }), /busy/);
-  assert.throws(() => agents.command(next.agent.id, 'start'), /busy/);
-  assert.equal(agents.get(old).job.id, 'existing');
-  assert.equal(agents.get(next.agent.id).card, card);
+test('chat changes require the latest approval and preserve spending accrued after the proposal', async () => {
+  const { agents } = setup();
+  const { agent: { id, chatId, goal } } = await agents.draft({ template: 'research', budget: { perDay: 1, total: 3 } }, 8);
+  agents.command(id, 'start');
+  await assert.rejects(agents.draft({ reviseId: id, goal: 'From elsewhere' }, 9), /this chat/);
+  const cancel = await agents.draft({ reviseId: id, goal: 'Not this' }, chatId);
+  assert.equal(cancel.agent.id, id);
+  agents.answer(agents.get(id).card, { option: 'stop' });
+  assert.equal(agents.get(id).bundle.agent.state, 'running');
+  assert.equal(agents.get(id).bundle.agent.goal, goal);
+  await agents.draft({ reviseId: id, goal: 'Keep this' }, 8);
+  const stale = agents.get(id).card;
+  await agents.draft({ reviseId: id, goal: 'Keep the latest' }, chatId);
+  const card = agents.get(id).card;
+  assert.notEqual(stale, card);
+  agents.answer(stale, { option: 'start' });
+  assert.equal(agents.get(id).bundle.agent.goal, goal);
+  const active = agents.get(id);
   agents.now = () => start + 86400;
-  active.job = null;
   active.day = localDay(agents.now(), 'UTC');
   Object.assign(active.bundle.agent.budget, { spentToday: 1, spentTotal: 2 });
   agents.save(active);
-  agents.answer(card, { option: 'start' });
-  const result = agents.get(next.agent.id).bundle.agent;
+  const reloaded = new PersonalAgents(agents);
+  reloaded.beforeAnswer(card, { option: 'start' });
+  reloaded.answer(card, { option: 'start' });
+  const result = reloaded.get(id).bundle.agent;
+  assert.equal(result.goal, 'Keep the latest');
   assert.equal(result.budget.spentToday, 1);
   assert.equal(result.budget.spentTotal, 2);
   assert.equal(result.pauseReason, 'budget');
-  assert.equal(agents.get(old).bundle.agent.state, 'stopped');
-  assert.deepEqual(agents.history(result.id).revisions.map(a => a.id), [proposal.agent.id, old]);
+  assert.deepEqual(reloaded.list().map(a => a.id), [id]);
+});
+
+test('one approval resumes an agent after an error, a stop or a previous end date', async () => {
+  for (const state of ['paused', 'stopped', 'finished']) {
+    const { agents, runner } = setup();
+    const { agent: { id, chatId } } = await agents.draft({ template: 'research', schedule: { everyMinutes: 30 },
+      ...(state === 'finished' && { ends: { date: '2026-03-08' } }) }, 8);
+    agents.command(id, 'start');
+    if (state === 'stopped') agents.command(id, 'stop');
+    if (state === 'paused') {
+      await runner.advance(id);
+      await runner.finish(id, agents.get(id).bundle.runs[0].id, 0.1, 'error');
+      assert.equal(agents.get(id).bundle.agent.pauseReason, 'error');
+    }
+    const before = agents.get(id).bundle;
+    const change = state === 'finished' ? { ends: { date: '2026-04-08' } } : {};
+    const proposed = await agents.draft({ reviseId: id, ...change }, chatId);
+    assert.equal(proposed.agent.id, id);
+    const pending = agents.get(id);
+    assert.equal(pending.bundle.agent.state, state);
+    assert.ok(pending.card);
+    agents.beforeAnswer(pending.card, { option: 'start' });
+    agents.answer(pending.card, { option: 'start' });
+    const after = agents.get(id).bundle;
+    assert.equal(after.agent.state, 'running');
+    assert.equal(after.agent.pauseReason, null);
+    assert.ok(after.agent.nextRunAt);
+    assert.deepEqual(after.runs, before.runs);
+    assert.equal(after.agent.budget.spentTotal, before.agent.budget.spentTotal);
+    assert.deepEqual(agents.list().map(a => a.id), [id]);
+  }
 });
 
 test('explicit reconciliation preserves all six earlier rows, their results and their spending, with one schedule', async () => {
@@ -495,11 +547,15 @@ test('same schedule revision waits for the next paid slot and respects total spe
   s.bundle.agent.budget.spentTotal = 1;
   agents.save(s);
   const next = await agents.draft({ reviseId: old.id, goal: 'Revision' }, 99);
-  const approved = agents.command(next.agent.id, 'start').agent;
+  assert.equal(next.agent.id, old.id);
+  agents.answer(agents.get(old.id).card, { option: 'start' });
+  const approved = agents.get(old.id).bundle.agent;
   assert.equal(approved.nextRunAt, start + 3600);
   assert.equal(approved.budget.spentTotal, 1);
   const limited = await agents.draft({ reviseId: approved.id, budget: { perDay: 1, total: 1 } }, 99);
-  const paused = agents.command(limited.agent.id, 'start').agent;
+  assert.equal(limited.agent.id, old.id);
+  agents.answer(agents.get(old.id).card, { option: 'start' });
+  const paused = agents.get(old.id).bundle.agent;
   assert.equal(paused.pauseReason, 'budget');
   assert.equal(paused.nextRunAt, null);
   assert.equal(paused.budget.spentTotal, 1);
@@ -941,7 +997,7 @@ test('photo projections bind to requested views on the same saved gallery', asyn
   assert.equal(result().groups, undefined);
 });
 
-test('edit only the task while running, preserving the job and rejecting lost updates', async () => {
+test('edit a running task while preserving the job and rejecting lost updates', async () => {
   const env = setup();
   const { agents, runner } = env;
   const { agentId: id } = await running(env);
@@ -951,7 +1007,7 @@ test('edit only the task while running, preserving the job and rejecting lost up
   const chat = { title: 'Custom' };
   agents.bridge.store = { chatById: () => null, updateChat: (_, fields) => Object.assign(chat, fields) };
   for (const bad of [false, '  ', 'a'.repeat(4001)]) assert.throws(() => agents.command(id, 'edit', { goal: bad }), /4000/);
-  assert.throws(() => agents.command(id, 'edit', { goal, budget: { perDay: 30 } }), /Pause/);
+  assert.throws(() => agents.command(id, 'edit', { goal, budget: { perDay: -1 } }));
   const pending = runner.advance(id);
   agents.command(id, 'edit', { goal, expectedGoal });
   before.bundle.agent.goal = goal;
@@ -964,18 +1020,99 @@ test('edit only the task while running, preserving the job and rejecting lost up
   assert.equal(agents.get(id).bundle.runs.length, 1);
 });
 
+test('editing schedule and limits mid-run preserves results, feedback and the single paid job', async () => {
+  const env = setup();
+  const { agents, runner, calls } = env;
+  const report = await running(env);
+  const id = report.agentId;
+  runner.report({ ...report, items: [{ key: 'first', fields: { title: { type: 'text', value: 'A' } } }] });
+  const { agent, items } = agents.get(id).bundle;
+  agents.command(id, 'action', { item: items[0].id, action: agent.actions.find(x => x.kind === 'teach').id });
+  const before = agents.get(id);
+  const schedule = { everyMinutes: 45 };
+  const edited = agents.command(id, 'edit', { schedule, budget: { perDay: 4, total: 8 }, title: 'Updated search' });
+  assert.equal(edited.agent.state, 'running');
+  assert.equal(edited.agent.nextRunAt, start + 45 * 60);
+  assert.deepEqual(edited.agent.schedule, schedule);
+  assert.equal(edited.agent.title, 'Updated search');
+  assert.equal(edited.agent.budget.perDay, 4);
+  assert.equal(edited.agent.budget.total, 8);
+  assert.deepEqual(edited.items, before.bundle.items);
+  assert.deepEqual(edited.rules, before.bundle.rules);
+  assert.deepEqual(edited.runs, before.bundle.runs);
+  assert.deepEqual(agents.get(id).job, before.job);
+  runner.report({ ...report, summary: 'OK' });
+  await runner.tick();
+  await runner.tick();
+  assert.equal(agents.get(id).bundle.agent.budget.spentTotal, 1);
+  assert.equal(calls.filter(c => c.method === 'cron.add').length, 1);
+});
+
+test('a run cannot finish a newly changed stopping condition', async () => {
+  for (const editFirst of [true, false]) {
+    const { agents, runner } = setup();
+    const { agent: { id } } = await agents.draft({ template: 'research', schedule: { everyMinutes: 30 }, ends: { condition: 'Old' } });
+    agents.command(id, 'start');
+    await runner.advance(id);
+    const runId = agents.get(id).bundle.runs[0].id;
+    const change = () => agents.command(id, 'edit', { ends: { condition: 'New' } });
+    if (editFirst) change();
+    runner.report({ agentId: id, runId, sessionKey: 'agent:main:cron:job1:run:r1', conditionMet: true, summary: 'Old' });
+    if (!editFirst) change();
+    await runner.finish(id, runId, 0.1, 'ok');
+    assert.equal(agents.get(id).bundle.agent.state, 'running');
+  }
+});
+
+test('edit on the card refines a proposal, a direct owner change invalidates it', async () => {
+  const { agents } = setup();
+  const { agent: { id, chatId, goal } } = await agents.draft({ template: 'research' }, 5);
+  agents.command(id, 'start');
+  await agents.draft({ goal: 'New objective' }, chatId);
+  assert.equal(agents.answer(agents.get(id).card, { option: 'edit' }), false);
+  assert.equal(agents.get(id).bundle.agent.goal, goal);
+  await agents.draft({ schedule: { everyMinutes: 75 } }, chatId);
+  agents.answer(agents.get(id).card, { option: 'start' });
+  assert.equal(agents.get(id).bundle.agent.goal, 'New objective');
+  assert.equal(agents.get(id).bundle.agent.schedule.everyMinutes, 75);
+  await agents.draft({ goal: 'Stale proposal' }, chatId);
+  const stale = agents.get(id).card;
+  agents.command(id, 'edit', { goal: 'Owner change' });
+  assert.equal(agents.answer(stale, { option: 'start' }), false);
+  assert.equal(agents.get(id).bundle.agent.goal, 'Owner change');
+});
+
+test('a direct edit of a stopped agent resumes only on explicit request', async () => {
+  const { agents } = setup();
+  const { agent: { id } } = await agents.draft({ template: 'research' });
+  agents.command(id, 'start');
+  agents.command(id, 'stop');
+  const stopped = agents.command(id, 'edit', { goal: 'Updated' }).agent;
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(stopped.nextRunAt, null);
+  const resumed = agents.command(id, 'edit', { goal: 'Final', resume: true }).agent;
+  assert.equal(resumed.state, 'running');
+  assert.equal(resumed.goal, 'Final');
+  assert.equal(resumed.id, id);
+});
+
 test('confirmed deletion removes the revision family and pending proposals only', async () => {
   const { agents } = setup();
   const remove = id => agents.command(id, 'delete', { confirm: true });
   const unrelated = (await agents.draft({ template: 'fares' }, 5)).agent.id;
   const base = (await agents.draft({ template: 'research' }, 5)).agent.id;
   agents.command(base, 'start');
-  const draft = goal => agents.draft({ reviseId: base, goal }, 5).then(b => b.agent.id);
+  // Existing installs can still have pending replacement rows from the older chat flow.
+  const draft = async (goal, replaces = base) => {
+    const { agent } = await agents.draft({ template: 'research', goal, separate: true }, 5);
+    agents.save({ ...agents.get(agent.id), replaces });
+    return agent.id;
+  };
   remove(await draft('discard'));
   assert.equal(agents.get(base).bundle.agent.state, 'running');
   const id = await draft('update');
   agents.command(id, 'start');
-  const next = (await agents.draft({ reviseId: id, goal: 'another proposal' }, 5)).agent.id;
+  const next = await draft('another proposal', id);
   const card = agents.get(next).card;
   const closed = [];
   agents.cards.close = c => closed.push(c);

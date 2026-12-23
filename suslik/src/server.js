@@ -1195,8 +1195,12 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
   app.post('/internal/agents/draft', async req => {
     const chat = agentChat(req);
     if (!req.body.agent) return { ok: true, templates };
-    const { agent } = await bridge.personalAgents.draft(req.body.agent, chat.id);
-    return { ok: true, id: agent.id };
+    const agents = bridge.personalAgents;
+    const { agent } = await agents.draft(req.body.agent, chat.id);
+    const { pendingEdit, card } = agents.get(agent.id);
+    const approval = pendingEdit?.chatId === chat.id && card ? (pendingEdit.resume ? 'update and resume' : 'update')
+      : agent.state === 'draft' ? 'start' : null;
+    return { ok: true, id: agent.id, state: agent.state, approval };
   });
   app.post('/internal/agents/tool-policy', async (req, reply) => {
     const controller = new AbortController();
