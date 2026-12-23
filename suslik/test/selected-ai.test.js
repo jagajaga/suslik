@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeMessages, hasClaude } from '../src/claude.js';
+import { loadConfig } from './test-config.js';
 import { OWNER_ID } from '../src/auth.js';
 
 test('selected model is owner-only and never retries a failed request on an API key', async t => {
@@ -36,4 +37,12 @@ test('selected model is owner-only and never retries a failed request on an API 
   runtime = 'openclaw';
   await assert.rejects(ask(OWNER_ID), /unavailable/);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test('new calls follow the global account instead of pinning the startup model', () => {
+  const env = { SUSLIK_LIVE_MODEL: 'anthropic/old' };
+  assert.equal(loadConfig(env).live.model, 'anthropic/old');
+  const cfg = loadConfig({ ...env, SUSLIK_GLOBAL_AI_MODE: 'codex' });
+  assert.equal(cfg.live.model, undefined);
 });
