@@ -71,6 +71,8 @@ def target(rule, status):
     profiles = bot.profiles()
     usage = {}
     for mode in rule["order"]:
+        if mode not in status["ready"]:
+            continue
         profile = ai.choose_profile(profiles, mode)
         if profile:
             usage[mode] = bot.usage(profile)
