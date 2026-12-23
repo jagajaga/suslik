@@ -68,53 +68,6 @@ class Login:
         self.current = None
         self.picker = None
         self.error = ""
-        self.count_key = None
-        self.count_detail = ""
-        self.count_until = 0
-        self.counting = False
-
-    @staticmethod
-    def _connection_key(provider):
-        # Replacement installs a new file. Never carry totals across vaults.
-        stat = os.stat(provider.pat_path())
-        return stat.st_dev, stat.st_ino, stat.st_ctime_ns
-
-    def _count_items(self, provider, key):
-        from . import vaults
-        detail = "Connected. Item counts unavailable."
-        ttl = 60
-        try:
-            with store.Lock():
-                if self._connection_key(provider) != key:
-                    return
-                provider.ensure_session()
-            active, logins, trash = provider.item_counts()
-            detail = (f"Connected · {active:,} active item{'s' if active != 1 else ''}\n"
-                      f"{logins:,} login{'s' if logins != 1 else ''} · {active - logins:,} other · {trash:,} in Trash")
-            ttl = 900
-        except (OSError, ValueError, vaults.ProviderError):
-            pass
-        finally:
-            with self.lock:
-                self.counting = False
-                if self.count_key == key:
-                    self.count_detail = detail
-                    self.count_until = time.monotonic() + ttl
-
-    def _connected_detail(self):
-        from . import passvault
-        provider = passvault.provider()
-        try:
-            key = self._connection_key(provider)
-        except OSError:
-            return "Connected to your selected vault."
-        if self.count_key != key:
-            self.count_key, self.count_detail, self.count_until = key, "", 0
-        # The app polls. Keep slow CLI calls off the status socket and coalesce readers.
-        if not self.counting and time.monotonic() >= self.count_until:
-            self.counting = True
-            threading.Thread(target=self._count_items, args=(provider, key), daemon=True).start()
-        return self.count_detail or "Connected. Counting items…"
 
     def status(self):
         from . import logins
@@ -138,7 +91,7 @@ class Login:
             if field["set"]:
                 if self.error and primary:
                     return {"state": "connected", "detail": "Vault unchanged. " + self.error}
-                return {"state": "connected", "detail": self._connected_detail() if primary else "Connected to the shared vault."}
+                return {"state": "connected", "detail": "Connected to your selected vault." if primary else "Connected to the shared vault."}
             if self.error:
                 return {"state": "failed", "detail": self.error}
             return {"state": "needs_signin", "detail": "Sign in with your main Proton account." if primary
