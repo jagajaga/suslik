@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeMessages, hasClaude } from '../src/claude.js';
-import { loadConfig } from '../src/config.js';
+import { loadConfig } from './test-config.js';
 import { OWNER_ID } from '../src/auth.js';
 
 test('selected model is owner-only and never retries a failed request on an API key', async t => {
