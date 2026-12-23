@@ -80,14 +80,18 @@ class Login:
             if not field:
                 return {}
             primary = store.cfg("PROTON_PASS_PRIMARY") == "on"
-            if field["set"]:
-                return {"state": "connected", "detail": "Connected to your selected vault." if primary else "Connected to the shared vault."}
+            # A change uses a temporary browser session alongside the saved
+            # connection. Show its picker until the change finishes or is cancelled.
             if self.current and self.picker:
                 if self.picker["selected"]:
                     return {"state": "connecting", "detail": "Checking read-only access…"}
                 return {"state": "connecting", "choose": True, "detail": "Signed in. Choose a vault to connect."}
             if self.current:
                 return {"state": "connecting", "detail": "Finish signing in at Proton, then return to Suslik."}
+            if field["set"]:
+                if self.error and primary:
+                    return {"state": "connected", "detail": "Vault unchanged. " + self.error}
+                return {"state": "connected", "detail": "Connected to your selected vault." if primary else "Connected to the shared vault."}
             if self.error:
                 return {"state": "failed", "detail": self.error}
             return {"state": "needs_signin", "detail": "Sign in with your main Proton account." if primary
@@ -112,7 +116,7 @@ class Login:
         with self.lock:
             if not logins.proton_addon() or execute.locked():
                 return {"error": "Login changes are disabled."}
-            if self.status().get("state") == "connected":
+            if store.cfg("PROTON_PASS_PRIMARY") != "on" and self.status().get("state") == "connected":
                 return {"error": "Already linked. Disconnect first to change accounts."}
             if self.current:
                 if self.current[0] != device:
@@ -154,6 +158,10 @@ class Login:
                     or time.monotonic() >= p["expires"] or execute.locked()):
                 return {"state": "expired"}
             if not self.current:
+                # The previous vault can still be connected after a failed change.
+                # Report the outcome of this ticket to the browser.
+                if self.error:
+                    return {"state": "failed", "detail": self.error}
                 return self.status()
             if p["selected"]:
                 return {"state": "checking"}
