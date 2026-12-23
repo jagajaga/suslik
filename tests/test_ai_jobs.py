@@ -83,3 +83,44 @@ def test_sdk_payload(tmp_path):
     assert calls == [["cron.update", {"json": True}, {"id": job, "patch": {"payload": {
         "kind": "agentTurn", "model": target}}}, {"timeoutMs": 30000}]
         for job, models in edits for target in models]
+
+
+def test_modern_schedule_inheritance_and_owner_preflight(rig, monkeypatch):
+    bot, system = rig
+    cfg = bot.read_config()
+    cfg["meta"] = {"lastTouchedVersion": "2026.12.18"}
+    bot.write_config(cfg)
+    owner = dict(ownerProfileId="personal", enabled=True,
+                 inferenceBinding=dict(provider="openai", source="user", profileId="openai:subscription"))
+
+    def put(job, model=None, **extra):
+        payload = dict(kind="agentTurn")
+        if model:
+            payload["model"] = model
+        with sqlite3.connect(bot.state_db) as db:
+            db.execute("INSERT OR REPLACE INTO cron_jobs VALUES (?,?,?)",
+                       (job, "example", json.dumps(dict(id=job, payload=payload, **extra))))
+
+    put("job", **owner)
+    put("pinned", "openai/gpt-6.3-astra@openai:someone@example.org")
+    put("paused", "openai/gpt-6.3-astra", **{**owner, "enabled": False})
+    put("inherited")
+    assert dict((j, p) for j, _, p in ai.jobs(bot))["pinned"] == "openai:someone@example.org"
+    with pytest.raises(ValueError, match="signed-in owner"):
+        list(ai.jobs(bot, ("openai/gpt-5.5", "openai:key")))
+    updates = []
+
+    def rpc(args, **kw):
+        for job, models in json.loads(kw["input"]):
+            updates.append([job, models])
+            for model in models:
+                put(job, model)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(ai.subprocess, "run", rpc)
+    ai.switch("claude-key")
+    assert updates == [["pinned", [None]]]
+    assert len(list(ai.jobs(bot))) == 4
+    assert ai.restore_jobs(system, bot, [("pinned", "openai/gpt-6.3-astra@openai:someone@example.org",
+                                          "openai:someone@example.org")], "anthropic/other")
+    assert ("pinned", "openai/gpt-6.3-astra@openai:someone@example.org", "openai:someone@example.org") in list(ai.jobs(bot))
