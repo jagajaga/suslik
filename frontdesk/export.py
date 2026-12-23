@@ -234,9 +234,11 @@ def quote_ok(rel: S.ReleaseState, person: str, one: dict, m: dict, for_fact: boo
 
 
 def part_ok(one: dict, ref: str, cs: list, private: bool, rel: S.ReleaseState) -> bool:
-    """A fact through ONE circle: its policy.set3 ticks it (ticks.fact_in; sender.check_part_row checks the same)."""
+    """A fact through ONE circle: every part of it still shareable, and its policy.set3 ticks it (ticks.fact_in;
+    sender.check_part_row checks the same)."""
     parts = {c for c in one.get("parts") or {} if rel.contour_ok(c)}
-    return TK.fact_in(ref, cs, private, parts, one.get("facts_off") or frozenset(), one.get("facts_on") or frozenset())
+    return all(rel.contour_ok(c) for c in cs) and TK.fact_in(
+        ref, cs, private, parts, one.get("facts_off") or frozenset(), one.get("facts_on") or frozenset())
 
 
 def part_people(rel: S.ReleaseState) -> dict:

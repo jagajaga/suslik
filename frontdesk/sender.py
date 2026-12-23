@@ -1174,9 +1174,10 @@ def check_part_row(s, person: str, policy: dict, rel: ReleaseState, head_rel, no
 
 
 def _part_in(key: str, cs: list, private: bool, policy: dict, rel: ReleaseState) -> None:
-    """ONE circle's policy (any_circle) shares this fact: one of its parts ticked and still shareable, the fact not
-    unticked there, and, if private, ticked there by itself."""
+    """ONE circle's policy (any_circle) shares this fact: every part of it still shareable, one of them ticked, the
+    fact not unticked there, and, if private, ticked there by itself."""
     parts = {c for c in policy.get("parts") or {} if rel.contour_ok(c)}
+    _need(all(rel.contour_ok(c) for c in cs), "policy_contour")        # one of its parts never shared: nowhere
     _need(any(c in parts for c in cs), "policy_contour")
     _need(TK.fact_in(key, cs, private, parts, policy.get("facts_off") or frozenset(),
                      policy.get("facts_on") or frozenset()), "policy_part")
