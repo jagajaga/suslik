@@ -60,9 +60,6 @@ PYPI = {
     "webencodings": "BSD-3-Clause", "websockets": "BSD-3-Clause", "whatsapp-chat-exporter": "MIT",
     "xmod": "MIT",
     "pycolmap": "BSD-3-Clause",
-    # documents and images in the gateway
-    "defusedxml": "PSF-2.0", "et-xmlfile": "MIT", "flatbuffers": "Apache-2.0", "lxml": "BSD-3-Clause",
-    "openpyxl": "MIT", "pillow": "MIT-CMU", "python-docx": "MIT", "reportlab": "BSD-3-Clause",
     # the local embedder (embedder/requirements.txt)
     "cloudpickle": "BSD-3-Clause", "filelock": "MIT", "fsspec": "BSD-3-Clause", "hf-xet": "Apache-2.0",
     "httpcore2": "BSD-3-Clause", "httpx2": "BSD-3-Clause", "huggingface-hub": "Apache-2.0",

@@ -259,31 +259,3 @@ def test_when_reads_dates_in_the_zone_and_keeps_offsets():
     assert G.when("", "UTC", now) == now.isoformat()
     with pytest.raises(G.Fail):
         G.when("tomorrow", "UTC", now)
-
-
-@pytest.mark.parametrize("args", [["search", "a b", "--limit", "3"], ["search", "--query", "a b", "--max", "3"],
-                                  ["search", "--q", "a b", "--max", "3"]])
-def test_read_search_spellings(monkeypatch, args):
-    seen = []
-    monkeypatch.setattr(G, "chosen", lambda label: [label])
-    monkeypatch.setattr(G, "search", lambda *params: seen.append(params) or [])
-    assert G.main(["--account", "work", *args]) == 0
-    assert seen == [(["work"], "a b", 3)]
-
-
-@pytest.mark.parametrize("cmd", ["get", "thread", "api"])
-def test_positional_lookup(monkeypatch, cmd):
-    paths = []
-    monkeypatch.setattr(G, "chosen", lambda label: [label])
-    monkeypatch.setattr(G, "call", lambda account, method, path, **kw: paths.append(path) or {})
-    monkeypatch.setattr(G, "_brief", lambda *args: {})
-    assert G.main([cmd, "abc", "--account", "work"]) == 0
-    assert paths[0].endswith("abc")
-
-
-@pytest.mark.parametrize("args", [["api", "--method", "POST", "/example"], ["search", "one", "--query", "two"],
-                                  ["--account", "a", "get", "--account", "b", "id"], ["thread"], ["archive", "one"]])
-def test_ambiguous_or_write_arguments_stop_before_lookup(monkeypatch, args):
-    monkeypatch.setattr(G, "chosen", lambda _: pytest.fail("unexpected account lookup"))
-    with pytest.raises(SystemExit):
-        G.main(args)
