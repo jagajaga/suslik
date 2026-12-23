@@ -394,7 +394,11 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
         signal: AbortSignal.timeout(30000)
       });
       await response.body?.cancel();
-      if (response.status === 200) return 'Connected. Return to Suslik and continue in the same chat.';
+      if (response.status === 200) {
+        // A display update cannot undo a successful exchange.
+        try { bridge.cards?.finishPandaLink(state, true); } catch { req.log.warn('Could not close the sign-in card'); }
+        return 'Connected. Return to Suslik and continue in the same chat.';
+      }
       return reply.code(response.status === 404 ? 404 : 400).send(retry);
     } catch {
       return reply.code(502).send(retry);

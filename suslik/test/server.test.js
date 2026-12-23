@@ -350,7 +350,9 @@ test('files over the API: listed with their chat, filtered, refused without a lo
 });
 
 test('MCP callback relays only OAuth fields to the configured gateway and never echoes them', async (t) => {
-  const { app, oc } = await setup();
+  const { app, oc, bridge } = await setup();
+  const finished = [];
+  bridge.cards = { finishPandaLink: (...args) => finished.push(args) };
   t.after(() => app.close());
   oc.url = 'wss://gateway.invalid/private';
   let status = 200;
@@ -377,4 +379,5 @@ test('MCP callback relays only OAuth fields to the configured gateway and never 
   const expired = await app.inject({ url });
   assert.equal(expired.statusCode, 404);
   assert.doesNotMatch(expired.body, /private|synthetic/);
+  assert.deepEqual(finished, [['synthetic-state', true]]);
 });

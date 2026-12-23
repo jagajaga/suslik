@@ -83,6 +83,11 @@ export function approvesSend (card, answer) {
 const bad = (msg) => new CardError(400, msg);
 const nowSec = () => Math.floor(Date.now() / 1000);
 
+// OpenClaw consumes its pending OAuth state once, within ten minutes.
+const MCP_LINK_SECONDS = 600;
+const mcpCardId = (chatId, runId, serverName) => 'c_' + crypto.createHash('sha256')
+  .update(JSON.stringify([chatId, runId, serverName])).digest('hex').slice(0, 12);
+
 function str (v, name, max, { required = false } = {}) {
   if (v == null || v === '') {
     if (required) throw bad(`${name} is required`);
@@ -404,6 +409,11 @@ export class Cards {
     this.timers = new Map();
     this.db.exec(CARDS_SCHEMA);
     bridge.cards = this;
+    this.pandaLinks = new Map();
+    // Recover timers after a restart, including links issued before the upgrade.
+    const pending = this.db.prepare(`SELECT chat_id, id, run_id, date, card FROM messages
+      WHERE role = 'assistant' AND hidden = 0 AND card LIKE '%"title":"Connect PandaDoc"%' AND card LIKE '%"url":%'`).all();
+    for (const msg of pending) this.watchPandaLink(msg);
   }
 
   row (id) {
@@ -521,14 +531,61 @@ export class Cards {
     const url = URL.parse(authorizationUrl);
     if (!url || url.protocol !== 'https:' || url.username || url.password) return;
 
-    const id = 'c_' + crypto.createHash('sha256').update(JSON.stringify([chat.id, runId, serverName])).digest('hex').slice(0, 12);
+    const id = mcpCardId(chat.id, runId, serverName);
     const replies = this.db.prepare("SELECT id, card FROM messages WHERE chat_id = ? AND run_id = ? AND role = 'assistant' AND hidden = 0 AND streaming = 0 ORDER BY id DESC").all(chat.id, runId);
     if (!replies.length || replies.some((m) => m.card && JSON.parse(m.card).id === id)) return;
 
     const label = 'Connect ' + (serverName === 'pandadoc' ? 'PandaDoc' : serverName);
     const card = { id, kind: 'buttons', title: label, state: 'open', options: [{ id: 'connect', label, style: 'primary', url: authorizationUrl }] };
     const target = replies[0].card ? this.store.addMessage(chat.id, { role: 'assistant', text: label, runId }) : replies[0];
-    this.bridge.emitMessage(this.store.updateMessage(chat.id, target.id, { card: JSON.stringify(card) }));
+    const msg = this.store.updateMessage(chat.id, target.id, { card: JSON.stringify(card) });
+    this.bridge.emitMessage(msg);
+    if (serverName === 'pandadoc') this.watchPandaLink(msg);
+  }
+
+  watchPandaLink (msg) {
+    const card = JSON.parse(msg.card);
+    if (!msg.run_id || card.id !== mcpCardId(msg.chat_id, msg.run_id, 'pandadoc') || card.state !== 'open') return;
+    const state = URL.parse(card.options?.[0]?.url)?.searchParams.get('state');
+    if (!state || this.pandaLinks.has(state)) return;
+    const previous = this.db.prepare(`SELECT id FROM cards WHERE chat_id = ? AND state = 'open'
+      AND tool_call_id LIKE 'mcp-refresh:%' AND message_id < ?`).all(msg.chat_id, msg.id);
+    for (const old of previous) this.close(old.id, { as: 'replaced', replacedBy: card.id });
+    const delay = (msg.date + MCP_LINK_SECONDS) * 1000 - Date.now();
+    const timer = setTimeout(() => {
+      try { this.finishPandaLink(state, false); } catch { this.log('cards: could not retire PandaDoc link'); }
+    }, Math.max(0, delay));
+    timer.unref();
+    this.pandaLinks.set(state, { timer, chatId: msg.chat_id, messageId: msg.id, id: card.id });
+  }
+
+  // Never send the URL to the model. Once retired, only a deliberate tap can
+  // request a new link. Reuse the id so a delayed tool event cannot revive it.
+  finishPandaLink (state, connected) {
+    const entry = this.pandaLinks.get(state);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.pandaLinks.delete(state);
+    const { chatId, messageId, id } = entry;
+    const chat = this.store.chatById(chatId);
+    if (chat?.origin !== 'app' || chat.deleted) return;
+    const msg = this.store.message(chatId, messageId);
+    if (!msg?.card || msg.hidden || this.row(id)) return;
+    const card = JSON.parse(msg.card);
+    if (card.id !== id || URL.parse(card.options?.[0]?.url)?.searchParams.get('state') !== state) return;
+    if (connected) {
+      card.options = [];
+      card.state = 'done';
+      card.answer = { action: 'closed', closed: 'done', summary: 'PandaDoc connected', at: nowSec(), via: 'bot' };
+      this.bridge.emitMessage(this.store.updateMessage(chatId, messageId, { card: JSON.stringify(card) }));
+      return;
+    }
+    const spec = normalizeCard({ kind: 'buttons', title: 'Connect PandaDoc',
+      text: 'This sign-in link has expired. If you still need to connect, request a new link.',
+      options: [{ id: 'connect-pandadoc', label: 'Get a new PandaDoc sign-in link', style: 'primary' }] });
+    this.db.prepare('INSERT INTO cards (id, chat_id, user_id, message_id, tool_call_id, spec, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, chatId, chat.user_id, messageId, 'mcp-refresh:' + id, JSON.stringify(spec), nowSec());
+    this.refresh(id);
   }
 
   /** A run ended: its waiting cards go onto its last reply (a card-only message when it wrote none). */
@@ -618,7 +675,7 @@ export class Cards {
     if (!p) return { ok: false, text: 'Unknown button' };
     if (!authorized || !this.owner || String(senderId) !== this.owner) return { ok: false, text: 'Only the owner can answer' };
     const c = this.row(p.id);
-    if (!c) return { ok: false, text: 'This card is gone' };
+    if (!c || c.tool_call_id?.startsWith('mcp-refresh:')) return { ok: false, text: 'This card is gone' };
     if (c.state !== 'open') {
       this.bridge.mirror?.cardChanged?.(c.chat_id, c.id);
       return { ok: true, text: CLOSED.includes(c.state) ? 'This card is closed' : 'Already answered' };

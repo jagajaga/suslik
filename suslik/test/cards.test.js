@@ -591,3 +591,48 @@ test('unrelated tools, bad URLs, non-app chats, errors and stale or aborted runs
   await again.done();
   assert.equal(again.rows().length, 0);
 });
+
+test('PandaDoc expiry after a restart replaces the private link with a user-controlled request', async () => {
+  const { live, end, done, rows, store, chat, bridge, cards } = await liveSignIn();
+  live(connectRow());
+  end();
+  await done();
+  const original = rows()[0];
+  const id = JSON.parse(original.card).id;
+  store.updateMessage(chat.id, original.id, { date: Math.floor(Date.now() / 1000) - 601 });
+  const restarted = new Cards({ store, bridge });
+  await done();
+  const card = JSON.parse(rows()[0].card);
+  assert.equal(card.id, id);
+  assert.equal(card.options[0].id, 'connect-pandadoc');
+  assert.doesNotMatch(JSON.stringify(card), /synthetic-state|https:/);
+  assert.equal(restarted.lookup(id).state, 'open');
+  restarted.attachMcpConnect(chat, 'r1', connectRow());
+  assert.equal(rows().length, 1);
+  assert.equal(cards.lookup(id).state, 'open');
+  restarted.owner = OWNER_TG;
+  const tg = await restarted.telegram({ payload: id + ':o0', senderId: OWNER_TG, authorized: true });
+  assert.equal(tg.ok, false);
+  const body = { action: 'option', option: 'connect-pandadoc', clientId: 'renew' };
+  await assert.rejects(restarted.answer(chat.id, id, body, chat.user_id + 1), { status: 404 });
+  const answer = await restarted.answer(chat.id, id, body, chat.user_id);
+  assert.match(answer.message.text, /new PandaDoc sign-in link/);
+  assert.doesNotMatch(JSON.stringify(answer), /synthetic-state/);
+});
+
+test('only a matching successful callback retires the PandaDoc link as connected', async () => {
+  const { live, end, done, rows, cards, chat } = await liveSignIn();
+  live(connectRow());
+  end();
+  await done();
+  cards.finishPandaLink('other', true);
+  assert.equal(JSON.parse(rows()[0].card).options[0].url, signIn);
+  cards.finishPandaLink('synthetic-state', true);
+  cards.finishPandaLink('synthetic-state', false);
+  cards.attachMcpConnect(chat, 'r1', connectRow());
+  assert.equal(rows().length, 1);
+  const card = JSON.parse(rows()[0].card);
+  assert.equal(card.state, 'done');
+  assert.doesNotMatch(JSON.stringify(card), /synthetic-state|https:/);
+  assert.equal(cards.lookup(card.id), null);
+});
