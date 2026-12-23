@@ -441,6 +441,34 @@ def test_a_card_waits_for_its_facts_and_never_says_no_answer_before_they_were_lo
     assert CR.words("en")["suggestion.failed.facts_late"] and CR.words("ru")["suggestion.failed.facts_late"]
 
 
+def look(kit, ms=CD.SUGGEST_LOOK_MS + CD.WANT_LOOK_MS):
+    kit.clock.t += ms
+    kit.desk.suggest_again()
+
+
+def ticks(kit, *parts):
+    """He saves other ticks: desk-core hears of it; desk-export has not run since."""
+    kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}", set3(kit, parts))
+    kit.desk.on_applied([r for r in kit.owner.state().records["release"] if r.op == "policy.set3"][-1:])
+
+
+def test_a_question_from_before_the_first_tick_is_drafted_once_he_ticks(p):
+    """The owner's test, 2026-12-23: questions that came while his circle ticked nothing had their "no answer" card,
+    and stayed so after he ticked topics and saved: nothing asked desk-export to look for their facts."""
+    kit, proxy, model, calls = p
+    kit.parse = ABOUT_RAFA
+    model.answers = [{**ANSWER, "text": "We play tennis together.", "used": ["p1"]}]
+    a = asked_card(kit, text="Where do you know Rafa from, the tennis club?")
+    kit.desk.suggest_again()
+    assert kit.card(a)[0]["suggestion"]["why"] == "no_facts" and WN.read(kit.dir, a) is None
+    ticks(kit, "ct_tennis")
+    look(kit)
+    assert WN.read(kit.dir, a) is not None and calls == []             # looked for, and no draft before that is done
+    kit.release_run()
+    look(kit)
+    assert TENNIS in model.bodies[-1]["system"] and kit.card(a)[0]["suggestion"]["state"] == "ready"
+
+
 @pytest.mark.parametrize("how", ["send", "decline"])
 def test_the_want_goes_when_the_ask_is_sent_or_declined(p, how):
     kit, proxy, model, calls = p
