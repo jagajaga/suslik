@@ -435,13 +435,6 @@ def lane_order(items, lane):
     return items[start:] + items[:start]
 
 
-def _assistant_namespaces():
-    try:
-        return settings.rules("own_chat").get("graph_namespaces") or ()
-    except (OSError, ValueError):
-        return ()
-
-
 def _recent_first(chats, lane, state, since, until, now):
     """Offer the newest pending day per active chat before resuming the ordinary backfill.
     Only day-key watermarks allow this. This plan is a hint: the worker still locks each
@@ -449,7 +442,10 @@ def _recent_first(chats, lane, state, since, until, now):
     """
     from itertools import zip_longest
 
-    own = _assistant_namespaces()
+    try:
+        own = settings.rules("own_chat").get("graph_namespaces") or ()
+    except (OSError, ValueError):
+        own = ()
     # The daily backup may arrive a day late. Avoid parsing years of idle chats twice.
     floor = (now - timedelta(days=2)).replace(hour=0, minute=0, second=0, microsecond=0)
     floor = max(floor, since) if since else floor
@@ -682,13 +678,11 @@ KEEP_LANGUAGE = ('Write every natural-language value you produce (entity names, 
                  'must be in Russian.')
 
 
-def _gateway_history(rows, limit=24_000, *, group_ids=None):
+def _gateway_history(rows, limit=24_000):
     """Keep the newest complete context that fits, in Graphiti's original order.
     Ten previous chat batches can add >230k characters to a single extraction.
     This budget applies only to optional history, never to the episode being saved.
     """
-    if group_ids and set(group_ids).intersection(_assistant_namespaces()):
-        limit = min(limit, 2_500)
     if sum(len(r.content) for r in rows) <= limit:
         return rows
     selected = set()
@@ -817,8 +811,7 @@ class GraphitiCoreSink:
             llm = OpenAIClient(config=LLMConfig(api_key=c["api_key"], model=c["llm_model"]), client=oai)
         class GatewayGraphiti(Graphiti):
             async def retrieve_episodes(self, *args, **kwargs):
-                rows = await super().retrieve_episodes(*args, **kwargs)
-                return _gateway_history(rows, group_ids=kwargs.get("group_ids"))
+                return _gateway_history(await super().retrieve_episodes(*args, **kwargs))
 
         graph_class = GatewayGraphiti if c["llm_provider"] == "gateway" else Graphiti
         self._g = graph_class(
@@ -1213,7 +1206,6 @@ def main(argv=None, env=None, sink=None):
     _TIMEOUTS = (TimeoutError, asyncio.TimeoutError)
     mode = (env.get("FEEDER_WATERMARK_MODE") or "maxts").strip().lower()  # "maxts" (default) | "daykey"
     max_msgs = int(env.get("FEEDER_MAX_MSGS") or "50")
-    assistant_ids = _assistant_namespaces() if mode == "daykey" and llm_provider(env) == "gateway" else ()
     abort_after = int(env.get("FEEDER_ABORT_AFTER_FAILS") or "25")  # consecutive transient fails -> abort loudly
     state = load_state(state_file)
     roster = load_roster(env)             # None unless FEEDER_GROUNDED=1
@@ -1289,8 +1281,6 @@ def main(argv=None, env=None, sink=None):
             if held is not None:
                 held.release()
                 held = None
-            if not args.dry_run and args.max_episodes is not None and total >= args.max_episodes:
-                break
             stopped = None if args.dry_run else stop_requested(env)
             if stopped:
                 raise _StopGraceful()
@@ -1310,29 +1300,26 @@ def main(argv=None, env=None, sink=None):
                     print(f"  busy {ref.dir_name}: another feeder holds its namespace; left to it", flush=True)
                     continue
                 reload_key(state_file, state, key)
-            # Long assistant replies can yield hundreds of entity candidates in the
-            # second model call. Split on message boundaries, including for estimates.
-            batch_size = min(5, max_msgs) if ground and ground[0] in assistant_ids else max_msgs
             if mode == "daykey":
                 # day-key mode: skip days already in the graph, regardless of age -> newly-uploaded
                 # OLD dates ARE picked up (the whole point). after_ts is unused here.
                 ingested = load_dayset(state, key)
                 upto = load_dayupto(state, key)
                 episodes = build_episodes(doc.name, doc.messages, since=since, until=until,
-                                          max_msgs=batch_size, ingested_days=ingested, day_upto=upto, source=source)
+                                          max_msgs=max_msgs, ingested_days=ingested, day_upto=upto, source=source)
             else:
                 v = state.get(key, 0)
                 after = v if isinstance(v, int) else 0  # guard: ignore a daykey dict if seen in maxts mode
                 episodes = build_episodes(doc.name, doc.messages, since=since, until=until,
-                                          after_ts=after, max_msgs=batch_size, source=source)
+                                          after_ts=after, max_msgs=max_msgs, source=source)
             if head_day:
                 # A deferred day stays pending for the next pass. Never retry a failed
                 # chunk in this pass or send the day's other chunks out of order.
                 episodes = [ep for ep in episodes if (ep.day == head_day) == priority]
             if args.dry_run:               # what of this chat is in the graph already (memory_import.py's "done")
                 sent_before += max(0, len(build_episodes(doc.name, doc.messages, since=since, until=until,
-                                                         max_msgs=batch_size, source=source)) - len(episodes))
-            if args.max_episodes is not None and args.dry_run:
+                                                         max_msgs=max_msgs, source=source)) - len(episodes))
+            if args.max_episodes is not None:
                 episodes = episodes[: max(0, args.max_episodes - total)]
             if not episodes:
                 continue
@@ -1354,7 +1341,6 @@ def main(argv=None, env=None, sink=None):
                 for _ep in episodes:
                     day_remaining[_ep.day] = day_remaining.get(_ep.day, 0) + 1
                     day_last[_ep.day] = max(day_last.get(_ep.day, 0), _ep.ref_ts)
-            split_days = {day for day, n in day_remaining.items() if n > 1}
             day_failed: set[str] = set()
 
             def _finish_day(day: str) -> None:
@@ -1372,26 +1358,12 @@ def main(argv=None, env=None, sink=None):
             sent = 0
             skipped = 0
             started_days: set[str] = set()
-            gid_use = ground[0] if ground else args.group_id
-            exists = getattr(sink, "episode_exists", None)
-            # Apply this chat's grant after counting all chunks. Slicing the list
-            # first made a partial day look complete and lost the remaining chunks.
-            remaining = None if args.max_episodes is None else args.max_episodes - total
             for ep in episodes:
-                if remaining == 0:
-                    break
                 if ep.day not in started_days:      # a day boundary: the only safe place to stop
                     started_days.add(ep.day)
                     stopped = stop_requested(env)
                     if stopped:
                         raise _StopGraceful()
-                if ep.day in split_days and exists and exists(ep.name, gid_use, ep.body):
-                    # An earlier grant or process ended part way through this day.
-                    # An exact match does not spend the new grant.
-                    _finish_day(ep.day)
-                    continue
-                if remaining is not None:
-                    remaining -= 1
                 print(f"  · {ep.name}", flush=True)
                 # OPTIMISTIC watermark (maxts only): persist progress BEFORE attempting, so a hard
                 # hang the SIGALRM backstop can't catch SKIPS this episode on resume rather than
@@ -1401,6 +1373,7 @@ def main(argv=None, env=None, sink=None):
                     max_ts = max(max_ts, ep.ref_ts)
                     state[key] = max_ts
                     save_state(state_file, state, keys=[key])  # persist before each episode -> resumable
+                gid_use = ground[0] if ground else args.group_id   # grounded -> per-chat namespace
                 if ground:
                     ep.source_description = ground_source_description(ground[2], ground[1], ep.source_description)
 
