@@ -348,3 +348,36 @@ test('files over the API: listed with their chat, filtered, refused without a lo
   assert.equal((await app.inject({ url: '/api/v1/files' })).statusCode, 401);
   await app.close();
 });
+
+test('MCP callback relays only OAuth fields to the configured gateway and never echoes them', async (t) => {
+  const { app, oc, bridge } = await setup();
+  const finished = [];
+  bridge.cards = { finishPandaLink: (...args) => finished.push(args) };
+  t.after(() => app.close());
+  oc.url = 'wss://gateway.invalid/private';
+  let status = 200;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    calls.push({ url, opts });
+    return new Response('private response', { status });
+  });
+  const url = '/oauth/mcp/callback?state=synthetic-state&code=a%2Bb&extra=x';
+  const headers = { cookie: 'fake-cookie', authorization: 'Bearer fake' };
+  const ok = await app.inject({ url, headers });
+  assert.equal(ok.statusCode, 200);
+  assert.match(ok.body, /Connected/);
+  assert.doesNotMatch(ok.body, /private|synthetic/);
+  assert.equal(ok.headers['cache-control'], 'no-store');
+  assert.equal(calls[0].url.href, 'https://gateway.invalid/oauth/mcp/callback?state=synthetic-state&code=a%2Bb');
+  assert.equal(calls[0].opts.redirect, 'error');
+  assert.deepEqual(Object.keys(calls[0].opts.headers).sort(), ['X-Forwarded-For', 'X-Forwarded-Proto']);
+  for (const tail of ['&code=twice', '&state=twice', '&error=denied']) {
+    assert.equal((await app.inject({ url: url + tail })).statusCode, 400);
+  }
+  assert.equal(calls.length, 1);
+  status = 404;
+  const expired = await app.inject({ url });
+  assert.equal(expired.statusCode, 404);
+  assert.doesNotMatch(expired.body, /private|synthetic/);
+  assert.deepEqual(finished, [['synthetic-state', true]]);
+});
