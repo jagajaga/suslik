@@ -130,6 +130,26 @@ one query per kind (see the module's docstring). On a Claude subscription its ca
 and it stops with them. `PAST_PLANS=0` turns it off; the state (`$MYBOT_STATE_DIR/past-plans/state.json`, 0600)
 keeps the unsure facts and the totals.
 
+## Which facts matter
+
+Most of what a memory holds nobody will ever ask about: greetings, links, call logs. An hourly job (`fact-scores.sh`)
+gives every fact a score, its `importance`: **1** nobody would ask, **2** passing chatter, **3** a small detail,
+**4** plans, belongings, places, work, relations, **5** who someone is to the owner, home, family, job.
+
+1. **Facts with no score, no AI** (`graph-tools/fact_scores.py candidates`): newest first, replaced ones too. A call
+   record is 1 at once.
+2. **Scoring** (`scripts/score_facts.py`): the graph's model scores 25 facts a call. Each fact has a random id, and a
+   score is read by that id only.
+3. **Writing** (`graph-tools/fact_scores.py apply`): the score goes on the fact, only while it has none.
+
+`recall`, `ask`, `about`, `relationship` and `people_for` show the facts scored 3 to 5 first. Nothing is deleted or
+hidden: facts scored 1 or 2 come after them, one place in five of a search always goes to its best matches whatever
+their score, and a fact with no score yet counts as one that matters.
+
+It runs on every installation and has no switch. It scores up to 5,000 facts an hour, so an old memory takes some days
+and is searched as before meanwhile. On a Claude subscription its calls count toward the feeders' share and it stops
+with them.
+
 ## Writing to memory
 
 The assistant saves a fact only together with its source, either the owner's message or a record. It asks first,
