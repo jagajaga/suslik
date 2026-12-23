@@ -45,7 +45,7 @@ READ_AGAIN_MS = (60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000)
 WAITING_PER_TICK = 20               # cards redraft_waiting drafts again in one pass of the clock
 # the drafter (suggest): the facts it may read, how often new facts are looked for, and how many drafts one ask may
 # have (the proxy keeps the same limit, llmproxy.DRAFTS_PER_ASK)
-CONTEXT_ROWS = 40                   # the facts a writer reads for one question, the best first
+CONTEXT_ROWS = 120                  # the facts a writer reads for one question, the best first
 SUGGEST_LOOK_MS = 60_000
 DRAFTS_PER_ASK = 3
 FACTS_WAIT_MS = 5 * 60_000          # a person's rows not there now (his midnight, a signer down): look again after this
@@ -1204,13 +1204,14 @@ class Desk:
         policy = SND.draft_policy(rel, person, ((reading or {}).get("obj") or {}).get("parse"))
         unticked = DS.not_ticked(policy)
         # circles of ticked facts (policy.set3): only the facts the person's circles tick that desk-export picked for
-        # this person's questions by their words (wants.py), as it signed them; no day row, no trip, no his-days
+        # this person's questions by their words and meaning (wants.py), as it signed them; no day row, no trip, no his-days
         # statement, no quote. Current once desk-export has looked at this question's want: before that no draft, and
         # never "no answer in what you share". Nothing ticked: nothing to wait for.
         manifest, his, days = None, None, []
-        rows = self._nearest(store.parts(person), o)
+        signed = (store.manifest(person) or {}).get("obj") or {}
+        rows = self._nearest(store.parts(person), signed, r["id"])
         want = WN.read(self.dir, r["id"]) if policy.get("parts") else None
-        asked = (((store.manifest(person) or {}).get("obj") or {}).get("asked") or {}) if want else {}
+        asked = (signed.get("asked") or {}) if want else {}
         current = store.export_head is not None and (not policy.get("parts")
                                                      or (want is not None and asked.get(r["id"]) == want["at"]))
         # late: no run for WANT_WAIT_MS, or a want that could not be written (its folder not writable)
@@ -1245,15 +1246,13 @@ class Desk:
         text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
         return WN.words_of([text] + [t.get("text", "") for t in tr if isinstance(t, dict)])
 
-    @classmethod
-    def _nearest(cls, rows: list, o: dict) -> list:
-        """The CONTEXT_ROWS of a person's part rows nearest this question, by the words desk-export searched by: the
-        rows that hold more of them first, then desk-export's own order (its ranking, best first). A row that holds
-        none was picked for another of the person's questions."""
-        stems = {WN.stem(w) for w in cls._question_words(o)}
-        held = [sum(t in str(x["obj"].get("text", "")).casefold() for t in stems) for x in rows]
-        best = sorted((i for i in range(len(rows)) if held[i]), key=lambda i: (-held[i], i))
-        return [rows[i] for i in best[:CONTEXT_ROWS]]
+    @staticmethod
+    def _nearest(rows: list, manifest: dict, ask_id: str) -> list:
+        """The CONTEXT_ROWS of a person's part rows desk-export picked for this very question, best first (its signed
+        manifest's `picked`); the person's others were picked for another of their questions."""
+        by = {x["obj"].get("id"): x for x in rows}
+        picked = (manifest.get("picked") or {}).get(ask_id) or []
+        return [by[i] for i in picked if i in by][:CONTEXT_ROWS]
 
     @staticmethod
     def _facts_of(ctx: dict) -> dict:
@@ -1281,7 +1280,8 @@ class Desk:
         if not (SND.release_state(self.state()).policy_for(r["person"]).get("parts")):
             return None
         try:
-            return WN.write(self.dir, r["id"], r["person"], self._question_words(o), self.clock())
+            text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
+            return WN.write(self.dir, r["id"], r["person"], self._question_words(o), self.clock(), text)
         except (OSError, ValueError):
             return None
 

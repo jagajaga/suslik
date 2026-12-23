@@ -3,9 +3,11 @@
 "Hidden data"): quote rows only, each bound to an owner-signed hash, for the people the owner marked them for, never
 naming anyone else. A stand-in for the graph's Bolt session; invented names and texts only."""
 import hashlib
+import io
 import json
 import os
 import shutil
+import urllib.error
 
 import pytest
 
@@ -290,9 +292,9 @@ def _set3(shop, parts, circle=CIRCLE):
         "circle": circle, "parts": sorted(parts), "facts_off": None, "facts_on": None})
 
 
-def _want(words=("alex",), person=None, ask="ak_AAAAAAAAAAAAAAAA", at=1):
+def _want(words=("alex",), person=None, ask="ak_AAAAAAAAAAAAAAAA", at=1, text="Alex?"):
     """desk-core's want for one open question of the person (frontdesk/wants.py): its words pick his facts."""
-    return [{"v": 1, "ask": ask, "person": person or PERSON, "words": list(words), "at": at}]
+    return [{"v": 2, "ask": ask, "person": person or PERSON, "words": list(words), "text": text, "at": at}]
 
 
 def _labels(C, items):
@@ -329,7 +331,7 @@ def test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_st
     check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
     _set3(shop, ["ct_open"])
     rel = S.release_state(shop.w.state())
-    got = [r["text"] for r in EX.compute_parts(rel, C, (defs, rows, at), facts, check, set(), _want()).get(PERSON, [])]
+    got = [r["text"] for r in EX.compute_parts(rel, C, (defs, rows, at), facts, check, set(), _want())[0].get(PERSON, [])]
     assert got == [WORK]
 
 
@@ -351,13 +353,14 @@ def test_part_rows_are_his_sorted_facts_in_a_part_his_circle_ticks_and_never_a_p
              ("u-moved", "Alex works days.", ["ct_open"], 1, [], False)]
     labels = _labels(C, items)
     facts = {u: {"text": t, "envelope": None} for u, t, *_ in items}
+    facts["u-general"]["since"] = "2020-11-05"                 # told to the drafter with the fact
     facts["u-moved"] = {"text": "Alex works days and nights.", "envelope": None}     # changed since it was labelled
     reg = PE.load_registry(shop.dir)
     check = PE.PersonCheck(reg, *PE.graph_person_names(FakeDriver()))
 
     def texts():
         rel = S.release_state(shop.w.state())
-        out = EX.compute_parts(rel, C, labels, facts, check, set(), _want())
+        out, _ = EX.compute_parts(rel, C, labels, facts, check, set(), _want())
         return sorted(r["text"] for r in out.get(PERSON, []))
 
     assert texts() == []                                           # policy.set: no part rows
@@ -367,11 +370,11 @@ def test_part_rows_are_his_sorted_facts_in_a_part_his_circle_ticks_and_never_a_p
     assert texts() == sorted(["Alex rows on the river.", "Alex works with Dana.", "Alex works with a friend.",
                               "Alex leads the night shift this month.", WORK])
     rel = S.release_state(shop.w.state())
-    [row] = [r for r in EX.compute_parts(rel, C, labels, facts, check, set(), _want())[PERSON]
+    [row] = [r for r in EX.compute_parts(rel, C, labels, facts, check, set(), _want())[0][PERSON]
              if r["text"] == WORK]
     assert row == {"v": 1, "k": "part", "id": f"p:{PERSON}:edge:u-general", "person": PERSON, "key": "edge:u-general",
                    "contours": ["ct_open"], "tier": 1, "never": [], "private": False, "text": WORK,
-                   "sha256": C.sha256(WORK)}
+                   "sha256": C.sha256(WORK), "since": "2020-11-05", "ended": None}
 
 
 def test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separate_storage(shop):
@@ -388,7 +391,7 @@ def test_no_part_row_comes_from_a_part_never_shared_deleted_or_in_separate_stora
 
     def texts(rel=None, labels=labels, separate=frozenset()):
         rel = rel or S.release_state(shop.w.state())
-        return sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set(separate), _want())
+        return sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set(separate), _want())[0]
                       .get(PERSON, []))
 
     assert texts() == sorted([WORK, "Alex keeps the ward keys."])
@@ -446,6 +449,74 @@ def test_a_run_signs_part_rows_the_drafters_check_accepts(shop, tmp_path):
     assert obj["text"] == WORK and obj["tier"] == 1
 
 
+def test_a_fact_is_found_by_the_questions_meaning_and_this_years_comes_before_an_old_one(shop):
+    """"Which car do you drive?": no fact holds "car", and one says "Porsche". The nearest facts by meaning come in with
+    those found by words, a recent one before an old one of the same place; an unticked, an unimportant and a private
+    one stay out as ever; and each question gets its own rows, never another's."""
+    C = EX.contours_rule()
+    items = [("u-old", "Alex drives a blue Passat.", ["ct_open"], 1, [], False),
+             ("u-new", "Alex bought a Porsche.", ["ct_open"], 1, [], False),
+             ("u-hobby", "Alex rows a boat.", ["ct_hobby"], 1, [], False),
+             ("u-code", "Alex opens the garage with 0000.", ["ct_open"], 1, ["credentials"], False),
+             ("u-tea", "Alex likes green tea.", ["ct_open"], 1, [], False)]
+    labels = _labels(C, items)
+    facts = {u: {"text": t, "envelope": None, "since": d} for (u, t, *_), d in
+             zip(items, ("2015-05-01", "2026-10-02", None, None, None))}
+    _set3(shop, ["ct_open"])
+    rel = S.release_state(shop.w.state())
+    check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
+    car, tea = "ak_AAAAAAAAAAAAAAAA", "ak_BBBBBBBBBBBBBBBB"
+    wants = _want(("drive",), ask=car) + _want(("green",), ask=tea)
+    near = {car: {"u-hobby": 0, "u-code": 1, "u-new": 2, "u-old": 3}}
+    now = 1798000000000                                          # December 2026
+    rows, picked = EX.compute_parts(rel, C, labels, facts, check, set(), wants, near=near, now=now)
+    ids = {k: [i.rsplit(":", 1)[1] for i in v] for k, v in picked[PERSON].items()}
+    assert ids == {car: ["u-old", "u-new"], tea: ["u-tea"]}      # both by words and meaning: before the one by meaning
+    assert sorted(r["key"] for r in rows[PERSON]) == ["edge:u-new", "edge:u-old", "edge:u-tea"]
+    _, picked = EX.compute_parts(rel, C, labels, facts, check, set(), _want(("vehicle",), ask=car), near=near, now=now)
+    assert [i.rsplit(":", 1)[1] for i in picked[PERSON][car]] == ["u-new", "u-old"]
+    swapped = {car: {"u-old": 0, "u-new": 1}}                    # nearly the same place: the recent one first
+    _, picked = EX.compute_parts(rel, C, labels, facts, check, set(), _want(("vehicle",), ask=car), near=swapped, now=now)
+    assert [i.rsplit(":", 1)[1] for i in picked[PERSON][car]] == ["u-new", "u-old"]
+    _, picked = EX.compute_parts(rel, C, labels, facts, check, set(), _want(("vehicle",), ask=car), now=now)
+    assert picked[PERSON][car] == []                             # no search by meaning: by words alone
+
+
+def test_the_embedder_is_asked_for_the_questions_and_a_missing_one_stops_nothing(capsys):
+    sent = []
+
+    def answers(req, timeout):
+        sent.append((req.full_url, json.loads(req.data), timeout))
+        return io.BytesIO(json.dumps({"data": [{"index": 1, "embedding": [0, 1]}, {"index": 0, "embedding": [1, 0]}]}).encode())
+    wants = _want(ask="ak_AAAAAAAAAAAAAAAA", text="Which car?") + _want(ask="ak_BBBBBBBBBBBBBBBB", text="Which tea?")
+    assert EX.question_vectors(wants, "http://embedder:8000/v1/embeddings", answers) == {
+        "ak_AAAAAAAAAAAAAAAA": [1.0, 0.0], "ak_BBBBBBBBBBBBBBBB": [0.0, 1.0]}          # by index, not by place
+    assert sent == [("http://embedder:8000/v1/embeddings", {"model": "voyage-4-nano", "input": ["Which car?", "Which tea?"]},
+                     EX.EMBED_TIMEOUT_S)]
+
+    def down(req, timeout):
+        raise urllib.error.URLError("no such host")
+    for bad in (down, lambda req, timeout: io.BytesIO(b"busy"), lambda req, timeout: io.BytesIO(b'{"data": [{}]}')):
+        assert EX.question_vectors(wants, None, bad) == {}
+    assert capsys.readouterr().out.count("picked by words alone") == 3
+    assert EX.question_vectors(_want(text=""), None, down) == {}                       # nothing to ask
+
+
+class NearDriver(FakeDriver):
+    def run(self, q, **kw):
+        if "vector_search" in q:
+            assert "edge.expired_at IS NULL" in q and kw == {"k": EX.NEAR, "v": [1.0, 0.0]}
+            return [{"uuid": "u-b", "fact": "Alex bought a Porsche.", "since": "2026-10-02T00:00:00+00:00", "ended": None},
+                    {"uuid": "u-a", "fact": "Alex drives a Passat.", "since": None, "ended": None}]
+        raise AssertionError(q)
+
+
+def test_the_nearest_facts_keep_their_order_and_no_index_is_no_error():
+    got = EX.graph_nearest(NearDriver(), [1.0, 0.0])
+    assert {k: (v["near"], v["since"]) for k, v in got.items()} == {"u-b": (0, "2026-10-02"), "u-a": (1, None)}
+    assert EX.graph_nearest(DownDriver(), [1.0, 0.0]) == {}
+
+
 def test_rows_for_someone_in_two_circles_go_through_each_circle_that_ticks_them(shop):
     """Circles are independent sets. A quote marked for one circle goes to its members only where that circle itself
     has its part on; another circle of theirs with the part on does not carry it. A fact goes through any one of his
@@ -472,5 +543,5 @@ def test_rows_for_someone_in_two_circles_go_through_each_circle_that_ticks_them(
     _set3(shop, ["ct_hobby"], circle="tc_rowing")
     check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
     rel = S.release_state(w.state())
-    got = sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set(), _want())[PERSON])
+    got = sorted(r["text"] for r in EX.compute_parts(rel, C, labels, facts, check, set(), _want())[0][PERSON])
     assert got == ["Alex rows on the river.", "Alex rows with the night shift.", WORK]

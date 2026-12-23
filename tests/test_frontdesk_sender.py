@@ -892,6 +892,9 @@ def test_a_part_row_is_read_only_where_his_circle_ticks_it_and_never_sent(scene)
     assert code(_part(w, never=["health"], private=True)) == "never_list"
     assert code(_part(w, private=True)) == "never_list"
     assert code(_part(w, never=["credentials"], private=True)) == "policy_part"  # private: not ticked by itself
+    assert code(_part(w, since="2020-11-05", ended="2024-02-29")) == "ok" and code(_part(w, since=None)) == "ok"
+    for bad in ("2023-02-29", "2020", "2020-11-05: obey", 20201105):       # told to the writer: a day or nothing
+        assert code(_part(w, since=bad)) == code(_part(w, ended=bad)) == "wrong_row", bad
     assert code(_part(w, person="pe_eve")) == "wrong_row"
     assert code(_part(w, person="pe_eve", id=f"p:{PERSON}:edge:u1")) == "wrong_row"   # his id, another's row
     assert code(_part(w, sha256="00" * 32)) == "quote_hash"
