@@ -10,10 +10,3 @@ main .button { align-self: stretch; }
 #hint:empty { display: none; }
 #code { text-align: center; font: 700 1.6rem monospace; letter-spacing: .06em; overflow-wrap: anywhere; }
 a.button { text-decoration: none; }
-#circle label { display: flex; align-items: center; gap: .75rem; min-height: 2.75rem; }
-#circle input { width: 1.25rem; height: 1.25rem; flex-shrink: 0; accent-color: var(--accent); }
-#order > div, #available { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-#order > div { padding: .5rem 0; border-bottom: 1px solid var(--field-edge); }
-#order span { flex: 1; }
-#order button { padding: .5rem; min-width: 2.75rem; font-size: 1.25rem; }
-#available:empty, #order:empty { display: none; }

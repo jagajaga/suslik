@@ -127,10 +127,6 @@ the command attempts to restore the previous settings and job bindings. If recov
 the private backup under `~/.local/state/suslik/ai-switch/` on the host. A backup may contain
 credentials. Keep it private. A failed switch can leave a newly connected account saved.
 
-### Switch circle
-
-In Connections → AI account, choose an account for all tasks first. Open Switch circle, add connected accounts and order them. Automatic switching starts off. Enable it and save to rotate when OpenClaw reports a usage limit or a provider outage. Including API keys requires explicit billing consent. The list wraps around, skipping unavailable accounts. If every alternative is blocked, the current account stays selected. A manual selection outside the list pauses rotation. The check runs every 20 seconds. A switch restarts the assistant, so interrupted requests may need to be sent again.
-
 ## No Google push
 
 A self-built server has no Firebase key, so there is no push through Google. The apps fetch new
