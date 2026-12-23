@@ -7,7 +7,6 @@
   history.replaceState(null, '', location.pathname);
   let next, timer, retries = 0;
   function show (message, panel) {
-    if (panel !== 'pair') el('code').textContent = '';
     el('status').textContent = message;
     for (const id of ['options', 'pair', 'confirm', 'circle']) el(id).hidden = panel !== id;
   }
@@ -109,11 +108,7 @@
     if (state.error) return show('Account controls are unavailable. Reopen Connections to refresh.');
     if (state.busy) {
       if (state.code) {
-        // Leave selection and copy feedback intact across status polls.
-        if (el('code').textContent !== state.code) {
-          el('code').textContent = state.code;
-          el('copy-code').textContent = 'Copy code';
-        }
+        el('code').textContent = state.code;
         show('Waiting for OpenAI approval…', 'pair');
       } else show(state.busy === 'use' ? 'Switching and checking your account…' : 'Connecting Codex…');
       timer = setTimeout(() => request('status'), 2500);
@@ -155,21 +150,6 @@
       timer = setTimeout(() => request('status'), 3000);
     }
   }
-  el('copy-code').onclick = async () => {
-    const node = el('code');
-    const code = node.textContent;
-    if (!code || el('pair').hidden) return;
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(code);
-      copied = true;
-    } catch {
-      if (node.textContent !== code) return;
-      window.getSelection()?.selectAllChildren(node);
-      try { copied = document.execCommand('copy'); } catch {}
-    }
-    if (node.textContent === code) el('copy-code').textContent = copied ? 'Copied' : 'Code selected. Use Copy';
-  };
   el('switch').onclick = () => request('use', next);
   el('cancel').onclick = () => request('status');
   if (ticket) request('open');

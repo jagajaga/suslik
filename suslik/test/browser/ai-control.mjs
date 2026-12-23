@@ -16,16 +16,14 @@ try {
   for (const width of [360, 412, 900]) {
     const page = await browser.newPage({ viewport: { width, height: 1000 }, colorScheme: width === 412 ? 'dark' : 'light' });
     const actions = [];
-    let pairing = false;
     let rule = { order: [], enabled: false, limits: true, outages: false, paid: false };
     if (!live) await page.route('**/api/v1/connect/ai', async route => {
       if (route.request().method() === 'GET') return route.continue();
       const { action } = route.request().postDataJSON();
       actions.push(action);
       if (action === 'circle') rule = route.request().postDataJSON().circle;
-      if (action === 'connect') pairing = true;
       const json = action === 'open' ? { ticket: 'y'.repeat(43) } :
-        pairing ? { busy: 'connect', code: 'TEST-CODE' } :
+        action === 'connect' ? { busy: 'connect', code: 'TEST-CODE' } :
           { ready: ['claude', 'claude-key', 'codex-key'], chat: 'claude-key', selected: 'claude-key', circle: rule };
       await route.fulfill({ json });
     });
@@ -70,18 +68,6 @@ try {
       await page.click('#continue');
       await page.waitForSelector('#pair');
       assert.deepEqual(actions, ['open', 'status', 'circle', 'status', 'connect']);
-      await page.context().grantPermissions(['clipboard-write', 'clipboard-read']);
-      const copy = page.locator('#copy-code');
-      assert(await copy.evaluate(e => {
-        const r = e.getBoundingClientRect();
-        return r.height >= 44 && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-      }));
-      await page.screenshot({ path: 'copy-' + width + '.png', fullPage: true });
-      await copy.click();
-      await page.getByRole('button', { name: 'Copied' }).waitFor({ timeout: 2500 });
-      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'TEST-CODE');
-      await page.waitForResponse(r => r.request().postDataJSON()?.action === 'status');
-      assert.equal(await copy.innerText(), 'Copied');
     }
     console.log(width, 'ok');
     await page.close();
