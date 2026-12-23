@@ -57,7 +57,6 @@ WRITING_MS = 30 * 60_000            # his own words posted this recently (POST /
 RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES = 5, 3, 4
-POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
 HELD_MAX = 20                       # the most asks desk-gate holds for one asker (gate.HELD_PER_ASKER)
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
 
@@ -159,7 +158,6 @@ class Desk:
         self._st, self._st_key = None, None
         self._lock = threading.RLock()
         self._person_locks, self._person_locks_guard = {}, threading.Lock()
-        self._waiting_tried = {}                            # ask -> what redraft_waiting last drafted it from
         self._peer_out_lock = threading.Lock()              # one pass over peer_out at a time
         self._peer_live = {}                                # peer_out id -> its hand-off still running
         self._wake = threading.Condition()
@@ -969,30 +967,6 @@ class Desk:
         a = self.view().askers.get(r["asker"])
         return bool(a is not None and a.suspended)
 
-    def _over_release_budget(self, r, parts: list, v: F.View) -> bool:
-        """§7.6's release budgets, at drafting: released days per ask and per 30 days, quotes per week, and the same
-        range answered at most once per repeat window. The senders re-check the day budgets; the rest is ours."""
-        person, now = r["person"], self.clock()
-        b = v.budgets_for(person)
-        drafted = [p for p in parts if p["status"] == "draft"]
-        days = {d.isoformat() for p in drafted if p.get("range") and p["intent"] not in F.QUOTE_INTENTS
-                for d in R.dates_of(p["range"])}
-        if len(days) > b["days_ask"]:
-            return True
-        if len(set(self.ledger_days(person, now - 30 * DAY_MS)) | days) > b["days_month"]:
-            return True
-        quotes = [q for p in drafted for q in p["quotes"]]
-        if quotes:
-            sent = sum(1 for x in self.db.q("SELECT row_ids FROM released WHERE person_id=? AND sent_at > ?",
-                                            person, now - 7 * DAY_MS)
-                       for i in json.loads(x["row_ids"] or "[]") if i.startswith("q:"))
-            if sent + len(quotes) > b["quotes_week"]:
-                return True
-        key = self._range_key({"parts": drafted})
-        return bool(key and self.db.one(
-            "SELECT 1 FROM asks WHERE person=? AND id != ? AND range_key=? AND state='decided' AND decided_at > ?",
-            person, r["id"], key, now - b["repeat_days"] * DAY_MS))
-
     def _counts_from(self, person: str, since: int) -> int:
         """`since`, or the moment the owner last lifted this person's hold if that is later: what raised that hold
         raises no other (release_hold writes it down before anything is drafted again)."""
@@ -1076,33 +1050,9 @@ class Desk:
         rs = sorted(f"{p['range']['from']}..{p['range']['to']}" for p in card["parts"] if p.get("range"))
         return ",".join(rs) or None
 
-    @staticmethod
-    def with_pending(rel, policy: dict, parse, pending: list, person: str, ask: str):
-        """The policy and parse as they will be once a decision's own change leaves are appended (they are appended
-        only if it is queued): a parse.substitute for this ask, a policy.widen for this person (once: for this ask)."""
-        def copy(x):
-            return {**x, "intents": dict(x["intents"]), "contours": set(x["contours"])}
-        policy = copy(policy)
-        policy["each"] = [copy(one) for one in policy.get("each") or []]
-        for leaf in pending or []:
-            if policy.get("blocked") and leaf.get("op") == "policy.widen":
-                continue            # on a list that blocks: a widening counts for them nowhere (policy_for)
-            b = leaf.get("body") or {}
-            if leaf.get("op") == "parse.substitute" and b.get("ask") == ask:
-                parse = b.get("parse")
-            elif leaf.get("op") == "policy.widen" and b.get("person") == person and not b.get("void") \
-                    and (not b.get("once") or b.get("from_ask") == ask):
-                i, p = b.get("intent"), b.get("precision")
-                for one in [policy, *policy["each"]]:     # a widening is the person's: it counts in each circle
-                    if i in R.LADDER and p in R.LADDER[i] and R.rank(i, p) > R.rank(i, one["intents"].get(i, "none")):
-                        one["intents"][i] = p
-                    if b.get("contour") is not None and rel.contour_ok(b["contour"]):
-                        one["contours"].add(b["contour"])
-        return policy, parse
-
-    def draft(self, r, o: dict, held: str | None = None, preview: bool = False, pending: list | None = None) -> dict:
-        """The card (PROTOCOL.md §10). Only the release store is read, and only what each part's intent allows. The
-        parts and the body come from sender.resolve_parts and render.render, the same code every sender re-runs."""
+    def draft(self, r, o: dict, held: str | None = None, preview: bool = False) -> dict:
+        """The card (PROTOCOL.md §10): its parts, each with no draft (no template answers: only the drafter writes one,
+        from the facts his circles tick, as its `suggestion`), and what the owner needs to see to decide."""
         st, v = self.state(), self.view()
         rel = SND.release_state(st)
         now = self.clock()
@@ -1120,69 +1070,29 @@ class Desk:
         sub = v.substitutes.get(r["id"])
         if sub is not None:
             parse = sub
-        if pending:
-            policy, parse = self.with_pending(rel, policy, parse, pending, person, r["id"])
-            sub = sub if sub is not None else next((1 for x in pending if x.get("op") == "parse.substitute"), None)
         blocked = bool(policy.get("blocked"))
         if blocked:
             parse = None             # on a list that blocks: no part to answer, only the polite no
-        manifest = store.day_manifest(person)
-        stale = manifest is None or not store.heads_ok()
-        first_day = manifest["obj"]["from"] if manifest else self.today(r["tz"]).isoformat()
-        prior = self.ledger_days(person, now - self.audit_days * DAY_MS)
+        stale = store.day_manifest(person) is None or not store.heads_ok()
         first = self.db.one("SELECT 1 FROM released WHERE person_id=?", person) is None
-        # §8.4: ready once the owner has sent this person one standard answer, the proof an automatic one carries
-        proof = group or first or self.has_approval(person)
-        risk, parts, rows_used, quotes_by_n = [], [], {}, {}
+        risk = []
         circles = v.circles_of(person)
-        hisdays, his = None, None        # no calendar answers: nothing asks the day signer about his days
-        for n, a in enumerate((parse or {}).get("asks") or []):
-            parts.append(self._part(n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day,
-                                    prior, o, rows_used, quotes_by_n, stale, r["tz"], his))
-        if not preview and self._over_release_budget(r, parts, v):
-            for p in parts:
-                if p["status"] == "draft":
-                    p.update(status="no_draft", reason="over_budget", rows=[], quotes=[])
-            rows_used.clear()
-            quotes_by_n.clear()
-        flag = None
-        rng = self.told_range(parts)
-        if rng:
-            flag = store.flag(person, rng)
-            if flag is None:
-                store.request_flag(person, rng)        # refresh_flags redrafts the card when the day signer answers
+        parts = [self._part(n, a, held, dev) for n, a in enumerate((parse or {}).get("asks") or [])]
         if r["owner_only"] and sub is None:
             risk.append({"code": "no_ai", "dates": [], "blocking": False})
-        if flag and flag["obj"].get("flag"):
-            risk.append({"code": "blocking_run", "dates": [flag["obj"]["from"], flag["obj"]["to"]], "blocking": True})
         if first:
             risk.append({"code": "first_ask", "dates": [], "blocking": False})
         if dev != "confirmed":
             risk.append({"code": "unconfirmed_device", "dates": [], "blocking": False})
-        if any(p["reason"] == "today" for p in parts):
-            risk.append({"code": "today", "dates": [first_day], "blocking": False})
-        if any(p["intent"] in F.QUOTE_INTENTS and p["status"] == "draft" for p in parts):
-            risk.append({"code": "quote", "dates": [], "blocking": False})
-        vals = self._values(rows_used)
-        travel = sorted(d for d, s in vals["days"].items() if s == "travel")
-        if travel:
-            risk.append({"code": "union", "dates": [travel[0], travel[-1]], "blocking": False})
         tr = ((signed_parse or {}).get("obj") or {}).get("translations") or []
         if len(tr) == 2 and tr[0].get("text") != tr[1].get("text"):
             risk.append({"code": "translations_differ", "dates": [], "blocking": False})
         cap = v.budgets_for(person).get("global_days_month")
         if cap:
             told_all = self.ledger_days(None, now - 30 * DAY_MS)
-            if len(set(told_all) | set(vals["days"])) > cap:
+            if len(set(told_all)) > cap:
                 risk.append({"code": "cross_reader", "dates": [], "blocking": False})
-        body = None
-        if parts and all(p["status"] == "draft" for p in parts):
-            body = self.render_body(parse, None, policy, quotes_by_n, first_day, rows_used, rel, r,
-                                    his if isinstance(his, dict) else None)
-        reason = self._ready_reason(parts, body, flag, first, dev, v, circles, stale, rng is not None, held, proof,
-                                    self._unread(r, o), his == "stale", blocked)
-        # someone on a list that blocks gets nothing, widenings included (sender.blocked_by): no part, none to offer
-        widen = self._widen(parts, v, person)
+        reason = self._ready_reason(parts, dev, stale, held, self._unread(r, o), blocked)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
                 "channel": "group" if group else "link", "asker": asker, "person": person,
@@ -1192,89 +1102,34 @@ class Desk:
                 {"ask": o["ask"], "ask_sha256": P.ask_sha256(o["ask"]), "assertion": o.get("assertion") or None},
                 # what a peer may be sent for now: the owner's own words (fed-signer co-signs kind "owner" only)
                 **({"bodies": ["owner"]} if group else {}),
-                "parse": signed_parse, "parts": parts, "body": body, "flag": flag, "hisdays": hisdays,
-                "hisdays_sha256": P.dhash(hisdays["obj"]) if hisdays else None, "device": dev, "first": first,
-                "widen": widen, "risk": risk, "ready": reason == "ready", "ready_reason": reason,
+                # `body`, `flag`, `hisdays`: a template answer, the day signer's statements over the days it told; none now
+                "parse": signed_parse, "parts": parts, "body": None, "flag": None, "hisdays": None,
+                "hisdays_sha256": None, "device": dev, "first": first,
+                "widen": None, "risk": risk, "ready": reason == "ready", "ready_reason": reason,
                 "state": "open", "received_at": r["received_at"], "expires_at": r["expires_at"],
                 # the written draft, a suggestion (suggest): its words are the owner's only once he signs them
                 "suggestion": self.suggestion_view(r, o, held, preview),
                 "heads": dict(st.heads), "export_seq": export_seq}
 
-    @staticmethod
-    def told_range(parts: list) -> dict | None:
-        """The range a card's flag must cover: the days its drafted parts tell, as the senders count them."""
-        told = R.told_days([p for p in parts if p["status"] == "draft"])
-        return {"from": told[0], "to": told[-1]} if told else None
-
-    def fresh_flag(self, card: dict, store=None):
-        """The day signer's flag statement for the card's told days as the store holds it now, or None."""
-        rng = self.told_range(card["parts"])
-        if rng is None:
-            return None
-        store = store or ReleaseStore(self.dir, self.state().components, self.clock())
-        return store.flag(card["person"], rng)
-
-    def refresh_flags(self) -> int:
-        """Open cards still waiting for the flag statement desk-core asked for are redrafted as soon as the day signer
-        writes it, so the owner approves a complete card."""
-        store, n = None, 0
-        for x in self.db.q("SELECT id FROM asks WHERE state='open'"):
-            lc = self.load_card(x["id"])
-            if lc is None or lc[0].get("flag") is not None or self.told_range(lc[0]["parts"]) is None:
-                continue
-            store = store or ReleaseStore(self.dir, self.state().components, self.clock())
-            if self.fresh_flag(lc[0], store) is not None:
-                self.draft_and_sign(x["id"])
-                n += 1
-        return n
-
-    def drop_his_requests(self) -> int:
-        """The his-days requests of questions no longer open and with no answer still to leave go, so the day signer
-        stops stating them. One for an answer waiting at its slot stays: the senders take only a fresh statement."""
-        keep = {x["id"] for x in self.db.q("SELECT id FROM asks WHERE state='open'")} | \
-            {x["ask"] for x in self.db.q("SELECT ask FROM decisions WHERE state IN ('queued', 'suspended', 'undoing')")}
-        return ReleaseStore(self.dir, self.state().components, self.clock()).drop_hisdays(keep)
-
     def redraft_waiting(self, at_most: int = WAITING_PER_TICK) -> int:
-        """Open cards that the day signer's newest run can make better are drafted again: those with no draft because
-        something of his was not there yet (no rows, no sorted calendar, no home zone, no name), and those whose flag
-        statement ends within RENEW_MS or has ended, once a later one is there. And those whose question has been read
-        since, or is tried no more. In the order they came, each once per signer's run or name, at most `at_most` a pass. A waiting card that comes out the same keeps its id. One he
-        is writing on (an old build posted his own words within WRITING_MS) is left alone, and nothing is pushed: the ask
-        was. A decision signed over the card before is answered `changed`, and the ask stays open (core_decide)."""
-        store, n = None, 0
-        named = bool((SND.release_state(self.state()).owner or {}).get("name"))
-        rows = self.db.q("SELECT * FROM asks WHERE state='open' ORDER BY received_at, id")
-        self._waiting_tried = {k: v for k, v in self._waiting_tried.items() if k in {r["id"] for r in rows}}
-        for r in rows:
+        """Open cards whose question has been read since, or is tried no more, are drafted again, in the order they
+        came, at most `at_most` a pass. One he is writing on (an old build posted his own words within WRITING_MS) is
+        left alone, and nothing is pushed: the ask was."""
+        n = 0
+        for r in self.db.q("SELECT * FROM asks WHERE state='open' ORDER BY received_at, id"):
             if n >= at_most:
                 break
             lc = self.load_card(r["id"])
-            read = lc is not None and self._read_since(r, lc[0])
-            renew = read or lc is not None and self._outlived(r, lc[0])
-            if lc is None or not (renew or self._ends(lc[0]) or self._waits(lc[0])):
+            if lc is None or not self._read_since(r, lc[0]):
                 continue
-            if not renew:
-                store = store or ReleaseStore(self.dir, self.state().components, self.clock())
-                had = (named, *((h or {}).get("obj", {}).get("export_seq") for h in (store.day_head, store.export_head)))
-                renew = self._ends(lc[0]) and self._later_flag(store, lc[0])
-                if self._waiting_tried.get(r["id"]) == had or \
-                        not (renew or self._waits(lc[0]) and self._there(store, lc[0])):
-                    continue
-                self._waiting_tried[r["id"]] = had
             n += 1
             with self.person_lock(r["person"]):                   # never between a decision's checks and its writes
                 o = self.read_open(r["id"])
                 if o is None or self._writing(r["id"]) or \
                         not self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", r["id"]):
                     continue
-                if not renew:
-                    new = self.draft(r, o, held=self.held_now(r))
-                    if all(new[k] == lc[0][k] for k in ("body", "parts", "ready_reason")):
-                        continue
                 self.draft_and_sign(r["id"])
-                if read:                                             # only now is it known to be about today
-                    self._tell_urgent(r, self.view(), o)
+                self._tell_urgent(r, self.view(), o)                # only now is it known to be about today
         return n
 
     # ---------------------------------------------------------------------------------------------- the drafter
@@ -1602,74 +1457,6 @@ class Desk:
     def _writing(self, ask_id: str) -> bool:
         return self.db.one("SELECT 1 FROM checks WHERE ask=? AND at>?", ask_id, self.clock() - WRITING_MS) is not None
 
-    def _ends(self, card: dict) -> bool:
-        """Its flag or his-days statement has ended or is about to: the card he sees would soon say what nothing
-        vouches for."""
-        return card.get("flag") is not None and card["flag"]["obj"]["not_after"] <= self.clock() + RENEW_MS or \
-            card.get("hisdays") is not None and card["hisdays"]["obj"]["not_after"] <= self.clock() + RENEW_MS
-
-    def _outlived(self, r, card: dict) -> bool:
-        """It drafts an answer about days that have ended for the asker since. A part drafted from the his-days
-        statement tells his dates: it has ended once the days asked about have (_part)."""
-        his = {e["n"] for e in ((card.get("hisdays") or {}).get("obj") or {}).get("parts") or []}
-        asks = (((card.get("parse") or {}).get("obj") or {}).get("parse") or {}).get("asks") or []
-        return any(p["status"] == "draft" and self.over(
-            (asks[p["n"]].get("range") if p["n"] < len(asks) else None) if p["n"] in his else p["range"], r["tz"])
-            for p in card["parts"])
-
-    def _later_flag(self, store, card: dict) -> bool:
-        """Statements for the same days and question that hold longer are there, with the rows they are about."""
-        if card.get("hisdays") is not None:
-            h = store.hisdays(card["person"], card["ask"])
-            if h is None or h["obj"]["not_after"] <= card["hisdays"]["obj"]["not_after"]:
-                return False
-            if card.get("flag") is None:
-                return store.heads_ok() and store.day_manifest(card["person"]) is not None
-        f = self.fresh_flag(card, store)
-        return f is not None and f["obj"]["not_after"] > card["flag"]["obj"]["not_after"] and store.heads_ok() \
-            and store.day_manifest(card["person"]) is not None
-
-    @staticmethod
-    def _waits(card: dict) -> bool:
-        """No draft, and for want of rows, a calendar, his name or his days ("checking"): nothing he decides on the
-        card itself. Rows of another precision than the circle may hear now (policy_precision) wait for the signer's
-        next run too."""
-        if card["body"] is not None or not card["parts"] or card["ready_reason"] not in ("stale", "no_draft",
-                                                                                         "checking"):
-            return False
-        return all(p["status"] == "draft" or p["reason"] in (
-            "stale", "no_calendar", "beyond_calendar", "policy_precision") for p in card["parts"])
-
-    @staticmethod
-    def _there(store, card: dict) -> bool:
-        """The rows the card's parts wanted are there and fresh, and the his-days statement it waited for."""
-        wants = [p for p in card["parts"] if p["status"] != "draft"]
-        if any(p["reason"] == "stale" and SND.day_bound(p["intent"]) for p in wants) and card.get("hisdays") is None \
-                and store.hisdays(card["person"], card["ask"]) is None:
-            return False
-        return not wants or (store.day_manifest(card["person"]) is not None and store.heads_ok() and all(
-            p["range"] is None or store.days(card["person"], p["range"]) is not None for p in wants))
-
-    def render_body(self, parse, adjust, policy, quotes_by_n, first_day, rows_used, rel, r, his=None) -> dict | None:
-        """The body and preview the sender will render byte for byte, or None (no draft). `his`: the his-days
-        statement's entries, {n: entry}, when the question tells days."""
-        owner = rel.owner or {}
-        if not owner.get("name") or not owner.get("lang"):
-            return None
-        try:
-            parts = SND.resolve_parts(parse, adjust, policy, quotes_by_n, first_day, his)
-            rows = {k: s["obj"] for k, s in rows_used.items()}
-            lang = R.body_lang(parse["lang"], owner["lang"])
-            text, preview = R.render(parts, rows, lang, rel.wording, owner["name"], r["tz"], owner["lang"],
-                                     r["person"])
-            if self.canonical is not None:
-                langs = (owner["lang"], r["lang"], lang)
-                if self.canonical.canonical(text, langs) != text:
-                    return None
-        except Exception:                                          # RenderError, Refusal, canonical refusals
-            return None
-        return {"kind": "template", "text": text, "lang": lang, "preview": preview, "preview_lang": owner["lang"]}
-
     def refusal_body(self, r) -> dict | None:
         rel = SND.release_state(self.state())
         owner = rel.owner or {}
@@ -1680,37 +1467,16 @@ class Desk:
             return None
         return {"text": text, "preview": preview}
 
-    def _part(self, n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day, prior, o, rows_used,
-              quotes_by_n, stale, tz, his=None) -> dict:
-        intent = a.get("intent")
-        part = {"n": n, "intent": intent, "range": None, "slot": a.get("slot"), "precision": "none",
-                "status": "no_draft", "reason": "other", "rows": [], "quotes": []}
-
-        def no(reason):
-            part["reason"] = reason
-            return part
-        if held:
-            return no(held)
-        if dev != "confirmed":
-            return no("unconfirmed")
-        # no template answers, of any kind or about anyone: the drafter writes one from the facts his circles tick
-        # (suggest), or the card comes with no draft
-        return no("other")
+    @staticmethod
+    def _part(n: int, a: dict, held: str | None, dev: str) -> dict:
+        """One question of the ask, with no draft: no template answers, of any kind or about anyone. The drafter
+        writes one from the facts his circles tick (suggest), or the card comes with none."""
+        reason = held or ("unconfirmed" if dev != "confirmed" else "other")
+        return {"n": n, "intent": a.get("intent"), "range": None, "slot": a.get("slot"), "precision": "none",
+                "status": "no_draft", "reason": reason, "rows": [], "quotes": []}
 
     @staticmethod
-    def _values(rows: dict) -> dict:
-        days, trips = {}, []
-        for s in rows.values():
-            o = s["obj"]
-            if o.get("k") == "day":
-                days[o["date"]] = o["state"]
-            elif o.get("k") == "trip":
-                trips.append({"from": o["from"], "to": o["to"], "country": o.get("country")})
-        return {"days": days, "trips": trips}
-
-    @staticmethod
-    def _ready_reason(parts, body, flag, first, dev, v, circles, stale, told=False, held=None, proof=True,
-                      unread=None, his_waits=False, blocked=False) -> str:
+    def _ready_reason(parts, dev, stale, held=None, unread=None, blocked=False) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
@@ -1729,41 +1495,7 @@ class Desk:
             return "unconfirmed"
         if stale:
             return "stale"
-        if his_waits:
-            return "checking"                    # the day signer has not stated his days for it yet
-        if any(p["status"] != "draft" for p in parts) or body is None:
-            return "no_draft"
-        if flag is None and told:
-            return "checking"                    # the day signer has not answered the flag request yet
-        if flag is None or flag["obj"].get("flag"):
-            return "blocking"
-        if first:
-            return "first_ask"
-        if not proof:
-            return "no_approval"                 # answered before, but never with a standard (template) answer
-        if any(p["reason"] == "today" for p in parts):
-            return "today"
-        pols = [v.circles.get(c, {}).get("policy") or {} for c in circles or []]
-        if any(p["intent"] in F.QUOTE_INTENTS for p in parts) and not (pols and all(x.get("quotes_auto") for x in pols)):
-            return "quote"
-        return "ready"
-
-    @staticmethod
-    def _widen(parts, v, person) -> dict | None:
-        """The smallest widening that would have drafted a part held back by policy (§8.4)."""
-        for p in parts:
-            if p["reason"] not in POLICY_REASONS or p["intent"] not in F.PRECISIONS:
-                continue
-            order = F.PRECISIONS[p["intent"]]
-            was = v.allowed(person, p["intent"])
-            nxt = order[min(order.index(was) + 1, len(order) - 1)] if was in order else order[1]
-            return {"person": person, "intent": p["intent"], "contour": None, "precision": nxt, "was": was,
-                    "once_ok": True}
-        return None
-
-    def has_approval(self, person: str) -> bool:
-        import core_decide as D                  # core_decide imports this module
-        return D.load_approval(self, person) is not None
+        return "no_draft"                        # no template answers: a part is never drafted (_part)
 
     def redraft(self, person: str | None = None) -> int:
         q = "SELECT id FROM asks WHERE state='open'" + (" AND person=?" if person else "")

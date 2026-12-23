@@ -15,7 +15,6 @@ import core_fold as F
 import core_ops as OPS
 import core_readers as RDS
 import core_release as RL
-import core_sched as S
 import desk_todo as TD
 import devices as DV
 import plural as PL
@@ -344,9 +343,8 @@ def owner_router(desk: Desk) -> Router:
             prev = desk.db.one("SELECT id FROM asks WHERE person=? AND received_at < ? AND state='decided' "
                                "ORDER BY received_at DESC LIMIT 1", x["person"], x["received_at"])
             items.append({"card": {"obj": card, "sig": sig, "by": "desk-core"}, "card_sha256": sha,
-                          "refusal": desk.refusal_body(x), "partial": _partial(desk, x, card),
+                          "refusal": desk.refusal_body(x),
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
-                          "learned": S.learned(desk, card),
                           **(_waits(w, card, held_by, unset, desk.clock()) if x["state"] == "open" else NO_WAIT),
                           # an ask that came back is as open as any other: what became of the answer before says nothing
                           "decided": None if x["state"] in ("open", "declined") else _decided(w, d, held_by),
@@ -728,21 +726,6 @@ def owner_router(desk: Desk) -> Router:
             raise HttpError(404, "no_head") from e
     add("GET", "/v1/audit-head", audit_head)
     return r
-
-
-def _partial(desk: Desk, r, card: dict):
-    """"Send the parts I can answer": the body of the drafted parts only, which the sender re-renders from the
-    sender leaf's `parts` (PROTOCOL.md §10)."""
-    drafted = [p["n"] for p in card["parts"] if p["status"] == "draft"]
-    if not drafted or len(drafted) == len(card["parts"]):
-        return None
-    mat = D.material(desk, r, None, card)
-    if mat is None:
-        return None
-    adjust = [{"n": n} for n in drafted]
-    b = desk.render_body(mat["parse"], adjust, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
-                         mat["rel"], r, mat["his"])
-    return None if b is None else {"parts": adjust, "text": b["text"], "preview": b["preview"]}
 
 
 # the device-add relay (PROTOCOL.md §14): relayed only, 15 minutes, single use

@@ -3,12 +3,8 @@
 §7.2, §7.6, §8.5)."""
 from __future__ import annotations
 
-import json
-
 import core_decide as D
 from core_desk import DAY_MS, Desk
-
-LEARN_MIN = 3
 
 
 def tick(desk: Desk) -> None:
@@ -17,10 +13,7 @@ def tick(desk: Desk) -> None:
     now = desk.clock()
     _expire(desk, now)
     D.close_declined(desk, now)
-    desk.refresh_flags()
     desk.redraft_waiting()
-    desk.drop_his_requests()
-    D.withdraw_flagged(desk)                          # an answer desk-gate holds, flagged since he signed it
     D.resume_waiting(desk)                            # an answer older than the owner's newest change, its rows newer now
     drop_sent(desk, now)
     D.send_peer_answers(desk)                         # a peer answer a crash or a failed hand-off left queued
@@ -67,22 +60,3 @@ def _prune(desk: Desk, now: int) -> None:
     D.prune_outbound(desk, now)
     with desk.db.lock:
         desk.db.c.execute("VACUUM")
-
-
-# ------------------------------------------------------------------------------------------------ approvals
-
-def learned(desk: Desk, card: dict) -> dict | None:
-    """"Rules learned from approvals": from the owner's own signed past decisions for this person and kind of
-    question, a pre-filled, pre-ticked draft (§8.4). It suggests no widening: a circle is one level of access.
-    It never sends: only a signed auto_switch does."""
-    intents = sorted({p["intent"] for p in card["parts"]})
-    if not intents:
-        return None
-    past = [d for d in desk.db.q("SELECT ask, intents, unedited, kind FROM decisions WHERE person=? AND state IN "
-                                 "('queued', 'sent') ORDER BY at DESC LIMIT 20", card["person"])
-            if json.loads(d["intents"] or "[]") == intents and d["kind"] in ("template", "owner")]
-    if len(past) < LEARN_MIN:
-        return None
-    unedited = [d["ask"] for d in past if d["unedited"]]
-    prefill = len(unedited) >= LEARN_MIN and card["body"] is not None
-    return {"prefill": prefill, "ticked": prefill and card["ready"], "from": [d["ask"] for d in past[:LEARN_MIN]]}
