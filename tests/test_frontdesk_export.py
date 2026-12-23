@@ -313,12 +313,12 @@ def test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_st
     label row by "auto", graph-tools/contour_parts.py) whose source has no confirmed floor is read as having none:
     once his circle ticks the part (signed name and kind), it goes, with no Memory ▸ Where things come from step. A
     model label of such a source stays unsorted; a floor he set still adds its part (a never-shared one keeps the fact
-    in); the never categories still keep a fact out."""
+    in); a password or a login still stays out."""
     import dataclasses
     C = EX.contours_rule()
     items = [("u-auto", WORK, ["ct_open"], 1, [], False),
              ("u-model", "Alex leads the night shift.", ["ct_open"], 1, [], False),
-             ("u-money", "Alex earns more since the spring.", ["ct_open"], 1, ["money"], False),
+             ("u-money", "Alex earns more since the spring.", ["ct_open"], 1, ["credentials"], False),
              ("u-held", "Alex works in the east wing.", ["ct_open"], 1, [], False)]
     defs, rows, at = _labels(C, items)
     defs = dataclasses.replace(defs, floors={"ward": ["ct_vault"]})          # "chats" never confirmed; "ward" is
@@ -336,14 +336,14 @@ def test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_st
 
 def test_part_rows_are_his_sorted_facts_in_a_part_his_circle_ticks_and_never_a_private_one_unticked(shop):
     """For a circle signed with policy.set3, desk-export signs each fact the labeller sorted into a part that circle
-    ticks, whatever its tier, not private (on no never-list category) unless ticked by itself, and not in separate
+    ticks, whatever its tier, no password or login (ticks.starts_unticked) unless ticked by itself, and not in separate
     storage; the newest first. A fact that names someone else is one too: "Where do you know Dana from?" is answered
     from the parts his circles share (the owner, 2026-12-21), and every draft from it waits for his approval. A circle
     signed with policy.set gets none; a fact labelled before the labeller asked its tier gets none either."""
     C = EX.contours_rule()
     items = [("u-general", WORK, ["ct_open"], 1, [], False),
              ("u-specific", "Alex leads the night shift this month.", ["ct_open"], 2, [], False),
-             ("u-money", "Alex earns more since the spring.", ["ct_open"], 1, ["money"], False),
+             ("u-money", "Alex earns more since the spring.", ["ct_open"], 1, ["credentials"], False),
              ("u-others", "Alex works with a friend.", ["ct_open"], 1, [], True),
              ("u-vault", "Alex keeps the ward keys.", ["ct_vault"], 1, [], False),
              ("u-named", "Alex works with Dana.", ["ct_open"], 1, [], False),

@@ -2128,9 +2128,11 @@ def test_a_part_row_is_read_only_where_his_circle_ticks_it_and_never_sent(scene)
         stale.policy_for = lambda person, ask=None: signed          # a policy that names it all the same
         assert code(_part(w, contours=["ct_hobby"]), stale) == "policy_contour", flag
     assert code(_part(w, contours=[])) == "wrong_row"
-    assert code(_part(w, never=["health"])) == "never_list"               # private, but not flagged so
+    assert code(_part(w, never=["credentials"])) == "never_list"          # private, but not flagged so
+    assert code(_part(w, never=["health"])) == "ok"                       # comes with its topic
+    assert code(_part(w, never=["health"], private=True)) == "never_list"
     assert code(_part(w, private=True)) == "never_list"
-    assert code(_part(w, never=["health"], private=True)) == "policy_part"  # private: not ticked by itself
+    assert code(_part(w, never=["credentials"], private=True)) == "policy_part"  # private: not ticked by itself
     assert code(_part(w, person="pe_eve")) == "wrong_row"
     assert code(_part(w, person="pe_eve", id=f"p:{PERSON}:edge:u1")) == "wrong_row"   # his id, another's row
     assert code(_part(w, sha256="00" * 32)) == "quote_hash"

@@ -153,7 +153,7 @@ def part_setup(tmp):
     C.add_tier_columns(con)
     v = json.dumps({A: 1, B: 1})
     for key, cs, at, tier, never in (("g1", [[A, 0.9]], 500, 1, []), ("g2", [[A, 0.9]], 400, 2, []),
-                                     ("g3", [[A, 0.9]], 300, 1, ["money"]), ("g4", [[A, 0.9]], 400, 1, []),
+                                     ("g3", [[A, 0.9]], 300, 1, ["credentials"]), ("g4", [[A, 0.9]], 400, 1, []),
                                      ("g5", [[A, 0.5]], 600, 1, []), ("g6", [[A, 0.9]], 700, None, None),
                                      ("g7", [[B, 0.9]], 100, 1, [])):
         con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "

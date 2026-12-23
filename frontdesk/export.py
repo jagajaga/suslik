@@ -21,8 +21,8 @@ For every person with a quote intent allowed, and every statement or quotable fa
 **Part rows** (`k: "part"`), for a person in a circle signed with `policy.set3`: each fact of his memory the
 labeller sorted (labels/labels.db, the owner's definitions defs/defs.json, by graph-tools/contours.py's own rule,
 `part_fact`: sorted, no never_out part; it may name other people) that one of the person's circles ticks
-(ticks.fact_in: a part of it ticked, the fact not in its facts_off, and a private one, of a never-without-asking
-category, only when in its facts_on). Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a
+(ticks.fact_in: a part of it ticked, the fact not in its facts_off, and a private one, a password or
+a login (ticks.starts_unticked), only when in its facts_on). Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a
 draft from it goes only with the owner's approval of that answer. Picked by the person's open questions only
 (desk-core's wants, desk-open/wants/, wants.py): the graph's facts that hold a word of the question (a long word by its
 first letters), ranked by BM25 with idf over the whole graph, the best PART_ROWS_PER_ASK a question that one of the
@@ -354,8 +354,8 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
     episodes = {k: r for (kind, k), r in rows.items() if kind == "episode"}
     # A fact of an automatic part (graph-tools/contour_parts.py) is not held back for a source whose floor he never
     # confirmed: it is read as no floor (C.release_defs). It goes only through a circle whose policy.set3 ticks it: a
-    # part of it ticked, the fact not unticked, and a private one (a never-without-asking category: money, health,
-    # beliefs, credentials) only where he ticked it by itself. A fact that names someone else is kept: "Where do you
+    # part of it ticked, the fact not unticked, and a private one (a password or a login: ticks.starts_unticked)
+    # only where he ticked it by itself. A fact that names someone else is kept: "Where do you
     # know Dana from?" is answered from what his circles share (the owner, 2026-12-21). A part row goes only to the
     # drafter, and its draft only with his approval.
     auto_defs = C.release_defs(defs, rows.values())
@@ -398,7 +398,7 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
                 tf = body.count(t)
                 if tf:
                     score += idf[t] * tf * (BM25_K1 + 1) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * dl / avgdl))
-            if score > 0 and any(part_ok(one, f"edge:{key}", cs, bool(never), rel) for one in S.each(pol)):
+            if score > 0 and any(part_ok(one, f"edge:{key}", cs, TK.starts_unticked(never), rel) for one in S.each(pol)):
                 scored.append((-score, when, key, text, cs, tier, never))
         scored.sort()
         mine = out.setdefault(w["person"], [])
@@ -408,7 +408,7 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
                 have.add(f"edge:{key}")
                 mine.append({"v": 1, "k": "part", "id": f"p:{w['person']}:edge:{key}", "person": w["person"],
                              "key": f"edge:{key}", "contours": cs, "tier": tier, "never": never,
-                             "private": bool(never), "text": text, "sha256": C.sha256(text)})
+                             "private": TK.starts_unticked(never), "text": text, "sha256": C.sha256(text)})
     return out
 
 

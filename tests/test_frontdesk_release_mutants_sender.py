@@ -761,7 +761,7 @@ MUTANTS = [
     # policy.set3 and his part rows (sender.check_part_row: the drafter's proxy and desk-core run it)
     ("a part row's private flag is not checked", "sender.py",
      '    _need(isinstance(never, list) and all(isinstance(c, str) for c in never)\n'
-     '          and obj.get("private") is bool(never), "never_list")\n', "",
+     '          and obj.get("private") is TK.starts_unticked(never), "never_list")\n', "",
      ["test_a_part_row_is_read_only_where_his_circle_ticks_it_and_never_sent"]),
     ("a part row of a part the circle has off is read", "sender.py",
      '    _need(any(c in parts for c in cs), "policy_contour")', "    pass",

@@ -23,8 +23,8 @@ MUTANTS = [
      ["test_a_ticked_automatic_part_shares_with_no_floor_step_and_his_own_floors_still_hold"]),
     # circles are independent sets: a row goes through each circle of the person's that ticks it, by its own lists
     ("desk-export signs a part row through the person's first circle only", "export.py",
-     "and any(part_ok(one, f\"edge:{key}\", cs, bool(never), rel) for one in S.each(pol)):",
-     "and part_ok(next(iter(S.each(pol))), f\"edge:{key}\", cs, bool(never), rel):",
+     "and any(part_ok(one, f\"edge:{key}\", cs, TK.starts_unticked(never), rel) for one in S.each(pol)):",
+     "and part_ok(next(iter(S.each(pol))), f\"edge:{key}\", cs, TK.starts_unticked(never), rel):",
      ["test_rows_for_someone_in_two_circles_go_through_each_circle_that_ticks_them"]),
     ("desk-export signs a quote by the union of the person's circles", "export.py",
      "            if not any(quote_ok(rel, person, one, m, kind == \"fact\") for one in S.each(pol)):",
@@ -77,7 +77,7 @@ MUTANTS = [
      ["test_without_the_definitions_or_a_chain_nothing_is_signed"]),
     # his part rows (policy.set3 circles only)
     ("desk-export signs a private fact his circle did not tick by itself", "export.py",
-     '"edge:{key}", cs, bool(never), rel) for one', '"edge:{key}", cs, False, rel) for one',
+     '"edge:{key}", cs, TK.starts_unticked(never), rel) for one', '"edge:{key}", cs, False, rel) for one',
      ["test_part_rows_are_his_sorted_facts_in_a_part_his_circle_ticks_and_never_a_private_one_unticked"]),
     ("desk-export keeps out a part fact that names someone", "../graph-tools/contours.py",
      "    if eff.unsorted or eff.never_out or not eff.contours:",
