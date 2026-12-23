@@ -1023,13 +1023,7 @@ export class Bridge extends EventEmitter {
       return;
     }
     if (name !== 'agent') return;
-    // Native Codex sends public notes as cumulative preamble items. Its
-    // transcript text lacks a commentary signature. Never infer progress
-    // from ordinary assistant messages or arbitrary item titles.
-    if (stream === 'codex_app_server.lifecycle' || (stream === 'item' && d.kind === 'preamble' && d.source === 'codex-app-server')) {
-      const chat = this.activityChat(p);
-      if (chat) this.activity.codexProgress(p.runId, chat.id, stream, d, Number(p.ts) || Date.now());
-    } else if (stream === 'thinking') {
+    if (stream === 'thinking') {
       const chat = this.activityChat(p);
       if (chat && typeof d.text === 'string') this.activity.thinking(p.runId, chat.id, d.text, Number(p.ts) || Date.now());
     } else if (stream === 'lifecycle' && d.phase === 'start') {
