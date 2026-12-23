@@ -298,3 +298,72 @@ def test_primary_scope_is_unambiguous(monkeypatch):
     assert provider.vault_choices({}, scoped=False) == [("mine", "Custom")]
     with pytest.raises(vaults.VaultNotFound):
         provider.vault_choices({}, scoped=True)
+
+
+def test_item_counts_and_login_state(monkeypatch):
+    from selfadmin import vaults
+    monkeypatch.setenv("PROTON_PASS_PRIMARY", "on")
+    provider = passvault.provider("protonpass")
+    rows = [{"share_id": "mine", "id": str(n), "state": state, "item_type": kind, "title": "Private"}
+            for n, (state, kind) in enumerate([("Active", "login"), ("active", "note"), ("Trashed", "login")])]
+
+    def cli(*args, **kwargs):
+        assert args[:4] == ("item", "list", "--share-id", "mine") and "--show-secrets" not in args
+        return 0, json.dumps({"items": rows})
+
+    monkeypatch.setattr(provider, "vault_choices", lambda env, scoped: [("mine", "Personal")])
+    monkeypatch.setattr(provider, "cli", cli)
+    assert provider.item_counts() == (2, 1, 1)
+    assert provider._list("selected") == [("mine", "0", "Private")]
+    rows[-1]["share_id"] = "elsewhere"
+    with pytest.raises(vaults.ProviderError):
+        provider.item_counts()
+    rows.clear()
+    assert provider.item_counts() == (0, 0, 0)
+
+
+def test_connected_counts_are_async_and_scoped(api, host, tmp_path, monkeypatch):
+    monkeypatch.setenv("PROTON_PASS_PRIMARY", "on")
+    host._settings["PROTON_PASS_PRIMARY"] = "on"
+    provider = passvault.provider()
+    token = Path(provider.pat_path())
+    token.write_text(KEY)
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def counts(self):
+        calls.append(True)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(5)
+            return 981, 958, 1
+        return 1, 1, 0
+
+    monkeypatch.setattr(type(provider), "item_counts", counts)
+    try:
+        assert "Counting" in api("GET", PATH)[1]["detail"]
+        assert entered.wait(5)
+        assert link.call()["state"] == "connected"
+    finally:
+        release.set()
+
+    def wait_detail(text):
+        for _ in range(150):
+            if text in link.call()["detail"]:
+                break
+            time.sleep(.02)
+        row = api("GET", PATH)[1]
+        assert text in row["detail"]
+        assert row["on"] and row["signin"]["login"] is None
+
+    wait_detail("981 active items")
+    assert "958 logins · 23 other · 1 in Trash" in link.call()["detail"]
+    assert len(calls) == 1
+    replacement = token.with_suffix(".new")
+    replacement.write_text(KEY)
+    replacement.replace(token)
+    assert "981" not in link.call()["detail"]
+    wait_detail("1 active item")
+    assert len(calls) == 2
+    assert api("DELETE", PATH + "/accounts/primary")[1]["state"] == "needs_signin"
+    assert "active item" not in link.call()["detail"]

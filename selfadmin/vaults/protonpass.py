@@ -223,10 +223,9 @@ class ProtonPass(Provider):
         shutil.rmtree(self.session_dir(), ignore_errors=True)
 
     # -- the vault
-    def _list(self, vault: str, *, extra_env: dict | None = None) -> list:
+    def _item_rows(self, vault, extra_env, *filters):
         target = ("--share-id", self.vault_choices(extra_env, scoped=True)[0][0]) if self.primary_mode() else (vault,)
-        rc, out = self.cli("item", "list", *target, "--filter-type", "login", "--filter-state", "active",
-                           "--output", "json", extra_env=extra_env)
+        rc, out = self.cli("item", "list", *target, *filters, "--output", "json", extra_env=extra_env)
         if rc != 0:
             raise VaultNotFound(f"the vault \"{vault}\" cannot be listed (not shared with this account, or renamed?)")
         try:
@@ -238,13 +237,34 @@ class ProtonPass(Provider):
             raise ProviderError("pass-cli returned something that is not JSON") from None
         finally:
             del out
+        for item in items:
+            if not isinstance(item, dict):
+                raise ProviderError("Invalid Proton Pass item metadata.")
+            if len(target) == 2 and target[1] != item.get("share_id"):
+                raise ProviderError("An item does not belong to the selected vault.")
+        return items
+
+    def item_counts(self) -> tuple[int, int, int]:
+        """Aggregate the scoped CLI listing without opening any items."""
+        active = logins = trash = 0
+        for item in self._item_rows(self.vault(), None):
+            state = str(item.get("state")).lower()
+            if state == "trashed":
+                trash += 1
+            elif state in ("active", "1") and item.get("item_type"):
+                active += 1
+                logins += item["item_type"] == "login"
+            else:
+                raise ProviderError("Unknown Proton Pass item metadata.")
+        return active, logins, trash
+
+    def _list(self, vault: str, *, extra_env: dict | None = None) -> list:
+        items = self._item_rows(vault, extra_env, "--filter-type", "login", "--filter-state", "active")
         keep = []
-        for it in items if isinstance(items, list) else []:
-            if not isinstance(it, dict) or it.get("item_type", "login") != "login" or it.get("state", "active") not in ("active", 1, "1"):
+        for it in items:
+            if it.get("item_type", "login") != "login" or str(it.get("state", "active")).lower() not in ("active", "1"):
                 continue
             share, iid = str(it.get("share_id", "")), str(it.get("id", ""))
-            if len(target) == 2 and target[1] != share:
-                raise ProviderError("An item does not belong to the selected vault.")
             if ID.fullmatch(share) and ID.fullmatch(iid):
                 keep.append((share, iid, str(it.get("title", ""))[:200]))
         return keep
