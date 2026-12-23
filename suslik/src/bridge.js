@@ -46,6 +46,26 @@ export function extractText (content) {
 }
 
 /**
+ * OpenClaw also mirrors a native Codex preamble as a standalone transcript
+ * segment. Its text block is unsigned, even on history replay. Use the
+ * message marker, never the wording of a note, to keep it out of replies.
+ */
+export function messageText (message) {
+  const fallback = message?.openclawStreamFallback;
+  if (message?.role === 'assistant' && !message.__openclaw?.runTerminal &&
+      (message.stopReason == null || message.stopReason === 'stop') &&
+      fallback?.source === 'segment' && typeof fallback.itemId === 'string' && fallback.itemId.trim() &&
+      !hasFinalAnswer(message)) return '';
+  return extractText(message?.content);
+}
+
+function hasFinalAnswer (message) {
+  if (message.phase === 'final_answer') return true;
+  return Array.isArray(message.content) && message.content.some((b) =>
+    b?.type === 'text' && (b.phase === 'final_answer' || textPhase(b) === 'final_answer'));
+}
+
+/**
  * OpenClaw's own status line for the run, not the bot's words ("Thinking level clamped to medium for
  * anthropic/claude-opus-5-5 (requested adaptive; preference retained)."): a text block marked
  * `openclawStatusNotice` (reply payloads with isStatusNotice). Otherwise it would show as a bot message.
@@ -59,11 +79,14 @@ export function isStatusNotice (block) {
  * phase "commentary" in the block's textSignature: not part of the reply (otherwise it would show as a message).
  */
 export function isCommentary (block) {
+  return block?.phase === 'commentary' || textPhase(block) === 'commentary';
+}
+
+function textPhase (block) {
   const sig = block?.textSignature;
-  if (!sig) return false;
-  if (typeof sig === 'object') return sig.phase === 'commentary';
-  if (typeof sig !== 'string' || !sig.includes('commentary')) return false;
-  try { return JSON.parse(sig)?.phase === 'commentary'; } catch { return false; }
+  if (sig && typeof sig === 'object') return sig.phase;
+  if (typeof sig !== 'string' || !sig.includes('phase')) return;
+  try { return JSON.parse(sig)?.phase; } catch { /* opaque signature */ }
 }
 
 const ATTACHMENT_BLOCKS = new Set(['attachment', 'image', 'file', 'document', 'audio', 'video']);
@@ -388,7 +411,7 @@ export class Bridge extends EventEmitter {
         const row = this.store.chatById(chatId);
         if (row && !row.deleted) this.emit('chat', this.chatView(row), row.user_id);
       },
-      textOf: (message) => displayText(extractText(message?.content)),
+      textOf: (message) => displayText(messageText(message)),
       filesOf: (message, userId) => rowAttachments(message, this.files, userId).filter((a) => !a.missing).map((a) => ({ fileId: a.fileId, name: a.name })),
       log,
     });
@@ -762,7 +785,7 @@ export class Bridge extends EventEmitter {
   ingestRow (chat, row, { emit = true, changed = null } = {}) {
     const role = row?.role;
     if (role !== 'user' && role !== 'assistant') return null;
-    const raw = extractText(row.content);
+    const raw = messageText(row);
     if (isInternalRow(role, raw)) return null;
     const text = displayText(raw);
     const attachments = rowAttachments(row, this.files, chat.user_id);
@@ -1054,7 +1077,7 @@ export class Bridge extends EventEmitter {
         this.emitTyping(chat.id, true);
         break;
       case 'delta': {
-        const snapshot = displayText(p.message ? extractText(p.message.content) : run.text + (p.deltaText || ''));
+        const snapshot = displayText(p.message ? messageText(p.message) : run.text + (p.deltaText || ''));
         if (p.replace && !snapshot) {
           run.msgId = null;
           run.text = '';
@@ -1086,7 +1109,7 @@ export class Bridge extends EventEmitter {
       case 'final':
       case 'aborted':
       case 'error': {
-        const finalText = p.state === 'final' && p.message ? displayText(extractText(p.message.content)) : '';
+        const finalText = p.state === 'final' && p.message ? displayText(messageText(p.message)) : '';
         // The final joins every reply of the run; the run's transcript rows already show theirs (one bubble each).
         const { rest, grow } = finalText ? this.runUnshown(chat.id, p.runId, finalText) : { rest: '', grow: [] };
         for (const g of grow) this.emitMessage(this.store.updateMessage(chat.id, g.row.id, { text: g.text }));
