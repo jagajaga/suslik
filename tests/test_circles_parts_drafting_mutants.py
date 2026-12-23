@@ -16,33 +16,73 @@ TESTS = "test_circles_parts_drafting.py"
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "test_frontdesk_drafter.py")
 RAFA = "test_a_tennis_circle_answers_where_he_knows_rafa_from_its_memory_and_mail_and_shows_the_quotes"
 NOT_NORTHWIND = "test_a_tennis_circle_does_not_answer_a_northwind_budget_question"
-NORTHWIND = "test_a_northwind_circle_answers_the_budget_email_question_and_not_the_tennis_one"
+UNTICKED = "test_an_unticked_fact_and_an_unticked_private_fact_never_reach_the_writer"
+PRIVATE = "test_a_private_fact_he_ticked_by_itself_reaches_the_writer_and_says_it_is_private"
+PROXY = "test_the_proxy_drops_a_part_row_his_circle_no_longer_ticks"
+NOTHING = "test_no_ticked_fact_gives_the_no_draft_card_and_nothing_reaches_a_model"
+OLD = "test_an_old_policy_shares_no_fact"
+FOLD = "test_set3_folds_for_every_reader_as_signed"
+SHAPE = "test_a_set3_not_of_its_shape_releases_nothing_and_is_refused"
+LISTS = "test_a_list_of_facts_that_cannot_be_read_releases_nothing"
+SAVE = "test_a_save_signs_set3_with_its_lists_and_the_parts_names_in_one_envelope"
+BLOCKS = "test_a_blocked_set3_blocks_and_an_old_blocked_record_still_does"
 HOLDING = "test_a_question_the_shared_facts_do_not_answer_gets_no_holding_draft"
-AVAIL = "test_a_circle_sharing_only_availability_gets_no_draft_for_memory_questions"
 BLOCKED = "test_a_blocked_person_gets_only_the_polite_no_and_nothing_reaches_a_model"
 LIMITS = "test_no_daily_or_first_week_question_limit_holds_a_question_back"
+UNION = "test_someone_in_two_circles_gets_the_union_each_circle_by_its_own_lists"
 
 MUTANTS = [
+    ("a part row is checked against the union of the person's circles", "sender.py",
+     "any_circle(policy, lambda one: _part_in(key, cs, bool(never), one, rel))",
+     "_part_in(key, cs, bool(never), policy, rel)", UNION),
+    ("desk-export signs a part row through the person's first circle only (drafting)", "export.py",
+     '            if any(part_ok(one, f"edge:{key}", cs, bool(never), rel) for one in S.each(pol)):',
+     '            if part_ok(next(iter(S.each(pol))), f"edge:{key}", cs, bool(never), rel):', UNION),
     ("desk-export keeps out a fact naming someone else", "export.py",
-     "        if eff.unsorted or eff.never_out or not eff.contours or row.never:",
-     "        if eff.unsorted or eff.mentions_others or eff.never_out or not eff.contours or row.never:", RAFA),
-    ("desk-export signs a fact of a part the circle does not share", "export.py",
-     "            if any(part_ok(rel, one, cs, tier) for one in S.each(pol)):", "            if True:", NORTHWIND),
-    ("a free-form question no shared fact touches goes to the model", "core_desk.py",
-     "        if free and not self._covering(ctx, o, r):", "        if False:", NOT_NORTHWIND),
-    ("the gate reads the whole question, not what its reading says it is about", "core_desk.py",
-     '_TOKEN.findall(" ".join(text[a:b] for a, b in spans)) if len(t) >= 4}', "_TOKEN.findall(text)}", NOT_NORTHWIND),
-    ("a circle with no parts drafts a memory question", "core_desk.py",
-     "        free = self.free_form(r, o)\n", "        free = False\n", AVAIL),
-    ("a holding reply to a free-form question is shown as a draft", "core_desk.py",
+     "        cs = got[0]\n", "        cs = got[0]\n        if row.mentions_others:\n            continue\n", RAFA),
+    ("desk-export signs a fact its circles do not tick", "export.py",
+     '            if any(part_ok(one, f"edge:{key}", cs, bool(never), rel) for one in S.each(pol)):',
+     "            if True:", NOT_NORTHWIND),
+    ("a fact he unticked stays in", "ticks.py", " and ref not in off and (not private or ref in on)",
+     " and (not private or ref in on)", UNTICKED),
+    ("a private fact goes without his tick", "ticks.py", " and ref not in off and (not private or ref in on)",
+     " and ref not in off", UNTICKED),
+    ("a private fact he ticked stays out", "ticks.py", " and ref not in off and (not private or ref in on)",
+     " and ref not in off and not private", PRIVATE),
+    ("a private fact is in where its part is not ticked", "ticks.py",
+     "    return any(c in parts for c in contours) and ref not in off", "    return ref not in off", PRIVATE),
+    ("the proxy reads a fact by its part alone", "sender.py",
+     '    _need(TK.fact_in(key, cs, private, parts, policy.get("facts_off") or frozenset(),',
+     '    _need(True or TK.fact_in(key, cs, private, parts, policy.get("facts_off") or frozenset(),', PROXY),
+    ("a list of facts that cannot be read unticks nothing", "ticks.py", "    if off is None:\n        return none",
+     "    if off is None:\n        off = frozenset()", LISTS),
+    ("a set3 of any shape is read", "ticks.py", "    if not set3_ok(body) or \"blocked\" in body:",
+     "    if \"blocked\" in body:", SHAPE),
+    ("desk-core appends a set3 of any shape", "core_routes.py", "            if not TK.set3_ok(body):",
+     "            if False:", SHAPE),
+    ("a set3 Blocked does not block", "ticks.py", '"blocks": isinstance(body, dict) and "blocked" in body}',
+     '"blocks": False}', BLOCKS),
+    ("an old set2 still gives the drafter its parts", "sender.py", '"parts": {}, "blocks": TK.blocks("policy.set2"',
+     '"blocks": TK.blocks("policy.set2"', OLD),
+    ("the readers fold no set3", "sender.py", '            elif op == "policy.set3":', '            elif False:', FOLD),
+    ("a Save cannot name the parts it ticks", "core_routes.py",
+     '"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set", "auto_switch.set",\n'
+     '         "contour.name"}))',
+     '"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set", "auto_switch.set",\n'
+     '         }))', SAVE),
+    ("calendar answers come back", "core_desk.py", "CALENDAR = False", "CALENDAR = True", NOTHING),
+    ("no ticked fact still goes to the model", "core_desk.py",
+     "        if free and not (self._covering(ctx, o, r) if CALENDAR else any(",
+     "        if False and (self._covering(ctx, o, r) if CALENDAR else any(", NOTHING),
+    ("a holding reply is shown as a draft", "core_desk.py",
      '                none = free and obj["kind"] == "holding"', "                none = False", HOLDING),
     ("the card shows no quotes under a draft", "core_desk.py",
      '            out["quotes"] = sug["quotes"]', "            pass", RAFA),
     ("a question about someone else is refused", "core_desk.py",
-     '        if (parse or {}).get("about") != "owner" or intent not in R.LADDER or intent == "other":\n'
+     '        if not CALENDAR or (parse or {}).get("about") != "owner" or intent not in R.LADDER or intent == "other":\n'
      '            return no("other")',
      '        if (parse or {}).get("about") != "owner":\n            return no("about_other")\n'
-     '        if intent not in R.LADDER or intent == "other":\n            return no("other")', RAFA),
+     '        if not CALENDAR or intent not in R.LADDER or intent == "other":\n            return no("other")', RAFA),
     ("a daily question limit comes back", "core_desk.py",
      "        if self._probe(person, now, times):",
      '        if len(times) >= 5:\n            return "over_budget"\n        if self._probe(person, now, times):',

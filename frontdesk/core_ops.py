@@ -74,6 +74,7 @@ OPS = {
     "contours.set": ("release", _const("contours")),
     "policy.set": ("release", _f("policy:{}", "circle")),
     "policy.set2": ("release", _f("policy:{}", "circle")),     # the same obj: the newest of either form wins
+    "policy.set3": ("release", _f("policy:{}", "circle")),     # the one form readers read (ticks.set3_read)
     "policy.widen": ("release", _widen),
     "circle.members": ("release", _f("members:{}", "circle")),
     "circle.delete": ("release", _f("circle:{}", "circle")),
@@ -125,9 +126,10 @@ CHANGES_ROUTE = frozenset({"asker.suspend", "contours.set", "policy.widen", "wor
 # the ops a decision envelope may carry beside its decisions (one card only)
 DECISION_CHANGES = frozenset({"policy.widen", "parse.substitute", "slot.accept"})
 
-# fields of each body that name a content row by hash (the row rides in the request's `content`)
+# fields of each body that name a content row by hash (the row rides in the request's `content`); a tuple: several
 CONTENT_FIELDS = {"person.name": "name_sha", "circle.name": "name_sha", "approver.name": "name_sha",
                   "contour.name": "name_sha",
+                  "policy.set3": ("facts_off", "facts_on"),
                   "home.set": "sha", "trip.confirm": "sha", "slot.accept": "sha", "statement.mark": "sha"}
 
 

@@ -203,3 +203,11 @@ def test_a_change_that_alters_the_answer_itself_puts_the_card_back(front):
     front.gate.poll_outbound(wait_s=0)
     exchange(front)
     assert shown(front, ask_id)["state"] == "changed" and not stored(front, ask_id)
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)

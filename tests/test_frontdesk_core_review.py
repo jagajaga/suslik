@@ -1430,10 +1430,10 @@ def test_a_card_whose_days_have_no_row_waits_for_them(kit, monkeypatch):
     kit.days(kit.person, "2027-01-17", 1)
     (ask_id,) = _waiting(kit, 1)
     assert kit.card(ask_id)[0]["parts"][0]["range"] == {"from": "2027-01-20", "to": "2027-01-22"}
-    monkeypatch.setattr(kit.desk, "draft", lambda *a, **kw: pytest.fail("no row of its days is there"))
-    kit.release_run()
-    S.tick(kit.desk)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:                # its own undo: the calendar answers stay on
+        m.setattr(kit.desk, "draft", lambda *a, **kw: pytest.fail("no row of its days is there"))
+        kit.release_run()
+        S.tick(kit.desk)
     kit.days(kit.person, "2027-01-20", 3)
     S.tick(kit.desk)
     assert kit.card(ask_id)[0]["body"] is not None
@@ -3550,3 +3550,11 @@ def test_the_second_of_two_changes_signed_at_one_version_is_stale(kit, what, fir
         s, out = post(kit.signed([leaf(False)]))
         assert s == 200, out
     assert narrowed()
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)

@@ -1634,6 +1634,42 @@ person's budget or ledger. Needs the server (refused offline).
 
 ### Trust circles and policies
 
+**One circle of ticked facts (`policy.set3`).** A circle is its people and checkboxes over his facts. What follows this
+section describes the older forms (`policy.set`, `policy.set2`: levels, kinds, proposals); they are still taken from
+older builds, but the drafter reads none of them: a circle whose newest policy is an old one shares no fact, and no
+calendar answer is drafted from any circle.
+
+```json
+GET /api/v1/trust-circles → { …, "circles": [Circle],
+  "parts_count": {"ct_…": 120} }        // the gateway's: facts per part, as the listing below counts them; {} while
+                                        // graph-tools cannot be read
+Circle = { …, "policy": Policy3 | null, "blocks": false }
+          // policy: its policy.set3 body as signed; null: none yet, or only an old policy.set / policy.set2.
+          // blocks: its list blocks (a policy.set3 with `blocked`, or an old Blocked record still its newest)
+Policy3 = {"circle": "tc_…", "parts": ["ct_…"], "facts_off": "<sha256 hex>" | null, "facts_on": "<sha256 hex>" | null}
+          // Blocked: {"circle", "parts": [], "facts_off": null, "facts_on": null, "blocked": true}
+POST   /api/v1/trust-circles, PATCH /api/v1/trust-circles/:id, PUT /api/v1/trust-circles/:id/policy
+                                          take policy.set3 (body limit 1 MiB); POST and PATCH also contour.name, so a
+                                          part's name is signed with the Save that ticks it. A policy.set3 not of its
+                                          shape, or a list of facts that is not a sorted JSON list of refs: 422
+                                          bad_policy, nothing appended
+GET    /api/v1/circles/parts/:ct/facts?cursor=<c>&limit=<1..200, default 50>
+                                          → {"items": [{"ref": "edge:<uuid>", "text", "at": <unix s> | null,
+                                             "private": bool}], "more": bool, "cursor": "<c>" | null, "total": n}
+                                          newest first (the gateway's, from graph-tools; 404 no such part, 400 a bad
+                                          cursor or limit)
+```
+
+`parts` are the parts (topics) he ticks: every fact of a ticked part is in, but those in `facts_off`; a fact the
+labeller put in a never-without-asking category (money, health, beliefs, credentials: `private` in the listing) is in
+only when it is also in `facts_on`. `facts_off` and `facts_on` name content rows (sent in the request's `content`, like a
+name) whose text is a JSON array of fact refs, sorted, each once, at most 256 KiB. A fact's `ref` is `edge:<uuid>`, the
+key desk-export signs its part row under. A fact of several parts is in when one of them is ticked. A person in several
+circles gets the union of their circles' facts; a list that blocks wins. A question from someone placed in a circle,
+from a phone he confirmed, is drafted by the model from exactly those facts, whatever it asks: when none of them may be
+told to that person the card has no draft (`suggestion` `failed`, `why: "no_facts"`, worded "No answer in what you
+share. Write your own or decline."), and so does a reply the model could only hold.
+
 ```json
 GET /api/v1/trust-circles → {
   "title", "text", "empty", "words": Words,
@@ -1916,6 +1952,7 @@ otherwise the route named above.
 | askers | `root.pin` | our root fingerprint | `{}` (phase 4) | `/peers/*` |
 | release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted, kind?}]}` (`kind`: `work`, `interests`, `personal_life` or null, the registry kind the part belongs to) | C (after every contour change, and at genesis) |
 | release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto, registry?: int}` (`registry`: saved in the registry's form) | trust-circle routes |
+| release | `policy.set3` | `policy:<circle>` | `{circle, parts: [ct] (sorted, each once), facts_off: sha \| null, facts_on: sha \| null}`, plus `blocked: true` (with `parts: []` and both null) for a circle that blocks; `facts_off` / `facts_on` name content rows of sorted JSON lists of fact refs (`edge:<uuid>`). The only policy the drafter reads (see "One circle of ticked facts") | trust-circle routes |
 | release | `policy.set2` | `policy:<circle>` | `{circle, kinds: {kind: level \| "ask" \| "never"}, parts: {ct: level}, registry: int}`, plus `blocked: true` for a circle that blocks (every kind `ask`/`off`/`never`, `parts: {}`; with anything ticked 422 `bad_policy`; no other circle carries the key) (the levels themselves; every reader derives the intents and contours by frontdesk/circle_parts.json and the newest `contours.set`, `ticks.derive`; the newest of it and `policy.set` is the circle's policy) | trust-circle routes |
 | release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions ("add …?": `once: true` only), C (`void: true` only: removes one remembered before) |
 | release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | trust-circle routes, people, C |

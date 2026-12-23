@@ -34,23 +34,17 @@ HELD = "test_no_suggestion_for_the_owner_alone_or_a_held_ask"
 HOLD = "test_a_person_under_a_probe_hold_gets_no_draft"
 TIMES = "test_no_clock_time_reaches_the_writer_even_for_a_person_told_hours"
 THREE = "test_new_facts_draft_again_at_most_three_times"
-WAITS = "test_a_suggestion_waits_for_the_reading_and_reads_at_most_two_weeks"
+WAITS = "test_a_suggestion_waits_for_the_reading"
 FORGED = "test_desk_core_shows_no_draft_that_is_not_the_proxys_for_this_ask"
 SLOW = "test_a_draft_sent_and_not_answered_in_time_counts_against_its_ask"
 BUSY = "test_the_same_draft_asked_for_while_it_is_written_is_busy"
 LOST = "test_a_draft_desk_core_did_not_receive_is_not_lost"
-GAP = "test_a_draft_due_at_his_midnight_waits_for_his_rows_and_spends_no_try"
-NIGHT = "test_his_midnight_is_not_new_facts_and_keeps_the_ready_draft"
-GONE = "test_a_day_row_gone_is_not_new_facts"
 READY = "test_a_ready_draft_stays_for_a_later_one_that_failed"
 UNCITED = "test_a_draft_that_tells_more_than_it_cites_is_withdrawn_with_what_it_was_written_from"
-HOLDING = "test_a_holding_reply_that_cites_nothing_is_withdrawn_too"
 UNREADABLE = "test_a_card_is_signed_though_the_drafts_facts_cannot_be_read"
 OFFSWITCH = "test_each_model_is_sent_the_off_switch_it_takes_and_effort_high_or_below"
-WORDS = "test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn"
-UNTICKED = "test_a_ready_draft_whose_days_he_no_longer_shares_is_withdrawn_after_the_third"
-GAP_POLICY = "test_in_his_midnight_gap_a_ready_draft_stays_only_under_the_same_policy"
-FOUND = "test_a_found_trip_reaches_the_writer_outside_the_lead_time_only"
+WORDS = "test_a_ready_draft_whose_facts_he_no_longer_shares_is_withdrawn"
+UNTICKED = "test_a_ready_draft_whose_facts_he_unticks_is_withdrawn_after_the_third"
 READING = "test_a_draft_reads_only_the_proxys_own_reading_of_that_very_ask"
 
 # (what breaks, file, text, replacement, the test that must fail)
@@ -139,21 +133,8 @@ MUTANTS = [
     ("a draft is written before the reading", "core_desk.py",
      "            if drafts and not self._settled(r, o):\n                continue", "            if False:\n                continue",
      WAITS),
-    ("the writer reads more than two weeks", "core_desk.py",
-     "CONTEXT_DAYS, CONTEXT_FIRST_DAYS, CONTEXT_QUOTES = 14, 7, 20", "CONTEXT_DAYS, CONTEXT_FIRST_DAYS, CONTEXT_QUOTES = 30, 7, 20",
-     WAITS),
     ("a paused draft is asked for at every pass", "core_desk.py",
      "next_at=self.clock() + READ_AGAIN_MS[min(tries - 1, len(READ_AGAIN_MS) - 1)])", "next_at=self.clock())", PAUSED),
-    # desk-core: his midnight (the rows' gap, the window moving on) and a ready draft
-    ("a draft is written while his rows are signed again", "core_desk.py",
-     'if not ctx["current"]:                                     # wait', "if False:  # wait", GAP),
-    ("the rows' gap is taken for facts", "core_desk.py", "current = not (days_out and (manifest is None",
-     "current = True or not (days_out and (manifest is None", GAP),
-    ("new facts are looked for in the rows' gap", "core_desk.py", 'return ctx["current"] and facts_changed(',
-     "return facts_changed(", NIGHT),
-    ("his days moving on are new facts", "core_desk.py",
-     '        elif inside(new["spans"].get(i), old.get("window")):', "        else:", NIGHT),
-    ("a day row gone is new facts", "core_desk.py", 'not i.startswith("d:") and ', "", GONE),
     # desk-core: a ready draft only while the facts it used may still be told as it says
     ("desk-core takes the rows unchecked by the policy as it is now", "core_desk.py",
      '                obj = SND.check_draft_row(x, person, policy, rel, heads, (store.export_head or {}).get("obj"),\n'
@@ -166,10 +147,8 @@ MUTANTS = [
     ("only the days it was written from are checked again", "core_desk.py",
      '            if i.startswith("d:") and (first is None or', '            if not i.startswith("d:") or (first is None or',
      UNCITED),
-    ("a day of his past withdraws a draft", "core_desk.py", 'i.rsplit(":", 1)[1] < first):', 'i.rsplit(":", 1)[1] < "0"):',
-     NIGHT),
     ("a draft keeps nothing of what it was written from", "core_desk.py", 'given=dict(ctx["checked"]), ready_at',
-     "given={}, ready_at", HOLDING),
+     "given={}, ready_at", UNCITED),
     ("the card shows a ready draft its facts no longer back", "core_desk.py",
      '            if not still:\n                return {"state": "failed", "why": "changed", "signed": None}',
      '            if False:\n                return {"state": "failed", "why": "changed", "signed": None}', UNTICKED),
@@ -179,17 +158,8 @@ MUTANTS = [
     ("a card cannot be signed while the release store cannot be read", "core_desk.py",
      "                still = self._facts_still(r, o, sug)\n            except Exception:",
      "                still = self._facts_still(r, o, sug)\n            except ZeroDivisionError:", UNREADABLE),
-    ("in the rows' gap a ready draft stays whatever the policy", "core_desk.py",
-     '            return sug.get("policy") == ctx["policy"]', "            return True", GAP_POLICY),
     ("desk-core asks for drafts without end", "core_desk.py", 'sug.get("n", 0) < DRAFTS_PER_ASK and', "True and",
      THREE),
-    # a found trip's lead time counts from the manifest's `from` (his today), in the proxy and in desk-core
-    ("the proxy checks a found trip with no today", "llmproxy.py",
-     'told = {"trips": [], "from": manifest["from"]} if manifest is not None else {"trips": []}',
-     'told = {"trips": []}', FOUND),
-    ("desk-core checks a found trip with no today", "core_desk.py",
-     'told = {"trips": [], "from": manifest["obj"]["from"]} if manifest else {"trips": []}',
-     'told = {"trips": []}', FOUND),
     # the reading desk-core names for an automatic circle's draft (review #265, round 3)
     ("the proxy reads a reading of another ask", "llmproxy.py",
      'SND._need(o.get("k") == "parse" and o.get("ask_sha256") == h and o.get("asker") == who["asker"], "parse")',

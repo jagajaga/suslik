@@ -18,15 +18,13 @@ For every person with a quote intent allowed, and every statement or quotable fa
 - With a phase-5 keyring socket configured, each fact is unwrapped through `POST /v1/unwrap` (PROTOCOL.md §12) and a
   refused item is skipped.
 
-**Part rows** (`k: "part"`), for a person whose circle was signed with `policy.set2` only: each fact of his memory
-the labeller sorted (labels/labels.db, the owner's definitions defs/defs.json, by graph-tools/contours.py's own rule:
-sorted, no never_out part; it may name other people), whose every part is on in that circle at a level whose `facts` tier
-(frontdesk/circle_parts.json, ticks.facts_of) is at least the fact's tier, and that touches no category of the
-never-without-asking list. A fact of an automatic part (graph-tools/contour_parts.py) whose source has no floor he
-confirmed is read as having none: the part he ticked, its signed name and kind, and the tier and never checks decide.
-Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a draft
-from it goes only with the owner's approval of that answer. At most PART_ROWS a person, the newest first. A part in
-separate storage gives none.
+**Part rows** (`k: "part"`), for a person in a circle signed with `policy.set3`: each fact of his memory the
+labeller sorted (labels/labels.db, the owner's definitions defs/defs.json, by graph-tools/contours.py's own rule,
+`part_fact`: sorted, no never_out part; it may name other people) that one of the person's circles ticks
+(ticks.fact_in: a part of it ticked, the fact not in its facts_off, and a private one, of a never-without-asking
+category, only when in its facts_on). Not a quote: the drafter alone reads it (the senders refuse it in an answer), so a
+draft from it goes only with the owner's approval of that answer. At most PART_ROWS a person, the newest first. A part
+in separate storage gives none.
 
 Layout written (frontdesk/core_release.py reads it): release/<person>/quotes/<sha256(id)>.json,
 release/<person>/parts/<sha256(id)>.json, release/<person>/manifest.json, release-head/head.json, digest/export/.
@@ -34,7 +32,6 @@ release/<person>/parts/<sha256(id)>.json, release/<person>/manifest.json, releas
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import hashlib
 import http.client
 import importlib.util
@@ -236,16 +233,16 @@ def quote_ok(rel: S.ReleaseState, person: str, one: dict, m: dict, for_fact: boo
         and rel.receives(person, m["receivers"], m["seq"], m["contours"], one.get("circle"))
 
 
-def part_ok(rel: S.ReleaseState, one: dict, cs: list, tier: int) -> bool:
-    """A fact of these parts at this tier through ONE circle: every part on in that circle, at a level whose facts
-    tier reaches it (sender.check_part_row checks the same)."""
-    parts = one.get("parts") or {}
-    return all(c in parts and rel.contour_ok(c) and TK.facts_of(rel.contours[c].get("kind"), parts[c]) >= tier
-               for c in cs)
+def part_ok(one: dict, ref: str, cs: list, private: bool, rel: S.ReleaseState) -> bool:
+    """A fact through ONE circle: every part of it still shareable, and its policy.set3 ticks it (ticks.fact_in;
+    sender.check_part_row checks the same)."""
+    parts = {c for c in one.get("parts") or {} if rel.contour_ok(c)}
+    return all(rel.contour_ok(c) for c in cs) and TK.fact_in(
+        ref, cs, private, parts, one.get("facts_off") or frozenset(), one.get("facts_on") or frozenset())
 
 
 def part_people(rel: S.ReleaseState) -> dict:
-    """Everyone in a circle signed with policy.set2 that has a part on: person -> policy."""
+    """Everyone in a circle signed with policy.set3 that has a part ticked: person -> policy."""
     out = {}
     for circle, ppl in rel.members.items():
         for p in ppl:
@@ -260,37 +257,35 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
     defs, rows, at = labels
     owner_lang = (rel.owner or {}).get("lang") or "en"
     episodes = {k: r for (kind, k), r in rows.items() if kind == "episode"}
-    # A fact of an automatic part (graph-tools/contour_parts.py, by "auto") is not held back for a source whose floor he
-    # never confirmed: it is read as no floor. It still goes only through a part he ticked in a circle, under the name
-    # and kind he signed, at a tier that part's level allows, and never with a never category (money, health, beliefs,
-    # credentials). A floor he did set, or one a deleted part unconfirmed again, stays as the labeller reads it. The
-    # owner: "no-one will label anything, do that automatically".
-    srcs = {s for r in rows.values() for s in (r.source or "").split("+") if s}
-    auto_defs = dataclasses.replace(defs, floors={**{s: [] for s in srcs}, **defs.floors})
-    ok = []                                       # (when, key, text, contours, tier): what any circle could take
+    # A fact of an automatic part (graph-tools/contour_parts.py) is not held back for a source whose floor he never
+    # confirmed: it is read as no floor (C.release_defs). It goes only through a circle whose policy.set3 ticks it: a
+    # part of it ticked, the fact not unticked, and a private one (a never-without-asking category: money, health,
+    # beliefs, credentials) only where he ticked it by itself. A fact that names someone else is kept: "Where do you
+    # know Dana from?" is answered from what his circles share (the owner, 2026-12-21). A part row goes only to the
+    # drafter, and its draft only with his approval.
+    auto_defs = C.release_defs(defs, rows.values())
+    ok = []                                       # (when, key, text, contours, tier, never)
     for (kind, key), row in rows.items():
         f = facts.get(key)
-        if kind != "edge" or f is None or row.tier is None or row.never is None:
+        if kind != "edge" or f is None:
             continue
         text = f["text"]
-        eff = C.effective(row, auto_defs if row.by == AUTO else defs, episodes, C.sha256(text))
-        # a fact that names someone else is kept: "Where do you know Dana from?" is answered from the parts his
-        # circles share (the owner, 2026-12-21). A part row goes only to the drafter, and its draft only with his
-        # approval; the labeller's never categories (money, health, beliefs, credentials) still keep a fact out
-        if eff.unsorted or eff.never_out or not eff.contours or row.never:
-            continue                              # unsorted, never shared, or on the never list
-        if any(c in separate for c in eff.contours) or not CN.is_canonical(text, (owner_lang,)):
+        got = C.part_fact(row, defs, auto_defs, episodes, C.sha256(text))
+        if got is None:
             continue
-        ok.append((-int(at.get(key) or 0), key, text, sorted(eff.contours), row.tier))
+        cs = got[0]
+        if any(c in separate for c in cs) or not CN.is_canonical(text, (owner_lang,)):
+            continue
+        ok.append((-int(at.get(key) or 0), key, text, cs, row.tier, sorted(row.never)))
     ok.sort()
     out = {}
     for person, pol in part_people(rel).items():
         mine = []
-        for _, key, text, cs, tier in ok:
-            if any(part_ok(rel, one, cs, tier) for one in S.each(pol)):
+        for _, key, text, cs, tier, never in ok:
+            if any(part_ok(one, f"edge:{key}", cs, bool(never), rel) for one in S.each(pol)):
                 mine.append({"v": 1, "k": "part", "id": f"p:{person}:edge:{key}", "person": person,
-                             "key": f"edge:{key}", "contours": cs, "tier": tier, "never": [], "text": text,
-                             "sha256": C.sha256(text)})
+                             "key": f"edge:{key}", "contours": cs, "tier": tier, "never": never,
+                             "private": bool(never), "text": text, "sha256": C.sha256(text)})
             if len(mine) >= PART_ROWS:
                 break
         out[person] = mine

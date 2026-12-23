@@ -108,6 +108,7 @@ class State:
     positions: dict = field(default_factory=dict)        # chain -> {head hex: seq}
     versions: dict = field(default_factory=dict)         # (chain, obj) -> version
     approvers_ts: int | None = None    # the newest env.ts on the approvers chain: when each of its records takes effect
+    dir: str = ""                      # the circles directory it was read from: its content rows (policy.set3 lists)
 
     def approvers_at(self, ts: int) -> int:
         """When an approvers change signed at `ts` takes effect: the newest time the chain has seen, its own
@@ -387,7 +388,7 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
     g, graw = load_genesis(circles_dir)
     gh = P.fingerprint(graw)
     st = State(genesis=g, fingerprint=gh, recovery_pub=g["recovery_pub"],
-               audit_gens=[{"seq": 0, "pub": g["audit_pub"], "rotation": None}])
+               audit_gens=[{"seq": 0, "pub": g["audit_pub"], "rotation": None}], dir=circles_dir)
     for a in g["approvers"]:
         st.approvers[a["key"]] = Approver(a["key"], a["pub"], a["kind"], (0,), a.get("agree_sha256", ""),
                                           added_ms=g["ts"])

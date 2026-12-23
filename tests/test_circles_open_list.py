@@ -100,3 +100,11 @@ def test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_li
     assert listed(front)[a]["decided"]["state"] == "suspended"
     front.desk.db.x("UPDATE decisions SET state='queued', kind='auto' WHERE ask=?", a)
     assert a not in listed(front) and a in listed(front, "closed")
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)

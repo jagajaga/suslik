@@ -423,14 +423,18 @@ def owner_router(desk: Desk) -> Router:
                 continue
             auto = {i: on for (tc, i), on in v.auto.items() if tc == cid}
             members = c.get("members") or []
-            out.append({"id": cid, "members": members, "policy": c.get("policy"),
+            # `policy`: its policy.set3 body as signed, or null (none yet, or an old form, which shares no fact);
+            # `blocks`: its list blocks (a policy.set3 with `blocked`, or an old Blocked record still its newest)
+            old = None if c.get("set3") else c.get("policy")
+            out.append({"id": cid, "members": members, "policy": c.get("policy") if c.get("set3") else None,
+                        "blocks": bool((rel.policies.get(cid) or {}).get("blocks")),
                         # `blocked`: those of its people on a list that blocks (sender.blocked_by), who get
                         # nothing from this circle either, its automatic answers included: the app shows each with
                         # `circle.member.blocked` ({circle}: the blocking lists' names) instead of as a member
                         "blocked": _blocked_members(rel, members, cid),
                         "urgent": bool(c.get("urgent")), "budgets": v.budgets.get(cid),
-                        "auto": S.auto_rows(desk, cid), "ticks": TK.ticks_of(c.get("policy"), auto),
-                        "form": TK.form_of(c.get("policy"), auto, v.contours)})
+                        "auto": S.auto_rows(desk, cid), "ticks": TK.ticks_of(old, auto),
+                        "form": TK.form_of(old, auto, v.contours)})
         named = [{"id": k, "never_out": bool(c.get("never_out")), "quotable_ok": bool(c.get("quotable_ok")),
                   "kind": TK.part_kind(k, v.contours),
                   "name_sha": v.contour_names.get(k)}      # his signed name's hash (op contour.name); null: none yet
@@ -492,7 +496,27 @@ def owner_router(desk: Desk) -> Router:
                 pol = TK.derive(b, v.contours) if TK.readable(b, v.contours) else {}
         return pol.get("intents") or {}
 
+    def _set3_ok(checked) -> None:
+        """Each policy.set3 every reader reads as signed (ticks.set3_ok), each of its lists of facts a sorted JSON
+        list of refs: one they could not read would release nothing."""
+        sent = {P.hx(raw): P.dcbor_decode(raw)["text"] for _, raw in checked.get("content") or []}
+        for i in checked["changes"]:
+            if i["leaf"]["op"] != "policy.set3":
+                continue
+            body = i["leaf"]["body"]
+            if not TK.set3_ok(body):
+                raise HttpError(422, "bad_policy", "a policy.set3 body is {circle, parts, facts_off, facts_on}: its "
+                                "parts sorted, each once; `blocked: true` only with nothing ticked")
+            for h in (body["facts_off"], body["facts_on"]):
+                try:
+                    text = sent[h] if h in sent else CH.load_content(desk.dir, h) if h is not None else None
+                except (CH.ChainError, P.ProtoError, OSError, ValueError):
+                    text = None
+                if h is not None and TK.refs_of(text) is None:
+                    raise HttpError(422, "bad_policy", "a list of facts is a sorted JSON list of fact refs")
+
     def _apply_with_auto(b, checked) -> dict:
+        _set3_ok(checked)
         # a policy.set2 every reader reads as signed, or none: one it cannot read would release nothing
         set2 = [i["leaf"]["body"] for i in checked["changes"] if i["leaf"]["op"] == "policy.set2"]
         if set2 and not all(TK.readable(b2, desk.view().contours) for b2 in set2):
@@ -510,8 +534,8 @@ def owner_router(desk: Desk) -> Router:
     # a new circle: its name, ticks and people, and its answers switches, under one signature
     def new_circle(req):
         b = _body(req)
-        checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set", "policy.set2", "circle.members",
-                                                     "auto_switch.set"}))
+        checked = desk.verify_envelope(b, frozenset({"circle.name", "policy.set", "policy.set2", "policy.set3",
+                                                     "circle.members", "auto_switch.set", "contour.name"}))
         # its switches are the new circle's: the one circle this envelope names
         named = [i["leaf"]["body"].get("circle") for i in checked["changes"] if i["leaf"]["op"] == "circle.name"]
         if len(named) != 1:
@@ -525,6 +549,8 @@ def owner_router(desk: Desk) -> Router:
             b = _body(req)
             checked = desk.verify_envelope(b, frozenset(ops))
             for i in checked["changes"]:
+                if i["leaf"]["op"] == "contour.name":        # a topic's name, signed with the Save that ticks it
+                    continue
                 if i["leaf"]["body"].get("circle", i["leaf"]["body"].get("scope")) != req["params"]["id"]:
                     raise HttpError(400, "bad_leaf", "a leaf names another circle")
             _auto_leaves(checked, {req["params"]["id"]})
@@ -532,10 +558,11 @@ def owner_router(desk: Desk) -> Router:
         return h
     # Save on a circle: its name, ticks, people, limits and answers switches, under one signature
     add("PATCH", "/v1/trust-circles/:id", _for_circle(
-        {"circle.name", "policy.set", "policy.set2", "circle.members", "budgets.set", "auto_switch.set"}))
+        {"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set", "auto_switch.set",
+         "contour.name"}))
     add("DELETE", "/v1/trust-circles/:id", _for_circle({"circle.delete"}))
     add("PUT", "/v1/trust-circles/:id/members", _for_circle({"circle.members"}))
-    add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set", "policy.set2"}))
+    add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set", "policy.set2", "policy.set3"}))
 
     def auto_get(req):
         w = words(_lang(desk))

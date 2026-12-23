@@ -438,3 +438,49 @@ test('the app\'s proposed circles come with the people graph-tools and desk-core
   assert.deepEqual(r.json(), { title: 'T', people_known: true, proposals: [{ id: 'pp_ct_job1', part: 'ct_job1',
     people: [{ id: 'pe_AAAAAAAA', facts: 3, why: { key: 'proposal.people.why', part: 'ct_job1' } }] }] });
 });
+
+test('a part\'s facts and the parts\' counts come from graph-tools, through the owner\'s circles routes', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-'));
+  fs.writeFileSync(path.join(tmp, 'desk.bearer'), 'gw-desk-bearer\n');
+  fs.writeFileSync(path.join(tmp, 'circles.bearer'), 'gw-circles-bearer\n');
+  const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
+  const toTools = [];
+  const page = { items: [{ ref: 'edge:u1', text: 'Alex plays tennis on Sundays', at: 1800000000, private: false }], more: true, cursor: '1800000000:u1', total: 3 };
+  let toolsDown = false;
+  const contours = new Contours({ dir: '', graphTools: 'http://graph-tools:8000', bearerFile: path.join(tmp, 'circles.bearer'),
+    fetchImpl: async (url, init) => {
+      toTools.push({ url, method: init.method, auth: init.headers.authorization });
+      if (toolsDown) throw new TypeError('fetch failed');
+      const u = new URL(url);
+      if (u.pathname === '/circles/part-counts') return { ok: true, status: 200, json: async () => ({ parts_count: { ct_tennis: 3 } }) };
+      if (u.pathname === '/circles/part-facts/ct_gone') return { ok: false, status: 404, json: async () => ({ error: 'no such part' }) };
+      return { ok: true, status: 200, json: async () => page };
+    } });
+  const circlesDesk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'desk.bearer'),
+    fetchImpl: async (url) => ({ status: 200, json: async () => ({ path: new URL(url).pathname, circles: [] }) }) });
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const auth = new Auth({ db, config });
+  auth.setPassword('owner password 123');
+  auth.setTotpSecret(SECRET);
+  const app = buildServer({ config, auth, bridge: new Bridge({ store, oc: new FakeOpenClaw(), config }), store, circlesDesk, contours });
+  const login = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
+  const h = { authorization: `Bearer ${login.json().token}` };
+  const circles = await app.inject({ method: 'GET', url: '/api/v1/trust-circles', headers: h });
+  assert.equal(circles.statusCode, 200, circles.body);
+  assert.deepEqual(circles.json(), { path: '/v1/trust-circles', circles: [], parts_count: { ct_tennis: 3 } });
+  const facts = await app.inject({ method: 'GET', url: '/api/v1/circles/parts/ct_tennis/facts?cursor=1800000000%3Au0&limit=2', headers: h });
+  assert.equal(facts.statusCode, 200, facts.body);
+  assert.deepEqual(facts.json(), page);
+  assert.deepEqual(toTools.slice(-1), [{ url: 'http://graph-tools:8000/circles/part-facts/ct_tennis?cursor=1800000000%3Au0&limit=2',
+    method: 'GET', auth: 'Bearer gw-circles-bearer' }]);
+  const n = toTools.length;
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/circles/parts/ct_tennis/facts?limit=500', headers: h })).statusCode, 400);
+  assert.equal(toTools.length, n);                                       // refused before graph-tools is asked
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/circles/parts/ct_gone/facts', headers: h })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/circles/parts/ct_tennis/facts' })).statusCode, 401);
+  // graph-tools down: the circles still come, with no counts; the facts say memory cannot be reached
+  toolsDown = true;
+  assert.deepEqual((await app.inject({ method: 'GET', url: '/api/v1/trust-circles', headers: h })).json().parts_count, {});
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/circles/parts/ct_tennis/facts', headers: h })).statusCode, 503);
+});

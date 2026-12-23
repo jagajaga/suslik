@@ -1,28 +1,40 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Suslik answers any question that fits the circle (the owner, 2026-12-21: "suslik must answer on any question that
-fits the circle"). A circle shares topic parts (contours: "Tennis", "Northwind budgets"); a question of any kind, about
-the owner or about someone else, is drafted from the facts of the parts the person's circles share: his memory and
-the facts taken from his mail, sorted into those parts. Nothing of a part they do not share reaches the writer. A
-question no shared fact touches gets a card with no draft, and nothing goes to the model. Blocked still wins. No
-per-day question limit holds a question back. Invented names, ids and keys only."""
+"""One circle of ticked facts (the owner, 2026-12-23: "user can ask me anything, AI writes answer, I accept, it's sent.
+circle contains only checkboxes for facts in my memgraph"). A circle signs policy.set3: the parts (topics) it ticks,
+the facts of those parts he unticked (facts_off), and the private facts he ticked by themselves (facts_on). A question of
+any kind, about the owner or someone else, is drafted from exactly those facts: nothing of a part not ticked, no fact he
+unticked and no private fact he did not tick reaches the writer. No ticked fact may be told: a card with no draft, and
+nothing goes to the model. Blocked still wins. Invented names, ids and keys only."""
 import json
 import os
 import sqlite3
 
 import pytest
 
+import chains as CH
+import core_fold as F
+import core_routes as CR
 import export as EX
 import frontdesk_core_kit as K
+import proto as P
+import sender as SND
 import ticks as TK
 from test_frontdesk_drafter import ANSWER, Model, asked_card, d, w  # noqa: F401  (fixtures)
 
 TENNIS = "Alex plays tennis with Rafa at the Belem club on Sundays."               # names someone else
 TENNIS_MAIL = "An email from the Belem club confirms the tennis court booking for Sunday."
 NORTHWIND = "The Northwind budget for the 2027 platform team is approved."
-FACTS = {"u1": (TENNIS, "ct_tennis", "chats", 1), "u2": (TENNIS_MAIL, "ct_tennis", "gmail", 0),
-         "u3": (NORTHWIND, "ct_northwind", "gmail", 0)}
+COACH = "Alex had a lesson with the tennis coach at the Belem club on Thursday."   # one he unticks
+DUES = "Alex paid the Belem tennis club 900 euros in yearly dues."                 # private: money
+# key -> (text, part, source, names someone else, never categories)
+FACTS = {"u1": (TENNIS, "ct_tennis", "chats", 1, []), "u2": (TENNIS_MAIL, "ct_tennis", "gmail", 0, []),
+         "u3": (NORTHWIND, "ct_northwind", "gmail", 0, []), "u4": (COACH, "ct_tennis", "chats", 0, []),
+         "u5": (DUES, "ct_tennis", "gmail", 0, ["money"])}
 OTHER = {"asks": [{"intent": "other", "range": None, "slot": None, "topic": None}], "about": "owner", "lang": "en"}
 ABOUT_RAFA = {**OTHER, "about": "someone_else"}
+DAYS = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-20"}, "slot": None,
+                  "topic": None}], "about": "owner", "lang": "en"}
+NO_ANSWER = "No answer in what you share. Write your own or decline."
 
 
 @pytest.fixture
@@ -54,11 +66,12 @@ def p(d, monkeypatch):
     con.executemany("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
                     "states_detail, source, labelled_at) VALUES ('event', ?, '', ?, ?, ?, '{}', 0, ?, 0, 'calendar', 1)",
                     [(k, cs, by, conf, mo) for k, cs, conf, mo, by in events])
-    for i, (key, (text, part, source, others)) in enumerate(FACTS.items()):
+    for i, (key, (text, part, source, others, never)) in enumerate(FACTS.items()):
         con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
                     "states_detail, source, episodes, at, labelled_at, tier, never) VALUES ('edge', ?, ?, ?, 'model', "
-                    "0.9, ?, 0, ?, 0, ?, '[]', ?, 1, 1, '[]')",
-                    (key, C.sha256(text), json.dumps([[part, 0.9]]), json.dumps({part: 1}), others, source, i))
+                    "0.9, ?, 0, ?, 0, ?, '[]', ?, 1, 1, ?)",
+                    (key, C.sha256(text), json.dumps([[part, 0.9]]), json.dumps({part: 1}), others, source, i,
+                     json.dumps(never)))
     con.commit()
     con.close()
     with open(os.path.join(kit.dir, "defs", "defs.json"), "w", encoding="utf-8") as f:
@@ -71,11 +84,27 @@ def p(d, monkeypatch):
     return kit, proxy, model, calls
 
 
-def share(kit, parts: dict, blocked: bool = False):
-    """The person's circle signed with policy.set2: these parts on, his days at free/busy, nothing else."""
-    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", TK.set2_body(kit.circle, {
-        "levels": {} if blocked else {"availability": 1}, "parts": parts, **({"blocked": True} if blocked else {})},
-        {c: {"kind": k} for c, k in (("ct_tennis", "interests"), ("ct_northwind", "work"))}))
+def content(kit, text: str) -> str:
+    """A salted content row in log/content/, as desk-core writes the rows a request sends: its hash."""
+    h, raw = CH.content_row(text)
+    CH.write_atomic(os.path.join(kit.dir, "log", "content", f"{h}.cbor"), raw)
+    return h
+
+
+def refs_row(kit, keys) -> str | None:
+    """A facts_off / facts_on content row: the facts' refs, sorted, as a JSON list; None for no list."""
+    return content(kit, json.dumps(sorted(f"edge:{k}" for k in keys))) if keys else None
+
+
+def set3(kit, parts=(), off=(), on=(), blocked=False) -> dict:
+    return {"circle": kit.circle, "parts": sorted(parts), "facts_off": refs_row(kit, off),
+            "facts_on": refs_row(kit, on), **({"blocked": True} if blocked else {})}
+
+
+def share(kit, parts=(), off=(), on=(), blocked=False):
+    """The person's circle signed with policy.set3: these parts ticked, these facts unticked (off), these private facts
+    ticked (on); then the signers' next run."""
+    kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}", set3(kit, parts, off, on, blocked))
     kit.clock.t += 120_000
     kit.release_run()
 
@@ -97,66 +126,236 @@ def drafted(kit, model, text, parse, answer=None, topic=None):
 
 def test_a_tennis_circle_answers_where_he_knows_rafa_from_its_memory_and_mail_and_shows_the_quotes(p):
     kit, proxy, model, calls = p
-    share(kit, {"ct_tennis": 1})
+    share(kit, ["ct_tennis"])
     card, system = drafted(kit, model, "Where do you know Rafa from?", ABOUT_RAFA,
                            {**ANSWER, "text": "We play tennis together at the Belem club on Sundays.", "used": ["p1"]},
                            topic="Rafa")
-    assert system is not None and TENNIS in system and TENNIS_MAIL in system
+    assert system is not None and TENNIS in system and TENNIS_MAIL in system and COACH in system
     assert NORTHWIND not in system and "Northwind" not in json.dumps(calls)        # the writer's whole input
+    assert DUES not in json.dumps(calls)                                          # private: not ticked by itself
+    assert "] Day " not in system and "[d1]" not in system.split("Facts about the owner")[-1]   # no calendar
     assert {p["reason"] for p in card["parts"]} == {"other"}                       # no about_other refusal
     s = card["suggestion"]
     assert s["state"] == "ready" and s["signed"]["obj"]["kind"] == "answer"
-    assert len(s["quotes"]) == 1 and s["quotes"][0]["text"] in (TENNIS, TENNIS_MAIL)   # what the draft tells
+    assert len(s["quotes"]) == 1 and s["quotes"][0]["text"] in (TENNIS, TENNIS_MAIL, COACH)   # what the draft tells
 
 
 def test_a_tennis_circle_does_not_answer_a_northwind_budget_question(p):
     kit, proxy, model, calls = p
-    share(kit, {"ct_tennis": 1})
+    share(kit, ["ct_tennis"])
     card, system = drafted(kit, model, "Find me the email about the Northwind budget for 2027", OTHER,
+                           {**ANSWER, "kind": "holding", "text": "Let me come back to you on that.", "used": []},
                            topic="Northwind budget")
-    assert system is None and calls == []                                         # nothing went to the model
+    assert system is not None and NORTHWIND not in json.dumps(calls)              # a part not ticked: never read
     assert card["suggestion"] == {"state": "failed", "why": "no_facts", "signed": None}
     assert card["parts"][0]["status"] == "no_draft"
 
 
-def test_a_northwind_circle_answers_the_budget_email_question_and_not_the_tennis_one(p):
+def test_an_unticked_fact_and_an_unticked_private_fact_never_reach_the_writer(p):
+    """Tennis ticked, the coach lesson unticked (facts_off), the club dues (private: money) never ticked by itself:
+    neither reaches the writer, nor the Northwind fact of a part not ticked; the rest of Tennis does."""
     kit, proxy, model, calls = p
-    share(kit, {"ct_northwind": 1})
-    card, system = drafted(kit, model, "Find me the email about the Northwind budget for 2027", OTHER,
-                           {**ANSWER, "text": "The 2027 platform budget is approved.", "used": ["p1"]},
-                           topic="Northwind budget")
-    assert system is not None and NORTHWIND in system
-    assert TENNIS not in json.dumps(calls) and TENNIS_MAIL not in json.dumps(calls)
-    assert card["suggestion"]["state"] == "ready" and [q["text"] for q in card["suggestion"]["quotes"]] == [NORTHWIND]
-    n = len(model.bodies)
-    card, system = drafted(kit, model, "Who do you play tennis with on Sundays?", OTHER, topic="tennis")
-    assert system is None and len(model.bodies) == n
-    assert card["suggestion"]["why"] == "no_facts"
+    share(kit, ["ct_tennis"], off=["u4"])
+    card, system = drafted(kit, model, "What do you do at the Belem club?", OTHER)
+    assert system is not None and TENNIS in system and TENNIS_MAIL in system
+    everything = json.dumps(calls) + json.dumps(model.bodies)
+    for leak in (COACH, DUES, NORTHWIND):
+        assert leak not in everything
+    # nor are they signed for this person at all (desk-export's part rows)
+    from core_release import ReleaseStore
+    rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
+    assert sorted(r["obj"]["key"] for r in rows) == ["edge:u1", "edge:u2"]
+
+
+def test_a_private_fact_he_ticked_by_itself_reaches_the_writer_and_says_it_is_private(p):
+    kit, proxy, model, calls = p
+    share(kit, ["ct_tennis"], on=["u5"])
+    card, system = drafted(kit, model, "How much are the club dues?", OTHER)
+    assert system is not None and DUES in system and NORTHWIND not in system
+    from core_release import ReleaseStore
+    rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
+    (dues,) = [r["obj"] for r in rows if r["obj"]["key"] == "edge:u5"]
+    assert dues["private"] is True and dues["never"] == ["money"]
+    # ticked by itself but its part not ticked: still out
+    share(kit, ["ct_northwind"], on=["u5"])
+    card, system = drafted(kit, model, "How much are the club dues, again?", OTHER)
+    assert system is not None and DUES not in system and NORTHWIND in system
+    rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
+    assert sorted(r["obj"]["key"] for r in rows) == ["edge:u3"]
+
+
+def test_someone_in_two_circles_gets_the_union_each_circle_by_its_own_lists(p):
+    """Circles are equal selections of facts. Someone in a tennis circle (the coach lesson unticked, the dues ticked
+    by themselves) and a Northwind circle gets what each one ticks, every fact by the lists of the circle it comes
+    through: the dues through the tennis circle alone, the coach lesson through neither."""
+    kit, proxy, model, calls = p
+    share(kit, ["ct_tennis"], off=["u4"], on=["u5"])
+    work = "tc_BBBBBBBB"
+    kit.owner.commit("release", "circle.members", f"members:{work}", {"circle": work, "people": [kit.person]})
+    kit.owner.commit("release", "policy.set3", f"policy:{work}", {
+        "circle": work, "parts": ["ct_northwind"], "facts_off": None, "facts_on": None})
+    kit.clock.t += 120_000
+    kit.release_run()
+    from core_release import ReleaseStore
+    store = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock())
+    rows = store.parts(kit.person)
+    assert sorted(r["obj"]["key"] for r in rows) == ["edge:u1", "edge:u2", "edge:u3", "edge:u5"]
+    rel = SND.release_state(kit.owner.state())
+    pol, head = rel.policy_for(kit.person), store.export_head["obj"]
+    for r in rows:                              # the proxy's own check takes each one, through its own circle
+        SND.check_part_row(r, kit.person, pol, rel, head, kit.clock())
+    card, system = drafted(kit, model, "How much are the club dues, and is the Northwind budget approved?", OTHER)
+    assert system is not None and DUES in system and NORTHWIND in system and COACH not in system
+
+
+def test_the_proxy_drops_a_part_row_his_circle_no_longer_ticks(p):
+    """desk-export signed the row while the fact was ticked; he unticks it: the proxy's own check (the senders')
+    drops it before the writer reads it, whatever desk-core hands it."""
+    kit, proxy, model, calls = p
+    share(kit, ["ct_tennis"])
+    from core_release import ReleaseStore
+    rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
+    assert "edge:u4" in {r["obj"]["key"] for r in rows}
+    kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}", set3(kit, ["ct_tennis"], off=["u4"]))
+    rel = SND.release_state(kit.owner.state())
+    pol = rel.policy_for(kit.person)
+    head = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).export_head["obj"]
+    kept = []
+    for r in rows:
+        try:
+            kept.append(SND.check_part_row(r, kit.person, pol, rel, head, kit.clock())["key"])
+        except SND.Refusal as e:
+            assert e.code == "policy_part"
+    assert sorted(kept) == ["edge:u1", "edge:u2"]
+
+
+def test_no_ticked_fact_gives_the_no_draft_card_and_nothing_reaches_a_model(p):
+    kit, proxy, model, calls = p
+    share(kit, [])
+    for text, parse in (("Where do you know Rafa from?", ABOUT_RAFA),
+                        ("Find me the email about the Northwind budget for 2027", OTHER),
+                        ("Free on Wednesday?", DAYS)):
+        card, system = drafted(kit, model, text, parse)
+        assert system is None and card["suggestion"] == {"state": "failed", "why": "no_facts", "signed": None}
+        assert card["body"] is None                                   # no calendar answer either
+    assert calls == []
+    for lang, words in (("en", NO_ANSWER), ("ru", "В том, чем вы делитесь, ответа нет. Напишите сами или откажите.")):
+        assert CR.words(lang)["suggestion.failed.no_facts"] == words
+
+
+def test_an_old_policy_shares_no_fact(p):
+    """A circle whose newest policy is an old policy.set2 with the part on: no part row, no draft."""
+    kit, proxy, model, calls = p
+    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", TK.set2_body(kit.circle, {
+        "levels": {"availability": 1}, "parts": {"ct_tennis": 1}},
+        {c: {"kind": k} for c, k in (("ct_tennis", "interests"), ("ct_northwind", "work"))}))
+    kit.clock.t += 120_000
+    kit.release_run()
+    card, system = drafted(kit, model, "Where do you know Rafa from?", ABOUT_RAFA)
+    assert system is None and card["suggestion"]["why"] == "no_facts"
+
+
+# ------------------------------------------------------------------------------------------------ policy.set3 fold
+
+def test_set3_folds_for_every_reader_as_signed(p):
+    kit, proxy, model, calls = p
+    body = set3(kit, ["ct_northwind", "ct_tennis"], off=["u4"], on=["u5"])
+    kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}", body)
+    st = kit.owner.state()
+    one = SND.release_state(st).policies[kit.circle]
+    assert one["parts"] == {"ct_northwind": 1, "ct_tennis": 1} and not one["blocks"]
+    assert one["facts_off"] == {"edge:u4"} and one["facts_on"] == {"edge:u5"}
+    assert one["intents"] == {} and not one["contours"]                     # no calendar, no quotes
+    v = F.fold(st)
+    assert v.circles[kit.circle]["policy"] == body and v.circles[kit.circle]["set3"]
+    assert v.allowed(kit.person, "availability") == "none"
+    # the trust-circles answer: the body as signed
+    s, out = kit.call("GET", "/v1/trust-circles")
+    (c,) = [x for x in out["circles"] if x["id"] == kit.circle]
+    assert s == 200 and c["policy"] == body and c["blocks"] is False
+
+
+@pytest.mark.parametrize("why, body", [
+    ("parts not sorted", {"parts": ["ct_tennis", "ct_northwind"]}),
+    ("a part twice", {"parts": ["ct_tennis", "ct_tennis"]}),
+    ("not a part", {"parts": ["tennis"]}),
+    ("a list that is not a hash", {"facts_off": "edge:u4"}),
+    ("a key it does not have", {"intents": {}}),
+    ("blocked with a part ticked", {"blocked": True}),
+    ("blocked false", {"blocked": False, "parts": []}),
+])
+def test_a_set3_not_of_its_shape_releases_nothing_and_is_refused(p, why, body):
+    kit, proxy, model, calls = p
+    bad = {**set3(kit, ["ct_tennis"]), **body}
+    assert not TK.set3_ok(bad), why
+    got = TK.set3_read(bad, lambda h: None)
+    assert got["parts"] == frozenset(), why
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{kit.circle}", kit.signed([
+        ("release", "policy.set3", f"policy:{kit.circle}", bad)]))
+    # a list named by something that is no hash names no text sent: refused before the shape is read
+    assert (s, out["code"]) in ((422, "bad_policy"), (400, "bad_content")), (why, out)
+
+
+def test_a_list_of_facts_that_cannot_be_read_releases_nothing(p):
+    """facts_off gone or not a sorted list of refs: the circle shares nothing (it cannot tell what he unticked);
+    facts_on unreadable: no private fact."""
+    kit, proxy, model, calls = p
+    for text in ('["edge:u4", "edge:u1"]', "edge:u4", '[1]'):
+        h = content(kit, text)
+        got = TK.set3_read({**set3(kit, ["ct_tennis"]), "facts_off": h}, lambda x: CH.load_content(kit.dir, x))
+        assert got["parts"] == frozenset(), text
+    gone = "ab" * 32
+    assert TK.set3_read({**set3(kit, ["ct_tennis"]), "facts_off": gone}, lambda x: None)["parts"] == frozenset()
+    got = TK.set3_read({**set3(kit, ["ct_tennis"]), "facts_on": gone}, lambda x: None)
+    assert got["parts"] == {"ct_tennis"} and got["on"] == frozenset()
+
+
+def test_a_save_signs_set3_with_its_lists_and_the_parts_names_in_one_envelope(p):
+    kit, proxy, model, calls = p
+    off = json.dumps(["edge:u4"])
+    h_off, row_off = CH.content_row(off)
+    h_name, row_name = CH.content_row("Tennis")
+    body = {"circle": kit.circle, "parts": ["ct_tennis"], "facts_off": h_off, "facts_on": None}
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{kit.circle}", kit.signed([
+        ("release", "policy.set3", f"policy:{kit.circle}", body),
+        ("changes", "contour.name", "contour:ct_tennis", {"contour": "ct_tennis", "name_sha": h_name})],
+        content={h_off: P.dcbor_decode(row_off), h_name: P.dcbor_decode(row_name)}))
+    assert s == 200, out
+    st = kit.owner.state()
+    assert SND.release_state(st).policies[kit.circle]["facts_off"] == {"edge:u4"}
+    assert F.fold(st).contour_names["ct_tennis"] == h_name
+    # a list of facts that is no sorted list of refs is refused
+    h_bad, row_bad = CH.content_row('["edge:u4", "edge:u1"]')
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{kit.circle}", kit.signed([
+        ("release", "policy.set3", f"policy:{kit.circle}", {**body, "facts_off": h_bad})],
+        content={h_bad: P.dcbor_decode(row_bad)}))
+    assert s == 422 and out["code"] == "bad_policy"
+
+
+def test_a_blocked_set3_blocks_and_an_old_blocked_record_still_does(p):
+    kit, proxy, model, calls = p
+    share(kit, blocked=True)
+    assert SND.release_state(kit.owner.state()).blocked_by(kit.person) == [kit.circle]
+    share(kit, ["ct_tennis"])
+    assert SND.release_state(kit.owner.state()).blocked_by(kit.person) == []
+    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", TK.set2_body(kit.circle, {
+        "levels": {}, "parts": {}, "blocked": True}, {}))
+    assert SND.release_state(kit.owner.state()).blocked_by(kit.person) == [kit.circle]
 
 
 def test_a_question_the_shared_facts_do_not_answer_gets_no_holding_draft(p):
     kit, proxy, model, calls = p
-    share(kit, {"ct_tennis": 1})
+    share(kit, ["ct_tennis"])
     card, system = drafted(kit, model, "Which tennis racket brand do you use?", OTHER,
                            {**ANSWER, "kind": "holding", "text": "Let me come back to you on that.", "used": []},
                            topic="tennis racket")
-    assert system is not None                                     # tennis facts touch it, so the writer looked
+    assert system is not None                                     # tennis facts are ticked, so the writer looked
     assert card["suggestion"] == {"state": "failed", "why": "no_facts", "signed": None}
-
-
-def test_a_circle_sharing_only_availability_gets_no_draft_for_memory_questions(p):
-    kit, proxy, model, calls = p
-    share(kit, {})
-    for text, parse in (("Where do you know Rafa from?", ABOUT_RAFA),
-                        ("Find me the email about the Northwind budget for 2027", OTHER)):
-        card, system = drafted(kit, model, text, parse)
-        assert system is None and card["suggestion"]["why"] == "no_facts"
-    assert calls == []
 
 
 def test_a_blocked_person_gets_only_the_polite_no_and_nothing_reaches_a_model(p):
     kit, proxy, model, calls = p
-    share(kit, {}, blocked=True)
+    share(kit, blocked=True)
     n = len(kit.llm_calls)
     card, system = drafted(kit, model, "Where do you know Rafa from?", ABOUT_RAFA)
     assert system is None and calls == [] and len(kit.llm_calls) == n
@@ -166,7 +365,7 @@ def test_a_blocked_person_gets_only_the_polite_no_and_nothing_reaches_a_model(p)
 def test_no_daily_or_first_week_question_limit_holds_a_question_back(p):
     """A new person asking more than the old first-week limit (5 a day) in a day: each is read and drafted."""
     kit, proxy, model, calls = p
-    share(kit, {"ct_tennis": 1})
+    share(kit, ["ct_tennis"])
     kit.parse = OTHER
     n = len(kit.llm_calls)
     reasons = []

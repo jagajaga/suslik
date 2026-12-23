@@ -234,3 +234,11 @@ def test_a_quote_never_waits_for_a_flag(desks, tmp_path, intent):
     assert not os.path.isdir(flags) or not os.listdir(flags)
     assert card["flag"] is None and card["ready_reason"] != "checking"
     assert STATEMENT in arrives(f, tmp_path, ask_id, ask, f.kit.decision_leaves(ask_id))["text"]
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)

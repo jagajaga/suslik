@@ -108,3 +108,11 @@ def test_all_the_way_it_never_leaves_and_the_other_device_can_answer(front):  # 
     decide(front, a, key=tablet)
     pass_the_slot(front, fetched(front, a))
     assert front.page_asks()[a]["state"] == "answered"
+
+
+@pytest.fixture(autouse=True)
+def _calendar_answers(monkeypatch):
+    """desk-core's calendar answers (templates, day rows, his days) are off in production while circles share only
+    ticked facts (core_desk.CALENDAR); this file drives that path, as it was until it is removed."""
+    import core_desk
+    monkeypatch.setattr(core_desk, "CALENDAR", True)
