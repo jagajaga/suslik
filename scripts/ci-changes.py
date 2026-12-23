@@ -362,7 +362,7 @@ MUTANT_TARGETS = {
     # desk-core's mutants and their parts: the copy of frontdesk/ and what copy_tree puts beside it, and the tests
     # each mutant runs there, taken from tests/
     "tests/test_frontdesk_core_mutants*.py": (
-        "frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json",
+        "frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json", "graph-tools/contours.py",
         "openclaw/skills/people-registry/", "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
         "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_peers.py", "tests/test_frontdesk_core_review.py",
         "tests/test_frontdesk_entrypoints.py", "tests/test_frontdesk_approver_rules.py",
