@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" class="liquid"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI account · Suslik</title><style>/* css */</style>
+<body>
+<img class="mascot" src="MASCOT" alt="" aria-hidden="true" width="437" height="559">
+<main class="card">
+<h1>How will Suslik think?</h1>
+<p>Choose one account for chats, agents, scheduled tasks and memory.</p>
+<p id="status" role="status">Checking your accounts…</p>
+<section id="options" hidden>
+<div id="choices"></div>
+<p id="hint"></p>
+<button class="button" id="continue">Continue</button>
+</section>
+<section id="pair" hidden>
+<h2>Connect Codex</h2>
+<p>Enter this code on OpenAI’s sign-in page. Return here after approving access.</p>
+<strong id="code"></strong>
+<a class="button" href="https://auth.openai.com/codex/device" rel="noopener noreferrer" target="_blank">Open OpenAI ↗</a>
+<p class="foot">Keep this tab open. Connecting leaves your current account in use.</p>
+</section>
+<section id="confirm" hidden>
+<h2 id="question"></h2>
+<p id="billing"></p><p>Suslik will restart briefly and check the new account. Wait for any active chats to finish first.</p>
+<button class="button" id="switch">Switch account</button>
+<button class="button quiet" id="cancel">Cancel</button>
+</section>
+</main><script type="module">/* js */</script></body></html>

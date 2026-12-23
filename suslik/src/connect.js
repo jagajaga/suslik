@@ -13,7 +13,8 @@ import crypto from 'node:crypto';
 import { ADDON_SAMPLE_RE } from './connector-def.js';
 import { keyId, destHead } from './secrets.js';
 import { messagePage } from './pair-page.js';
-import { shapeOverview, shapeCopy } from './extensions.js';
+import { aiAccount } from './ai-control.js';
+import { shapeOverview, shapeCopy, shapeExtension } from './extensions.js';
 import { runEndFields } from './action-outcome.js';
 import { outcomeFields, shapeOutcome } from './action-outcome.js';
 
@@ -1281,7 +1282,16 @@ export function registerConnect (api, connect) {
       return reply.code(e.status).send({ error: e.message, code: e.code, ...e.extra });
     }
   };
-  api.get('/api/v1/connect', run(() => connect.overview()));
+  api.get('/api/v1/connect', run(async () => {
+    const out = await connect.overview();
+    const ai = await aiAccount(connect.callback);
+    if (ai) {
+      out.more ??= shapeMore({});
+      out.more.connectors.unshift(shapeConnector(ai));
+      out.extensions?.unshift(shapeExtension(ai));
+    }
+    return out;
+  }));
   api.put('/api/v1/connect/:id/module', run((req) => connect.module(req.params.id, req.body?.on)));
   api.post('/api/v1/connect/:id/login', { bodyLimit: 16 * 1024 }, run((req) => connect.startLogin(req.params.id, req.body)));
   api.get('/api/v1/connect/:id/login', run((req) => connect.login(req.params.id)));
