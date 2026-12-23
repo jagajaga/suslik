@@ -435,10 +435,11 @@ class Work:
             self.db.execute("ALTER TABLE label ADD COLUMN graph_mentions INTEGER NOT NULL DEFAULT 0")
             self.db.execute("ALTER TABLE label ADD COLUMN model_mentions INTEGER NOT NULL DEFAULT 0")
         C.add_tier_columns(self.db)            # a label from before the job asked: NULL, so it is labelled again
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()          # one connection for all threads: a read takes it too
 
     def meta(self, k: str, default=None):
-        r = self.db.execute("SELECT v FROM meta WHERE k = ?", (k,)).fetchone()
+        with self.lock:
+            r = self.db.execute("SELECT v FROM meta WHERE k = ?", (k,)).fetchone()
         return json.loads(r[0]) if r else default
 
     def set_meta(self, k: str, v) -> None:
@@ -478,7 +479,8 @@ class Work:
         return len(gone)
 
     def spent_today(self) -> float:
-        r = self.db.execute("SELECT usd FROM spend WHERE day = ?", (today(),)).fetchone()
+        with self.lock:
+            r = self.db.execute("SELECT usd FROM spend WHERE day = ?", (today(),)).fetchone()
         return float(r[0]) if r else 0.0
 
     def total(self) -> dict:

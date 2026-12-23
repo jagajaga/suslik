@@ -128,6 +128,19 @@ def test_only_a_topics_facts_are_scored_once_and_again_when_their_text_changes(t
     assert scores(w)["a"] == (1, FI.BY_MODEL) and m.batches[-1] == ["Alex said a noise thing"]
 
 
+def test_many_workers_share_the_store(tmp_path):
+    """At its real pace: 8 calls at a time book their dollars while the run reads what is spent and keeps scores."""
+    facts = [fact(f"f{i:05d}", f"Alex said thing {i}") for i in range(4_000)]
+    w = work(tmp_path, [])
+    w.db.execute("PRAGMA synchronous=OFF")          # no waiting for the disk: the threads meet more often
+    w.db.executemany("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                     "states_detail, source, labelled_at) VALUES ('edge', ?, ?, '[[\"ct_tennis\", 1.0]]', 'auto', 1, "
+                     "'{}', 0, 0, 0, 'chats', 1)", [(f["key"], C.sha256(f["text"])) for f in facts])
+    st = FI.Job(Graph(facts), Model(cost=0.0001), w, workers=8).run()
+    assert st["scored"] == len(facts) == len(scores(w)) and st["failed"] == 0
+    assert st["usd_total"] == round(len(facts) / FI.BATCH * 0.0001, 4)
+
+
 def test_the_budget_holds_over_all_runs_and_is_kept_in_the_store(tmp_path):
     facts = [fact(f"f{i:03d}", f"Alex said thing {i}", at=f"2026-11-{1 + i % 28:02d}T10:00:00Z")
              for i in range(FI.BATCH * 6)]
