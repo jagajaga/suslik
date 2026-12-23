@@ -144,7 +144,9 @@ class Control:
                 mode = data.get("mode")
                 if action == "connect":
                     if "codex" in current["ready"]:
-                        return current
+                        # Another device may already have completed sign-in.
+                        session["result"] = "connected"
+                        return dict(**current, circle=ai_circle.read(), result=session["result"])
                 elif mode not in current["ready"] or mode == current["selected"]:
                     return dict(error="unavailable")
                 self.owner, self.busy = token, action

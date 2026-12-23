@@ -291,3 +291,19 @@ def test_circle_watcher_respects_active_switch_and_generation(tmp_path, monkeypa
     assert started.wait(2)
     api.tick()
     assert calls == [("codex", "active")]
+
+
+def test_connect_after_another_device_keeps_circle(tmp_path, monkeypatch):
+    import ai_control as control
+    api = control.Control()
+    owner = api.request(dict(action="issue"))["ticket"]
+    ticket = api.request(dict(action="open", ticket=owner))["ticket"]
+    status = dict(ready=["claude", "codex"], selected="claude")
+    rule = dict(enabled=True, limits=True, outages=False, paid=False, order=["claude", "codex"])
+    monkeypatch.setattr(control, "accounts", lambda: status)
+    monkeypatch.setattr(control.ai_circle, "FILE", tmp_path / "circle.json")
+    assert control.ai_circle.save(rule, status)
+    reply = api.request(dict(action="connect", ticket=ticket))
+    assert reply == dict(**status, circle=rule, result="connected")
+    assert api.request(dict(action="status", ticket=ticket)) == reply
+    assert api.busy is None
