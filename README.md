@@ -48,7 +48,8 @@ assistant, the graph (Memgraph, graphiti's MCP server, the graph tools, their pr
 local embedder), the scheduler and its socket proxy. Everything else is a module you switch on,
 the Suslik apps' gateway included (`suslik`, public over HTTPS when `SUSLIK_PUBLIC_NAME` is set).
 Components, data flow, setup, apps, releases and CI: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-Design notes: [docs/PACKAGING.md](docs/PACKAGING.md).
+Design notes: [docs/PACKAGING.md](docs/PACKAGING.md); trust circles, contours and Suslik-to-Suslik (a design, not
+built yet): [docs/CIRCLES.md](docs/CIRCLES.md).
 
 ## Modules
 
