@@ -13,6 +13,8 @@ import json
 import os
 import random
 import re
+import shutil
+import subprocess
 import threading
 
 import pytest
@@ -243,6 +245,25 @@ class Front:
         s, doc, _ = self.http("GET", "/v1/approvers", None, self.cookie)
         assert s == 200
         return doc
+
+
+def page_verdict(front: Front, item: dict, ask: dict, tmp) -> str | None:
+    """The asker page's own check (lib.js) of a delivered answer, under node: "" when it verifies. None without node."""
+    node = shutil.which("node")
+    if not node:
+        return None
+    data = tmp / "page-check.json"
+    data.write_text(json.dumps({"approvers": front.approvers(), "item": item, "ask": ask, "asker": ASKER}))
+    lib = os.path.join(ROOT, "stack", "public", "asker", "lib.js")
+    script = (f"import * as L from {json.dumps('file://' + lib)};"
+              "import {readFileSync} from 'node:fs';"
+              f"const d = JSON.parse(readFileSync({json.dumps(str(data))}, 'utf8'));"
+              "const chain = await L.replayApprovers(L.unb64u(d.approvers.genesis), d.approvers.records || []);"
+              "const o = {chain, askId: d.item.id, askSha256: d.item.ask_sha256, asker: d.asker};"
+              "process.stdout.write(JSON.stringify(await L.verifyAnswer(d.item.answer, o)));")
+    r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-2000:]
+    return json.loads(r.stdout)
 
 
 @pytest.fixture
