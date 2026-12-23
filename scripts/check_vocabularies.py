@@ -68,6 +68,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("graph-tools/contours.py", "tally.per"): "the JSON field names of the per-contour counts",
     ("graph-tools/contour_label.py", "PROPOSE_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
     ("graph-tools/trip_detect.py", "SCHEMA"): "a JSON schema: its keywords and the answer's field names",
+    ("graph-tools/contour_parts.py", "NAME_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
     ("graph-tools/contour_seal.py", "Sealer._pass.stats"): "the JSON field names of a sealing pass's counts",
     ("graph-tools/sealed_copy.py", "run_pass.stats"): "the pass's report counters: names its JSON output defines, not "
                                                       "words matched against text",
@@ -107,7 +108,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/canonical.py", "_AUGMENT"): "UTS #39 §5.1's augmented script sets (Han, Hiragana, Katakana, Hangul, Bopomofo), as the standard defines them",
     ("frontdesk/make_release_vectors.py", "CANONICAL_PASSES"): "test vectors: invented texts, language tags and why each passes",
     ("frontdesk/release_vectors.py", "day_objs.pattern"): "test vectors: an invented week's day states (protocol ids)",
-    ("frontdesk/ticks.py", "vectors.refusals"): "test vectors: invented choices' field names and why each is refused",
+    ("frontdesk/ticks.py", "vectors.old2"): "test vectors: an older signed policy.set2 record's field names",
+    ("frontdesk/ticks.py", "vectors.blocks_"): "test vectors: signed policy records' field names and what each blocks",
     ("frontdesk/release_vectors.py", "day_objs.segs"): "test vectors: an invented day's segment states (protocol ids)",
     ("frontdesk/release_vectors.py", "ASK"): "test vectors: the canonical ask's field names, invented values",
     ("frontdesk/release_vectors.py", "hisdays_vectors.entry"): "test vectors: a his-days part's field names, invented dates",
