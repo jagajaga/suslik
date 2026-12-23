@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Non-interactive wrapper around `wabdd download`.
 
-Filter Drive's listing to the exact phone before wabdd handles it. When only one backup is
-complete, wabdd skips its picker and downloads that backup even if it belongs to another phone.
-LIST_ONLY=1 prints backup names and exits without downloading any files.
+wabdd shows an interactive arrow-key picker when an account has >1 WhatsApp backup (multiple
+numbers/devices) — which can't run headless. This monkeypatches inquirer.prompt to auto-select
+the backup whose label contains WHATSAPP_BACKUP_NAME (a phone-number substring), so the import is
+repeatable and scriptable. LIST_ONLY=1 just prints the available backups and exits.
 
 WHATSAPP_APP=business: the number is a WhatsApp Business account. wabdd asks Google for the ordinary
 app's (com.whatsapp) backups only; this asks as the Business app (com.whatsapp.w4b) instead. Unproven
@@ -17,6 +18,7 @@ import os
 import sys
 
 import gpsoauth
+import inquirer
 from wabdd.commands.download import download
 
 WANT = os.environ.get("WHATSAPP_BACKUP_NAME", "").strip()
@@ -36,25 +38,37 @@ def ask_as(app: str, perform=None):
     return _perform
 
 
-def for_phone(get_backups):
-    def selected(*args, **kwargs):
-        backups = list(get_backups(*args, **kwargs))
-        if WANT:
-            backups = [b for b in backups if b["name"].rsplit("/", 1)[-1] == WANT]
+def _norm_choice(c):
+    # inquirer wraps choices in a TaggedValue(label, value); also tolerate raw tuples / scalars
+    if hasattr(c, "value"):
+        return str(getattr(c, "label", c.value)), c.value
+    if isinstance(c, tuple):
+        return str(c[0]), c[1]
+    return str(c), c
+
+
+def _auto_select(questions, *a, **k):
+    answers = {}
+    for q in questions:
+        norm = [_norm_choice(c) for c in (getattr(q, "choices", []) or [])]
+        print("Available WhatsApp backups:", file=sys.stderr)
+        for label, _ in norm:
+            print(f"  • {label}", file=sys.stderr)
         if LIST_ONLY:
-            for backup in backups:
-                print(backup["name"])
             sys.exit(0)
         if WANT:
-            if len(backups) != 1:
-                sys.exit("Expected one matching WhatsApp backup")
-            if "activeTransactionId" in backups[0]:
-                sys.exit(f"Backup {backups[0]['name']} is still uploading, skipping")
-        return backups
+            match = next((v for label, v in norm if WANT in label), None)
+            if match is None:
+                sys.exit(f"No backup label contains WHATSAPP_BACKUP_NAME={WANT!r}")
+            answers[q.name] = match
+            print(f"-> auto-selected backup matching {WANT!r}", file=sys.stderr)
+        else:
+            answers[q.name] = norm[0][1]
+            print(f"-> WHATSAPP_BACKUP_NAME unset; picking first: {norm[0][0]}", file=sys.stderr)
+    return answers
 
-    return selected
 
-
+inquirer.prompt = _auto_select
 _app = os.environ.get("WHATSAPP_APP", "").strip()
 if _app not in APPS:
     sys.exit(f"WHATSAPP_APP must be empty or business, not {_app!r}")
@@ -62,7 +76,4 @@ if _app:
     gpsoauth._perform_auth_request = ask_as(APPS[_app])
 
 if __name__ == "__main__":
-    from wabdd.commands.download import WaBackup
-
-    WaBackup.get_backups = for_phone(WaBackup.get_backups)
     download.main(sys.argv[1:], standalone_mode=False)
