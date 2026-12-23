@@ -260,7 +260,7 @@ use the same modules. Not every module of the list is linked into a binary; all 
 | `github.com/gotd/ige` | v0.3.0 | MIT |
 | `github.com/gotd/log` | v0.1.0 | Apache-2.0 |
 | `github.com/gotd/neo` | v0.1.5 | BSD-3-Clause |
-| `github.com/gotd/td` | v0.167.3 | MIT |
+| `github.com/gotd/td` | v0.180.0 | MIT |
 | `github.com/klauspost/compress` | v1.20.2 | Apache-2.0 AND BSD-3-Clause AND MIT |
 | `github.com/kr/pretty` | v0.3.1 | MIT |
 | `github.com/mattn/go-colorable` | v0.1.15 | MIT |
@@ -270,7 +270,7 @@ use the same modules. Not every module of the list is linked into a binary; all 
 | `github.com/segmentio/asm` | v1.2.1 | MIT |
 | `github.com/shopspring/decimal` | v1.4.0 | MIT |
 | `github.com/yuin/goldmark` | v1.8.5 | MIT |
-| `go.etcd.io/bbolt` | v1.5.0 | MIT |
+| `go.etcd.io/bbolt` | v1.5.1 | MIT |
 | `go.opentelemetry.io/otel` | v1.47.0 | Apache-2.0 |
 | `go.opentelemetry.io/otel/metric` | v1.47.0 | Apache-2.0 |
 | `go.opentelemetry.io/otel/trace` | v1.47.0 | Apache-2.0 |
