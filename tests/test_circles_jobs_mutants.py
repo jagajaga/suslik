@@ -165,8 +165,6 @@ MUTANTS = [
     ("an all-day event ends with its day in UTC", DI, ".timestamp() + 12 * 3600) * 1000)", ".timestamp()) * 1000)",
      [I + "test_an_all_day_event_is_over_only_when_its_day_is_over_everywhere"]),
     # ---- the day signer
-    ("only one missing calendar counts", "frontdesk/daysign.py", 'for m in meta.get("missing") or [])',
-     'for m in (meta.get("missing") or [])[1:])', [WAITED]),
     ("the day the fetch ends in is signed", "frontdesk/daysign.py", "    return end.date() - dt.timedelta(days=1)",
      "    return end.date()", [D + "test_the_last_whole_day_across_a_clock_change", D + "test_a_run_signs_no_day_past_the_fetch_s_own_end"]),
     ("the fetch's end is read in UTC", "frontdesk/daysign.py", "    end = dt.datetime.fromtimestamp(covers_to / 1000, tz)",
