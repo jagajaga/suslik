@@ -748,16 +748,6 @@ def _asked_at(asked: dict):
     return asked["received_at"] if asked.get("asked_at") is None else asked["asked_at"]
 
 
-HISDAYS_REASONS = (None, "night", "two_days", "other_day", "away", "past", "no_range")
-HISDAYS_PART = frozenset({"n", "dates", "cut", "dropped", "name_place", "whole", "reason"})
-PASSED_AFTER_MS = 14 * 3600 * 1000       # the coarse "period over": the asker's last asked date, over in her zone, + 14 h
-
-
-def day_bound(intent) -> bool:
-    """A part that tells days (render.told_days): the his-days statement has an entry for each, and only for these."""
-    return intent in (*R.DAY_INTENTS, "whereabouts")
-
-
 def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseState, head_days, head_rel,
           now: int, chains=P.CHAINS) -> dict:
     """Every row: signed by its signer, for this person, fresh, and allowed by the policy recomputed from
