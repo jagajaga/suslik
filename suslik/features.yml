@@ -1309,7 +1309,7 @@ features:
     android: partial
     mac: partial
     ios: partial
-    gateway: "GET /api/v1/trust-circles, POST /api/v1/trust-circles, PATCH /api/v1/trust-circles/:id, DELETE /api/v1/trust-circles/:id, PUT /api/v1/trust-circles/:id/members, PUT /api/v1/trust-circles/:id/policy, GET /api/v1/trust-circles/:id/auto, PUT /api/v1/trust-circles/:id/auto, GET /api/v1/trust-circles/proposals, POST /api/v1/trust-circles/proposals/:id/accept, POST /api/v1/trust-circles/proposals/:id/rename, POST /api/v1/trust-circles/proposals/:id/delete"
+    gateway: "GET /api/v1/trust-circles, POST /api/v1/trust-circles, PATCH /api/v1/trust-circles/:id, DELETE /api/v1/trust-circles/:id, PUT /api/v1/trust-circles/:id/members, PUT /api/v1/trust-circles/:id/policy, GET /api/v1/trust-circles/:id/auto, PUT /api/v1/trust-circles/:id/auto, GET /api/v1/circles/parts/:ct/facts, GET /api/v1/trust-circles/proposals, POST /api/v1/trust-circles/proposals/:id/accept, POST /api/v1/trust-circles/proposals/:id/rename, POST /api/v1/trust-circles/proposals/:id/delete"
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
     android_notes: "budgets (limits) can't be read or set, and the proposed circles (one per job, hobby and family group) aren't shown; members, policy, presets and the automatic-answer switch are built"
     android_deferred: "jagajaga/suslik-android#51 Android: the rest of Settings ▸ Circles"

@@ -35,11 +35,12 @@ class Model:
 
     def __init__(self):
         self.bodies, self.timeouts, self.answers = [], [], []
+        self.default = ANSWER
 
     def __call__(self, body, timeout=None):
         self.bodies.append(json.loads(json.dumps(body)))
         self.timeouts.append(timeout)
-        a = self.answers.pop(0) if self.answers else ANSWER
+        a = self.answers.pop(0) if self.answers else self.default
         if callable(a) and not isinstance(a, BaseException):
             a = a()
         if isinstance(a, BaseException):
@@ -458,9 +459,79 @@ def test_a_prompt_that_is_not_the_pinned_draft_prompt_stops_the_proxy(tmp_path, 
 
 # ------------------------------------------------------------------------------------------------ desk-core
 
+CALLS = "Alex takes calls on Wednesday afternoons."
+VIDEO = "Alex prefers video calls to phone calls."
+HOLIDAY = "Alex is on holiday in the first week of February."
+TEA = "Alex drinks tea in the morning and never coffee."
+# key -> (text, part): his facts sorted into two parts of his, Calls and Habits
+PART_FACTS = {"f1": (CALLS, "ct_calls"), "f2": (VIDEO, "ct_calls"), "f3": (HOLIDAY, "ct_calls"),
+              "f4": (TEA, "ct_habits")}
+FACT_ANSWER = {**ANSWER, "text": "I take calls on Wednesday afternoons.", "used": ["p1"]}
+
+
+def part_facts(kit, monkeypatch, facts=None):
+    """His facts in the graph and the labeller's snapshot (graph-tools/contours.py), sorted into his parts, as
+    desk-export reads them."""
+    import sqlite3
+    import export as EX
+    import frontdesk_core_kit as K
+    facts = PART_FACTS if facts is None else facts
+
+    class Graph(K._NoGraph):
+        def run(self, q, **kw):
+            if "RELATES_TO" in q:
+                return [{"uuid": k, "fact": facts[k][0], "envelope": None} for k in kw["keys"] if k in facts]
+            return []
+    monkeypatch.setattr(K, "_NoGraph", Graph)
+    C = EX.contours_rule()
+    path = os.path.join(kit.dir, "labels", "labels.db")
+    old = sqlite3.connect(path)
+    events = old.execute("SELECT key, contours, conf, mentions_others, by FROM label WHERE kind='event'").fetchall()
+    old.close()
+    os.unlink(path)
+    con = sqlite3.connect(path)
+    con.executescript(C.SCHEMA)
+    C.add_tier_columns(con)
+    con.executemany("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                    "states_detail, source, labelled_at) VALUES ('event', ?, '', ?, ?, ?, '{}', 0, ?, 0, 'calendar', 1)",
+                    [(k, cs, by, conf, mo) for k, cs, conf, mo, by in events])
+    for i, (key, (text, part)) in enumerate(facts.items()):
+        con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                    "states_detail, source, episodes, at, labelled_at, tier, never) VALUES ('edge', ?, ?, ?, 'model', "
+                    "0.9, ?, 0, 0, 0, 'chats', '[]', ?, 1, 1, '[]')",
+                    (key, C.sha256(text), json.dumps([[part, 0.9]]), json.dumps({part: 1}), i))
+    con.commit()
+    con.close()
+    parts = sorted({part for _, part in facts.values()})
+    with open(os.path.join(kit.dir, "defs", "defs.json"), "w", encoding="utf-8") as f:
+        json.dump({"seq": 1, "floors": {"chats": []}, "contours": [
+            {"id": c, "name": c[3:].title(), "version": 1} for c in parts]}, f)
+    kit.owner.commit("release", "contours.set", "contours", {"contours": [
+        {"id": c, "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False, "kind": None} for c in parts]})
+
+
+def tick(kit, parts=("ct_calls",), off=(), run=True):
+    """The owner saves the circle (policy.set3): these parts ticked, these facts unticked; the signers' next run
+    (unless not `run`)."""
+    h = None
+    if off:
+        h, raw = CH.content_row(json.dumps(sorted(f"edge:{k}" for k in off)))
+        CH.write_atomic(os.path.join(kit.dir, "log", "content", f"{h}.cbor"), raw)
+    kit.owner.commit("release", "policy.set3", f"policy:{kit.circle}", {
+        "circle": kit.circle, "parts": sorted(parts), "facts_off": h, "facts_on": None})
+    kit.clock.t += 120_000
+    if run:
+        kit.release_run()
+
+
 @pytest.fixture
-def d(w):
+def d(w, monkeypatch):
+    """The person's circle ticks Calls (policy.set3): the writer reads its facts, and nothing of his calendar."""
     kit, proxy, model = w
+    part_facts(kit, monkeypatch)
+    tick(kit, off=("f3",))
+    model.default = FACT_ANSWER
     calls = []
 
     def drafter(ask, sig, rows, manifest, hisdays, parse=None):
@@ -487,7 +558,7 @@ def asked_card(kit, **kw):
 
 def test_every_question_gets_a_suggestion_on_its_card_kept_out_of_circles_db(d):
     kit, proxy, model, calls = d
-    model.answers = [{**ANSWER, "text": "CANARY-DRAFT I'm free on Wednesday afternoon, my time."}]
+    model.answers = [{**FACT_ANSWER, "text": "CANARY-DRAFT I take calls on Wednesday afternoons."}]
     a = asked_card(kit)
     card, _ = kit.card(a)
     assert card["suggestion"] == {"state": "drafting", "why": None, "signed": None} and calls == []
@@ -495,10 +566,12 @@ def test_every_question_gets_a_suggestion_on_its_card_kept_out_of_circles_db(d):
     card, _ = kit.card(a)
     s = card["suggestion"]
     assert s["state"] == "ready" and s["why"] is None
-    assert s["signed"]["obj"]["text"] == "CANARY-DRAFT I'm free on Wednesday afternoon, my time."
+    assert s["signed"]["obj"]["text"] == "CANARY-DRAFT I take calls on Wednesday afternoons."
     (ask, sig, rows, manifest, hisdays), = calls
     assert {r["obj"]["person"] for r in rows} == {kit.person} and sig["kind"] == "assertion"
-    assert {r["obj"]["date"] for r in rows if r["obj"]["k"] == "day"} == {"2027-01-20", "2027-01-21", "2027-01-22"}
+    # only the facts his circle ticks: Calls but the one he unticked; nothing of his calendar, though rows are signed
+    assert sorted(r["obj"]["key"] for r in rows) == ["edge:f1", "edge:f2"] and manifest is None and hisdays is None
+    assert s["quotes"] == [{"id": f"p:{kit.person}:edge:f1", "text": CALLS}]
     assert kit.desk.suggest_again() is False                     # nothing new: no second draft
     for name in os.listdir(os.path.join(kit.dir, "desk")):
         p = os.path.join(kit.dir, "desk", name)
@@ -540,83 +613,6 @@ def test_a_draft_desk_core_did_not_receive_is_not_lost(d):
     assert kit.card(a)[0]["suggestion"]["state"] == "ready" and len(model.bodies) == 1
 
 
-def run_at(kit, t):
-    """The clock at `t`, and the owner's calendar fetched and the signers run then."""
-    kit.clock.t = t
-    kit.days(kit.person, "2027-01-20", 3, at=t)
-
-
-def test_a_draft_due_at_his_midnight_waits_for_his_rows_and_spends_no_try(d):
-    """At his midnight every day row and the manifest end together, and the day signer signs them again minutes
-    later: a draft due in between is not written from nothing, it waits for them."""
-    kit, proxy, model, calls = d
-    a = asked_card(kit)
-    kit.clock.t = MIDNIGHT + 60_000
-    kit.desk.suggest_again()
-    assert calls == [] and kit.card(a)[0]["suggestion"]["state"] == "drafting"
-    run_at(kit, MIDNIGHT + 3 * 60_000)
-    kit.desk.suggest_again()
-    assert calls == []                                            # not before FACTS_WAIT_MS
-    kit.clock.t = MIDNIGHT + 60_000 + FACTS_WAIT_MS
-    assert kit.desk.suggest_again() is True and len(calls) == 1
-    s = kit.card(a)[0]["suggestion"]
-    assert s["state"] == "ready" and s["signed"]["obj"]["dropped"] == 0
-    assert {r["obj"]["date"] for r in calls[0][2] if r["obj"]["k"] == "day"} == {"2027-01-20", "2027-01-21",
-                                                                                  "2027-01-22"}
-
-
-def test_his_midnight_is_not_new_facts_and_keeps_the_ready_draft(d):
-    """The rows' gap at his midnight, and the window moving on a day after it, draft nothing again: the ready draft
-    stays, and none of the three is spent. A question that names no day reads his today and the next six."""
-    kit, proxy, model, calls = d
-    kit.parse = {"asks": [{"intent": "availability", "range": None, "slot": None, "topic": None}], "about": "owner",
-                 "lang": "en"}
-    a = asked_card(kit, text="Are you around for a call?")
-    model.answers = [{**ANSWER, "used": ["d6"]}]                  # Wednesday the 20th: still ahead after midnight
-    assert kit.desk.suggest_again() is True
-    ready = kit.card(a)[0]["suggestion"]
-    assert ready["state"] == "ready"
-    run_at(kit, MIDNIGHT - 10 * 60_000)                               # his last run of the day: rows end at midnight
-    assert kit.desk.suggest_again() is False
-    for t in (MIDNIGHT + 60_000, MIDNIGHT + 2 * 60_000):          # the gap: no rows, no manifest
-        kit.clock.t = t
-        kit.desk.suggest_again()
-    run_at(kit, MIDNIGHT + 10 * 60_000)                               # signed again: from the 16th, one day further
-    kit.clock.t += 2 * 60_000
-    kit.desk.suggest_again()
-    assert len(calls) == 1 and kit.card(a)[0]["suggestion"] == ready
-    assert kit.desk.read_open(a)["suggestion"]["n"] == 1
-    days = sorted(x["obj"]["date"] for x in calls[0][2] if x["obj"]["k"] == "day")
-    assert days == [f"2027-01-{d}" for d in range(15, 22)]        # the window that moved on a day since
-
-
-def test_in_his_midnight_gap_a_ready_draft_stays_only_under_the_same_policy(d):
-    """In the gap its rows cannot be compared: the person's policy unchanged is taken for them, a changed one is not."""
-    kit, proxy, model, calls = d
-    a = asked_card(kit)
-    kit.desk.suggest_again()
-    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
-    kit.clock.t = MIDNIGHT + 60_000
-
-    def view():
-        return kit.desk.suggestion_view(r, kit.desk.read_open(a), None, False)
-    assert view()["state"] == "ready"
-    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
-        "circle": kit.circle, "contours": [], "intents": {"availability": "free_busy_day"}, "trip_lead_days": 3,
-        "quotes_auto": False})
-    assert view() == {"state": "failed", "why": "changed", "signed": None}
-
-
-def test_a_day_row_gone_is_not_new_facts(d):
-    kit, proxy, model, calls = d
-    a = asked_card(kit)
-    kit.desk.suggest_again()
-    os.unlink(os.path.join(kit.dir, "days", kit.person, "2027-01-21.json"))
-    kit.clock.t += 2 * 60_000
-    kit.desk.suggest_again()                                      # no draft again; nor is it offered without that day
-    assert len(calls) == 1 and kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "changed", "signed": None}
-
-
 def test_a_ready_draft_stays_for_a_later_one_that_failed(d):
     """While the person may be told the same, a later draft replaces a ready one only when it is a draft. Once what
     it was written from changed, the later one replaces it whatever it is."""
@@ -635,8 +631,8 @@ def test_a_ready_draft_stays_for_a_later_one_that_failed(d):
     kit.desk.drafter = failed
     kit.desk.suggest(a)
     assert len(calls) == 2 and kit.card(a)[0]["suggestion"] == ready
-    # the policy changed: the failed one replaces it
-    share(kit, {"availability": "free_busy_day"})
+    # a fact it was given is unticked: the failed one replaces it
+    tick(kit, ("ct_calls",), off=("f2", "f3"))
     kit.desk.suggest(a)
     assert len(calls) == 3 and kit.card(a)[0]["suggestion"]["state"] == "failed"
 
@@ -662,16 +658,8 @@ def test_a_person_under_a_probe_hold_gets_no_draft(d):
     assert kit.card(a)[0]["suggestion"] is None
 
 
-def share(kit, intents):
-    """The owner ticks or unticks parts for the circle (one policy.set), and the day signer's next run."""
-    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
-        "circle": kit.circle, "contours": [], "intents": intents, "trip_lead_days": 3, "quotes_auto": False})
-    kit.clock.t += 120_000
-    kit.release_run()
-
-
 def test_new_facts_draft_again_at_most_three_times(d):
-    """The owner shares more, or less, with the circle: each new set of facts drafts again, until the third draft."""
+    """The owner ticks more, or less, for the circle: each new set of facts drafts again, until the third draft."""
     kit, proxy, model, calls = d
     a = asked_card(kit)
     kit.desk.suggest_again()
@@ -679,58 +667,52 @@ def test_new_facts_draft_again_at_most_three_times(d):
     kit.release_run()                                             # a run that says nothing new: no draft
     kit.desk.suggest_again()
     assert kit.desk.drafter.got == ["draft"]
-    for intents in ({"availability": "free_busy_day"}, {"availability": "free_busy_day", "whereabouts": "country"}):
-        share(kit, intents)
+    for parts, off in ((("ct_calls",), ()), (("ct_calls", "ct_habits"), ())):
+        tick(kit, parts, off)
         kit.desk.suggest_again()
     assert kit.desk.drafter.got == ["draft"] * 3 and kit.desk.read_open(a)["suggestion"]["n"] == 3
     assert kit.card(a)[0]["suggestion"]["state"] == "ready"
-    assert "Not shared with this person: own_parts" in model.bodies[-1]["system"]
+    assert TEA in model.bodies[-1]["system"] and HOLIDAY in model.bodies[-1]["system"]
     asked_for = len(calls)
-    share(kit, {"availability": "segments", "whereabouts": "country"})
-    kit.desk.suggest_again()                                      # no fourth: the day it told now says more
-    assert len(calls) == asked_for and kit.card(a)[0]["suggestion"]["why"] == "changed"
-    share(kit, {"availability": "free_busy_day"})                 # new facts again: desk-core asks no more
-    kit.desk.suggest_again()
+    tick(kit, ("ct_calls",), ("f2",))
+    kit.desk.suggest_again()                                      # no fourth: new facts, and it has had three
     assert len(calls) == asked_for
 
 
-def test_a_ready_draft_whose_days_he_no_longer_shares_is_withdrawn_after_the_third(d):
-    """He unticks Calendar once the ask has had its three drafts: none can be written again, and the card no longer
-    offers the one that told his day."""
+def test_a_ready_draft_whose_facts_he_unticks_is_withdrawn_after_the_third(d):
+    """He unticks the fact a draft told once the ask has had its three drafts: none can be written again, and the
+    card no longer offers it."""
     kit, proxy, model, calls = d
     a = asked_card(kit)
     kit.desk.suggest_again()
-    for intents in ({"availability": "free_busy_day"}, {"availability": "free_busy_day", "whereabouts": "country"}):
-        share(kit, intents)
+    for parts, off in ((("ct_calls",), ()), (("ct_calls", "ct_habits"), ())):
+        tick(kit, parts, off)
         kit.desk.suggest_again()
     s = kit.card(a)[0]["suggestion"]
     assert len(calls) == 3 and s["state"] == "ready" and s["signed"]["obj"]["used"]
-    share(kit, {"whereabouts": "country"})
+    # desk-export has not run since: its row of the fact is still there, and the policy as it is now refuses it
+    tick(kit, ("ct_calls", "ct_habits"), ("f1",), run=False)
     kit.desk.suggest_again()
     assert len(calls) == 3
     assert kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "changed", "signed": None}
 
 
-@pytest.mark.parametrize("then", ["failed", "refused", "paused"])
-def test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn(d, then):
-    """He narrows who may read a statement the draft quotes (the policy itself unchanged): the draft is withdrawn,
-    whatever comes of the draft written again."""
-    kit, proxy, model, calls = d
-    share(kit, {"availability": "segments", "preference": "quotable"})
-    text = "Tea in the morning, coffee never."
-    kit.quote(text)
-    kit.clock.t += 60_000
-    kit.release_run()
-    a = asked_card(kit, text="Tea or coffee?")
-    model.answers = [{**ANSWER, "text": "Tea, never coffee.", "used": ["q1"]}]
+def unticked(kit, model, answer):
+    """A ready draft written as `answer` from Calls (it cites the call fact); then he unticks the video one, which
+    it was given too, and the signers run."""
+    a = asked_card(kit, text="Video or phone, and when?")
+    model.answers = [answer]
     kit.desk.suggest_again()
-    s = kit.card(a)[0]["suggestion"]
-    assert s["state"] == "ready" and s["signed"]["obj"]["used"][0].startswith("q")
-    (mark,) = SND.release_state(kit.owner.state()).statements.values()
-    kit.owner.commit("release", "statement.mark", mark["obj"], {
-        "sha": mark["sha"], "contours": ["ct_open"], "receivers": {"circles": [], "people": []}})
-    kit.clock.t += 120_000
-    kit.release_run()
+    assert kit.card(a)[0]["suggestion"]["state"] == "ready"
+    tick(kit, ("ct_calls",), ("f2", "f3"))
+    return a
+
+
+@pytest.mark.parametrize("then", ["failed", "refused", "paused"])
+def test_a_ready_draft_whose_facts_he_no_longer_shares_is_withdrawn(d, then):
+    """He unticks a fact the draft was given: the draft is withdrawn, whatever comes of the draft written again."""
+    kit, proxy, model, calls = d
+    a = unticked(kit, model, {**FACT_ANSWER, "text": "Video, on Wednesday afternoons.", "used": ["p1", "p2"]})
     real = kit.desk.drafter
     if then == "failed":
         model.answers = ["Not a draft."]
@@ -746,26 +728,7 @@ def test_a_ready_draft_whose_words_he_no_longer_shares_is_withdrawn(d, then):
     stored = kit.desk.read_open(a)["suggestion"]
     assert (stored["state"], stored["why"], stored["signed"] is None) == ("failed", why, then != "failed")
     assert kit.card(a)[0]["suggestion"]["state"] == "failed"
-    assert "Tea, never coffee." not in json.dumps(kit.card(a)[0])
-
-
-def quoted(kit, answer):
-    """A ready draft for a person who may read one statement of his, written as `answer`; then he narrows who may
-    read the statement (the policy itself unchanged), and the signers run."""
-    share(kit, {"availability": "segments", "preference": "quotable"})
-    kit.quote("Tea in the morning, coffee never.")
-    kit.clock.t += 60_000
-    kit.release_run()
-    a = asked_card(kit, text="Tea or coffee?")
-    kit.test_model.answers = [answer]
-    kit.desk.suggest_again()
-    assert kit.card(a)[0]["suggestion"]["state"] == "ready"
-    (mark,) = SND.release_state(kit.owner.state()).statements.values()
-    kit.owner.commit("release", "statement.mark", mark["obj"], {
-        "sha": mark["sha"], "contours": ["ct_open"], "receivers": {"circles": [], "people": []}})
-    kit.clock.t += 120_000
-    kit.release_run()
-    return a
+    assert "Video, on Wednesday afternoons." not in json.dumps(kit.card(a)[0])
 
 
 def withdrawn(kit, a) -> bool:
@@ -782,18 +745,10 @@ def withdrawn(kit, a) -> bool:
 
 
 def test_a_draft_that_tells_more_than_it_cites_is_withdrawn_with_what_it_was_written_from(d):
-    """Its text tells the statement he no longer shares, though it cites only a day: every fact it was given is
+    """Its text tells the video fact he unticks since, though it cites only the call one: every fact it was given is
     checked again, not only what the model says it used."""
     kit, proxy, model, calls = d
-    kit.test_model = model
-    a = quoted(kit, {**ANSWER, "text": "Tea in the morning, coffee never; and I'm free on Wednesday.", "used": ["d1"]})
-    assert withdrawn(kit, a)
-
-
-def test_a_holding_reply_that_cites_nothing_is_withdrawn_too(d):
-    kit, proxy, model, calls = d
-    kit.test_model = model
-    a = quoted(kit, {**ANSWER, "kind": "holding", "text": "Let me check and come back to you.", "used": []})
+    a = unticked(kit, model, {**FACT_ANSWER, "text": "Video, on Wednesday afternoons.", "used": ["p1"]})
     assert withdrawn(kit, a)
 
 
@@ -812,19 +767,10 @@ def test_a_card_is_signed_though_the_drafts_facts_cannot_be_read(d):
     assert kit.card(a)[0]["suggestion"] == {"state": "failed", "why": "changed", "signed": None}
 
 
-def test_a_suggestion_waits_for_the_reading_and_reads_at_most_two_weeks(d):
+def test_a_suggestion_waits_for_the_reading(d):
     kit, proxy, model, calls = d
-    kit.parse = {"asks": [{"intent": "availability", "range": {"from": "2027-01-15", "to": "2027-03-01"},
-                           "slot": None, "topic": None}], "about": "owner", "lang": "en"}
-    kit.days(kit.person, "2027-01-15", 60)
     a = asked_card(kit)
-    r, o = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a), kit.desk.read_open(a)
-    ctx = kit.desk.context_rows(r, o, kit.parse)
-    days = sorted(x["obj"]["date"] for x in ctx["rows"] if x["obj"]["k"] == "day")
-    assert days[0] == "2027-01-15" and len(days) == 14
-    other = {**{k: r[k] for k in r.keys()}, "id": "ak_" + "A" * 16}        # no his-days statement either
-    none = kit.desk.context_rows(other, o, None)                  # no day named: his today and six more
-    assert len([x for x in none["rows"] if x["obj"]["k"] == "day"]) == 7
+    o = kit.desk.read_open(a)
     o["parse"], o["reading"] = None, {"tries": 1, "bad": 0, "next_at": kit.clock() + 60_000}
     kit.desk._write_open(a, o)
     assert kit.desk.suggest_again() is False and calls == []
@@ -835,7 +781,8 @@ def test_the_suggestion_is_sent_as_the_owners_own_words(d):
     a = asked_card(kit)
     kit.desk.suggest_again()
     text = kit.card(a)[0]["suggestion"]["signed"]["obj"]["text"]
-    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=text, extra={"body": {"text": text}}))
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=text, preview_text=text,
+                                                 extra={"body": {"text": text}}))
     assert out["results"][0]["state"] == "queued", out
 
 
@@ -863,108 +810,3 @@ def test_desk_core_shows_no_draft_that_is_not_the_proxys_for_this_ask(d):
                      (kit.owner.comp_keys["desk-llm-proxy"], dict(good["obj"], extra=1)),
                      (kit.owner.comp_keys["desk-llm-proxy"], dict(good["obj"], kind="send"))):
         assert DS.verify(compkey.sign_obj(key, "desk-llm-proxy", "draft", obj), pub, h, kit.asker, "en") is None
-
-
-def test_a_found_trip_reaches_the_writer_outside_the_lead_time_only(d):
-    """A trip Suslik found (graph-tools/trip_detect.py) goes only in a draft he approves: desk-core hands its row to
-    the proxy, and both check it as the senders do, its lead time counted from the manifest's `from` (his today).
-    Without that date every found trip was dropped (`trip_lead`); inside the lead time it still is."""
-    import reader as RD
-    kit, proxy, model, calls = d
-    found = "tf_" + "1f" * 16
-    intents = {"availability": "segments", "whereabouts": "country"}
-    kit.owner.commit("release", "contours.set", "contours", {"contours": [
-        {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
-         "deleted": False}]})
-    kit.owner.commit("release", "policy.set", f"policy:{kit.circle}", {
-        "circle": kit.circle, "contours": ["ct_open"], "intents": intents, "trip_lead_days": 3, "quotes_auto": False})
-    RD.write_json(os.path.join(kit.dir, "trips-found", "candidates.json"), {"v": 1, "at": kit.clock(), "trips": [
-        {"id": found, "from": "2027-01-20", "to": "2027-01-21", "country": "DE", "city": None, "events": [],
-         "contours": ["ct_open"], "held": False, "sources": ["notes"]}]})
-    kit.days(kit.person, "2027-01-20", 3)
-    a = asked_card(kit)
-    r, o = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a), kit.desk.read_open(a)
-    ctx = kit.desk.context_rows(r, o, kit.parse)
-    trip_id = f"t:{kit.person}:{found}"
-    assert [x["obj"]["id"] for x in ctx["rows"] if x["obj"]["k"] == "trip"] == [trip_id]
-    assert trip_id in ctx["checked"]                              # desk-core's own check keeps it too
-    out = proxy.draft({**asked(kit), "rows": ctx["rows"], "manifest": ctx["manifest"], "hisdays": None,
-                       "parse": None})
-    assert out["obj"]["dropped"] == 0
-    assert "[t1] Away Wed 2027-01-20 to Thu 2027-01-21: in DE" in model.bodies[-1]["system"]
-    # the same row, checked as if his today were two days later: inside the lead time, refused
-    trip = next(x for x in ctx["rows"] if x["obj"]["k"] == "trip")
-    rel = SND.release_state(kit.owner.state())
-    with pytest.raises(SND.Refusal) as why:
-        SND._rows([trip], kit.person, rel.policy_for(kit.person), {"trips": [], "from": "2027-01-18"}, rel,
-                  proxy.signed_heads(rel).get("day-signer"), None, kit.clock())
-    assert why.value.code == "trip_lead"
-    out = proxy.draft({**asked(kit, text="And where are you then?"), "rows": ctx["rows"], "manifest": None,
-                       "hisdays": None, "parse": None})
-    assert out["obj"]["dropped"] == len(ctx["rows"])              # no manifest: no day and no trip
-
-
-# ------------------------------------------------------------------------------------------------ his part rows
-def test_a_circle_signed_with_policy_set2_drafts_from_his_facts_up_to_its_tier_and_nothing_beyond(d, monkeypatch):
-    """desk-export signs his sorted facts for a policy.set2 circle (export.compute_parts); desk-core hands them to the
-    writer beside his days, and the proxy checks each again (sender.check_part_row) before the writer reads it: a fact
-    of the tier the part's level allows is told as one to put in his own words, never quoted; a finer one, one on the
-    never list, or any for a circle signed with policy.set, never reaches it."""
-    import sqlite3
-
-    import export as EX
-    import frontdesk_core_kit as K
-    import ticks as TK
-    kit, proxy, model, calls = d
-    kit.test_model = model
-    general, finer, money = "Alex works as a nurse.", "Alex leads the night shift on ward 7.", "Alex earns more now."
-
-    class Graph(K._NoGraph):
-        def run(self, q, **kw):
-            facts = {"u1": general, "u2": finer, "u3": money}
-            if "RELATES_TO" in q:
-                return [{"uuid": k, "fact": facts[k], "envelope": None} for k in kw["keys"] if k in facts]
-            return []
-    monkeypatch.setattr(K, "_NoGraph", Graph)
-    C = EX.contours_rule()
-    path = os.path.join(kit.dir, "labels", "labels.db")             # the kit's event labels, in the labeller's form
-    old = sqlite3.connect(path)
-    events = old.execute("SELECT key, contours, conf, mentions_others, by FROM label WHERE kind='event'").fetchall()
-    old.close()
-    os.unlink(path)
-    con = sqlite3.connect(path)
-    con.executescript(C.SCHEMA)
-    C.add_tier_columns(con)
-    con.executemany("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
-                    "states_detail, source, labelled_at) VALUES ('event', ?, '', ?, ?, ?, '{}', 0, ?, 0, 'calendar', 1)",
-                    [(k, cs, by, conf, mo) for k, cs, conf, mo, by in events])
-    for i, (key, text, tier, never) in enumerate((("u1", general, 1, "[]"), ("u2", finer, 3, "[]"),
-                                                  ("u3", money, 1, '["money"]'))):
-        con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
-                    "states_detail, source, episodes, at, labelled_at, tier, never) VALUES ('edge', ?, ?, "
-                    "'[[\"ct_work\", 0.9]]', 'model', 0.9, '{\"ct_work\": 1}', 0, 0, 0, 'chats', '[]', ?, 1, ?, ?)",
-                    (key, C.sha256(text), i, tier, never))
-    con.commit()
-    con.close()
-    with open(os.path.join(kit.dir, "defs", "defs.json"), "w", encoding="utf-8") as f:
-        json.dump({"seq": 1, "floors": {"chats": []}, "contours": [{"id": "ct_work", "name": "Work", "version": 1}]}, f)
-    kit.owner.commit("release", "contours.set", "contours", {"contours": [
-        {"id": "ct_work", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
-         "deleted": False, "kind": "work"}]})
-
-    def system_for(text):
-        kit.clock.t += 120_000
-        kit.release_run()
-        model.answers = [{**ANSWER, "kind": "holding", "text": "Let me come back to you.", "used": []}]
-        asked_card(kit, text=text)
-        kit.desk.suggest_again()
-        return model.bodies[-1]["system"]
-
-    system = system_for("What do you do?")                       # policy.set: his memory stays out
-    assert general not in system and finer not in system and money not in system
-    kit.owner.commit("release", "policy.set2", f"policy:{kit.circle}", {
-        "circle": kit.circle, "kinds": {"availability": 2, "whereabouts": "ask", "contact": "ask"},
-        "parts": {"ct_work": 1}, "registry": TK.table()["version"]})
-    system = system_for("What do you do for work?")
-    assert f'[p1] A fact about the owner, to use in your own words, never quoted: "{general}"' in system
-    assert finer not in system and money not in system

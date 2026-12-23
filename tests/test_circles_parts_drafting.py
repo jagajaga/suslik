@@ -180,6 +180,8 @@ def test_a_private_fact_he_ticked_by_itself_reaches_the_writer_and_says_it_is_pr
     share(kit, ["ct_northwind"], on=["u5"])
     card, system = drafted(kit, model, "How much are the club dues, again?", OTHER)
     assert system is not None and DUES not in system and NORTHWIND in system
+    rows = ReleaseStore(kit.dir, kit.owner.state().components, kit.clock()).parts(kit.person)
+    assert sorted(r["obj"]["key"] for r in rows) == ["edge:u3"]
 
 
 def test_the_proxy_drops_a_part_row_his_circle_no_longer_ticks(p):

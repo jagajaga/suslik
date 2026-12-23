@@ -174,3 +174,58 @@ def test_linked_follows_merges_and_leaves_out_the_owner_and_what_is_not_a_person
             return people.get(pid)                          # p_bot (not a person) and p_gone: None
     got = API.People(link=Link()).linked({"p_alex", "p_old", "p_me", "p_me2", "p_bot", "p_gone"})
     assert got == {"p_alex": "p_alex", "p_old": "p_alex"}
+
+
+# ------------------------------------------------------------------------------------------------ a part's facts
+
+PART_TEXT = {"g1": "Alex throws bowls at the Saturday pottery class", "g2": "Alex glazes in blue and white",
+             "g3": "Alex paid 300 euros for the pottery course", "g4": "Alex fires the kiln on Fridays",
+             "g5": "Alex is unsure about raku", "g6": "Alex labelled before the tier job", "g7": "Alex buys stamps"}
+
+
+def part_setup(tmp):
+    """Hobbies (A) with four facts a circle can tick (one private: money), one the model is unsure of (unsorted),
+    one labelled before the tier job; Errands (B) with one."""
+    d = tmp / "defs"
+    d.mkdir(parents=True)
+    (d / "defs.json").write_text(json.dumps({"seq": 3, "contours": [
+        {"id": A, "name": "Hobbies", "version": 1, "created_seq": 1, "origin": "proposal", "rank": 0},
+        {"id": B, "name": "Errands", "version": 1, "created_seq": 2, "origin": "proposal", "rank": 1}],
+        "floors": {"chats": []}}))
+    (tmp / "labels").mkdir()
+    con = sqlite3.connect(tmp / "labels" / "labels.db")
+    con.executescript(C.SCHEMA)
+    C.add_tier_columns(con)
+    v = json.dumps({A: 1, B: 1})
+    for key, cs, at, tier, never in (("g1", [[A, 0.9]], 500, 1, []), ("g2", [[A, 0.9]], 400, 2, []),
+                                     ("g3", [[A, 0.9]], 300, 1, ["money"]), ("g4", [[A, 0.9]], 400, 1, []),
+                                     ("g5", [[A, 0.5]], 600, 1, []), ("g6", [[A, 0.9]], 700, None, None),
+                                     ("g7", [[B, 0.9]], 100, 1, [])):
+        con.execute("INSERT INTO label (kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, "
+                    "states_detail, source, episodes, at, labelled_at, tier, never) "
+                    "VALUES ('edge', ?, ?, ?, 'model', 0.9, ?, 2, 0, 0, 'chats', '[]', ?, 1, ?, ?)",
+                    (key, C.sha256(PART_TEXT[key]), json.dumps(cs), v, at, tier,
+                     None if never is None else json.dumps(never)))
+    con.commit()
+    con.close()
+    return API.CirclesApi(str(tmp), FakeTexts({("edge", k): t for k, t in PART_TEXT.items()}), FakePeople())
+
+
+def test_a_parts_facts_come_newest_first_a_page_at_a_time_with_their_private_flag(tmp_path):
+    api = part_setup(tmp_path)
+    first = api.part_facts(A, "", 2)
+    assert [i["ref"] for i in first["items"]] == ["edge:g1", "edge:g2"] and first["total"] == 4 and first["more"]
+    assert first["items"][0] == {"ref": "edge:g1", "text": PART_TEXT["g1"], "at": 500, "private": False}
+    second = api.part_facts(A, first["cursor"], 2)
+    assert [(i["ref"], i["private"]) for i in second["items"]] == [("edge:g4", False), ("edge:g3", True)]
+    assert second["more"] is False and second["cursor"] is None
+    # what a circle that ticks the part has: never the unsure fact, nor one labelled before the tier job
+    assert api.part_facts(B)["items"] == [{"ref": "edge:g7", "text": PART_TEXT["g7"], "at": 100, "private": False}]
+    assert api.part_counts() == {"parts_count": {A: 4, B: 1}}
+    for bad in ("x", "12", "abc:g1"):
+        with pytest.raises(API.CirclesError) as e:
+            api.part_facts(A, bad)
+        assert e.value.status == 400
+    with pytest.raises(API.CirclesError) as e:
+        api.part_facts("ct_zzzzzzzz")
+    assert e.value.status == 404
