@@ -45,7 +45,7 @@ READ_AGAIN_MS = (60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000)
 WAITING_PER_TICK = 20               # cards redraft_waiting drafts again in one pass of the clock
 # the drafter (suggest): the facts it may read, how often new facts are looked for, and how many drafts one ask may
 # have (the proxy keeps the same limit, llmproxy.DRAFTS_PER_ASK)
-CONTEXT_QUOTES = 20
+CONTEXT_ROWS = 40                   # the facts a writer reads for one question, the best first
 SUGGEST_LOOK_MS = 60_000
 DRAFTS_PER_ASK = 3
 FACTS_WAIT_MS = 5 * 60_000          # a person's rows not there now (his midnight, a signer down): look again after this
@@ -60,7 +60,6 @@ PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES = 5, 3, 4
 POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
 HELD_MAX = 20                       # the most asks desk-gate holds for one asker (gate.HELD_PER_ASKER)
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
-_TOKEN = re.compile(r"[^\W_]+")
 
 
 def now_ms() -> int:
@@ -1341,7 +1340,7 @@ class Desk:
     def context_rows(self, r, o: dict, parse: dict | None = None) -> dict:
         """What the writer may read for this ask (the drafter design §2): {rows, manifest, hisdays}, signed objects
         from the release store only, for the asking person only, never free text: the part rows desk-export signed
-        for the facts the person's circles tick, the CONTEXT_QUOTES nearest the question. desk-llm-proxy checks each
+        for the facts the person's circles tick, the CONTEXT_ROWS nearest the question. desk-llm-proxy checks each
         again against the policy and drops what fails, so this can narrow and never widen."""
         st = self.state()
         store = ReleaseStore(self.dir, st.components, self.clock())
@@ -1389,16 +1388,21 @@ class Desk:
         return o.get("parse")
 
     @staticmethod
-    def _nearest(quotes: list, o: dict) -> list:
-        if len(quotes) <= CONTEXT_QUOTES:
-            return quotes
-        text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
+    def _question_words(o: dict) -> list:
+        """The words a question is searched by (wants.words_of): its own and its translations'."""
         tr = ((o.get("parse") or {}).get("obj") or {}).get("translations") or []
-        qt = {t.casefold() for t in _TOKEN.findall(" ".join([text] + [t.get("text", "") for t in tr
-                                                                     if isinstance(t, dict)]))}
-        scored = [(-sum(1 for t in _TOKEN.findall(q["obj"].get("text", "")) if t.casefold() in qt), q["obj"]["id"], q)
-                  for q in quotes]
-        return [q for _, _, q in sorted(scored, key=lambda x: (x[0], x[1]))[:CONTEXT_QUOTES]]
+        text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
+        return WN.words_of([text] + [t.get("text", "") for t in tr if isinstance(t, dict)])
+
+    @classmethod
+    def _nearest(cls, rows: list, o: dict) -> list:
+        """The CONTEXT_ROWS of a person's part rows nearest this question, by the words desk-export searched by: the
+        rows that hold more of them first, then desk-export's own order (its ranking, best first). A row that holds
+        none was picked for another of the person's questions."""
+        stems = {WN.stem(w) for w in cls._question_words(o)}
+        held = [sum(t in str(x["obj"].get("text", "")).casefold() for t in stems) for x in rows]
+        best = sorted((i for i in range(len(rows)) if held[i]), key=lambda i: (-held[i], i))
+        return [rows[i] for i in best[:CONTEXT_ROWS]]
 
     @staticmethod
     def _facts_of(ctx: dict) -> dict:
@@ -1425,11 +1429,8 @@ class Desk:
         translations, for desk-export to pick that person's facts by. None where nothing is ticked."""
         if not (SND.release_state(self.state()).policy_for(r["person"]).get("parts")):
             return None
-        tr = ((o.get("parse") or {}).get("obj") or {}).get("translations") or []
-        text = o["ask"]["text"] if isinstance(o.get("ask"), dict) else ""
-        words = WN.words_of([text] + [t.get("text", "") for t in tr if isinstance(t, dict)])
         try:
-            return WN.write(self.dir, r["id"], r["person"], words, self.clock())
+            return WN.write(self.dir, r["id"], r["person"], self._question_words(o), self.clock())
         except (OSError, ValueError):
             return None
 

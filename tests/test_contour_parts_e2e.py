@@ -79,7 +79,8 @@ def test_a_circle_sharing_the_clustered_tennis_part_answers_a_tennis_question(au
     card, system = drafted(kit, model, "Find me the email about the Northwind budget", OTHER,
                            {**ANSWER, "kind": "holding", "text": "Let me come back to you on that.", "used": []},
                            topic="Northwind budget")
-    assert system is not None and "was approved by the board" not in json.dumps(calls)   # its part not ticked
+    # its part not ticked, and no ticked fact holds the question's words: the writer is not even asked
+    assert system is None and "was approved by the board" not in json.dumps(calls)
     assert card["suggestion"]["why"] == "no_facts"
     assert EX.PART_ROWS >= 30
 
