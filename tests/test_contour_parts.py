@@ -17,6 +17,7 @@ np = pytest.importorskip("numpy")
 import contour_label as L
 import contour_parts as P
 import contours as C
+import fact_importance as FI
 
 DIM = 64
 RNG = np.random.default_rng(7)
@@ -65,6 +66,8 @@ class FakeGraph:
             return iter([{"emb": f["emb"]} for f in self.facts if f["key"].startswith(params["head"])])
         if query == P.FACTS:
             return iter([dict(f) for f in self.facts])
+        if query == FI.FACTS:                       # the importance pass at the end of the run
+            return iter([{"key": f["key"], "name": "SAID", "text": f["text"], "at": f["at"]} for f in self.facts])
         raise AssertionError(query)
 
 
@@ -78,6 +81,8 @@ class FakeModel(L.Model):
     def call(self, system, user, schema, max_tokens=400):
         self.requests.append({"system": system, "user": user, "schema": schema})
         self.usage.add(self.model, {"input_tokens": 1000, "output_tokens": 100}, self.price)
+        if schema == FI.SCHEMA:
+            return {"scores": [3] * len(re.findall(r"^\d+\. ", user, re.M))}, 0.0
         if schema is P.NAME_SCHEMA:
             if "tennis" in user:
                 return {"name": self.names.get("tennis", "Tennis"), "description": "Matches, practice and the club."}, 0.0
@@ -90,7 +95,8 @@ class FakeModel(L.Model):
         return {"facts": out}, 0.0
 
     def kinds(self):
-        return ["name" if r["schema"] is P.NAME_SCHEMA else "check" for r in self.requests]
+        return ["name" if r["schema"] is P.NAME_SCHEMA else "importance" if r["schema"] == FI.SCHEMA else "check"
+                for r in self.requests]
 
 
 def sources():
@@ -194,7 +200,7 @@ def test_a_rerun_keeps_each_parts_id_and_name_and_asks_only_about_new_facts(tmp_
     job(tmp_path, more + first[::-1], m).run()
     after = {p["name"]: p["id"] for p in parts_json(tmp_path / "circles")}
     assert after == before
-    assert m.kinds() == ["check"]                                         # no new name; the 24 new facts only
+    assert m.kinds() == ["check", "importance"]                           # no new name; the 24 new facts only
     assert m.requests[0]["user"].count("\n") - 1 == 24
     got = by_part(tmp_path / "circles")
     assert {k for k in got[before["Tennis"]] if k.startswith("0")} == {f"0t{i:03d}" for i in range(12)}
@@ -384,7 +390,7 @@ def test_a_held_subscription_with_the_fallback_off_asks_no_key_names_nothing_and
 
 def test_a_held_subscription_with_the_fallback_on_is_answered_on_the_key_and_the_parts_are_named(tmp_path):
     sub, key, logged = Subscription(held=True), Key(), []
-    st = job(tmp_path, corpus(), accounts(sub, True, key, logged)).run()
+    st = job(tmp_path, corpus(), accounts(sub, True, key, logged), importance=False).run()
     assert sorted(p["name"] for p in parts_json(tmp_path / "circles")) == ["Company budgets", "Tennis"]
     assert all(r.tier == 1 for r in rows(tmp_path / "circles").values())
     assert len(key.sent) == 3 and {b["model"] for b in key.sent} == {"claude-haiku-5-5"}     # the same small model
@@ -396,12 +402,12 @@ def test_a_held_subscription_with_the_fallback_on_is_answered_on_the_key_and_the
 
 def test_the_subscription_answers_first_and_the_key_only_what_it_refuses(tmp_path):
     sub, key, logged = Subscription(), Key(), []
-    st = job(tmp_path, corpus(), accounts(sub, True, key, logged)).run()
+    st = job(tmp_path, corpus(), accounts(sub, True, key, logged), importance=False).run()
     assert key.sent == [] and len(sub.sent) == 3 and st["answered"] == {"the owner's Claude subscription": 3}
     assert logged == ["parts: claude-haiku-5-5 answered on the owner's Claude subscription"]
     # names on the subscription, the sorting refused with a 429: the sorting goes to the key
     sub, key = Subscription(sorting=False), Key()
-    st = job(tmp_path / "b", corpus(), accounts(sub, True, key)).run()
+    st = job(tmp_path / "b", corpus(), accounts(sub, True, key), importance=False).run()
     assert len(sub.sent) == 2 and len(key.sent) == 1
     assert st["answered"] == {"DESK_LLM_API_KEY": 1, "the owner's Claude subscription": 2}
     # any other failure is the answer, never a switch to the key
@@ -414,7 +420,7 @@ def test_the_subscription_answers_first_and_the_key_only_what_it_refuses(tmp_pat
 
 def test_the_key_stops_at_the_runs_dollars(tmp_path):
     sub, key = Subscription(held=True), Key()
-    st = job(tmp_path, corpus(), accounts(sub, True, key), run_usd=0.0001).run()     # a call is $0.00015 here
+    st = job(tmp_path, corpus(), accounts(sub, True, key), run_usd=0.0001, importance=False).run()   # $0.00015 a call
     assert len(key.sent) == 1 and len(parts_json(tmp_path / "circles")) == 1
     assert any("the run's or the day's dollars for DESK_LLM_API_KEY are spent" in n for n in st["notes"])
 

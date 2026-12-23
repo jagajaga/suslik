@@ -263,7 +263,7 @@ class CirclesApi:
 
     def _part_facts(self) -> list:
         """[(at, key, parts, private)] of every fact desk-export releases to a circle that ticks one of its parts
-        (contours.part_fact, the rule export.py reads by), newest first, then by key."""
+        (contours.part_fact and contours.important, the rules export.py reads by), newest first, then by key."""
         rows = self.rows()
         try:
             st = os.stat(self.dir / "defs" / "defs.json")
@@ -280,7 +280,7 @@ class CirclesApi:
         out = []
         for (kind, key), (row, at) in rows.items():
             got = C.part_fact(row, defs, auto, eps, row.sha256) if kind == "edge" else None
-            if got is not None:
+            if got is not None and C.important(row):        # noise and trivia are in no circle (fact_importance.py)
                 out.append((int(at or 0), key, got[0], got[1]))
         out.sort(key=lambda x: (-x[0], x[1]))
         with self._lock:

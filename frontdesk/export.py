@@ -63,6 +63,7 @@ AUTO = "auto"                           # the label rows graph-tools/contour_par
 PART_ROWS = 400                         # a person's part rows at most, over all of their open questions
 PART_ROWS_PER_ASK = 80                  # a question's part rows at most, the best by BM25
 BM25_K1, BM25_B = 1.2, 0.75
+IMPORTANCE_LIFT = 0.05                  # a fact's BM25 score, times 1 + this a step of importance above 3 (5: +10%)
 # a stem in more than this share of his facts picks nothing worth reading ("the", "and" in any language): left out of
 # the search, with no word list. Counts are kept in desk-export's state for DF_KEEP_MS (one pass over the graph).
 DF_COMMON, DF_FLOOR, DF_KEEP_MS = 0.02, 1000, 24 * 3600 * 1000      # never common under DF_FLOOR facts
@@ -371,7 +372,8 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
         cs = got[0]
         if any(c in separate for c in cs) or not CN.is_canonical(text, (owner_lang,)):
             continue
-        ok.append((-int(at.get(key) or 0), key, text, cs, row.tier, sorted(row.never)))
+        ok.append((-int(at.get(key) or 0), key, text, cs, row.tier, sorted(row.never), C.important(row),
+                   row.importance))
     ok.sort()
     # BM25 over the candidates: each stem's count among them is its count in the graph (graph_candidates)
     folded = {k: f["text"].casefold() for k, f in facts.items()}
@@ -390,7 +392,7 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
                 df[t] = sum(1 for x in folded.values() if t in x)
         idf = {t: math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5)) for t in stems}
         scored = []
-        for when, key, text, cs, tier, never in ok:
+        for when, key, text, cs, tier, never, important, imp in ok:
             body = folded[key]
             dl = len(body.split()) or 1
             score = 0.0
@@ -398,7 +400,11 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
                 tf = body.count(t)
                 if tf:
                     score += idf[t] * tf * (BM25_K1 + 1) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * dl / avgdl))
-            if score > 0 and any(part_ok(one, f"edge:{key}", cs, TK.starts_unticked(never), rel) for one in S.each(pol)):
+            ref = f"edge:{key}"
+            # an unimportant fact (C.important) only through a circle where he ticked it by itself
+            if score > 0 and any(part_ok(one, ref, cs, TK.starts_unticked(never), rel)
+                                 and (important or ref in (one.get("facts_on") or ())) for one in S.each(pol)):
+                score *= 1 + IMPORTANCE_LIFT * ((imp or C.IMPORTANT_FROM) - C.IMPORTANT_FROM)
                 scored.append((-score, when, key, text, cs, tier, never))
         scored.sort()
         mine = out.setdefault(w["person"], [])

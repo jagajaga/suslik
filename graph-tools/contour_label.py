@@ -46,6 +46,7 @@ low, the contour list as a cached prefix: about $0.00003 per fact and $0.0002 pe
                                                    scheduler, such as the experimental one, runs it as a service)
     python contour_label.py parts                  the automatic parts (contour_parts.py), in this store of labels
     python contour_label.py parts-count            their counts only: read and cluster, no model, nothing written
+    python contour_label.py importance             how much each fact of a topic matters (fact_importance.py)
 """
 from __future__ import annotations
 
@@ -494,7 +495,8 @@ class Work:
             self.db.commit()
 
     def publish(self, dest: Path) -> None:
-        """labels.db for the readers: the label table only, in rollback-journal mode, renamed into place."""
+        """labels.db for the readers: the label table only, in rollback-journal mode, renamed into place. A fact's row
+        carries its importance (fact_importance.py's table, here) where it was scored for the row's very text."""
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
         if tmp.exists():
@@ -503,10 +505,15 @@ class Work:
         out.execute("PRAGMA journal_mode=DELETE")
         out.executescript(C.SCHEMA)
         C.add_tier_columns(out)
+        out.execute(f"ALTER TABLE label ADD COLUMN {' '.join(C.IMPORTANCE_COLUMN)}")
         cols = ("kind, key, sha256, contours, by, conf, contour_v, known_seq, mentions_others, states_detail, source, "
                 "episodes, at, labelled_at, tier, never")
-        out.executemany(f"INSERT INTO label ({cols}) VALUES ({','.join('?' * 16)})",
-                        self.db.execute(f"SELECT {cols} FROM label"))
+        scored = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'importance'").fetchone()
+        imp = ("(SELECT i.score FROM importance i WHERE l.kind = 'edge' AND i.key = l.key AND i.sha256 = l.sha256)"
+               if scored else "NULL")
+        out.executemany(f"INSERT INTO label ({cols}, importance) VALUES ({','.join('?' * 17)})",
+                        self.db.execute(f"SELECT {', '.join('l.' + c.strip() for c in cols.split(','))}, {imp} "
+                                        "FROM label l"))
         out.execute("INSERT INTO meta (k, v) VALUES ('published', ?)", (str(now_s()),))
         out.commit()
         out.close()
@@ -920,10 +927,13 @@ def estimate_census(census: dict, model: Model) -> float:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=["run", "estimate", "loop", "parts", "parts-count"])
+    ap.add_argument("cmd", choices=["run", "estimate", "loop", "parts", "parts-count", "importance"])
     ap.add_argument("--every", type=int, default=180, help="loop: seconds between runs")
     ap.add_argument("--max-usd", type=float, default=None, help="this run's budget (default CONTOUR_LABEL_RUN_USD)")
     a = ap.parse_args(argv)
+    if a.cmd == "importance":
+        import fact_importance
+        return fact_importance.main()
     if a.cmd in ("parts", "parts-count"):
         import contour_parts    # numpy: only this command needs it
         return contour_parts.main(["run" if a.cmd == "parts" else "count"])
