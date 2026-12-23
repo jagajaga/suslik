@@ -951,9 +951,7 @@ def test_the_head_is_published_where_desk_gate_reads_it(cal):
     assert raw == open(os.path.join(cal.dir, "days", "head.json"), "rb").read()
     assert os.listdir(os.path.join(cal.dir, "days-head")) == ["head.json"]       # no temp file left beside it
     rel = S.release_state(CH.verify(cal.dir, chains=S.GATE_CHAINS))
-    state = S.SenderState(rel=rel, heads={"day-signer": json.loads(raw)}, channel="link", asks={},
-                          chains=S.GATE_CHAINS)
-    head = S._signed(state.heads["day-signer"], "head", rel, "day-signer")
+    head = S._signed(json.loads(raw), "head", rel, "day-signer")
     row = S._signed(json.load(open(os.path.join(cal.dir, "days", PERSON, "2027-01-12.json"))), "row", rel,
                     "day-signer")
     S._fresh(row, rel, head, NOW, chains=S.GATE_CHAINS)
