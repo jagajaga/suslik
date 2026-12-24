@@ -226,6 +226,8 @@ are worked out the other way round: one per real thing (a car, a home, a job, a 
 - Code checks that every quoted message is in the file, by that sender, on that day. A card that fails is sent back.
 - A second reader gets the cards and tries to prove each one wrong before they are kept.
 - `--update FILE` brings the cards up to date with new messages; `--answers FILE` holds what the owner said when asked.
+- `memory-cards.sh` does that daily: every message that is new since the last run goes to one reader with all the cards,
+  and it saves only what changed. The cards as they were stay in `$MYBOT_STATE_DIR/memory-cards/before/`.
 - It runs on the owner's Claude subscription, under the feeders' cap.
 
 `ask` reads `<MEMORY_SUMMARY_DIR>/Cards/*.json` from the vault. With cards there, they come first and the graph's sentences

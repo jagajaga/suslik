@@ -3,6 +3,7 @@
 quote nobody wrote. Invented data only."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import memory_cards as mc  # noqa: E402
+import memory_cards_daily as daily  # noqa: E402
 
 CHAT = """---
 tags: [telegram]
@@ -138,3 +140,64 @@ def test_an_update_changes_only_what_it_saved():
     new = mc.merged(old, {"cards": [{"name": "Saab", "status": "ended"}, {"name": "Badger"}], "not_his": [], "ask_him": []})
     assert new == {"subject": "cars", "cards": [{"name": "Volvo"}, {"name": "Saab", "status": "ended"}, {"name": "Badger"}],
                    "not_his": [{"name": "Tram"}], "ask_him": []}
+
+
+def test_what_is_new_is_told_once_and_late_backups_are_not_missed(vault):
+    state = {"since": "2024-01-01", "seen": {}, "ran": 0}
+    text, seen, more = daily.news(vault, state)
+    assert text.count("Badger is gone") == 1 and "Volvo" not in text and "still have" not in text and not more
+    state["seen"] = json.loads(json.dumps(seen))
+    assert daily.news(vault, state)[0] == ""
+    chat = vault.root / "Telegram/Bo/Bo.md"
+    chat.write_text(CHAT + "\n**2024-02-02 09:00 · Bo Example**\nsame minute\n", "utf-8")
+    late = vault.root / "WhatsApp/Cy.md"
+    late.parent.mkdir()
+    late.write_text("**2024-01-15 10:00 · Cy**\nan older chat, backed up late\n", "utf-8")
+    vault.messages.cache_clear()
+    text = daily.news(vault, state)[0]
+    assert "same minute" in text and "backed up late" in text and "Badger is gone" not in text
+
+
+def test_more_than_one_reader_can_hold_waits_for_the_next(vault):
+    state = {"since": "2020-01-01", "seen": {}, "ran": 0}
+    told = []
+    for _ in range(9):
+        text, state["seen"], more = daily.news(vault, state, limit=10)
+        told.append(text)
+        if not more:
+            break
+    assert "Volvo" in told[0] and "Badger is gone" not in told[0]
+    assert "\n".join(told).count("Badger is gone") <= 2 and "Badger is gone" in "\n".join(told)
+
+
+def test_the_daily_run_changes_only_the_cards_it_saved_and_keeps_the_old_ones(vault, tmp_path):
+    folder, state_dir = tmp_path / "Memory Summaries" / "Cards", tmp_path / "state"
+    old = {"subject": "cars", "about": "cars", "ask_him": ["?"], "not_his": [],
+           "cards": [{**card(quote("I named mine Badger")), "status": "now"}, {**card(quote("I named mine Badger")), "name": "Saab"}]}
+    mc.write(folder / "cars.json", old)
+    mc.write(folder / "homes.json", {"subject": "homes", "cards": [], "not_his": []})
+    mc.write(state_dir / "state.json", {"since": "2024-01-01", "seen": {}, "ran": 0})
+    gone = {**card(quote("Badger is gone", when="2024-02-02 09:00")), "subject": "cars"}
+
+    def lost(body):
+        raise RuntimeError("no connection")
+    with pytest.raises(RuntimeError):
+        daily.update(vault, folder, state_dir, "Ann Owner", lost)
+    assert json.loads((state_dir / "state.json").read_text())["seen"] == {}         # read again next time
+    send, sent = reader([{"type": "tool_use", "id": "t", "name": "save_cards", "input": {"cards": [gone], "not_his": []}}])
+    assert daily.update(vault, folder, state_dir, "Ann Owner", send) == 1
+    assert "Badger is gone" in sent[0][0]["content"]
+    now = json.loads((folder / "cars.json").read_text())
+    assert [(c["name"], c["status"]) for c in now["cards"]] == [("Saab", "ended"), ("Badger, a car", "ended")]
+    assert "subject" not in now["cards"][1] and now["ask_him"] == ["?"]
+    [kept] = (state_dir / "before").glob("*/*.json")
+    assert json.loads(kept.read_text()) == old
+    assert daily.update(vault, folder, state_dir, "Ann Owner", lost) == 0           # nothing new: nobody is asked
+
+
+def test_the_daily_reader_must_name_a_subject_there_is():
+    [save_tool] = [t for t in daily.tools(["cars"]) if t["name"] == "save_cards"]
+    for kind in ("cards", "not_his"):
+        item = save_tool["input_schema"]["properties"][kind]["items"]
+        assert item["properties"]["subject"]["enum"] == ["cars"] and "subject" in item["required"]
+    assert "ask_him" not in save_tool["input_schema"]["properties"] and "ask_him" in mc.TOOLS[2]["input_schema"]["properties"]
