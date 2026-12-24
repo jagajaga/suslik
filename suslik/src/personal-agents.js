@@ -8,6 +8,7 @@ import { CONTRACT, CONTRACT_DIR, checkBundle } from './agents-contract.js';
 import { localDay, nextMidnight, nextRun } from './agent-schedule.js';
 import { toolFields } from './agent-diagram.js';
 import { BridgeError } from './bridge.js';
+import { normalizeCard } from './cards.js';
 
 export const { templates } = JSON.parse(readFileSync(CONTRACT_DIR + '/templates.json'));
 const fail = (status, msg) => { throw new BridgeError(status, msg); };
@@ -287,7 +288,35 @@ export class PersonalAgents {
     if (s.replaces) this.predecessors(s, [s.replaces]);
   }
 
+  // The owner's standing grant for one agent. The card left in its chat turns
+  // it off; so does stopping the agent. It never reaches the public bundle.
+  allowAlways (id) {
+    const s = this.get(id);
+    if (s.alwaysAllow) return;
+    const { chatId } = s.bundle.agent;
+    const card = normalizeCard({ kind: 'buttons', title: 'Runs without asking',
+      text: 'Commands, files, browsing and reading from connected services no longer ask. Sending through chat tools and connector changes still do.',
+      options: [{ id: 'ask', label: 'Ask me again' }] });
+    const message = this.bridge.store.addMessage(chatId, { role: 'assistant', text: card.title });
+    s.alwaysAllow = this.cards.attachToMessage(this.bridge.store.chatById(chatId), message.id, card, 'agent-always-' + randomUUID());
+    this.save(s);
+    this.bridge.emitChat(this.bridge.store.chatById(chatId));
+    // Release the other requests of this run that the grant now covers.
+    for (const [other, pending] of this.toolApprovals) {
+      if (pending.agentId !== id || !pending.standing) continue;
+      if (this.cards.row(other)?.state === 'open') this.cards.close(other, { as: 'done', note: 'Always allowed' });
+      pending.resolve(true);
+    }
+  }
+
   answer (card, answer) {
+    const grant = this.db.prepare("SELECT id FROM personal_agents WHERE json_extract(data,'$.alwaysAllow')=?").get(card);
+    if (grant) {
+      const s = this.get(grant.id);
+      delete s.alwaysAllow;
+      this.save(s);
+      return true;
+    }
     const row = this.db.prepare('SELECT id FROM personal_agents WHERE card=?').get(card);
     if (!row) return false;
     const s = this.get(row.id);
@@ -419,7 +448,7 @@ export class PersonalAgents {
         if (store?.chatById(a.chatId)?.meeting_context === 'Personal agent: ' + a.title + '\nGoal: ' + a.goal) {
           store.updateChat(a.chatId, { meeting_context: '' });
         }
-        const cards = [s.card, ...s.bundle.items.flatMap(item => item.history.map(event => event.cardId))];
+        const cards = [s.card, s.alwaysAllow, ...s.bundle.items.flatMap(item => item.history.map(event => event.cardId))];
         for (const card of cards) {
           if (card && (!this.cards.row || this.cards.row(card))) this.cards.close(card, { as: 'replaced', note: 'Agent deleted' });
         }
@@ -516,6 +545,10 @@ export class PersonalAgents {
     }
     const invalidatesCard = op === 'edit' || (Object.hasOwn(allowed, op) && op !== 'run');
     if (invalidatesCard) delete s.pendingEdit;
+    if (op === 'stop' && s.alwaysAllow) {
+      this.cards.close(s.alwaysAllow, { as: 'replaced', note: 'Agent stopped' });
+      delete s.alwaysAllow;
+    }
     if (s.card && invalidatesCard) {
       // A lifecycle command from the Agents screen supersedes the chat buttons.
       this.cards.close(s.card, { as: op === 'edit' ? 'replaced' : 'done' });
