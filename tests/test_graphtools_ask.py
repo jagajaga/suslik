@@ -599,9 +599,22 @@ def test_cards_come_first_and_the_machine_made_sentences_are_left_out(asker, mon
 
     class Emb:
         def embed(self, texts, kind="document", timeout=8.0):
+            if len(texts) > 200:
+                return None                                  # as the real one does
             return [[1.0, 0.0] if "boat" in x.lower() or "sail" in x else [0.0, 1.0] for x in texts]
     got = asker.cards.about([1.0, 0.0], [], Emb())
     assert got[0].startswith("- Rowing boat: ENDED, 2021 to 2023")
     assert any(ln.startswith("- NOT HIS: Blue kayak. Rented.") for ln in got)
+    many = [{**shed, "name": f"Box {n}", "also_called": ["shelf"]} for n in range(300)]
+    (folder / "many.json").write_text(json.dumps({"cards": many}), "utf-8")
+    assert any(ln.startswith("- Rowing boat") for ln in asker.cards.about([1.0, 0.0], [], Emb()))
+    assert asker.cards.about(None, ["shelf", "drum"])[0].startswith("- Round shed")    # the rarer word counts more
+    # a question about a subject names all its cards
+    (folder / "many.json").write_text(json.dumps({"subject": "boxes", "cards": many[:12]}), "utf-8")
+    named = asker.cards.about([0.0, 1.0], [], Emb())
+    assert all(any(f"Box {n}" in ln for ln in named) for n in range(12))
+    assert any(ln.startswith("- Also under boxes, NOW: ") for ln in named)
+    (folder / "many.json").unlink()
+    assert len(asker.cards.all()) == 3
     (folder / "things.json").write_text("{", "utf-8")
     assert len(asker.cards.all()) == 3                       # a half-written file leaves the last good set

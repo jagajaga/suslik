@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 
 NEAREST = 10          # cards shown by meaning
+NOT_HIS = 3           # of these, at most so many that only look his
+SUBJECT = 4           # so many of the shown cards on one subject: the question is about it, and all its cards are named
 NAMED = 6             # and more that the question names
+BATCH = 64            # texts the embedder is sent at once: it refuses a few hundred
 QUOTES = 2            # messages shown under each
 
 
@@ -38,7 +41,7 @@ class Cards:
         stamp = [(f.name, f.stat().st_mtime_ns) for f in files]
         if stamp != self._stamp:
             try:
-                cards = [c for f in files for d in [json.loads(f.read_text("utf-8"))]
+                cards = [{**c, "subject": d.get("subject", "")} for f in files for d in [json.loads(f.read_text("utf-8"))]
                          for c in (*d["cards"], *d.get("not_his", []))]
             except (OSError, ValueError, KeyError, TypeError):
                 return self._cards
@@ -50,16 +53,30 @@ class Cards:
         cards = self.all()
         if not cards:
             return []
-        low = [w.casefold() for w in words if len(w) >= 3]
-        named = [c for c in cards if any(w in " ".join([c["name"], *(c.get("also_called") or [])]).casefold()
-                                         for w in low)][:NAMED]
+        low = {w.casefold() for w in words if len(w) >= 3}
+        names = [" ".join([c["name"], *(c.get("also_called") or [])]).casefold() for c in cards]
+        # a word few cards carry says more than one that many do
+        weight = {w: 1 / n for w in low if (n := sum(w in name for name in names))}
+        score = [sum(weight[w] for w in weight if w in name) for name in names]
+        named = [cards[i] for i in sorted(range(len(cards)), key=lambda i: -score[i]) if score[i]][:NAMED]
         near = []
         if embedder is not None and question_vector is not None:
             if len(self._vectors) != len(cards):
-                self._vectors = embedder.embed([_text(c) for c in cards], "document", timeout=60) or []
+                texts = [_text(c) for c in cards]
+                self._vectors = [v for i in range(0, len(texts), BATCH)
+                                 for v in embedder.embed(texts[i:i + BATCH], "document", timeout=30) or []]
             if len(self._vectors) == len(cards):
                 scored = sorted(range(len(cards)), reverse=True,
                                 key=lambda i: sum(a * b for a, b in zip(self._vectors[i], question_vector)))
-                near = [cards[i] for i in scored[:NEAREST]]
+                other = [i for i in scored if "status" not in cards[i]][NOT_HIS:]
+                near = [cards[i] for i in scored if i not in set(other)][:NEAREST]
         picked = named + [c for c in near if not any(c is n for n in named)]
-        return [ln for c in picked for ln in line(c)]
+        out = [ln for c in picked for ln in line(c)]
+        for subject in dict.fromkeys(c["subject"] for c in picked):
+            if sum(c["subject"] == subject for c in picked) >= SUBJECT:
+                for status, label in (("now", "NOW"), ("ended", "ENDED")):
+                    more = [c["name"] for c in cards if c["subject"] == subject and c.get("status") == status
+                            and not any(c is p for p in picked)]
+                    if more:
+                        out.append(f"- Also under {subject}, {label}: {'; '.join(more)}")
+        return out
