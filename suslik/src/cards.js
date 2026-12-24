@@ -645,7 +645,10 @@ export class Cards {
     if (!won) return this.settle(this.row(c.id), body, { via, clientId });
     this.refresh(c.id);
     this.bridge.mirror?.cardChanged?.(c.chat_id, c.id);
-    if (approval) approval.resolve(a.option === 'allow');
+    if (approval) {
+      if (a.option === 'always') this.bridge.personalAgents.allowAlways(approval.agentId);
+      approval.resolve(a.option === 'allow' || a.option === 'always');
+    }
     const handled = approval || this.bridge.personalAgents?.answer(c.id, a);
     const preparation = handled ? false : this.bridge.personalAgents?.preparation(c.id, c.chat_id, a);
     if (preparation === false) {
