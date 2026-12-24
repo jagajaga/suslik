@@ -233,6 +233,8 @@ def test_a_guessed_answer_finds_the_fact_no_question_comes_near():
     assert got[-1].endswith("since he was 13") and len(got) == A.NEAR_FACTS + 1          # and no fact twice
     a.engine = Two([{**asked[0], "s": 0.3}], [{**known, "s": 0.4}])
     assert a.facts_near([0], guesses=[[1]]) == []                                        # neither is near anything
+    a.engine = Two([{**asked[0], "s": 0.3}], [known])
+    assert a.facts_near([0], guesses=[[1]]) and a.facts_near([0], guesses=[[1]], own=True) == []
 
 
 # ── the model's side ─────────────────────────────────────────────────────────────────────────────

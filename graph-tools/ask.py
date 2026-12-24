@@ -1080,10 +1080,12 @@ class Asker:
             out.append(f"    - [{when}] {(r['fact'] or '').strip()[:260]}{gone}")
         return out
 
-    def facts_near(self, vector, years=(), limit: int = NEAR_FACTS, past: bool = False, guesses=()) -> list[str]:
+    def facts_near(self, vector, years=(), limit: int = NEAR_FACTS, past: bool = False, guesses=(),
+                   own: bool = False) -> list[str]:
         """Graph facts nearest the question by meaning (the edge vector index), then those nearest `guesses`: vectors of
         sentences that say what the answer might be. A fact is a statement, and a guessed statement finds ones that no
-        question comes near ("Where do I know X from?": the 536th nearest the question, the first for a guess)."""
+        question comes near ("Where do I know X from?": the 536th nearest the question, the first for a guess). `own`:
+        the guess was made here (ask), so it says nothing about whether his facts hold the answer."""
         eng = self.engine
         if eng is None or vector is None or not hasattr(eng, "driver"):
             return []
@@ -1098,7 +1100,7 @@ class Asker:
             return []
         # each guess is as near its facts as its wording is good: what counts is how far a fact is behind the nearest one
         guessed = [{**r, "s": r["s"] - got[0]["s"]} for got in guessed if got for r in got if r["s"] >= GUESS_NEAR]
-        if not guessed and not any(r["s"] >= FACT_NEAR for r in rows):       # none is about it
+        if (own or not guessed) and not any(r["s"] >= FACT_NEAR for r in rows):       # none is about it
             return []
         if years:
             wanted = {str(y) for y in years}
@@ -1265,6 +1267,12 @@ class Asker:
             out += ["    " + ln for ln in rest.splitlines() if ln.strip()]
         return out
 
+    def owner_name(self) -> str:
+        try:
+            return self.people().owner().name or ""
+        except Exception:                                # no registry, or nobody in it is the owner
+            return ""
+
     def languages_note(self, bodies: list[str]) -> list[str]:
         """The languages his records are written in, each shown by its most frequent words (rawindex.language_groups:
         found in the records, never configured), and those no passage came back in. The caller reads any language:
@@ -1301,6 +1309,9 @@ class Asker:
         qvec: list = []
         gvecs: list = []
         guesses = [g.strip()[:300] for g in guesses or [] if isinstance(g, str) and g.strip()][:MAX_GUESSES]
+        own = not guesses and bool(self.owner_name())
+        if own:                 # none given: the question said of him by name, as a fact is
+            guesses = [f"{self.owner_name()}: {question}"[:300]]
         embedding = None
         if lex.embedder is not None:                 # the question's meaning, while the stores are read
             def embed():
@@ -1373,6 +1384,9 @@ class Asker:
         found: list[str] = []
         passages = self.passages(question, terms, topic_only, days, years, found)
         out += self.languages_note(found)
+        if own:
+            out.append("No `guesses` came with this question. If the answer is not below, call ask again with them: 3 "
+                       "sentences saying what it might be, as a fact about him would be written.")
         if passages:
             sections.insert(0, ("Passages from his own records (chats, email, diary, notes; best match first)",
                              passages))
@@ -1391,7 +1405,7 @@ class Asker:
         # which can fill the pack
         said = "\n".join(ppl_lines)
         question_vector()                            # the guesses' vectors come with it
-        near = [ln for ln in self.facts_near(question_vector(), years, past=past, guesses=list(gvecs)) if ln.split("] ", 1)[-1] not in said]
+        near = [ln for ln in self.facts_near(question_vector(), years, past=past, guesses=list(gvecs), own=own) if ln.split("] ", 1)[-1] not in said]
         if near:
             sections.insert(1 if passages else 0, ("Graph facts closest to the question", near))
         if ppl_lines:
