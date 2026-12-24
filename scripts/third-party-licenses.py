@@ -63,6 +63,9 @@ PYPI = {
     # documents and images in the gateway
     "defusedxml": "PSF-2.0", "et-xmlfile": "MIT", "flatbuffers": "Apache-2.0", "lxml": "BSD-3-Clause",
     "openpyxl": "MIT", "pillow": "MIT-CMU", "python-docx": "MIT", "reportlab": "BSD-3-Clause",
+    # the Camoucat example module's captcha solver, which the owner builds on their own machine
+    "av": "BSD-3-Clause", "captchakraken": "LGPL-3.0-only", "cursory": "LGPL-3.0-or-later",
+    "myuri": "LGPL-3.0-or-later", "pysocks": "BSD-3-Clause",
     # the local embedder (embedder/requirements.txt)
     "cloudpickle": "BSD-3-Clause", "filelock": "MIT", "fsspec": "BSD-3-Clause", "hf-xet": "Apache-2.0",
     "httpcore2": "BSD-3-Clause", "httpx2": "BSD-3-Clause", "huggingface-hub": "Apache-2.0",
@@ -141,6 +144,7 @@ DEBIAN = {
     "fonts-noto-core": "OFL-1.1", "git": "GPL-2.0-only", "libharfbuzz-subset0": "MIT",
     "libpango-1.0-0": "LGPL-2.0-or-later", "libpangoft2-1.0-0": "LGPL-2.0-or-later",
     "jq": "MIT", "perl": "GPL-1.0-or-later OR Artistic-1.0-Perl", "python3": "PSF-2.0", "python3-pip": "MIT",
+    "python3-venv": "PSF-2.0",
     "publicsuffix": "MPL-2.0",
     "rsync": "GPL-3.0-or-later", "tzdata": "public domain", "unzip": "Info-ZIP",
     "util-linux": "GPL-2.0-or-later and others", "zstd": "BSD-3-Clause OR GPL-2.0-only",

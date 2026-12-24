@@ -1,0 +1,2 @@
+# captchakraken 5.3.0 pins 18.1.0, which PyPI withdrew: memory corruption when decoding audio
+av==18.1.1

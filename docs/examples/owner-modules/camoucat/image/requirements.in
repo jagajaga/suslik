@@ -1,0 +1,4 @@
+# Python half of the captchakraken npm package, at the same version. Locked into requirements.txt with:
+#   uv pip compile --generate-hashes --python-version 3.11 --python-platform linux --override overrides.txt requirements.in -o requirements.txt
+captchakraken==5.3.0
+pysocks==1.7.1

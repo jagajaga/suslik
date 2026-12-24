@@ -8,6 +8,9 @@ import http from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { proxyExitGeo } from 'camoucore/ip.js';
 import { createServer, loadLauncher } from 'camoucore/mcp';
+import { CaptchaKrakenSolver } from 'captchakraken';
+import { z } from 'zod';
+import { addSolveCaptcha, launched } from './captcha.js';
 import { exitGuard, relay } from './exit.js';
 
 const PORT = 8000;
@@ -16,7 +19,9 @@ const IDLE_MS = 30 * 60_000;
 const WATCH_MS = 15_000;
 const MAX_BROWSERS = 3;
 const { EXIT_PROXY_HOST = 'ts-openclaw', EXIT_PROXY_PORT = '1055',
-  EXIT_COUNTRY = 'FR', EXIT_LOCALE, TOKEN_FILE = '/run/camoucat-token' } = process.env;
+  EXIT_COUNTRY = 'FR', EXIT_LOCALE, TOKEN_FILE = '/run/camoucat-token',
+  CAPTCHA_KEY_FILE = '/run/captcha-key',
+  CAPTCHA_URL = 'https://api.captchakraken.com/v1', CAPTCHA_TIMEOUT_S = '45' } = process.env;
 
 const digest = (text) => createHash('sha256').update(text).digest();
 const key = digest(`Bearer ${readFileSync(TOKEN_FILE, 'utf8').trim()}`);
@@ -37,6 +42,7 @@ const throughTheExit = {
         ...options, proxy: { server: `socks5://127.0.0.1:${RELAY_PORT}` }, geoip: true, ...(EXIT_LOCALE && { locale: EXIT_LOCALE }),
       });
       browser.once('disconnected', () => { browsers--; });
+      launched(browser);
       return browser;
     } catch (e) {
       browsers--;
@@ -47,6 +53,10 @@ const throughTheExit = {
 
 // Open pages keep their connections, so the exit is looked at while any browser is open, not only for a new connection.
 setInterval(() => { if (browsers) guard.check().catch((e) => console.error(e.message)); }, WATCH_MS);
+
+const solver = ({ apiKey, timeoutMs }) => new CaptchaKrakenSolver({
+  apiKey, baseUrl: CAPTCHA_URL, overallSolveTimeoutMs: timeoutMs, pythonCommand: '/app/captcha-python',
+});
 
 const clients = new Map();
 async function drop (id) {
@@ -60,6 +70,10 @@ setInterval(() => {
 
 async function open () {
   const { server, closeAll } = createServer(throughTheExit, browserType);
+  addSolveCaptcha(server, {
+    solver, keyFile: CAPTCHA_KEY_FILE, timeoutMs: Number(CAPTCHA_TIMEOUT_S) * 1000,
+    sessionId: z.string().describe('From session_open.'),
+  });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: randomUUID,
     onsessioninitialized: (id) => { clients.set(id, { transport, closeAll, seen: Date.now(), busy: 0 }); },
