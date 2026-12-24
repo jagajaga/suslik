@@ -216,7 +216,7 @@ def test_the_daily_reader_can_open_a_subject_but_not_use_one_nobody_named(vault,
     folder, state_dir = tmp_path / "Memory Summaries" / "Cards", tmp_path / "state"
     mc.write(folder / "cars.json", {"subject": "cars", "title": "Cars", "about": "cars", "cards": [], "not_his": []})
     mc.write(state_dir / "state.json", {"since": "2024-01-01", "seen": {}, "ran": 0})
-    boat = {**card(quote("I named mine Badger")), "name": "Boat", "subject": "sailing"}
+    boat = {**card(quote("I named mine Badger")), "name": "Boat", "subject": "sailing", "matters": 4, "next": "2030-05-01"}
     new = {"id": "sailing", "title": "Sailing", "about": "His boat."}
     send, sent = reader(call("save_cards", cards=[boat], not_his=[], new_subjects=[]),
                         call("save_cards", cards=[boat], not_his=[], new_subjects=[{**new, "id": "cars"}]),
@@ -226,6 +226,31 @@ def test_the_daily_reader_can_open_a_subject_but_not_use_one_nobody_named(vault,
     made = json.loads((folder / "sailing.json").read_text())
     assert (made["title"], [c["name"] for c in made["cards"]]) == ("Sailing", ["Boat"])
     assert "ask_him" not in daily.tools()[2]["input_schema"]["properties"] and "ask_him" in mc.TOOLS[2]["input_schema"]["properties"]
+
+
+def test_the_daily_reader_says_what_matters_and_when(vault):
+    item = daily.tools()[2]["input_schema"]["properties"]["cards"]["items"]
+    assert {"matters", "next"} <= set(item["required"]) and "matters" not in mc.TOOLS[2]["input_schema"]["properties"]["cards"]["items"]["properties"]
+    change = {"cards": [{"name": "Boat", "subject": "cars", "next": "in May"}, {"name": "Saab", "subject": "cars", "next": ""}], "not_his": []}
+    assert daily.bad_change({"cars"}, change) == ["Boat: next is not a day: in May"]
+
+
+def test_all_cards_are_weighed_against_each_other_once(vault, tmp_path):
+    folder = tmp_path / "Cards"
+    mc.write(folder / "cars.json", {"subject": "cars", "cards": [card(), {**card(), "name": "Saab"}], "not_his": [{"name": "Tram"}]})
+    mc.write(folder / "homes.json", {"subject": "homes", "cards": [{**card(), "name": "Flat"}], "not_his": []})
+    given = {"matters_5": [3], "matters_4": [], "matters_3": [], "matters_2": [1], "matters_1": [], "next": [{"n": 3, "day": "2030-05-01"}]}
+    send, sent = reader(call("save_weights", **given), call("save_weights", **{**given, "matters_1": [2, 9]}),
+                        call("save_weights", **{**given, "matters_1": [2], "next": [{"n": 3, "day": "soon"}]}),
+                        call("save_weights", **{**given, "matters_1": [2]}))
+    assert daily.weigh(vault, folder, tmp_path / "state", "Ann Owner", send) == 3
+    said = [m[-1]["content"][0]["content"] for m in sent[1:]]
+    assert "2: 0 times" in said[0] and "no card 9" in said[1] and "not a day: soon" in said[2]
+    assert "3. Flat (ended" in sent[0][0]["content"]
+    cars, homes = (json.loads((folder / f).read_text()) for f in ("cars.json", "homes.json"))
+    assert [(c["matters"], c["next"]) for c in cars["cards"] + homes["cards"]] == [(2, ""), (1, ""), (5, "2030-05-01")]
+    assert cars["not_his"] == [{"name": "Tram"}]
+    assert daily.weigh(vault, folder, tmp_path / "state", "Ann Owner", send) == 0        # nobody is asked again
 
 
 def test_the_subject_finder_sees_where_he_writes_and_what_he_said(vault):

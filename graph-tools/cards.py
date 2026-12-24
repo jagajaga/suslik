@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -15,6 +16,11 @@ SUBJECT = 4           # so many of the shown cards on one subject: the question 
 NAMED = 6             # and more that the question names
 BATCH = 64            # texts the embedder is sent at once: it refuses a few hundred
 NAMED_NEAR = 100      # a card the question names is shown only if it is also one of so many nearest: "need" is in "needles"
+SOON = 14             # days ahead in which what a card is due for is coming up
+COMING, A_DAY = 12, 2 # cards named as coming up, and of one day, of those that matter at least MATTERS
+MATTERS = 4
+WEIGHT = 0.02         # nearness one step of importance is worth. Measured on ten real questions: at 0.02 what matters
+                      # takes the place of trifles that share a word, and a question about skis still gets the skis
 QUOTES = 2            # messages shown under each
 ANSWERS = "Answers.md"   # the owner's own answers, beside the cards (scripts/memory_cards.py names it without its folder)
 
@@ -23,12 +29,29 @@ def _text(card: dict) -> str:
     return f"{card['name']} ({', '.join(card.get('also_called') or [])}). {card.get('is') or card.get('why') or ''}"
 
 
+def due(card: dict) -> str:
+    """The next day something about it must be done or happens, while that is still to come."""
+    day = card.get("next") or ""
+    return day if day >= date.today().isoformat() else ""
+
+
+def soon(card: dict) -> bool:
+    return "" < due(card) <= (date.today() + timedelta(days=SOON)).isoformat()
+
+
+def first(card: dict) -> tuple:
+    """What comes first: what matters most to him, one step up when it is due soon; then the nearest day."""
+    return -(card.get("matters") or 0) - soon(card), due(card) or "9999"
+
+
 def line(card: dict) -> list[str]:
     also = f" (also called {', '.join(card['also_called'])})" if card.get("also_called") else ""
     if "status" in card:
         times = f"{card.get('since') or 'start unknown'} to {card.get('until') or 'end unknown'}"
         how = f"NOW, since {card.get('since') or 'unknown'}" if card["status"] == "now" else f"ENDED, {times}"
-        out = [f"- {card['name']}{also}: {how}; {card.get('sure', 'unsure')}. {card.get('is', '')}"]
+        out = [f"- {card['name']}{also}: {how}; {card.get('sure', 'unsure')}"
+               + (f"; matters to him {card['matters']} of 5" if card.get("matters") else "")
+               + (f"; next on {due(card)}" if due(card) else "") + f". {card.get('is', '')}"]
     else:
         out = [f"- NOT HIS: {card['name']}. {card.get('why', '')}"]
     return out + [f"    [{e['when']}] {e['who']}: \"{e['quote'][:200]}\" [{e['file']}]"
@@ -42,6 +65,7 @@ def shown(card: dict, place: str = "") -> dict:
             "status": card["status"] if "status" in card else "not_his",
             "text": card.get("is") or card.get("why") or "", "since": card.get("since") or "",
             "until": card.get("until") or "", "sure": card.get("sure") or "",
+            "matters": card.get("matters") or 0, "next": due(card),
             "why": card.get("why") or "" if "status" in card else "",
             "quotes": [{"text": e["quote"], "who": e["who"], "when": e["when"],
                         "link": "suslik://note/" + quote((f"{place}/" if e["file"] == ANSWERS else "")
@@ -69,11 +93,12 @@ class Cards:
         return self._cards
 
     def view(self) -> dict:
-        """Every card by subject, for the apps' Memory page: what holds now, then what ended, then what is not his."""
+        """Every card by subject, for the apps' Memory page: what holds now, then what ended, then what is not his;
+        in each, what matters most first."""
         order = ("now", "ended", "not_his")
         subjects: dict[str, list] = {}
         titles, last = {}, len(self.all())
-        for card in sorted(self.all(), key=lambda c: c["order"] or last):       # one opened later has no place yet
+        for card in sorted(self.all(), key=lambda c: (c["order"] or last, first(c))):       # one opened later has no place yet
             titles[card["subject"]] = card["title"]
             subjects.setdefault(card["subject"], []).append(shown(card, self.place))
         return {"view": "cards", "subjects": [
@@ -96,6 +121,15 @@ class Cards:
         finally:
             self._reading.release()
 
+    def coming(self) -> list[str]:
+        """One line on what is due soon and matters, whatever the question."""
+        cards = {c["name"].casefold(): c for c in self.all() if (c.get("matters") or 0) >= MATTERS and soon(c)}.values()
+        days: dict[str, list] = {}
+        for card in sorted(cards, key=first):                       # one event can be on several cards
+            days.setdefault(due(card), []).append(card["name"])
+        names = [f"{day} {name}" for day in sorted(days) for name in days[day][:A_DAY]][:COMING]
+        return [f"- Coming up in his life, for when it bears on the question: {'; '.join(names)}"] if names else []
+
     def about(self, question_vector, words: list[str], embedder=None) -> list[str]:
         """The lines of the cards nearest the question, those it names first."""
         cards = list({(c["name"].casefold(), "status" in c): c for c in self.all()}.values())     # one can be in two subjects
@@ -117,7 +151,8 @@ class Cards:
                 self.warm(embedder, timeout=30)
             vectors = self._vectors
             scored = sorted((i for i in range(len(cards)) if texts[i] in vectors), reverse=True,
-                            key=lambda i: sum(a * b for a, b in zip(vectors[texts[i]], question_vector)))
+                            key=lambda i: sum(a * b for a, b in zip(vectors[texts[i]], question_vector))
+                            + WEIGHT * (cards[i].get("matters") or 1))
             if len(scored) == len(cards):
                 about = set(scored[:NAMED_NEAR])
                 named = [i for i in named if i in about]
@@ -134,4 +169,4 @@ class Cards:
                             and not any(c is p for p in picked)]
                     if more:
                         out.append(f"- Also under {title}, {label}: {'; '.join(more)}")
-        return out
+        return out + self.coming()
