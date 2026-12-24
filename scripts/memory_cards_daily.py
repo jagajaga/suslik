@@ -17,6 +17,7 @@ import os
 import sys
 import time
 from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +38,11 @@ Most messages change nothing. Check in the older messages before you change what
 
 Finish with save_cards: only the cards and "not_his" entries that change or are new, whole, each with its subject and under the name it has now, with the messages that show the change added to its evidence. The rest stays as it is. Nothing changed: save empty lists.
 
+A thing that belongs to none of the subjects opens a new one, in "new_subjects": when something real has started in his life, not for a passing matter.
+
+The subjects:
+{subjects}
+
 {cards}
 
 New messages:
@@ -51,17 +57,27 @@ def names(setting: str) -> list[str]:
     return [x.strip() for x in get(setting).split(",") if x.strip()]
 
 
-def tools(subjects: list[str]) -> list[dict]:
-    """The reader's tools, with the subject on every card and without the questions."""
+def tools() -> list[dict]:
+    """The reader's tools, with the subject on every card, room for new subjects, and without the questions."""
     out = json.loads(json.dumps(mc.TOOLS))
     schema = next(t for t in out if t["name"] == "save_cards")["input_schema"]
     del schema["properties"]["ask_him"]
     schema["required"].remove("ask_him")
     for kind in ("cards", "not_his"):
         item = schema["properties"][kind]["items"]
-        item["properties"]["subject"] = {"type": "string", "enum": subjects}
+        item["properties"]["subject"] = {**mc.TEXT, "description": "the id of a subject there is, or of a new one"}
         item["required"].append("subject")
+    schema["properties"]["new_subjects"] = {"type": "array", "items": mc.SUBJECT}
+    schema["required"].append("new_subjects")
     return out
+
+
+def no_subject(known, change: dict) -> list[str]:
+    """What is wrong with the subjects a reader named."""
+    new = change.get("new_subjects") or []
+    ids = {*known, *(s["id"] for s in new)}
+    return mc.bad_subjects(new, known) + [f"{c['name']}: there is no subject {c['subject']}"
+                                          for kind in ("cards", "not_his") for c in change[kind] if c["subject"] not in ids]
 
 
 def news(vault: mc.Vault, state: dict, limit: int = NEWS_MAX) -> tuple[str, dict, bool]:
@@ -101,9 +117,11 @@ def page(shown: dict) -> str:
 
 
 def apply(sets: dict, change: dict) -> dict:
-    """The subjects that change, each with its cards after it."""
+    """The subjects that change, each with its cards after it; a new one is there when a card is in it."""
     out = {}
-    for subject, old in sets.items():
+    new = {s["id"]: {"subject": s["id"], "title": s["title"], "about": s["about"], "cards": [], "not_his": []}
+           for s in change.get("new_subjects") or []}
+    for subject, old in {**new, **sets}.items():
         mine = {kind: [{k: v for k, v in c.items() if k != "subject"} for c in change[kind] if c["subject"] == subject]
                 for kind in ("cards", "not_his")}
         if any(mine.values()):
@@ -123,19 +141,21 @@ def update(vault: mc.Vault, folder: Path, state_dir: Path, owner: str, send) -> 
             files = {f: json.loads(f.read_text("utf-8")) for f in sorted(folder.glob("*.json"))}
             sets = {d["subject"]: d for d in files.values()}
             shown = {s: {k: d[k] for k in ("cards", "not_his")} for s, d in sets.items()}
-            about = "his whole life: " + "; ".join(d.get("about") or s for s, d in sets.items())
+            subjects = "\n".join(f"- {s}: {d.get('title') or s}. {d.get('about') or ''}" for s, d in sets.items())
             kept = state_dir / "reading.json"
             kept.unlink(missing_ok=True)
-            change = mc.run(vault, mc.RULES.format(owner=owner, today=date.today().isoformat(), about=about),
-                            DAILY.format(cards=json.dumps(shown, ensure_ascii=False), news=text), send,
-                            mc.logger("daily"), kept, tools=tools(list(sets)))
+            change = mc.run(vault, mc.RULES.format(owner=owner, today=date.today().isoformat(),
+                                                   about="his whole life"),
+                            DAILY.format(cards=json.dumps(shown, ensure_ascii=False), subjects=subjects, news=text), send,
+                            mc.logger("daily"), kept, tools=tools(), check=partial(no_subject, sets))
             kept.unlink(missing_ok=True)
             changed = apply(sets, change)
             before = state_dir / "before" / datetime.now().strftime("%Y-%m-%d-%H%M%S")
-            for path, old in files.items():
-                if old["subject"] in changed:
-                    mc.write(before / path.name, old)
-                    mc.write(path, changed[old["subject"]])
+            paths = {old["subject"]: path for path, old in files.items()}
+            for subject, cards in changed.items():
+                if subject in paths:
+                    mc.write(before / paths[subject].name, sets[subject])
+                mc.write(paths.get(subject) or folder / f"{subject}.json", cards)
             for c in [*change["cards"], *change["not_his"]]:
                 print(f"{c['subject']}: {c['name']}: {c.get('status', 'not his')}")
             count += len(change["cards"]) + len(change["not_his"])
@@ -147,20 +167,25 @@ def update(vault: mc.Vault, folder: Path, state_dir: Path, owner: str, send) -> 
     return count
 
 
-def main() -> int:
-    os.umask(0o077)
+def places() -> tuple[mc.Vault, Path, Path]:
+    """The vault as a reader sees it, the folder of the cards in it, and where a run keeps its state."""
     root = Path(get("VAULT_HOST_DIR") or "/vault")
     folder = root / (get("MEMORY_SUMMARY_DIR") or "Memory Summaries").strip("/ ") / "Cards"
     base = os.environ.get("MYBOT_STATE_DIR") or os.path.join(os.environ.get("HOME") or "~", ".local", "state", "suslik")
-    state_dir = Path(os.path.expanduser(base)) / "memory-cards"
+    vault = mc.Vault(root, skip=[*names("MEMORY_CARDS_SKIP"), folder.parent.relative_to(root).parts[0]],
+                     machines=names("MEMORY_CARDS_MACHINES"), answers=folder / mc.ANSWERS)
+    return vault, folder, Path(os.path.expanduser(base)) / "memory-cards"
+
+
+def main() -> int:
+    os.umask(0o077)
+    vault, folder, state_dir = places()
     if not any(folder.glob("*.json")):
-        print("no cards yet (scripts/memory_cards.py makes the first ones)\nRESULT 0 cards")
+        print("no cards yet (scripts/memory_subjects.py makes the first ones)\nRESULT 0 cards")
         return 0
     if not (state_dir / "state.json").exists():      # the first run starts from the day the cards were made
         made = min(json.loads(f.read_text("utf-8")).get("made") or "9999" for f in folder.glob("*.json"))
         mc.write(state_dir / "state.json", {"since": min(made, date.today().isoformat()), "seen": {}, "ran": 0})
-    vault = mc.Vault(root, skip=[*names("MEMORY_CARDS_SKIP"), folder.parent.relative_to(root).parts[0]],
-                     machines=names("MEMORY_CARDS_MACHINES"), answers=folder / mc.ANSWERS)
     n = update(vault, folder, state_dir, get("OWNER_NAME"), mc.sender(ROOT, stop_at=1.0))
     print(f"RESULT {n} cards")
     return 0

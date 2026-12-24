@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Cards: one per real thing in the owner's life, worked out from the original messages.
 
@@ -8,13 +7,13 @@ message exists where the card says; a card whose quote is not there is sent back
 and tries to prove each one wrong, with the same tools, before they are kept.
 
 The machine-made sentences in the graph are not read: they were written one chat-day at a time, and mix up who owns
-what. Standard library only: it runs on the host.
+what. Standard library only.
 
-    memory_cards.py SUBJECT --about "..." --owner "Name" --vault DIR --state-root DIR --out FILE
+Here: the vault as a reader sees it, the rules, and one reader's run. scripts/memory_subjects.py works out the subjects
+and makes the cards; scripts/memory_cards_daily.py keeps them up to date.
 """
 from __future__ import annotations
 
-import argparse
 import bisect
 import json
 import os
@@ -23,7 +22,6 @@ import subprocess
 import sys
 import time
 import urllib.error
-from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -174,6 +172,10 @@ TOOLS = [
          "ask_him": {"type": "array", "items": TEXT}})},
 ]
 
+SUBJECT = obj({"id": {**TEXT, "description": "short, lower-case Latin letters, digits and dashes"},
+               "title": {**TEXT, "description": "a few plain words, as he would call it"},
+               "about": {**TEXT, "description": "one sentence: what belongs here"}})
+
 RULES = """You work out what is true about {owner}'s life from his original messages. Today is {today}. The subject: {about}.
 
 Make one card for each real thing. He will read the cards, and his assistant will answer from them, so a wrong card is worse than a missing one.
@@ -191,27 +193,11 @@ How to work
 
 Finish with save_cards: every thing he has or had, in "cards"; things that look his but are not, in "not_his". Quote the few messages that settle it: what it is, that it is his, how it stands now or how it ended. "sure" is "certain" only when messages settle both what it is and how it stands. "ask_him" is for what the messages cannot settle: few, short, one thing each. Write in plain English; quotes stay as written. Leave out number plates, document and account numbers, passwords and street addresses."""
 
-DOUBT = """Another reader made these cards. Assume each has a mistake and try to prove it wrong from the original messages, with your own searches rather than its quotes:
-- Is it really this thing? Take every name in also_called and check what people use it for across all chats, and look for names the reader missed.
-- Is it really his, and not the other person's in that chat?
-- Is the status right today? For "now", look for its end: sold, given, closed, moved, the money for it. For "ended", look for signs of it afterwards.
-- Are two cards one thing, or one card two? Is a thing missing?
-- Is an "ask_him" question already answered somewhere?
-Then save the corrected full set with save_cards, including the cards that stood.
-
-{cards}"""
-
-UPDATE = """These are the cards as they stand, and then what is new. Work out what the new messages change, looking at the older messages wherever you need to. Then use save_cards for only the cards and "not_his" entries that change or are new, whole, each under the name it has now; the rest stays as it is. A thing that turns out to be his moves by being saved as a card under the same name. "ask_him" is the full list of questions that are still open.
-
-{cards}
-
-New:
-{new}"""
-
-
 def merged(old: dict, change: dict) -> dict:
-    """The cards after an update: what it saved takes the place of the entry with that name, in either list."""
+    """The cards after an update: what it saved takes the place of the entry with that name, in either list. `drop`
+    names the ones that turned out to be another card here."""
     names = {squash(c["name"]) for kind in ("cards", "not_his") for c in change[kind]}
+    names |= {squash(d["name"]) for d in change.get("drop") or []}
     return {**old, **{kind: [c for c in old[kind] if squash(c["name"]) not in names] + change[kind]
                       for kind in ("cards", "not_his")}, "ask_him": change["ask_him"]}
 
@@ -222,6 +208,12 @@ def write(path: Path, data) -> None:
     tmp = path.with_name(path.name + ".new")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
     tmp.replace(path)
+
+
+def bad_subjects(new: list[dict], known=()) -> list[str]:
+    ids = [s["id"] for s in new]
+    return ([f"not an id: {i}" for i in ids if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", i)]
+            + [f"{i}: that id is taken" for n, i in enumerate(ids) if i in known or i in ids[:n]])
 
 
 def problems(vault: Vault, result: dict) -> list[str]:
@@ -237,8 +229,9 @@ def problems(vault: Vault, result: dict) -> list[str]:
 
 
 def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: int = MAX_TURNS,
-        tools=None) -> dict:
-    """One reader, from its task to its saved cards. `kept` holds the conversation, so a stopped run goes on."""
+        tools=None, check=None) -> dict:
+    """One reader, from its task to what it saved. `kept` holds the conversation, so a stopped run goes on. check(saved)
+    -> what is wrong with it besides quotes that are not there; it is sent back until nothing is."""
     messages = json.loads(kept.read_text("utf-8")) if kept.exists() else [{"role": "user", "content": task}]
     for turn in range(len(messages) // 2, max_turns):
         answer = send({"model": MODEL, "max_tokens": 64_000, "output_config": {"effort": EFFORT}, "system": system,
@@ -254,10 +247,10 @@ def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: 
                 continue
             given, wrong = block["input"], False
             try:
-                if block["name"] == "save_cards":
-                    bad = problems(vault, given)
+                if block["name"].startswith("save_"):
+                    bad = problems(vault, given) + (check(given) if check else [])
                     wrong = bool(bad)
-                    text = "Not saved. Fix these quotes or drop them:\n" + "\n".join(bad) if bad else "Saved."
+                    text = "Not saved. Put these right:\n" + "\n".join(bad) if bad else "Saved."
                     saved = None if bad else given
                 else:
                     text = {"search": vault.search, "read": vault.read}[block["name"]](**given)
@@ -268,10 +261,10 @@ def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: 
             return saved
         used = answer.get("usage") or {}
         if sum(used.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")) > FULL:
-            results.append({"type": "text", "text": "You have read nearly all you can hold. Save the cards now."})
-        messages.append({"role": "user", "content": results or "Finish with save_cards."})
+            results.append({"type": "text", "text": "You have read nearly all you can hold. Save now."})
+        messages.append({"role": "user", "content": results or "Finish by saving."})
         kept.write_text(json.dumps(messages, ensure_ascii=False), "utf-8")
-    raise RuntimeError(f"no cards after {max_turns} turns")
+    raise RuntimeError(f"nothing saved after {max_turns} turns")
 
 
 def sender(state_root, stop_at: float):
@@ -309,45 +302,3 @@ def logger(stage: str):
               f"cached={u.get('cache_read_input_tokens')} out={u.get('output_tokens')} | " + " | ".join(calls),
               file=sys.stderr, flush=True)
     return log
-
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("subject")
-    ap.add_argument("--about", required=True)
-    ap.add_argument("--owner", required=True)
-    ap.add_argument("--vault", required=True)
-    ap.add_argument("--state-root", required=True, help="the installation whose subscription and cap are used")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--machine", action="append", default=[], help="a sender that is a program, such as the assistant")
-    ap.add_argument("--answers", help="the owner's answers, written like a chat")
-    ap.add_argument("--update", help="a file of new messages: bring the cards in --out up to date with them")
-    ap.add_argument("--skip", action="append", default=[], help="a top folder that is no evidence, such as the summaries")
-    ap.add_argument("--stop-at", type=float, default=0.15, help="stop when this share of the week is used")
-    a = ap.parse_args(argv)
-    os.umask(0o077)
-    vault, send, out = Vault(a.vault, skip=a.skip, machines=a.machine, answers=a.answers), sender(a.state_root, a.stop_at), Path(a.out)
-    system = RULES.format(owner=a.owner, today=date.today().isoformat(), about=a.about)
-    if a.update:
-        old = json.loads(out.read_text("utf-8"))
-        kept = out.with_suffix(".update.json")
-        change = run(vault, system, UPDATE.format(cards=json.dumps(old, ensure_ascii=False),
-                                                  new=Path(a.update).read_text("utf-8")), send, logger("update"), kept)
-        out.with_suffix(".before.json").write_text(json.dumps(old, ensure_ascii=False, indent=1), "utf-8")
-        out.write_text(json.dumps({**merged(old, change), "made": date.today().isoformat()},
-                                  ensure_ascii=False, indent=1), "utf-8")
-        kept.unlink(missing_ok=True)
-        return 0
-    done = out.with_suffix(".first.json")
-    first = json.loads(done.read_text("utf-8")) if done.exists() else run(
-        vault, system, f"Make the cards for: {a.about}.", send, logger("read"), out.with_suffix(".read.json"))
-    done.write_text(json.dumps(first, ensure_ascii=False, indent=1), "utf-8")
-    final = run(vault, system, DOUBT.format(cards=json.dumps(first, ensure_ascii=False)), send, logger("doubt"),
-                out.with_suffix(".doubt.json"))
-    out.write_text(json.dumps({"subject": a.subject, "about": a.about, "made": date.today().isoformat(), **final},
-                              ensure_ascii=False, indent=1), "utf-8")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
