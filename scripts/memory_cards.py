@@ -216,6 +216,14 @@ def merged(old: dict, change: dict) -> dict:
                       for kind in ("cards", "not_his")}, "ask_him": change["ask_him"]}
 
 
+def write(path: Path, data) -> None:
+    """The whole file or the old one, never half: the assistant reads these while they change."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".new")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
+    tmp.replace(path)
+
+
 def problems(vault: Vault, result: dict) -> list[str]:
     out = []
     for kind in ("cards", "not_his"):
@@ -228,12 +236,13 @@ def problems(vault: Vault, result: dict) -> list[str]:
     return out
 
 
-def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: int = MAX_TURNS) -> dict:
+def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: int = MAX_TURNS,
+        tools=None) -> dict:
     """One reader, from its task to its saved cards. `kept` holds the conversation, so a stopped run goes on."""
     messages = json.loads(kept.read_text("utf-8")) if kept.exists() else [{"role": "user", "content": task}]
     for turn in range(len(messages) // 2, max_turns):
         answer = send({"model": MODEL, "max_tokens": 64_000, "output_config": {"effort": EFFORT}, "system": system,
-                       "tools": TOOLS, "cache_control": {"type": "ephemeral"}, "messages": messages})
+                       "tools": tools or TOOLS, "cache_control": {"type": "ephemeral"}, "messages": messages})
         log(turn, answer)
         stop = answer.get("stop_reason")
         if stop not in ("tool_use", "end_turn"):
@@ -288,6 +297,20 @@ def sender(state_root, stop_at: float):
     return send
 
 
+def logger(stage: str):
+    """A line for each step on stderr: how long, how much was read, and what was looked for."""
+    began = time.time()
+
+    def log(turn, answer):
+        u = answer.get("usage") or {}
+        calls = [f"{b['name']} {json.dumps(b['input'], ensure_ascii=False)[:160]}"
+                 for b in answer["content"] if b.get("type") == "tool_use"]
+        print(f"{stage} {turn} {time.time() - began:.0f}s in={u.get('input_tokens')} "
+              f"cached={u.get('cache_read_input_tokens')} out={u.get('output_tokens')} | " + " | ".join(calls),
+              file=sys.stderr, flush=True)
+    return log
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("subject")
@@ -305,18 +328,6 @@ def main(argv=None) -> int:
     os.umask(0o077)
     vault, send, out = Vault(a.vault, skip=a.skip, machines=a.machine, answers=a.answers), sender(a.state_root, a.stop_at), Path(a.out)
     system = RULES.format(owner=a.owner, today=date.today().isoformat(), about=a.about)
-    began = time.time()
-
-    def logger(stage):
-        def log(turn, answer):
-            u = answer.get("usage") or {}
-            calls = [f"{b['name']} {json.dumps(b['input'], ensure_ascii=False)[:160]}"
-                     for b in answer["content"] if b.get("type") == "tool_use"]
-            print(f"{stage} {turn} {time.time() - began:.0f}s in={u.get('input_tokens')} "
-                  f"cached={u.get('cache_read_input_tokens')} out={u.get('output_tokens')} | " + " | ".join(calls),
-                  file=sys.stderr, flush=True)
-        return log
-
     if a.update:
         old = json.loads(out.read_text("utf-8"))
         kept = out.with_suffix(".update.json")
@@ -333,7 +344,7 @@ def main(argv=None) -> int:
     done.write_text(json.dumps(first, ensure_ascii=False, indent=1), "utf-8")
     final = run(vault, system, DOUBT.format(cards=json.dumps(first, ensure_ascii=False)), send, logger("doubt"),
                 out.with_suffix(".doubt.json"))
-    out.write_text(json.dumps({"subject": a.subject, "made": date.today().isoformat(), **final},
+    out.write_text(json.dumps({"subject": a.subject, "about": a.about, "made": date.today().isoformat(), **final},
                               ensure_ascii=False, indent=1), "utf-8")
     return 0
 
