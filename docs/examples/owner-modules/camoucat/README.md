@@ -84,3 +84,9 @@ Change the versions in `image/package.json` (`camoucore` is the one `camoucat` n
 `npm install --package-lock-only --ignore-scripts` in `image/`. For `captchakraken`, change `image/requirements.in` to
 the same version and run the command it names. Then `scripts/stack build camoucat` and
 `scripts/stack up -d`. The build fetches the browser release that version was tested with.
+
+Open chats keep the old list of tools, and may say Camoucat is offline. While no chat is working, run:
+
+```sh
+scripts/stack exec openclaw-gateway node /app/openclaw.mjs mcp reload
+```

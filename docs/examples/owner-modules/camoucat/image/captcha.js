@@ -62,8 +62,8 @@ export function addSolveCaptcha (server, { solver, keyFile, timeoutMs, sessionId
   const solving = new Set();
   server.registerTool('solve_captcha', {
     title: 'Solve a captcha',
-    description: 'Solve the captcha on the page the session is on: checkbox, image grid, click, drag, slider or typed ' +
-      'text. Call it when a captcha is what stops you, then snapshot again: the page may have changed. It can fail; ' +
+    description: 'CaptchaKraken: solve the captcha on the page the session is on (checkbox, image grid, click, drag, ' +
+      'slider or typed text). Call it when a captcha is what stops you, then snapshot again: the page may have changed. It can fail; ' +
       'after two failures on one page stop and tell the person.',
     inputSchema: { session_id: sessionId },
     annotations: { title: 'Solve a captcha', openWorldHint: true },
