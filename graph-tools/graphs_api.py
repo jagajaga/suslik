@@ -14,6 +14,7 @@ meeting both attended) or weak (only named together). Mutual contacts and chains
   pulse     who is fading, who is new, who he saw lately: active days per month per person
   health    every source's freshness and size, recent writes, the registry, warnings
   issues    data-quality problems, each with the action that fixes it (and whether that action exists)
+  cards     how things stand in his life, by subject, each card with the messages that show it (cards.py)
 
 Served on plain HTTP routes of the graph-tools server (server.py) for the gateway only; the bot never
 calls them. Read-only. Every graph is capped at MAX_NODES nodes; the slow views are cached here, and
@@ -48,9 +49,9 @@ CIRCLE_TIES_UP = 2                 # network: each person's strongest ties to pe
 CIRCLE_LEADS = 2                   # network: each circle's most important people come first
 MAX_GROUPS = 8                     # colour slots; circles past these are grey (group -1)
 LABEL_MAX = 24
-VIEWS = ("network", "person", "path", "meetings", "pulse", "health", "issues")
+VIEWS = ("network", "person", "path", "meetings", "pulse", "health", "issues", "cards")
 # the Graphs section's own views (not one person's or a path): built at start and kept warm while the apps look
-WARM_VIEWS = tuple(v for v in VIEWS if v not in ("person", "path"))   # person, path: one question each
+WARM_VIEWS = tuple(v for v in VIEWS if v not in ("person", "path", "cards"))   # person, path: one question each; cards: files
 WARM_EVERY_S = 120.0               # how often the worker rebuilds what expired of them
 WARM_IDLE_S = 2 * 3600.0           # ... while the apps asked for them this recently
 
@@ -609,6 +610,7 @@ class Graphs:
     def __init__(self, eng, vault_dir: str | None = None, now=None, contexts=None, groups_file: str | None = None):
         self.eng = eng
         self.vault_dir = vault_dir
+        self.cards = None                   # cards.Cards, set by the server
         self.titles = TelegramTitles(vault_dir)
         owner = _owner_name()
         self.mail_threads = MailThreads(vault_dir) if vault_dir else None
@@ -879,6 +881,8 @@ class Graphs:
             return self.pulse(q.get("months"), q.get("limit"))
         if view == "health":
             return self.health()
+        if view == "cards":
+            return self.cards.view() if self.cards else {"view": "cards", "subjects": []}
         return self.issues(q.get("kind") or "all", q.get("limit"))
 
     def _not_people(self) -> frozenset:

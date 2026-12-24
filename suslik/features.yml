@@ -1193,6 +1193,16 @@ features:
     notes: "GET /api/v1/memory-import, GET /api/v1/connect (history, needs), GET /api/v1/graphs/health; badge: a paused import, a missing key or a stale source"
     android_notes: "Telegram X's left drawer: Memory"
     mac_notes: "sidebar, Suslik section: Memory"
+  - id: memory.cards
+    title: "Memory: what Suslik knows, card by card: a subject, its cards (now, ended, not his), and a card with the messages that show it"
+    android: missing
+    mac: missing
+    ios: missing
+    gateway: "GET /api/v1/graphs/cards"
+    notes: "GET /api/v1/graphs/cards; no row where the server has no cards"
+    android_deferred: "jagajaga/suslik-android#93 Android: Memory: what Suslik knows, card by card"
+    mac_deferred: "jagajaga/suslik-mac#122 Mac and iPhone: Memory: what Suslik knows, card by card"
+    ios_deferred: "jagajaga/suslik-mac#122 Mac and iPhone: Memory: what Suslik knows, card by card"
   - id: memory.sources
     title: "Memory: a Data health source's page: feed it into memory or pause it, its backup on or paused, back up or feed now, why it is behind with the fix, its sign-in"
     android: done

@@ -45,6 +45,7 @@ export const VIEWS = {
   pulse: { params: { months: [3, 24], limit: [1, 50] }, ttlMs: 30 * MIN, kept: true },
   health: { params: {}, ttlMs: 1 * MIN, kept: true },
   issues: { params: { kind: 'kinds', limit: [1, 200] }, ttlMs: 5 * MIN, kept: true },
+  cards: { params: {}, ttlMs: 1 * MIN, kept: false },
 };
 const isKept = (view) => VIEWS[view]?.kept === true;
 
@@ -357,5 +358,6 @@ export function registerGraphs (api, graphs, { graphState = 'on' } = {}) {
   api.get('/api/v1/graphs/meetings', run('meetings', q));
   api.get('/api/v1/graphs/pulse', run('pulse', q));
   api.get('/api/v1/graphs/health', run('health', q));
+  api.get('/api/v1/graphs/cards', run('cards', q));
   api.get('/api/v1/graphs/issues', run('issues', q));
 }
