@@ -628,12 +628,14 @@ def test_the_apps_get_every_card_by_subject_with_a_link_to_each_message(tmp_path
             "sure": "certain", "why": "He says so.", "evidence": [e]}
     (tmp_path / "things.json").write_text(json.dumps({"subject": "vehicles", "cards": [
         boat, {**boat, "name": "Bike", "status": "now", "until": ""}],
-        "not_his": [{"name": "Tram", "why": "The city's.", "evidence": []}]}), "utf-8")
-    view = cards.Cards(tmp_path).view()
+        "not_his": [{"name": "Tram", "why": "The city's.", "evidence": [
+            {"file": "Answers.md", "when": "2024-03-01 10:00", "who": "Alex Example", "quote": "not mine"}]}]}), "utf-8")
+    view = cards.Cards(tmp_path, "Memory Summaries/Cards").view()
     [s] = view["subjects"]
     assert (s["title"], s["now"], s["ended"], s["not_his"]) == ("Vehicles", 1, 1, 1)
     assert [c["name"] for c in s["cards"]] == ["Bike", "Boat", "Tram"] and len({c["id"] for c in s["cards"]}) == 3
     assert s["cards"][1]["quotes"] == [{"text": "sold it", "who": "Bo", "when": "2024-02-02 09:00",
                                        "link": "suslik://note/Telegram/Bo%20%26%20Co/Bo.md"}]
     assert (s["cards"][2]["text"], s["cards"][2]["status"], s["cards"][2]["why"]) == ("The city's.", "not_his", "")
+    assert s["cards"][2]["quotes"][0]["link"] == "suslik://note/Memory%20Summaries/Cards/Answers.md"   # beside the cards
     assert "cards" in graphs_api.VIEWS and "cards" not in graphs_api.WARM_VIEWS
