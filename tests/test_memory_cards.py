@@ -271,6 +271,6 @@ def test_subjects_are_worked_out_filled_doubted_and_put_in_place(vault, tmp_path
     assert json.loads((folder / "things.json").read_text()) == old, "nothing is in place yet"
     ms.work_out(vault, folder, out, "Ann Owner", None)      # done: nobody is asked again
     assert ms.install(folder, out, state_dir) == 2
-    assert sorted(f.name for f in folder.glob("*.json")) == ["cars.json", "sea.json"]
+    assert {f.name: json.loads(f.read_text())["order"] for f in folder.glob("*.json")} == {"cars.json": 1, "sea.json": 2}
     [kept] = (state_dir / "before").glob("*/things.json")
     assert json.loads(kept.read_text()) == old

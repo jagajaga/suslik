@@ -58,7 +58,7 @@ class Cards:
         stamp = [(f.name, f.stat().st_mtime_ns) for f in files]
         if stamp != self._stamp:
             try:
-                cards = [{**c, "subject": d.get("subject", ""), "title": d.get("title") or d.get("subject", "")} for f in files for d in [json.loads(f.read_text("utf-8"))]
+                cards = [{**c, "subject": d.get("subject", ""), "title": d.get("title") or d.get("subject", ""), "order": d.get("order")} for f in files for d in [json.loads(f.read_text("utf-8"))]
                          for c in (*d["cards"], *d.get("not_his", []))]
             except (OSError, ValueError, KeyError, TypeError):
                 return self._cards
@@ -69,8 +69,8 @@ class Cards:
         """Every card by subject, for the apps' Memory page: what holds now, then what ended, then what is not his."""
         order = ("now", "ended", "not_his")
         subjects: dict[str, list] = {}
-        titles = {}
-        for card in self.all():
+        titles, last = {}, len(self.all())
+        for card in sorted(self.all(), key=lambda c: c["order"] or last):       # one opened later has no place yet
             titles[card["subject"]] = card["title"]
             subjects.setdefault(card["subject"], []).append(shown(card, self.place))
         return {"view": "cards", "subjects": [

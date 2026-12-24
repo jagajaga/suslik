@@ -31,7 +31,7 @@ import memory_cards_daily as daily  # noqa: E402
 CHATS, RECENT_CHATS = 250, 100     # chats and folders listed: by all he wrote, and by the last year
 SAID, RECENT_SAID = 1000, 800      # his own messages shown, spread over all the years, and over the last one
 LONG = 40                          # a message shorter than this says too little to show
-READERS = 5                        # subjects read at the same time
+READERS = 10                       # subjects read at the same time
 
 FIND = """Work out the subjects of {owner}'s life: the parts it really divides into, under which he will look things up. Today is {today}.
 
@@ -41,7 +41,7 @@ FIND = """Work out the subjects of {owner}'s life: the parts it really divides i
 - Together they cover his life, also what has no card yet: the cards so far were made for a few subjects only, so a part of his life can be missing from them altogether. Look for such parts on purpose, and search before you leave one out.
 - What is long over is no subject of its own, unless it still matters to him.
 
-Finish with save_subjects: the subjects, and for each numbered card below the one subject it belongs to.
+Finish with save_subjects: the subjects, those that are close to each other side by side, and for each numbered card below the one subject it belongs to.
 
 WHERE HE WRITES (chat or folder: messages, of them his, his in the last year, from when to when)
 {chats}
@@ -208,8 +208,8 @@ def install(folder: Path, out: Path, state_dir: Path) -> int:
     old = list(folder.glob("*.json"))
     for path in old:
         mc.write(before / path.name, json.loads(path.read_text("utf-8")))
-    for d in done:
-        mc.write(folder / f"{d['subject']}.json", d)
+    for n, d in enumerate(done, 1):
+        mc.write(folder / f"{d['subject']}.json", {**d, "order": n})         # the reader put what is close together
     for path in old:
         if path.stem not in {d["subject"] for d in done}:
             path.unlink()
