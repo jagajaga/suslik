@@ -620,6 +620,15 @@ def test_cards_come_first_and_the_machine_made_sentences_are_left_out(asker, mon
     assert len(asker.cards.all()) == 3                       # a half-written file leaves the last good set
 
 
+def test_the_apps_get_the_subjects_under_their_own_titles_in_the_readers_order(tmp_path):
+    import cards
+    for name, more in {"boats": {"title": "Boats and the sea", "order": 2}, "zebra": {"title": "zebras", "order": 1}, "new": {}}.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps({"subject": name, **more, "not_his": [], "cards": [
+            {"name": name, "status": "now", "is": ""}]}), "utf-8")
+    view = cards.Cards(tmp_path).view()
+    assert [(s["id"], s["title"]) for s in view["subjects"]] == [("zebra", "Zebras"), ("boats", "Boats and the sea"), ("new", "New")]
+
+
 def test_the_apps_get_every_card_by_subject_with_a_link_to_each_message(tmp_path):
     import cards
     import graphs_api

@@ -117,7 +117,7 @@ def test_a_card_on_a_quote_nobody_wrote_is_sent_back(vault, tmp_path):
 
 
 def test_a_broken_search_is_told_to_the_reader_and_a_stopped_run_goes_on(vault, tmp_path):
-    kept = tmp_path / "kept.json"
+    kept = tmp_path / "not made yet" / "kept.json"
     send, sent = reader([{"type": "tool_use", "id": "a", "name": "search", "input": {"pattern": "(("}}])
     with pytest.raises(IndexError):                         # the connection is lost after the first answer
         mc.run(vault, "", "go", send, lambda *_: None, kept)
@@ -271,6 +271,6 @@ def test_subjects_are_worked_out_filled_doubted_and_put_in_place(vault, tmp_path
     assert json.loads((folder / "things.json").read_text()) == old, "nothing is in place yet"
     ms.work_out(vault, folder, out, "Ann Owner", None)      # done: nobody is asked again
     assert ms.install(folder, out, state_dir) == 2
-    assert sorted(f.name for f in folder.glob("*.json")) == ["cars.json", "sea.json"]
+    assert {f.name: json.loads(f.read_text())["order"] for f in folder.glob("*.json")} == {"cars.json": 1, "sea.json": 2}
     [kept] = (state_dir / "before").glob("*/things.json")
     assert json.loads(kept.read_text()) == old
