@@ -36,7 +36,7 @@ DAILY = """These are all the cards about his life as they stand, by subject, and
 - a plan whose day has come: did it happen? A plan whose day has passed is ended, with what became of it.
 Most messages change nothing. Check in the older messages before you change what a card says, and before you make a new one: is it already here under another name? One card can matter to two subjects: change both.
 
-Finish with save_cards: only the cards and "not_his" entries that change or are new, whole, each with its subject and under the name it has now, with the messages that show the change added to its evidence. The rest stays as it is. Nothing changed: save empty lists.
+Finish with save_cards: only the cards and "not_his" entries that change or are new, whole, each with its subject and under the name it has now. Its "evidence" is only the messages that show the change: those a card has already are not shown here, and stay with it. The rest stays as it is. Nothing changed: save empty lists.
 
 A thing that belongs to none of the subjects opens a new one, in "new_subjects": when something real has started in his life, not for a passing matter.
 
@@ -116,13 +116,30 @@ def page(shown: dict) -> str:
     return "\n\n".join(f"## {rel}\n" + "\n".join(lines) for rel, lines in shown.items())
 
 
+def evidence(sets: dict) -> dict[str, list]:
+    """The messages each card has, by its squashed name; a card in two subjects has those of both."""
+    had: dict[str, list] = {}
+    for card in (c for d in sets.values() for kind in ("cards", "not_his") for c in d[kind]):
+        for quote in card.get("evidence") or []:
+            mine = had.setdefault(mc.squash(card["name"]), [])
+            if quote not in mine:
+                mine.append(quote)
+    return had
+
+
+def with_old(had: dict[str, list], card: dict) -> list:
+    old = had.get(mc.squash(card["name"]), [])
+    return [*old, *(e for e in card.get("evidence") or [] if e not in old)]
+
+
 def apply(sets: dict, change: dict) -> dict:
     """The subjects that change, each with its cards after it; a new one is there when a card is in it."""
-    out = {}
+    out, had = {}, evidence(sets)
     new = {s["id"]: {"subject": s["id"], "title": s["title"], "about": s["about"], "cards": [], "not_his": []}
            for s in change.get("new_subjects") or []}
     for subject, old in {**new, **sets}.items():
-        mine = {kind: [{k: v for k, v in c.items() if k != "subject"} for c in change[kind] if c["subject"] == subject]
+        mine = {kind: [{**{k: v for k, v in c.items() if k != "subject"}, "evidence": with_old(had, c)}
+                       for c in change[kind] if c["subject"] == subject]
                 for kind in ("cards", "not_his")}
         if any(mine.values()):
             out[subject] = {**mc.merged(old, {**mine, "ask_him": old.get("ask_him", [])}), "made": date.today().isoformat()}
@@ -140,14 +157,15 @@ def update(vault: mc.Vault, folder: Path, state_dir: Path, owner: str, send) -> 
         if text:
             files = {f: json.loads(f.read_text("utf-8")) for f in sorted(folder.glob("*.json"))}
             sets = {d["subject"]: d for d in files.values()}
-            shown = {s: {k: d[k] for k in ("cards", "not_his")} for s, d in sets.items()}
+            shown = {s: {kind: [{k: v for k, v in c.items() if k != "evidence"} for c in d[kind]]
+                         for kind in ("cards", "not_his")} for s, d in sets.items()}
             subjects = "\n".join(f"- {s}: {d.get('title') or s}. {d.get('about') or ''}" for s, d in sets.items())
             kept = state_dir / "reading.json"
             kept.unlink(missing_ok=True)
             change = mc.run(vault, mc.RULES.format(owner=owner, today=date.today().isoformat(),
                                                    about="his whole life"),
                             DAILY.format(cards=json.dumps(shown, ensure_ascii=False), subjects=subjects, news=text), send,
-                            mc.logger("daily"), kept, tools=tools(), check=partial(no_subject, sets))
+                            mc.logger("daily"), kept, tools=tools(), check=partial(no_subject, sets), known=evidence(sets))
             kept.unlink(missing_ok=True)
             changed = apply(sets, change)
             before = state_dir / "before" / datetime.now().strftime("%Y-%m-%d-%H%M%S")

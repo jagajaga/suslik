@@ -188,12 +188,24 @@ def test_the_daily_run_changes_only_the_cards_it_saved_and_keeps_the_old_ones(va
     send, sent = reader([{"type": "tool_use", "id": "t", "name": "save_cards", "input": {"cards": [gone], "not_his": [], "new_subjects": []}}])
     assert daily.update(vault, folder, state_dir, "Ann Owner", send) == 1
     assert "Badger is gone" in sent[0][0]["content"]
+    assert "I named mine Badger" not in sent[0][0]["content"].split("Badger is gone")[0]     # old quotes are not sent
     now = json.loads((folder / "cars.json").read_text())
     assert [(c["name"], c["status"]) for c in now["cards"]] == [("Saab", "ended"), ("Badger, a car", "ended")]
+    assert [e["quote"] for e in now["cards"][1]["evidence"]] == ["I named mine Badger", "Badger is gone"]    # and not lost
     assert "subject" not in now["cards"][1] and now["ask_him"] == ["?"]
     [kept] = (state_dir / "before").glob("*/*.json")
     assert json.loads(kept.read_text()) == old
     assert daily.update(vault, folder, state_dir, "Ann Owner", lost) == 0           # nothing new: nobody is asked
+
+
+def test_a_card_that_has_quotes_needs_no_new_one_and_a_new_card_does(vault, tmp_path):
+    good = quote("I named mine Badger")
+    sets = {"cars": {"cards": [card(good)], "not_his": []}, "names": {"cards": [card(quote("Badger is gone"))], "not_his": []}}
+    had = daily.evidence(sets)
+    assert len(had[mc.squash("Badger, a car")]) == 2                # one card in two subjects
+    send, sent = reader(save({**card(), "name": "Saab"}), save(card()))
+    assert mc.run(vault, "", "go", send, lambda *_: None, tmp_path / "kept.json", known=had)["cards"] == [card()]
+    assert "Saab: no evidence" in sent[1][-1]["content"][0]["content"]
 
 
 def call(name, **given):
