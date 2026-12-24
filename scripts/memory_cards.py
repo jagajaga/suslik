@@ -36,6 +36,7 @@ FULL = 650_000             # tokens read, after which the reader is told to fini
 TEXT_MAX = 420             # characters of one message in a search answer
 # what a machine wrote about the messages is not evidence, nor is what was thrown away
 DERIVED = ("Memory Summaries", "People", "copilot", "_trash", "Temp", "Templater")
+ANSWERS = "Answers.md"      # what the owner answered when asked, written like a chat
 HEADER = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))? · (.+?)\*\*\s*$", re.M)
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 LINK = re.compile(r"(!?\[[^\]]*\])\([^)]*\)")
@@ -46,8 +47,9 @@ def squash(text: str) -> str:
 
 
 class Vault:
-    def __init__(self, root, skip=DERIVED, machines=()):
+    def __init__(self, root, skip=DERIVED, machines=(), answers=None):
         self.root = Path(root).resolve()
+        self.answers = Path(answers) if answers and Path(answers).exists() else None
         self.machines = {squash(m) for m in machines}      # senders that are programs: what they wrote proves nothing
         self.skip = tuple(skip)
 
@@ -55,7 +57,9 @@ class Vault:
     def messages(self, rel: str) -> list[tuple[str, str, str]]:
         """(when, who, text) of one file, oldest first; a note without message headers is its paragraphs."""
         path = (self.root / rel).resolve()
-        if self.root not in path.parents or path.suffix != ".md" or rel.split("/")[0] in self.skip:
+        if self.answers and rel == ANSWERS:
+            path = self.answers
+        elif self.root not in path.parents or path.suffix != ".md" or rel.split("/")[0] in self.skip:
             raise ValueError(f"no such file: {rel}")
         text = path.read_text("utf-8", "replace")
         heads = list(HEADER.finditer(text))
@@ -76,7 +80,8 @@ class Vault:
                              env={**os.environ, "LC_ALL": "C.UTF-8"})
         if run.returncode > 1:
             raise ValueError(run.stderr.strip()[:300])
-        return [str(Path(f).relative_to(self.root)) for f in run.stdout.splitlines()]
+        own = [ANSWERS] if self.answers and not folder else []       # few, so always looked through
+        return own + [str(Path(f).relative_to(self.root)) for f in run.stdout.splitlines()]
 
     def search(self, pattern: str, folder: str = "", who: str = "", since: str = "", until: str = "",
                order: str = "newest", limit: int = 40, **_) -> str:
@@ -182,7 +187,9 @@ How to work
 - He keeps what he has until something shows it ended. Silence is not an end. So for every thing, look for the end on purpose: sold, given, returned, closed, moved, broken, replaced, the money received for it. And look for the latest sign that it is still his.
 - Wanting, looking at, advertising, renting, borrowing and joking are not having. A thing put up for sale is still his until it is sold.
 - Say where the words come from when they weigh less: what an AI assistant or bot wrote in a chat proves nothing, and a guess by a friend proves little.
+- Things change hands. A friend's in one year and "mine" in another is usually one thing that passed to him, not a contradiction: look at the order of the dates.
 - When two messages disagree, find a third.
+- What he answered when asked is in the file Answers.md. It is his own word and settles what it is about.
 
 Finish with save_cards: every thing he has or had, in "cards"; things that look his but are not, in "not_his". Quote the few messages that settle it: what it is, that it is his, how it stands now or how it ended. "sure" is "certain" only when messages settle both what it is and how it stands. "ask_him" is for what the messages cannot settle: few, short, one thing each. Write in plain English; quotes stay as written. Leave out number plates, document and account numbers, passwords and street addresses."""
 
@@ -195,6 +202,20 @@ DOUBT = """Another reader made these cards. Assume each has a mistake and try to
 Then save the corrected full set with save_cards, including the cards that stood.
 
 {cards}"""
+
+UPDATE = """These are the cards as they stand, and then what is new. Work out what the new messages change, looking at the older messages wherever you need to. Then use save_cards for only the cards and "not_his" entries that change or are new, whole, each under the name it has now; the rest stays as it is. A thing that turns out to be his moves by being saved as a card under the same name. "ask_him" is the full list of questions that are still open.
+
+{cards}
+
+New:
+{new}"""
+
+
+def merged(old: dict, change: dict) -> dict:
+    """The cards after an update: what it saved takes the place of the entry with that name, in either list."""
+    names = {squash(c["name"]) for kind in ("cards", "not_his") for c in change[kind]}
+    return {**old, **{kind: [c for c in old[kind] if squash(c["name"]) not in names] + change[kind]
+                      for kind in ("cards", "not_his")}, "ask_him": change["ask_him"]}
 
 
 def problems(vault: Vault, result: dict) -> list[str]:
@@ -213,7 +234,7 @@ def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: 
     """One reader, from its task to its saved cards. `kept` holds the conversation, so a stopped run goes on."""
     messages = json.loads(kept.read_text("utf-8")) if kept.exists() else [{"role": "user", "content": task}]
     for turn in range(len(messages) // 2, max_turns):
-        answer = send({"model": MODEL, "max_tokens": 32_000, "output_config": {"effort": EFFORT}, "system": system,
+        answer = send({"model": MODEL, "max_tokens": 64_000, "output_config": {"effort": EFFORT}, "system": system,
                        "tools": TOOLS, "cache_control": {"type": "ephemeral"}, "messages": messages})
         log(turn, answer)
         stop = answer.get("stop_reason")
@@ -278,10 +299,12 @@ def main(argv=None) -> int:
     ap.add_argument("--state-root", required=True, help="the installation whose subscription and cap are used")
     ap.add_argument("--out", required=True)
     ap.add_argument("--machine", action="append", default=[], help="a sender that is a program, such as the assistant")
+    ap.add_argument("--answers", help="the owner's answers, written like a chat")
+    ap.add_argument("--update", help="a file of new messages: bring the cards in --out up to date with them")
     ap.add_argument("--stop-at", type=float, default=0.15, help="stop when this share of the week is used")
     a = ap.parse_args(argv)
     os.umask(0o077)
-    vault, send, out = Vault(a.vault, machines=a.machine), sender(a.state_root, a.stop_at), Path(a.out)
+    vault, send, out = Vault(a.vault, machines=a.machine, answers=a.answers), sender(a.state_root, a.stop_at), Path(a.out)
     system = RULES.format(owner=a.owner, today=date.today().isoformat(), about=a.about)
     began = time.time()
 
@@ -295,8 +318,19 @@ def main(argv=None) -> int:
                   file=sys.stderr, flush=True)
         return log
 
+    if a.update:
+        old = json.loads(out.read_text("utf-8"))
+        kept = out.with_suffix(".update.json")
+        change = run(vault, system, UPDATE.format(cards=json.dumps(old, ensure_ascii=False),
+                                                  new=Path(a.update).read_text("utf-8")), send, logger("update"), kept)
+        out.with_suffix(".before.json").write_text(json.dumps(old, ensure_ascii=False, indent=1), "utf-8")
+        out.write_text(json.dumps({**merged(old, change), "made": date.today().isoformat()},
+                                  ensure_ascii=False, indent=1), "utf-8")
+        kept.unlink(missing_ok=True)
+        return 0
     done = out.with_suffix(".first.json")
-    first = json.loads(done.read_text("utf-8")) if done.exists() else run(vault, system, f"Make the cards for: {a.about}.", send, logger("read"), out.with_suffix(".read.json"))
+    first = json.loads(done.read_text("utf-8")) if done.exists() else run(
+        vault, system, f"Make the cards for: {a.about}.", send, logger("read"), out.with_suffix(".read.json"))
     done.write_text(json.dumps(first, ensure_ascii=False, indent=1), "utf-8")
     final = run(vault, system, DOUBT.format(cards=json.dumps(first, ensure_ascii=False)), send, logger("doubt"),
                 out.with_suffix(".doubt.json"))

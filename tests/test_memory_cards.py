@@ -122,3 +122,19 @@ def test_a_broken_search_is_told_to_the_reader_and_a_stopped_run_goes_on(vault, 
     send, sent = reader(save(card(quote("I named mine Badger"))))
     assert mc.run(vault, "", "go", send, lambda *_: None, kept)["cards"]
     assert len(sent[0]) == 3
+
+
+def test_the_owners_answer_is_a_message_that_can_be_quoted(vault, tmp_path):
+    answers = tmp_path / "said.md"
+    answers.write_text("**2026-01-05 10:00 · Ann Owner**\nWas Badger ever yours?\nHis first, then mine\n", "utf-8")
+    vault = mc.Vault(vault.root, answers=answers)
+    assert "Answers.md" in vault.search("then mine")
+    assert vault.has(quote("His first, then mine", when="2026-01-05", file="Answers.md"))
+
+
+def test_an_update_changes_only_what_it_saved():
+    old = {"subject": "cars", "cards": [{"name": "Volvo"}, {"name": "Saab", "status": "now"}],
+           "not_his": [{"name": "Badger"}, {"name": "Tram"}], "ask_him": ["Badger?"]}
+    new = mc.merged(old, {"cards": [{"name": "Saab", "status": "ended"}, {"name": "Badger"}], "not_his": [], "ask_him": []})
+    assert new == {"subject": "cars", "cards": [{"name": "Volvo"}, {"name": "Saab", "status": "ended"}, {"name": "Badger"}],
+                   "not_his": [{"name": "Tram"}], "ask_him": []}
