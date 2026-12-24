@@ -70,6 +70,7 @@ if float(os.environ.get("GRAPH_IDENTITY_EVERY_H") or "24") > 0:
     _threading.Thread(target=_identity_runner, name="identity", daemon=True).start()
 
 _ASKER = _ask.Asker(_VAULT_DIR, engine=ENG, lexicon=_ask.default_lexicon(_VAULT_DIR, ENG), raw=_RAW)
+_threading.Thread(target=_ASKER.cards.warm, args=(_ASKER.lex.embedder,), name="cards", daemon=True).start()
 
 # Rides on the RETURNED DATA, not on a skill's instructions — because the agent frequently answers
 # straight from these tools without invoking the advise skill, which is where the verification mandate
