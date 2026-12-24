@@ -215,3 +215,18 @@ leaves the server for indexing.
   - the shipped image passes the same invented-data eval.
 - **On a real install:** the owner can keep a private eval of his own data on his server, never in this
   repository.
+
+## Cards: how things stand in the owner's life
+
+The graph's sentences are written one chat-day at a time, so they mix up who owns what and miss how things ended. Cards
+are worked out the other way round: one per real thing (a car, a home, a job, a person), from every chat at once.
+
+- `scripts/memory_cards.py SUBJECT --about "..."` gives a reader two read-only tools over the vault, search and read. It
+  follows each thing through all the years and saves cards: what it is, now or ended, since, until, how sure, why.
+- Code checks that every quoted message is in the file, by that sender, on that day. A card that fails is sent back.
+- A second reader gets the cards and tries to prove each one wrong before they are kept.
+- `--update FILE` brings the cards up to date with new messages; `--answers FILE` holds what the owner said when asked.
+- It runs on the owner's Claude subscription, under the feeders' cap.
+
+`ask` reads `<MEMORY_SUMMARY_DIR>/Cards/*.json` from the vault. With cards there, they come first and the graph's sentences
+are left out; without them, nothing changes. A question about one subject names every card of it.
