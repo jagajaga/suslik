@@ -87,6 +87,17 @@ def test_the_autologin_wait_takes_what_the_tool_passes_it():
     assert waits and all(any(k.arg is None for k in c.keywords) for c in waits), path
 
 
+CAMOUCAT = EXAMPLE.parent / "camoucat"
+
+
+def test_the_camoucat_example_goes_out_through_the_exit_node_alone(tmp_path):
+    m = om.load(str(_install(tmp_path, CAMOUCAT)), TAKEN)
+    (c,) = m.d["containers"]
+    assert c["exitNode"] is True and "egress" not in c
+    assert c["environment"]["CAMOUCAT_TELEMETRY"] == "0"
+    assert om._from_lines(str(CAMOUCAT / "image" / "Dockerfile")) == [c["build"]["from"]]
+
+
 # ── refusals ───────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("key, value, says", [
     ("privileged", True, "privileged mode is never given"),
@@ -284,6 +295,42 @@ def test_a_module_without_egress_is_on_the_internal_network_only(tmp_path):
     _edit(folder, lambda d: d["containers"][0].pop("egress"))
     m = om.load(str(folder), TAKEN)
     assert om.service(m, m.d["containers"][0])["networks"] == {"modules": {"aliases": ["linkedin-mcp.modules"]}}
+
+
+# ── exitNode: out through the owner's exit node, and by no other way ─────────────────────────────
+def _exit(tmp_path):
+    folder = _install(tmp_path)
+    _edit(folder, lambda d: (d["containers"][0].pop("egress"), d["containers"][0].update(exitNode=True)))
+    return folder
+
+
+def test_an_exit_node_container_reaches_the_tailscale_proxy_and_has_no_other_way_out(tmp_path):
+    m = om.load(str(_exit(tmp_path)), TAKEN)
+    doc = om.fragment([m], str(tmp_path / "routes"))
+    assert doc["services"]["linkedin-mcp"]["networks"] == {"modules": {"aliases": ["linkedin-mcp.modules"]}, "exit": {}}
+    assert doc["services"]["ts-openclaw"] == {"networks": {"exit": {}}}
+    net = pins_networks()["exit"]
+    assert "internal: true" in net and "${STACK_NET:-10.213.7}.224/28" in net
+
+
+def test_the_tailscale_proxy_joins_the_exit_network_only_for_a_module_that_asks(tmp_path):
+    _, doc = _fragment(tmp_path)
+    assert "ts-openclaw" not in doc["services"]
+
+
+def test_an_exit_node_container_with_egress_is_refused(tmp_path):
+    folder = _exit(tmp_path)
+    _edit(folder, lambda d: d["containers"][0].update(egress=True))
+    assert any(r.startswith("containers[0] says egress and exitNode") for r in _reasons(folder))
+
+
+@pytest.mark.parametrize("modules, on", [(["tailnet"], True), ([], False)])
+def test_a_module_that_needs_the_exit_node_needs_the_tailnet_module(tmp_path, modules, on):
+    _exit(tmp_path)
+    lists = {"OWNER_MODULES": ["linkedin"], "MODULES": modules}
+    mods, refused = om.enabled(lambda k: {"DATA_DIR": str(tmp_path / "data")}.get(k, ""), lambda k: lists.get(k, []), TAKEN)
+    assert bool(mods) is on
+    assert refused == ([] if on else ["linkedin is refused: it goes out through your exit node, which needs the tailnet module"])
 
 
 def test_compose_reads_a_modules_values_as_written(tmp_path):

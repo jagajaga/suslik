@@ -20,7 +20,8 @@ What a module gets is decided here, not by its definition (docs/SECURITY.md "The
     privileged mode, host networking, devices, host namespaces, the docker socket or any other host path cannot be
     said at all, and the definition is refused when it tries (the schema's x-refused fields);
   * they sit on the stack's `modules` network (internal: no route out), joined by connectors-proxy alone, where each
-    answers to <name>.modules; `egress` adds the stack's outbound network;
+    answers to <name>.modules; `egress` adds the stack's outbound network, `exitNode` the internal `exit` network,
+    where the tailnet module's proxy is the only way out;
   * its containers run with an init process, and are watched by the scheduler's liveness job (scripts/liveness.py):
     the MCP container must list its tools in time, or it is restarted (the scheduler joins `modules` for that);
   * an MCP server is reached by the assistant only through connectors-proxy, which adds the module's key from a file
@@ -69,7 +70,7 @@ IMAGE = "localhost/suslik-owner/{}:local"    # localhost: a pull of it can never
 # still uses whenever that image has a second tag (it removes the references one by one and only the last is refused),
 # and the next `stack up --no-build` fails with "No such image".
 KEEP_LABEL = "me.jagajaga.suslik.keep"
-NETWORK, EGRESS = "modules", "egress"
+NETWORK, EGRESS, EXIT = "modules", "egress", "exit"
 # The name a module's container answers to on `modules` alone. Its plain name is ambiguous for a container that is on
 # egress too (connectors-proxy, a job of an egress module): Docker may answer with the egress address, where
 # containers cannot reach each other.
@@ -77,6 +78,7 @@ ALIAS = "{}." + NETWORK
 PROXY = "connectors-proxy"
 PROXY_URL = f"http://{PROXY}:8000"
 SCHEDULER = "scheduler"
+TAILNET, EXIT_PROXY = "tailnet", "ts-openclaw"      # the installer's module, and its service: the proxy on `exit`
 PROXY_ROUTES = "/run/modules"                # the route files, one per module with an MCP server
 PROXY_KEYS = "/run/module-keys"              # the key file of each, one per module
 MEMORY, PIDS, STOP_GRACE = "1g", 512, "30s"
@@ -201,6 +203,8 @@ def _rules(d: dict, folder: str, name: str, taken: frozenset[str], walker, out: 
         names.append(n)
         if ("build" in c) == ("image" in c):
             out.append(f"{here} says exactly one of build (made from the module's folder) and image (pinned by digest).")
+        if c.get("egress") and c.get("exitNode"):
+            out.append(f"{here} says egress and exitNode: with egress it could leave without the exit node. Say one.")
         build = c.get("build")
         if build:
             ctx = _context(folder, build["context"])
@@ -293,6 +297,10 @@ def load(folder: str, taken: frozenset[str] | None = None, parent: str | None = 
     return Module(d["id"], real, d)
 
 
+def _uses_exit(m: Module) -> bool:
+    return any(c.get("exitNode") for c in m.d["containers"])
+
+
 def enabled(get=settings.get, get_list=settings.get_list, taken: frozenset[str] | None = None) \
         -> tuple[list[Module], list[str]]:
     """The modules OWNER_MODULES switches on that are accepted, and one line for each refused (why)."""
@@ -311,9 +319,14 @@ def enabled(get=settings.get, get_list=settings.get_list, taken: frozenset[str] 
             refused.append(f"{mid[:40]!r} is not a module id")
             continue
         try:
-            mods.append(load(os.path.join(base, mid), taken, parent=base))
+            m = load(os.path.join(base, mid), taken, parent=base)
         except definition.Invalid as e:
             refused.append(f"{mid} is refused: {'; '.join(e.reasons)[:600]}")
+            continue
+        if _uses_exit(m) and TAILNET not in get_list("MODULES"):
+            refused.append(f"{mid} is refused: it goes out through your exit node, which needs the {TAILNET} module")
+            continue
+        mods.append(m)
     names: dict[str, str] = {}
     kept = []
     for m in mods:
@@ -394,7 +407,8 @@ def service(m: Module, c: dict) -> dict:
                  "security_opt": ["no-new-privileges:true"], "cap_drop": ["ALL"],
                  "mem_limit": c.get("memory", MEMORY), "pids_limit": c.get("pids", PIDS),
                  "stop_grace_period": STOP_GRACE,
-                 "networks": {NETWORK: {"aliases": [ALIAS.format(c["name"])]}, **({EGRESS: {}} if c.get("egress") else {})}}
+                 "networks": {NETWORK: {"aliases": [ALIAS.format(c["name"])]}, **({EGRESS: {}} if c.get("egress") else {}),
+                              **({EXIT: {}} if c.get("exitNode") else {})}}
     if "build" in c:
         svc["build"] = {"context": _context(m.folder, c["build"]["context"]),
                         "dockerfile": c["build"].get("dockerfile", "Dockerfile"), "labels": {KEEP_LABEL: "true"}}
@@ -453,6 +467,8 @@ def fragment(mods: list[Module], routes_dir: str) -> dict:
             "volumes": [{"type": "bind", "source": routes_dir, "target": PROXY_ROUTES, "read_only": True}] + keys}
         # the scheduler's liveness job asks each MCP server for its tools (scripts/liveness.py); it listens on nothing
         services[SCHEDULER] = {"networks": {NETWORK: {}}}
+    if any(_uses_exit(m) for m in mods):
+        services[EXIT_PROXY] = {"networks": {EXIT: {}}}
     return {"services": services}
 
 

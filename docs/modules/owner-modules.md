@@ -8,6 +8,7 @@ defences. Suslik does not ship it: none of its code or images is in a release, i
 project builds or in any registry.
 
 The worked example is LinkedIn: [docs/examples/owner-modules/linkedin/](../examples/owner-modules/linkedin/README.md).
+A second one, [Camoucat](../examples/owner-modules/camoucat/README.md), is a browser that leaves through your exit node.
 
 ## Where a module lives
 
@@ -40,7 +41,7 @@ python3 scripts/render-openclaw.py --update "$OPENCLAW_CONFIG_DIR/openclaw.json"
 | Field | What it says |
 |---|---|
 | `id`, `version`, `title`, `blurb` | the module; `id` is the folder's name |
-| `containers[]` | one to four containers: `name` (the module's id, or the id and a hyphen and more), either `build` (a directory of the folder, its `dockerfile`, and optionally `from`: every `FROM` must be this reference, pinned by digest) or `image` (someone else's image, pinned by digest), `command`, `environment`, `mounts`, `egress`, `user`, `memory`, `shm`, `pids`, `readOnly`, `healthcheck` |
+| `containers[]` | one to four containers: `name` (the module's id, or the id and a hyphen and more), either `build` (a directory of the folder, its `dockerfile`, and optionally `from`: every `FROM` must be this reference, pinned by digest) or `image` (someone else's image, pinned by digest), `command`, `environment`, `mounts`, `egress`, `exitNode`, `user`, `memory`, `shm`, `pids`, `readOnly`, `healthcheck` |
 | `mounts[]` | `source` (a file or directory of the folder, which must exist), `target`, `readOnly` |
 | `mcp` | an MCP server for the assistant: its `container`, `port`, `path`, the `bearer` key file (mode 600), the assistant's `server` name, and `hideTools`: tools the assistant never gets |
 | `jobs[]` | `id`, the `container` it runs in, `run` (the program and its arguments), `every` or `cron`, `timeout`, `stop` (the container is stopped for the job), extra `mounts`, `onlyIf` (`file`: a file of the folder exists; `logs`: the container printed a matching line since the last run), `on_failure` |
@@ -53,7 +54,10 @@ What every container gets, whatever the definition says:
 - **The `modules` network**, internal (no route out), shared with connectors-proxy and nothing else of the stack.
   There a container answers to `<name>.modules` (use that name between a module's containers: its plain name may
   answer with its egress address, which nothing can reach). `egress: true` adds the stack's outbound network, whose
-  members cannot reach each other.
+  members cannot reach each other. `exitNode: true` (never with `egress`) adds the internal `exit` network instead,
+  where the [tailnet](tailnet.md) module's proxy (`socks5://ts-openclaw:1055`) is the only way out. That proxy leaves
+  through your exit node while it is on and from the server while it is off, and it can reach private addresses: a
+  module that minds must check, as the Camoucat example does. Without the tailnet module it is refused.
 - **No published port.**
 - **Its image named `localhost/suslik-owner/<container>:local`**, built from your folder on your machine. No
   registry serves that name, so nothing is ever pulled in its place. It carries the label `me.jagajaga.suslik.keep`,

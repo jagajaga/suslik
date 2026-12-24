@@ -214,6 +214,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/maps_upload.py", "merge.stats"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/mcp-probe.py", "CALLS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/mcp-probe.py", "main.init"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("docs/examples/owner-modules/camoucat/image/exit.js", "PRIVATE_NAME"): "the DNS suffixes of private networks (RFC 6761, 6762, 8375), Tailscale's and the stack's",
     ("docs/examples/owner-modules/linkedin/image/jobs/relogin.py", "probe"): "the MCP initialize handshake's protocol fields",
     ("scripts/pins.py", "compose_services"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/pins.py", "pinned_versions"): "service, module, package or step ids",

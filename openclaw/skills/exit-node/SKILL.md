@@ -33,6 +33,9 @@ sh {baseDir}/exit-node.sh status   # current state + the IP the browser appears 
 - "stop / go back to normal / turn it off" → `off`
 - "what IP does the browser show" / "is it on" → `status`
 
+- a Camoucat tool says its traffic leaves from the wrong country → tell the user, and turn it `on` if they agree.
+  The switch is shared: it moves your usual browser too
+
 ## Using the result
 
 - The script prints the state and the **IP the browser appears as** (home IP when
