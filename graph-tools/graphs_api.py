@@ -2536,6 +2536,7 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
     outside the known sources)."""
     table, cat_table = source_table(described or ()), catalog_table(described or ())
     owner = {g: c["id"] for c in cat_table for g in c["graph"]}
+    lead = {g: c["graph"][0] for c in cat_table for g in c["graph"]}
     agg = {sid: {"id": sid, "label": label, "namespaces": 0, "episodes": 0, "newest": "", "oldest": "", "lastWrite": "",
                  "expectEveryDays": every, "written24h": 0, "written7d": 0, "catalog": owner.get(sid)}
            for sid, label, _, every in table}
@@ -2590,6 +2591,9 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
         late = _apply_upload(a, up, now) if up and every is None else None
         data_age = _age_days(now, a["newest"])
         a["dataAgeDays"] = round(data_age, 1) if data_age is not None else None
+        # Groups come in the same import as the chats: while the chats are current, groups with nothing new are quiet.
+        first = agg.get(lead.get(sid, sid), a)
+        quiet = first is not a and first.get("status") == "ok"
         # Stale: no write for longer than the import cadence, or writes that bring nothing newer (an
         # import that runs but finds no new messages). Meetings' newest data is the last recording, so
         # their cadence is a week.
@@ -2599,7 +2603,7 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
                                  "exportAt": a.get("lateExportAt")})
         elif every is None:
             a["status"] = "manual"
-        elif age is None or age > every or (data_age is not None and data_age > every + 1):
+        elif not quiet and (age is None or age > every or (data_age is not None and data_age > every + 1)):
             a["status"] = "stale"
             warnings.append({"level": "warn", "source": sid,
                              "text": (f"{label}: {int(data_age)} days behind" if data_age is not None else f"{label}: behind")
