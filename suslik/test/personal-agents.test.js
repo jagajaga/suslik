@@ -974,10 +974,17 @@ test('always allow is a per-agent owner grant that can be turned off', async t =
 
   assert.equal((await ask('exec', { command: 'curl https://example.com; cat /home/node/.openclaw/workspace/a' })).allowed, true);
   // A reassuring method name grants nothing.
-  const connector = ask('gmail__search_threads', {});
-  assert.deepEqual(options(last()), ['allow', 'deny']);
+  const connector = ask('web__open', {});
+  const waiting = ask('web__open', { page: 2 });
+  const other = ask('web__type', {});
+  await tap([...agents.toolApprovals.keys()].at(-3), 'always');
+  assert.equal((await connector).allowed, true);
+  assert.equal((await waiting).allowed, true);
+  assert.equal((await ask('web__open', { page: 3 })).allowed, true);
+  assert.equal(agents.toolApprovals.size, 1);
   await tap(last(), 'deny');
-  assert.equal((await connector).allowed, false);
+  assert.equal((await other).allowed, false);
+  assert.equal((await ask('exec', { command: 'pwd' })).allowed, true);
   assert.equal((await runner.toolPolicy({ sessionKey, name: 'message', send: true })).allowed, false);
   assert.equal((await ask('exec', { command: 'echo password' })).allowed, false);
   for (const command of ['openclaw message send', 'docker ps', 'ssh host']) {
@@ -989,15 +996,19 @@ test('always allow is a per-agent owner grant that can be turned off', async t =
 
   // The grant survives an approved edit, but not the owner's "Ask me again".
   agents.command(agentId, 'edit', { goal: 'Another goal' });
-  const grant = agents.get(agentId).alwaysAllow;
-  assert.ok(grant);
-  await tap(grant, 'ask');
+  const grant = agents.get(agentId).grant;
+  assert.deepEqual([grant.own, grant.tools], [true, ['web__open']]);
+  await tap(grant.card, 'ask');
+  const closed = ask('web__open', {});
+  await tap(last(), 'always');
+  assert.equal((await closed).allowed, true);
+  assert.equal(agents.get(agentId).grant.own, false);
   const again = ask('exec', { command: 'pwd' });
   assert.deepEqual(options(last()), ['allow', 'always', 'deny']);
   await tap(last(), 'always');
   assert.equal((await again).allowed, true);
   agents.command(agentId, 'stop');
-  assert.equal(agents.get(agentId).alwaysAllow, undefined);
+  assert.equal(agents.get(agentId).grant, undefined);
 });
 
 test('saved galleries page by key, without leaking private links or repeating checks on unchanged results', async () => {
