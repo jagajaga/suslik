@@ -89,12 +89,12 @@ done
 # Reap any container a killed `timeout` may have orphaned.
 docker ps -q --filter name=gmail-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 
-sent=0 fed=()
+fed=()
 for i in $(seq 0 $((N-1))); do
   [ "${grants[i]}" = 0 ] || fed+=("$G/feed-shard-${i}.log")
-  [ "${grants[i]}" = 0 ] || sent=$(( sent + $(feeder_sent "$G/feed-shard-${i}.log" | sed 's/^$/0/') ))
 done
-echo "[$(date '+%F %T')] gmail-incremental END: $sent episode(s) sent by the shards" >> "$LOG"
+sent=$(feeder_sent ${fed[@]+"${fed[@]}"})       # a shard its time limit cut off says no count
+echo "[$(date '+%F %T')] gmail-incremental END: ${sent:-0} episode(s) sent by the shards" >> "$LOG"
 # Nonstop while there is backlog: the next round starts now, or as soon as the cap allows (feeder-guard.sh).
 log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 if feeder_again gmail "$sent"; then log "more to send: the next round starts now"; feeder_loop_exec "$@"; fi

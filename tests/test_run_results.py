@@ -180,6 +180,23 @@ def test_meetings_that_all_fail_end_the_job_as_failed(tmp_path):
     assert out.returncode == 1 and "every item failed" in out.stdout, out.stdout + out.stderr
 
 
+def test_mail_is_counted_when_one_shard_ran_out_of_time(tmp_path):
+    """2026-12-24: a shard its time limit cut off said no count, the sum broke and the next round never started."""
+    copy(tmp_path, "gmail-incremental.sh")
+    copy(tmp_path, "scripts/feeder-guard.sh")
+    settings_stub(tmp_path, f"""GRAPH_LLM_PROVIDER=openai DATA_DIR={tmp_path} GMAIL_FEED_SHARDS=3
+instance_list() {{ :; }}
+sleep() {{ :; }}
+docker() {{ :; }}
+timeout() {{ case "$*" in *"--shard 1/3"*) echo "    · one";; *) echo "done: 4 episode(s) ingested (0 skipped)";; esac; }}
+""")
+    allowed_stub(tmp_path)
+    out = subprocess.run(["bash", "gmail-incremental.sh"], cwd=tmp_path, capture_output=True, text=True)
+    log = (tmp_path / "gmail" / "incremental.log").read_text()
+    assert out.returncode == 0 and "syntax error" not in out.stderr, out.stdout + out.stderr
+    assert "END: 8 episode(s) sent" in log, log
+
+
 @pytest.mark.parametrize("dotenv, feeds", [("FEEDER_WATERMARK_MODE=daykey\n", True), ("", False)])
 def test_telegram_is_fed_by_the_mode_the_feeder_gets_and_says_when_it_is_not(tmp_path, dotenv, feeds):
     """2026-12-23: a marker file stayed in the old checkout, and Telegram skipped itself for two days as a "success"."""
