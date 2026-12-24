@@ -4,7 +4,7 @@
 
 What was written since the last run, in every chat, mail, note and meeting, goes to one reader together with all the
 cards. It works out what changed, looks at older messages where it needs to, and saves only the cards that change or
-are new; code checks every quote. The cards as they were are kept beside the state, so nothing is lost. A run that
+are new; code checks every quote. Each card says how much it matters to him and the next day it is due. The cards as they were are kept beside the state, so nothing is lost. A run that
 stops half-way changes nothing and is made again the next time.
 
 Settings: OWNER_NAME, VAULT_HOST_DIR, MEMORY_SUMMARY_DIR; MEMORY_CARDS_SKIP (top folders that are no evidence) and
@@ -36,7 +36,7 @@ DAILY = """These are all the cards about his life as they stand, by subject, and
 - a plan whose day has come: did it happen? A plan whose day has passed is ended, with what became of it.
 Most messages change nothing. Check in the older messages before you change what a card says, and before you make a new one: is it already here under another name? One card can matter to two subjects: change both.
 
-Finish with save_cards: only the cards and "not_his" entries that change or are new, whole, each with its subject and under the name it has now. Its "evidence" is only the messages that show the change: those a card has already are not shown here, and stay with it. The rest stays as it is. Nothing changed: save empty lists.
+Finish with save_cards: only the cards and "not_his" entries that change or are new, whole, each with its subject and under the name it has now. Its "evidence" is only the messages that show the change: those a card has already are not shown here, and stay with it. "matters" is on the scale of the cards here, and "next" goes with what is now known. The rest stays as it is. Nothing changed: save empty lists.
 
 A thing that belongs to none of the subjects opens a new one, in "new_subjects": when something real has started in his life, not for a passing matter.
 
@@ -47,6 +47,24 @@ The subjects:
 
 New messages:
 {news}"""
+
+
+WEIGH = """These are all the cards about {owner}'s life, numbered. Today is {today}. Say how much each one matters to him now, from 5 to 1.
+
+Weigh them against each other, by what the cards show of him and not by what usually matters to people: what he gives his time, money and worry to, who is close to him, what it would cost him if his assistant did not know it or had it wrong, and whether that could still be put right. Something that ended matters by what still follows from it.
+5: he cannot afford to get it wrong. About one card in twenty.
+4: it shapes his days, or a good deal hangs on it. About one in seven.
+3: worth knowing. 2: now and then of use. 1: a trifle. About half of all cards are a 2 or a 1.
+
+In "next", give the cards with a known day still to come on which something must be done, runs out or happens, each with the nearest such day.
+
+Finish with save_weights: every number once.
+
+{cards}"""
+
+LEVELS = {5: "five", 4: "four", 3: "three", 2: "two", 1: "one"}
+NEXT = {**mc.TEXT, "description": "the nearest day still to come on which something about it must be done, runs out or happens, "
+                                  "YYYY-MM-DD; empty when none is known"}
 
 
 def get(name: str, default: str = "") -> str:
@@ -67,9 +85,63 @@ def tools() -> list[dict]:
         item = schema["properties"][kind]["items"]
         item["properties"]["subject"] = {**mc.TEXT, "description": "the id of a subject there is, or of a new one"}
         item["required"].append("subject")
+    item = schema["properties"]["cards"]["items"]
+    item["properties"] |= {"matters": {"type": "integer", "enum": [1, 2, 3, 4, 5], "description": "5: matters most to him"},
+                           "next": NEXT}
+    item["required"] += ["matters", "next"]
     schema["properties"]["new_subjects"] = {"type": "array", "items": mc.SUBJECT}
     schema["required"].append("new_subjects")
     return out
+
+
+def not_a_day(text: str) -> bool:
+    try:
+        return date.fromisoformat(text).isoformat() != text
+    except ValueError:
+        return True
+
+
+def bad_change(known, change: dict) -> list[str]:
+    return no_subject(known, change) + [f"{c['name']}: next is not a day: {c['next']}"
+                                        for c in change["cards"] if c.get("next") and not_a_day(c["next"])]
+
+
+def weigh(vault: mc.Vault, folder: Path, state_dir: Path, owner: str, send) -> int:
+    """How much each card matters, all of them against each other in one reading, when some card has no weight yet
+    (made by scripts/memory_subjects.py); from then on the daily reader weighs what it changes."""
+    files = {f: json.loads(f.read_text("utf-8")) for f in sorted(folder.glob("*.json"))}
+    cards = [c for d in files.values() for c in d["cards"]]
+    if all("matters" in c for c in cards):
+        return 0
+    numbers = {"type": "array", "items": {"type": "integer"}}
+    save = {"name": "save_weights", "description": "Save the weight of every card.", "input_schema": mc.obj({
+        **{word: numbers for word in LEVELS.values()},
+        "next": {"type": "array", "items": mc.obj({"n": {"type": "integer"}, "day": NEXT})}})}
+
+    def wrong(given: dict) -> list[str]:
+        said = [n for word in LEVELS.values() for n in given[word]]
+        out = [f"{n}: {said.count(n)} times" for n in range(1, len(cards) + 1) if said.count(n) != 1]
+        return out[:60] + [f"no card {n}" for n in {*said, *(x["n"] for x in given["next"])} if not 1 <= n <= len(cards)] \
+            + [f"{x['n']}: not a day: {x['day']}" for x in given["next"] if not_a_day(x["day"])]
+    n, listed = 0, []
+    for d in files.values():
+        listed.append(f"## {d.get('title') or d['subject']}")
+        for c in d["cards"]:
+            n += 1
+            listed.append(f"{n}. {c['name']} ({c['status']}, {c.get('since') or '?'} to {c.get('until') or 'now'}). {c['is']}")
+    kept = state_dir / "weighing.json"
+    kept.unlink(missing_ok=True)
+    given = mc.run(vault, "You weigh the parts of one man's life for his assistant.",
+                   WEIGH.format(owner=owner, today=date.today().isoformat(), cards="\n".join(listed)), send,
+                   mc.logger("weigh"), kept, tools=[save], check=wrong)
+    kept.unlink(missing_ok=True)
+    level = {n: value for value, word in LEVELS.items() for n in given[word]}
+    day = {x["n"]: x["day"] for x in given["next"]}
+    for n, card in enumerate(cards, 1):
+        card.update(matters=level[n], next=day.get(n, ""))
+    for path, d in files.items():
+        mc.write(path, d)
+    return len(cards)
 
 
 def no_subject(known, change: dict) -> list[str]:
@@ -165,7 +237,7 @@ def update(vault: mc.Vault, folder: Path, state_dir: Path, owner: str, send) -> 
             change = mc.run(vault, mc.RULES.format(owner=owner, today=date.today().isoformat(),
                                                    about="his whole life"),
                             DAILY.format(cards=json.dumps(shown, ensure_ascii=False), subjects=subjects, news=text), send,
-                            mc.logger("daily"), kept, tools=tools(), check=partial(no_subject, sets), known=evidence(sets))
+                            mc.logger("daily"), kept, tools=tools(), check=partial(bad_change, sets), known=evidence(sets))
             kept.unlink(missing_ok=True)
             changed = apply(sets, change)
             before = state_dir / "before" / datetime.now().strftime("%Y-%m-%d-%H%M%S")
@@ -204,7 +276,10 @@ def main() -> int:
     if not (state_dir / "state.json").exists():      # the first run starts from the day the cards were made
         made = min(json.loads(f.read_text("utf-8")).get("made") or "9999" for f in folder.glob("*.json"))
         mc.write(state_dir / "state.json", {"since": min(made, date.today().isoformat()), "seen": {}, "ran": 0})
-    n = update(vault, folder, state_dir, get("OWNER_NAME"), mc.sender(ROOT, stop_at=1.0))
+    send = mc.sender(ROOT, stop_at=1.0)
+    n = update(vault, folder, state_dir, get("OWNER_NAME"), send)
+    if weighed := weigh(vault, folder, state_dir, get("OWNER_NAME"), send):
+        print(f"weighed {weighed} cards")
     print(f"RESULT {n} cards")
     return 0
 

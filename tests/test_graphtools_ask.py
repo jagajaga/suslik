@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -576,6 +576,29 @@ def test_one_question_has_one_embedding_budget(asker, monkeypatch):
     asker.lex = ask.Lexicon(corpus=StubCorpus(), months=lexicon.Months(["en", "ru"]), embedder=Slow())
     asker._deadline = ask.time.monotonic() - 1            # spent
     assert asker.near_forms("Кто-то Никто") == [] and calls == []
+
+
+def test_what_matters_and_is_due_comes_first(tmp_path):
+    import cards
+    in_days = lambda n: (date.today() + timedelta(days=n)).isoformat()  # noqa: E731
+    made = [("Trifle", 1, ""), ("Old boots", 3, ""), ("Papers", 4, in_days(9)), ("Permit", 5, in_days(40)), ("Passed", 4, in_days(-1)),
+            ("Visit", 5, in_days(2)), ("Small thing", 2, in_days(1))]
+    (tmp_path / "things.json").write_text(json.dumps({"subject": "things", "cards": [
+        {"name": n, "status": "now", "is": "", "matters": m, "next": day} for n, m, day in made]}), "utf-8")
+    known = cards.Cards(tmp_path)
+    assert [c["name"] for c in known.view()["subjects"][0]["cards"]] == [
+        "Visit", "Papers", "Permit", "Passed", "Small thing", "Old boots", "Trifle"]
+    assert known.coming() == [f"- Coming up in his life, for when it bears on the question: {in_days(2)} Visit; {in_days(9)} Papers"]
+
+    class Emb:
+        def embed(self, texts, kind="document", timeout=8.0):
+            return [[0.5, 0.0] if x.startswith(("Trifle", "Permit")) else [0.4, 0.0] if x.startswith("Visit") else [0.0, 1.0] for x in texts]
+    near = [ln.split(":")[0] for ln in known.about([1.0, 0.0], [], Emb())]
+    assert near[:3] == ["- Permit", "- Trifle", "- Visit"]           # equally near: what matters; nearer still wins
+    [visit, *_] = known.about(None, ["visit"])
+    assert f"matters to him 5 of 5; next on {in_days(2)}" in visit
+    [passed, *_] = known.about(None, ["passed"])
+    assert "next on" not in passed
 
 
 def test_cards_come_first_and_the_machine_made_sentences_are_left_out(asker, monkeypatch, tmp_path):

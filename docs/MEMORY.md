@@ -231,6 +231,9 @@ are worked out the other way round: one per real thing (a car, a home, a job, a 
 - `Cards/Answers.md` holds what the owner said when asked.
 - `memory-cards.sh` does that daily: every message that is new since the last run goes to one reader with all the cards,
   and it saves only what changed. When something new starts in his life it opens a new subject. The cards as they were stay in `$MYBOT_STATE_DIR/memory-cards/before/`.
+- Each card says how much it matters to him, 5 to 1, and the next day it is due. One reader weighs all of them against each
+  other from what they show of his life; the daily reader weighs what it changes. The apps list what matters most first,
+  and `ask` names what matters and is due within two weeks.
 - It runs on the owner's Claude subscription, under the feeders' cap.
 
 `ask` reads `<MEMORY_SUMMARY_DIR>/Cards/*.json` from the vault. With cards there, they come first and the graph's sentences
