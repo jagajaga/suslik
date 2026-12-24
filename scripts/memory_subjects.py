@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -31,7 +32,7 @@ import memory_cards_daily as daily  # noqa: E402
 CHATS, RECENT_CHATS = 250, 100     # chats and folders listed: by all he wrote, and by the last year
 SAID, RECENT_SAID = 1000, 800      # his own messages shown, spread over all the years, and over the last one
 LONG = 40                          # a message shorter than this says too little to show
-READERS = 10                       # subjects read at the same time
+READERS = 10                       # subjects read at the same time, each in a process of its own: a search is heavy work
 
 FIND = """Work out the subjects of {owner}'s life: the parts it really divides into, under which he will look things up. Today is {today}.
 
@@ -182,22 +183,26 @@ def fill(vault: mc.Vault, owner: str, subject: dict, others: str, send, out: Pat
     return {**new, "made": date.today().isoformat()}
 
 
-def work_out(vault: mc.Vault, folder: Path, out: Path, owner: str, send) -> list[dict]:
+def work_out(vault: mc.Vault, folder: Path, out: Path, owner: str, send, each) -> list[dict]:
+    """Every subject with its cards. each(id) brings one up to date (`one`), and may leave it undone when it stops."""
     first = out / "subjects.json"
     if not first.exists():
         sets = [json.loads(f.read_text("utf-8")) for f in sorted(folder.glob("*.json"))]
         cards = sorted(((k, c) for d in sets for k in ("cards", "not_his") for c in d.get(k) or []), key=lambda x: x[1]["name"])
         mc.write(first, find(vault, owner, cards, send, out))
-    subjects = json.loads(first.read_text("utf-8"))
-
-    def one(subject: dict) -> dict:
-        done = out / "done" / f"{subject['subject']}.json"
-        if not done.exists():
-            others = "\n".join(f"- {s['title']}: {s['about']}" for s in subjects if s is not subject)
-            mc.write(done, fill(vault, owner, subject, others, send, out))
-        return json.loads(done.read_text("utf-8"))
+    done = {s["subject"]: out / "done" / f"{s['subject']}.json" for s in json.loads(first.read_text("utf-8"))}
     with ThreadPoolExecutor(READERS) as pool:
-        return list(pool.map(one, subjects))
+        list(pool.map(each, [name for name, path in done.items() if not path.exists()]))
+    if left := [name for name, path in done.items() if not path.exists()]:
+        raise RuntimeError(f"not finished, run it again: {', '.join(left)}")
+    return [json.loads(path.read_text("utf-8")) for path in done.values()]
+
+
+def one(vault: mc.Vault, out: Path, owner: str, send, name: str) -> None:
+    subjects = json.loads((out / "subjects.json").read_text("utf-8"))
+    others = "\n".join(f"- {s['title']}: {s['about']}" for s in subjects if s["subject"] != name)
+    subject = next(s for s in subjects if s["subject"] == name)
+    mc.write(out / "done" / f"{name}.json", fill(vault, owner, subject, others, send, out))
 
 
 def install(folder: Path, out: Path, state_dir: Path) -> int:
@@ -221,6 +226,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", help="where the work is kept (default: beside the daily job's state)")
     ap.add_argument("--install", action="store_true", help="put the finished subjects in place")
+    ap.add_argument("--only", help="bring this one subject up to date (each runs so, in its own process)")
     ap.add_argument("--stop-at", type=float, default=0.9, help="stop when this share of the week's subscription is used")
     a = ap.parse_args(argv)
     os.umask(0o077)
@@ -229,7 +235,14 @@ def main(argv=None) -> int:
     if a.install:
         print(f"{install(folder, out, state_dir)} subjects in place")
         return 0
-    for d in work_out(vault, folder, out, daily.get("OWNER_NAME"), mc.sender(daily.ROOT, a.stop_at)):
+    owner, send = daily.get("OWNER_NAME"), mc.sender(daily.ROOT, a.stop_at)
+    if a.only:
+        one(vault, out, owner, send, a.only)
+        return 0
+
+    def each(name: str) -> None:
+        subprocess.run([sys.executable, __file__, "--only", name, "--out", str(out), "--stop-at", str(a.stop_at)], check=False)
+    for d in work_out(vault, folder, out, owner, send, each):
         print(f"{d['title']}: {len(d['cards'])} cards, {len(d['not_his'])} not his. {d['about']}")
     return 0
 
