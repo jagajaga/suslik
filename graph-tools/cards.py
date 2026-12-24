@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 from urllib.parse import quote
 
@@ -13,6 +14,7 @@ NOT_HIS = 3           # of these, at most so many that only look his
 SUBJECT = 4           # so many of the shown cards on one subject: the question is about it, and all its cards are named
 NAMED = 6             # and more that the question names
 BATCH = 64            # texts the embedder is sent at once: it refuses a few hundred
+NAMED_NEAR = 100      # a card the question names is shown only if it is also one of so many nearest: "need" is in "needles"
 QUOTES = 2            # messages shown under each
 ANSWERS = "Answers.md"   # the owner's own answers, beside the cards (scripts/memory_cards.py names it without its folder)
 
@@ -51,6 +53,7 @@ class Cards:
     def __init__(self, folder, place: str = ""):
         self.folder, self.place = Path(folder), place       # place: the same folder, as a path in the vault
         self._stamp, self._cards, self._vectors = None, [], {}       # vectors by a card's text
+        self._reading = threading.Lock()
 
     def all(self) -> list[dict]:
         """Every card; read again when a file changed. A file that cannot be read leaves the last good set."""
@@ -77,9 +80,25 @@ class Cards:
             {"id": name, "title": titles[name][:1].upper() + titles[name][1:], **{s: sum(c["status"] == s for c in cards) for s in order},
              "cards": sorted(cards, key=lambda c: order.index(c["status"]))} for name, cards in subjects.items()]}
 
+    def warm(self, embedder, timeout: float = 120) -> None:
+        """Embed the cards that have no vector yet; one at a time does it, the rest go on without."""
+        if embedder is None or not self._reading.acquire(blocking=False):
+            return
+        try:
+            texts = dict.fromkeys(_text(c) for c in self.all())
+            new = [t for t in texts if t not in self._vectors]                      # a changed card, not all of them
+            for i in range(0, len(new), BATCH):
+                got = embedder.embed(new[i:i + BATCH], "document", timeout=timeout)
+                if not got:
+                    return
+                self._vectors = {**self._vectors, **dict(zip(new[i:i + BATCH], got))}
+            self._vectors = {t: v for t, v in self._vectors.items() if t in texts}
+        finally:
+            self._reading.release()
+
     def about(self, question_vector, words: list[str], embedder=None) -> list[str]:
         """The lines of the cards nearest the question, those it names first."""
-        cards = self.all()
+        cards = list({(c["name"].casefold(), "status" in c): c for c in self.all()}.values())     # one can be in two subjects
         if not cards:
             return []
         low = {w.casefold() for w in words if len(w) >= 3}
@@ -87,19 +106,24 @@ class Cards:
         # a word few cards carry says more than one that many do
         weight = {w: 1 / n for w in low if (n := sum(w in name for name in names))}
         score = [sum(weight[w] for w in weight if w in name) for name in names]
-        named = [cards[i] for i in sorted(range(len(cards)), key=lambda i: -score[i]) if score[i]][:NAMED]
+        named = [i for i in sorted(range(len(cards)), key=lambda i: -score[i]) if score[i]]
         near = []
         if embedder is not None and question_vector is not None:
             texts = [_text(c) for c in cards]
-            new = [t for t in dict.fromkeys(texts) if t not in self._vectors]       # a changed card, not all of them
-            for i in range(0, len(new), BATCH):
-                self._vectors.update(zip(new[i:i + BATCH], embedder.embed(new[i:i + BATCH], "document", timeout=30) or []))
-            if all(t in self._vectors for t in texts):
-                self._vectors = {t: self._vectors[t] for t in texts}
-                scored = sorted(range(len(cards)), reverse=True,
-                                key=lambda i: sum(a * b for a, b in zip(self._vectors[texts[i]], question_vector)))
-                other = [i for i in scored if "status" not in cards[i]][NOT_HIS:]
-                near = [cards[i] for i in scored if i not in set(other)][:NEAREST]
+            missing = sum(t not in self._vectors for t in texts)
+            if missing > BATCH:                                     # after a start: the question does not wait for them all
+                threading.Thread(target=self.warm, args=(embedder,), name="cards", daemon=True).start()
+            elif missing:
+                self.warm(embedder, timeout=30)
+            vectors = self._vectors
+            scored = sorted((i for i in range(len(cards)) if texts[i] in vectors), reverse=True,
+                            key=lambda i: sum(a * b for a, b in zip(vectors[texts[i]], question_vector)))
+            if len(scored) == len(cards):
+                about = set(scored[:NAMED_NEAR])
+                named = [i for i in named if i in about]
+            other = [i for i in scored if "status" not in cards[i]][NOT_HIS:]
+            near = [cards[i] for i in scored if i not in set(other)][:NEAREST]
+        named = [cards[i] for i in named[:NAMED]]
         picked = named + [c for c in near if not any(c is n for n in named)]
         out = [ln for c in picked for ln in line(c)]
         for subject in dict.fromkeys(c["subject"] for c in picked):

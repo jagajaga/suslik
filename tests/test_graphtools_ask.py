@@ -7,6 +7,7 @@ engine is a small fake, so no graph database is needed.
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date
 
 import pytest
@@ -607,7 +608,17 @@ def test_cards_come_first_and_the_machine_made_sentences_are_left_out(asker, mon
     assert any(ln.startswith("- NOT HIS: Blue kayak. Rented.") for ln in got)
     many = [{**shed, "name": f"Box {n}", "also_called": ["shelf"]} for n in range(300)]
     (folder / "many.json").write_text(json.dumps({"cards": many}), "utf-8")
+    asker.cards.about([1.0, 0.0], [], Emb())                 # many are new: this question does not wait for them
+    for thread in threading.enumerate():
+        if thread.name == "cards":
+            thread.join(10)
     assert any(ln.startswith("- Rowing boat") for ln in asker.cards.about([1.0, 0.0], [], Emb()))
+    # a card with a word of the question, but far from what it asks, is not put first
+    assert "Rowing boat" in asker.cards.about([1.0, 0.0], ["shed"], Emb())[0]
+    # one card in two subjects is shown once
+    (folder / "more.json").write_text(json.dumps({"cards": [boat]}), "utf-8")
+    assert sum(ln.startswith("- Rowing boat") for ln in asker.cards.about([1.0, 0.0], [], Emb())) == 1
+    (folder / "more.json").unlink()
     assert asker.cards.about(None, ["shelf", "drum"])[0].startswith("- Round shed")    # the rarer word counts more
     # one card changed: only its text goes to the embedder again
     class Counting(Emb):
