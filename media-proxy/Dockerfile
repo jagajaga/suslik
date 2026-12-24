@@ -2,7 +2,7 @@
 # Media decrypting proxy. Stdlib http.server + rclone for crypt decryption.
 # rclone comes from its own image at the version the encrypting side uses (stack-init.py,
 # telegram-backup), so both ends agree on the crypt format.
-FROM rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466 AS rclone
+FROM rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134 AS rclone
 
 FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
