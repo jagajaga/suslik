@@ -263,6 +263,7 @@ def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: 
         if sum(used.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")) > FULL:
             results.append({"type": "text", "text": "You have read nearly all you can hold. Save now."})
         messages.append({"role": "user", "content": results or "Finish by saving."})
+        kept.parent.mkdir(parents=True, exist_ok=True)
         kept.write_text(json.dumps(messages, ensure_ascii=False), "utf-8")
     raise RuntimeError(f"nothing saved after {max_turns} turns")
 

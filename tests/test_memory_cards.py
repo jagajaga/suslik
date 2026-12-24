@@ -117,7 +117,7 @@ def test_a_card_on_a_quote_nobody_wrote_is_sent_back(vault, tmp_path):
 
 
 def test_a_broken_search_is_told_to_the_reader_and_a_stopped_run_goes_on(vault, tmp_path):
-    kept = tmp_path / "kept.json"
+    kept = tmp_path / "not made yet" / "kept.json"
     send, sent = reader([{"type": "tool_use", "id": "a", "name": "search", "input": {"pattern": "(("}}])
     with pytest.raises(IndexError):                         # the connection is lost after the first answer
         mc.run(vault, "", "go", send, lambda *_: None, kept)
