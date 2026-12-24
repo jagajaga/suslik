@@ -3,8 +3,8 @@
 """How much each fact matters, the graph's side (no AI): the facts to score and the scores written back (fact-scores.sh).
 
 A score is the fact's own `importance`, 1 (nobody would ask) to 5 (who someone is to the owner, home, family, job);
-scripts/score_facts.py says what each means and asks the model. The searches show the facts that matter first
-(important_first); a low score never removes a fact, and a fact with no score yet counts as one that matters.
+scripts/score_facts.py says what each means and asks the model. The searches answer from the facts that matter
+(worth_showing); a low score never removes a fact, and a fact with no score yet counts as one that matters.
 A call record (the call log's import: CALLED, MISSED_CALL and its kinds) is 1 with no model.
 
 One query undoes it all:  MATCH ()-[e:RELATES_TO]->() SET e.importance = null
@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 
 MAX_WANT = 5000
 WRITE_ROWS = 1000
@@ -36,9 +37,10 @@ WRITE = ("UNWIND $rows AS r MATCH ()-[e:RELATES_TO {uuid: r.uuid}]->() WHERE e.i
 
 UNIMPORTANT = 3             # a fact whose `importance` is below this matters little
 BEST_KEPT = 5               # one in this many places goes to the best matches, whatever their score
+FEW = 3                     # with fewer facts that matter than this, the others fill up to it
 LITTLE_LAST = f"CASE WHEN e.importance < {UNIMPORTANT} THEN 1 ELSE 0 END"      # in an ORDER BY
-IMPORTANT_POOL = 3          # matches read for each fact shown, so that one that matters is among them
-POOL_MAX = 150
+IMPORTANT_POOL = 8          # matches read for each fact shown: about one in three matters and still holds
+POOL_MAX = 200
 
 
 def important_first(rows: list[dict], limit: int, key: str = "importance") -> list[dict]:
@@ -51,6 +53,33 @@ def important_first(rows: list[dict], limit: int, key: str = "importance") -> li
     kept = max(1, limit // BEST_KEPT)
     pick = rows[:kept] + sorted(rows[kept:], key=little)[:max(0, limit - kept)]
     return sorted(pick[:limit], key=little)
+
+
+def ended(r: dict) -> bool:
+    """Whether a fact says itself that it is over (its end has come)."""
+    end = r.get("invalid_at") or r.get("invalid")
+    return bool(end) and str(end)[:19] <= datetime.now(timezone.utc).isoformat()[:19]
+
+
+def worth_showing(rows: list[dict], limit: int, past: bool = False, key: str = "importance") -> list[dict]:
+    """At most `limit` of `rows` (best match first): only facts that matter and still hold, each said once. An ended
+    fact counts like any other when the question is about the past. The others come in where fewer than FEW matter, and
+    the best match always does, so a question about just such a fact still finds it."""
+    def rank(r):
+        n = r.get(key)
+        return 2 * (n is not None and n < UNIMPORTANT) + (not past and ended(r))
+    said: dict = {}
+    for at, r in enumerate(rows):
+        words = " ".join(re.findall(r"\w+", str(r.get("fact") or "").casefold())) or at
+        if words not in said or rank(r) < rank(said[words][1]):          # a repeat: the copy that matters more
+            said[words] = (said[words][0] if words in said else at, r)
+    once = [r for _, r in sorted(said.values(), key=lambda x: x[0])]
+    good = [r for r in once if not rank(r)][:limit]
+    rest = sorted((r for r in once if rank(r)), key=rank)
+    out = good + rest[:max(0, min(FEW, limit) - len(good))]
+    if once and once[0] not in out:
+        out = out[:max(0, limit - 1)] + once[:1]
+    return out
 
 
 def candidates(driver, want) -> list[dict]:

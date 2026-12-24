@@ -132,7 +132,32 @@ def test_with_no_scores_yet_the_order_is_as_before(limit):
     assert G.important_first([], limit) == []
 
 
-def test_a_search_reads_further_and_shows_what_matters_first():
+# ── what the searches answer from ────────────────────────────────────────────────────────────────
+PAST = "2020-05-01T00:00:00Z"
+
+
+def test_only_facts_that_matter_and_still_hold_are_shown():
+    rows = [row("best", 5), {**row("lived in Golvik", 5), "invalid": PAST}, *(row(f"chat {i}", 1) for i in range(9)),
+            row("home", 4), row("new"), {**row("lives in Tarn", 4), "invalid_at": "2999-01-01T00:00:00Z"}]
+    assert names(G.worth_showing(rows, 8)) == ["best", "home", "new", "lives in Tarn"]
+    assert names(G.worth_showing(rows, 8, past=True)) == ["best", "lived in Golvik", "home", "new", "lives in Tarn"]
+    assert names(G.worth_showing(rows, 2)) == ["best", "home"]
+
+
+def test_where_little_matters_the_others_fill_in_and_the_best_match_always_stays():
+    rows = [row("chat", 1), {**row("over", 5), "invalid": PAST}, row("chat 2", 2), row("chat 3", 1), row("home", 5)]
+    assert names(G.worth_showing(rows, 8)) == ["home", "over", "chat"]        # one that is over before one that is little
+    rows = [row("chat", 1)] + [row(f"big {i}", 4) for i in range(9)]
+    assert names(G.worth_showing(rows, 4)) == ["big 0", "big 1", "big 2", "chat"]
+    assert G.worth_showing([], 8) == []
+
+
+def test_a_repeat_is_shown_once_by_the_copy_that_matters_more():
+    rows = [row("Kim has a boat.", 1), row("Kim has a car", 4), row("kim has a BOAT", 4), row("Kim has a car!", 4)]
+    assert names(G.worth_showing(rows, 8)) == ["kim has a BOAT", "Kim has a car"]
+
+
+def test_a_search_reads_further_and_shows_what_matters():
     e = E.Engine.__new__(E.Engine)
     asked = []
     full = [{"uuid": f"t{i}", "fact": f"chatter {i}", "importance": 2} for i in range(30)] + \
@@ -140,9 +165,9 @@ def test_a_search_reads_further_and_shows_what_matters_first():
     e._fulltext_rows = lambda terms, n: asked.append(n) or full[:n]
     e._scan_rows = lambda terms, n: asked.append(n) or []
     rows = e._fact_rows(["Golvik"], 25)
-    assert asked == [75, 75] and len(rows) == 25 and rows[0]["fact"] == "lives in Golvik"
-    e._fact_rows(["Golvik"], 400)
-    assert asked[2:] == [400, 400]                       # a wide search reads no more than it did
+    assert asked == [200, 200] and names(rows) == ["lives in Golvik", "chatter 0", "chatter 1"]
+    rows = e._fact_rows(["Golvik"], 400, every=True)
+    assert asked[2:] == [400, 400] and len(rows) == 31   # a count over many facts keeps them all
 
 
 class Near:
@@ -169,7 +194,7 @@ def test_the_facts_nearest_a_question_are_picked_the_same_way():
     a.engine = Near([{"fact": f"chatter {i}", "importance": 1, "valid_at": "2024-02-03", "g": "x"} for i in range(9)]
                     + [{"fact": "drives a Volta", "importance": 4, "valid_at": "2025-02-03", "g": "x"}])
     got = a.facts_near([0.1])
-    assert len(got) == 8 and got[0].endswith("drives a Volta") and got[1].endswith("chatter 0")
+    assert len(got) == 3 and got[0].endswith("drives a Volta") and got[1].endswith("chatter 0")
     assert len(a.facts_near([0.1], years=(2025,))) == 1
 
 

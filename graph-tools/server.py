@@ -99,7 +99,7 @@ except Exception as _cr_exc:
 
 
 @mcp.tool()
-def ask(question: str, terms: list[str] | None = None) -> str:
+def ask(question: str, terms: list[str] | None = None, past: bool = False) -> str:
     """START HERE for any question about the user's own life: a person (who is X, what do I know
     about X, X's email/phone, when did I last talk to X), a meeting (what did we decide with X), a trip or
     event (when did I go to Y, where did I stay), an email or chat, his notes/diary, or a count (how many
@@ -113,6 +113,9 @@ def ask(question: str, terms: list[str] | None = None) -> str:
     these words match. Each pack starts by naming the languages of his records (each by its most frequent words)
     and any your terms found no passage in: call ask again with terms in those.
 
+    `past`: true when the question is about how things were ("where did X live before"). The graph's facts that are
+    over are left out otherwise.
+
     One call fans out to every store: the people registry (identity, emails, phones, Telegram), People
     notes (last contact), recorded meetings (summary, decisions, action items), the calendar, Gmail,
     Telegram/WhatsApp chats, the diary, raw full-text and the graph — and returns one evidence pack where
@@ -120,7 +123,7 @@ def ask(question: str, terms: list[str] | None = None) -> str:
     read them first and answer from them, naming the source in plain words ("your chat with X on 3 May 2022").
     If the answer is not there, call ask again with other `terms` before saying you don't know; use
     about/vault_search/trajectory only to dig further."""
-    return _ASKER.ask(question, terms=terms)
+    return _ASKER.ask(question, terms=terms, past=past)
 
 
 @mcp.tool()
@@ -171,17 +174,18 @@ def verify(refs: list[str], group_id: str | None = None) -> dict:
 
 
 @mcp.tool()
-def recall(terms: list[str], limit: int = 25) -> str:
+def recall(terms: list[str], limit: int = 25, past: bool = False) -> str:
     """General fact recall about a topic, each labelled with whose chat — and the user's OWN facts pulled
     out separately. Use to GROUND a task (an incoming email, a plan) in what the graph already knows about
     the user, e.g. recall(['camping','tent','hiking','trail']) before answering a gear-shop email.
-    EXPAND terms with synonyms / both scripts yourself.
+    EXPAND terms with synonyms / both scripts yourself. Facts that matter and still hold; `past` true adds those
+    that are over.
 
     HYBRID: this also blends in raw full-text hits from the vault notes (emails/chats) under a
     "Raw notes" heading — details the entity graph never extracted (addresses, order/ticket
     confirmations, one-off brand names). Treat those raw lines as real evidence and FOLLOW their
     LEADS (a raw hit naming a new brand/place → search it again with vault_search)."""
-    out = ENG.recall(terms, limit=limit)
+    out = ENG.recall(terms, limit=limit, past=past)
     raw = _vault_search.search(_VAULT_DIR, terms)
     if raw:
         out += "\n\n── Raw notes (full-text; specifics the graph didn't extract — verify & follow leads) ──\n" + raw

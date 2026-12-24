@@ -280,7 +280,7 @@ class FakeEngine:
         self.about_calls.append(pid)
         return f"# About {pid}\n_(registry person {pid})_\n- graph fact about {pid}"
 
-    def _fact_rows(self, terms, limit):
+    def _fact_rows(self, terms, limit, past=False):
         return [{"fact": "Alex read about loneliness", "g": "tg_1", "valid": "2019-02-10T00:00:00Z"}]
 
     def label_ns(self, g):
@@ -321,12 +321,23 @@ def test_ask_person_in_oblique_case_gets_card_chat_and_topic_lines(asker):
     assert "Мой_Ассистент" not in out                       # the bot's own chat is never evidence
 
 
+def test_the_facts_nearest_a_question_are_shown_with_a_person_named_too(asker, monkeypatch):
+    """The fact asked for is often filed under someone else, and the long sections can fill the pack: it comes before
+    them, and one already in the person's own section is not said twice."""
+    monkeypatch.setattr(asker, "person_facts", lambda p, vector, past=False: ["    - [undated] They met at school"])
+    monkeypatch.setattr(asker, "facts_near", lambda vector, years=(), past=False: [
+        "- undated [ns x] They met at school", "- 2024-05-01 [ns x] The shed is twelve metres round"])
+    out = asker.ask("Сколько мы считали периметр сарая с Донатом?")
+    assert out.count("They met at school") == 1
+    assert out.index("The shed is twelve metres round") < out.index("## People")
+
+
 def test_a_persons_facts_are_not_cut_off_by_many_meetings(asker, vault, monkeypatch):
     """One person's section has a length limit: someone met every week lost every fact about them to the meetings."""
     many = ask.MeetingIndex(vault).load() * 10
     monkeypatch.setattr(ask, "meetings_with", lambda *a, **k: many)
     monkeypatch.setattr(ask, "format_meeting", lambda m, full=False: ["- a long meeting line " + "x" * 300])
-    monkeypatch.setattr(asker, "person_facts", lambda p, vector, limit=8: ["    - [undated] They met at school"])
+    monkeypatch.setattr(asker, "person_facts", lambda p, vector, past=False: ["    - [undated] They met at school"])
     out = asker.ask("Сколько мы считали периметр сарая с Донатом?")
     assert "a long meeting line" in out and "They met at school" in out
 

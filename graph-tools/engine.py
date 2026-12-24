@@ -451,7 +451,7 @@ class Engine:
             return []
         return gb.iso_rows(rows, "valid", "invalid")
 
-    def _fact_rows(self, terms: list[str], limit: int) -> list[dict]:
+    def _fact_rows(self, terms: list[str], limit: int, past: bool = False, every: bool = False) -> list[dict]:
         """Fulltext UNION scan — never one or the other.
 
         This used to be `if rows: return rows`, which made the scan a zero-rows-only fallback. That
@@ -460,7 +460,8 @@ class Engine:
         only `Musterhof.example` facts, which are the sole Trailgear→MUSTERHOF bridge in the graph. A non-empty
         fulltext result does not mean a COMPLETE one.
 
-        More are read than are asked for, and the facts that matter come first (important_first).
+        More are read than are asked for, and only those worth it are kept (fact_scores.worth_showing); `every`
+        keeps the others too, after them, for a count over many facts (people_for).
         """
         terms = [t for t in (terms or []) if t and t.strip()]
         if not terms:
@@ -475,7 +476,7 @@ class Engine:
             if uuid:
                 seen.add(uuid)
             rows.append(r)
-        return fact_scores.important_first(rows, limit)
+        return fact_scores.important_first(rows, limit) if every else fact_scores.worth_showing(rows, limit, past)
 
     # ── tools ───────────────────────────────────────────────────────────────────────────────────
     def people_for(self, terms, limit: int = 15, scan: int = 400) -> str:
@@ -485,7 +486,7 @@ class Engine:
         self.reload_if_changed()
         if isinstance(terms, str):
             terms = [terms]
-        rows = self._fact_rows(terms, scan)
+        rows = self._fact_rows(terms, scan, every=True)
         # Group by ONE identity per person: a registry person id when the registry knows the entity
         # (stored person_id / own-namespace partner / unique full name / roster uid → registry), else
         # the roster uid as before. So «Коля Рига» in his chat and «Nikolai Petrov» in an email
@@ -615,7 +616,7 @@ class Engine:
                 continue
             seen.add(k)
             hits.append(r)
-        hits = fact_scores.important_first(hits, limit)
+        hits = fact_scores.worth_showing(hits, limit, past=True)       # how two people came to know each other
         la = pa.label() if pa is not None else a
         lb = pb.label() if pb is not None else b
         if not hits:
@@ -936,7 +937,7 @@ class Engine:
             out.append(f"- {canon}: last fact {date_str} ({age} days ago)")
         return "\n".join(out)
 
-    def recall(self, terms, limit: int = 25, query: str | None = None) -> str:
+    def recall(self, terms, limit: int = 25, query: str | None = None, past: bool = False) -> str:
         """General fact recall about a topic, each labelled with whose chat — including the user's OWN
         facts. Use for grounding a task (e.g. an incoming email) in what the graph already knows.
 
@@ -952,12 +953,12 @@ class Engine:
         # for dense re-ranking; otherwise use the requested limit directly.
         _rerank_on = _should_rerank()
         candidate_limit = min(40, max(limit, 25)) if _rerank_on else limit
-        rows = self._fact_rows(terms, candidate_limit)
+        rows = self._fact_rows(terms, candidate_limit, past)
         if not rows:
             return f"No facts found for {terms}."
         if _rerank_on:
             rows = _rerank_rows(rows, terms, candidate_limit, query=query)
-        rows = fact_scores.important_first(rows, limit)
+        rows = fact_scores.worth_showing(rows, limit, past)
         mine, others = [], []
         for r in rows:
             line = _clean(r["fact"]) + ("" if r["invalid"] is None else " (superseded)") + _cite(r.get("uuid", ""))
