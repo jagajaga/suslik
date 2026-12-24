@@ -62,7 +62,8 @@ Finish with save_weights: every number once.
 
 {cards}"""
 
-LEVELS = {5: "five", 4: "four", 3: "three", 2: "two", 1: "one"}
+LEVELS = {level: f"matters_{level}" for level in (5, 4, 3, 2, 1)}
+WHOLE = {"type": "integer"}
 NEXT = {**mc.TEXT, "description": "the nearest day still to come on which something about it must be done, runs out or happens, "
                                   "YYYY-MM-DD; empty when none is known"}
 
@@ -86,7 +87,7 @@ def tools() -> list[dict]:
         item["properties"]["subject"] = {**mc.TEXT, "description": "the id of a subject there is, or of a new one"}
         item["required"].append("subject")
     item = schema["properties"]["cards"]["items"]
-    item["properties"] |= {"matters": {"type": "integer", "enum": [1, 2, 3, 4, 5], "description": "5: matters most to him"},
+    item["properties"] |= {"matters": {**WHOLE, "enum": [*LEVELS], "description": "5: matters most to him"},
                            "next": NEXT}
     item["required"] += ["matters", "next"]
     schema["properties"]["new_subjects"] = {"type": "array", "items": mc.SUBJECT}
@@ -113,10 +114,10 @@ def weigh(vault: mc.Vault, folder: Path, state_dir: Path, owner: str, send) -> i
     cards = [c for d in files.values() for c in d["cards"]]
     if all("matters" in c for c in cards):
         return 0
-    numbers = {"type": "array", "items": {"type": "integer"}}
+    numbers = {"type": "array", "items": WHOLE}
     save = {"name": "save_weights", "description": "Save the weight of every card.", "input_schema": mc.obj({
         **{word: numbers for word in LEVELS.values()},
-        "next": {"type": "array", "items": mc.obj({"n": {"type": "integer"}, "day": NEXT})}})}
+        "next": {"type": "array", "items": mc.obj({"n": WHOLE, "day": NEXT})}})}
 
     def wrong(given: dict) -> list[str]:
         said = [n for word in LEVELS.values() for n in given[word]]

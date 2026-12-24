@@ -239,10 +239,10 @@ def test_all_cards_are_weighed_against_each_other_once(vault, tmp_path):
     folder = tmp_path / "Cards"
     mc.write(folder / "cars.json", {"subject": "cars", "cards": [card(), {**card(), "name": "Saab"}], "not_his": [{"name": "Tram"}]})
     mc.write(folder / "homes.json", {"subject": "homes", "cards": [{**card(), "name": "Flat"}], "not_his": []})
-    given = {"five": [3], "four": [], "three": [], "two": [1], "one": [], "next": [{"n": 3, "day": "2030-05-01"}]}
-    send, sent = reader(call("save_weights", **given), call("save_weights", **{**given, "one": [2, 9]}),
-                        call("save_weights", **{**given, "one": [2], "next": [{"n": 3, "day": "soon"}]}),
-                        call("save_weights", **{**given, "one": [2]}))
+    given = {"matters_5": [3], "matters_4": [], "matters_3": [], "matters_2": [1], "matters_1": [], "next": [{"n": 3, "day": "2030-05-01"}]}
+    send, sent = reader(call("save_weights", **given), call("save_weights", **{**given, "matters_1": [2, 9]}),
+                        call("save_weights", **{**given, "matters_1": [2], "next": [{"n": 3, "day": "soon"}]}),
+                        call("save_weights", **{**given, "matters_1": [2]}))
     assert daily.weigh(vault, folder, tmp_path / "state", "Ann Owner", send) == 3
     said = [m[-1]["content"][0]["content"] for m in sent[1:]]
     assert "2: 0 times" in said[0] and "no card 9" in said[1] and "not a day: soon" in said[2]
