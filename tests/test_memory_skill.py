@@ -70,5 +70,12 @@ def test_the_ask_tool_asks_for_terms_in_every_language_of_the_records():
     assert _named_languages(doc) == []
 
 
+def test_the_skill_and_the_ask_tool_both_ask_for_guessed_answers():
+    ans = _section("Answering a question about his life")
+    server = " ".join((ROOT / "graph-tools" / "server.py").read_text(encoding="utf-8").split())
+    assert "`guesses`" in ans and "never evidence" in ans
+    assert "`guesses`: ALWAYS pass 3" in server and "guesses=guesses" in server and "never evidence" in server
+
+
 def test_the_language_guard_can_fail():
     assert _named_languages("queries in German and Japanese") == ["German", "Japanese"]

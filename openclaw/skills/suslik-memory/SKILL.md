@@ -41,6 +41,9 @@ Don't say "I'd have to check the config" about your own design.
    - Which languages those are comes from his records, not from you: every pack starts by naming them, each by its
      most frequent words. Until you have seen that line, use the question's language and any other you know he
      writes in.
+   - Also pass `guesses`: 3 full sentences saying what the answer might be, as a fact about him would be written
+     down (his full name, not "I"), in those languages, with no invented names or numbers. Facts are statements, so a
+     guess finds ones that his question does not. A guess is never evidence.
    - If the pack says no passage came back in one of his languages, call `ask` again with `terms` in it.
 2. Read the **passages** section first. These are his own records. Answer from them.
 3. If the answer is not there, call `ask` again with different `terms` (other words, other languages, a year)

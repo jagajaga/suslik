@@ -43,9 +43,9 @@ LITTLE_LAST = f"CASE WHEN e.importance < {UNIMPORTANT} THEN 1 ELSE 0 END"      #
 IMPORTANT_POOL = 8          # matches read for each fact shown: about one in three matters and still holds
 POOL_MAX = 200
 NEAR_POOL = 300             # facts nearest a question read to pick from (by_worth): the right one can be the 150th
-# Measured on 150 questions written from facts and 7 real ones: the real ones go from 2 right to 5, none of the 150 lost.
-RECENT_LIFT, RECENT_YEARS = 0.06, 2.0       # added to a new fact's closeness, most of it gone in this many years
-IMPORTANCE_LIFT = 0.01                      # added for each step of importance above UNIMPORTANT
+# Measured on 130 questions written from facts and 7 real ones (tried 0.01-0.05 and 0-0.1).
+RECENT_LIFT, RECENT_YEARS = 0.03, 2.0       # added to a new fact's closeness, most of it gone in this many years
+IMPORTANCE_LIFT = 0.03                      # added for each step of importance above UNIMPORTANT
 UNDATED_YEARS = 6                           # a fact with no date counts as this old
 
 
@@ -61,7 +61,12 @@ def important_first(rows: list[dict], limit: int, key: str = "importance") -> li
     return sorted(pick[:limit], key=little)
 
 
-def by_worth(rows: list[dict], past: bool = False, today: date | None = None) -> list[dict]:
+def words_of(r: dict) -> str:
+    """A fact's words alone: two facts of the same words are one."""
+    return " ".join(re.findall(r"\w+", str(r.get("fact") or "").casefold()))
+
+
+def by_worth(rows: list[dict], past: bool = False, today: date | None = None, recent: float | None = None) -> list[dict]:
     """`rows` by how near the question they are (`s`), with a little more for a fact that matters more and, unless the
     question is about the past, for a recent one: "which car do I drive" is this year's, not the one of 2021."""
     today = today or datetime.now(timezone.utc).date()
@@ -71,7 +76,7 @@ def by_worth(rows: list[dict], past: bool = False, today: date | None = None) ->
             years = max(0, (today - date.fromisoformat(str(r.get("valid_at"))[:10])).days) / 365
         except ValueError:
             years = UNDATED_YEARS
-        lift = 0 if past else RECENT_LIFT * math.exp(-years / RECENT_YEARS)
+        lift = 0 if past else (RECENT_LIFT if recent is None else recent) * math.exp(-years / RECENT_YEARS)
         return r["s"] + IMPORTANCE_LIFT * ((r.get("importance") or UNIMPORTANT) - UNIMPORTANT) + lift
     return sorted(rows, key=worth, reverse=True)
 
@@ -91,7 +96,7 @@ def worth_showing(rows: list[dict], limit: int, past: bool = False, key: str = "
         return 2 * (n is not None and n < UNIMPORTANT) + (not past and ended(r))
     said: dict = {}
     for at, r in enumerate(rows):
-        words = " ".join(re.findall(r"\w+", str(r.get("fact") or "").casefold())) or at
+        words = words_of(r) or at
         if words not in said or rank(r) < rank(said[words][1]):          # a repeat: the copy that matters more
             said[words] = (said[words][0] if words in said else at, r)
     once = [r for _, r in sorted(said.values(), key=lambda x: x[0])]

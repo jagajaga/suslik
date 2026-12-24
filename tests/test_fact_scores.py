@@ -202,14 +202,37 @@ def test_the_facts_nearest_a_question_are_picked_the_same_way():
 def test_this_years_fact_comes_before_a_slightly_nearer_old_one_unless_asked_about_the_past():
     """"Which car do I drive now?": the new one was the 144th, behind cars of 2021 whose words were a little nearer."""
     old = [{"fact": f"drove car {i} to the lake", "importance": 3, "valid_at": "2015-05-27", "g": "x", "s": 0.51}
-           for i in range(12)]
-    new = {"fact": "bought a Volta", "importance": 5, "valid_at": str(date.today()), "g": "x", "s": 0.46}
+           for i in range(14)]
+    new = {"fact": "bought a Volta", "importance": 4, "valid_at": str(date.today()), "g": "x", "s": 0.46}
     a = A.Asker.__new__(A.Asker)
     a.engine = Near([*old, new])
     assert a.facts_near([0.1])[0].endswith("bought a Volta")
     assert not any(ln.endswith("bought a Volta") for ln in a.facts_near([0.1], past=True))
     a.engine = Near([new])
     assert a.facts_near([0.1]) == []                 # nothing near enough: the question is about none of his facts
+
+
+class Two(Near):
+    """The facts nearest the question, then those nearest each guess."""
+    def __init__(self, *lists):
+        super().__init__([])
+        self.lists = list(lists)
+
+    def run(self, q, **p):
+        return Rows(self.lists[int(p["v"][0])])
+
+
+def test_a_guessed_answer_finds_the_fact_no_question_comes_near():
+    """"Where do I know Robin from?" (the owner): the fact was the 536th nearest the question and the first for a guess."""
+    asked = [{"fact": f"Robin is in town {i}", "importance": 3, "valid_at": "2024-01-01", "g": "x", "s": 0.6} for i in range(20)]
+    known = {"fact": "Alex has known Robin since he was 13", "importance": 5, "valid_at": "2024-01-01", "g": "x", "s": 0.89}
+    a = A.Asker.__new__(A.Asker)
+    a.engine = Two(asked, [known, {**asked[0], "s": 0.8}])
+    assert len(a.facts_near([0])) == A.NEAR_FACTS
+    got = a.facts_near([0], guesses=[[1]])
+    assert got[-1].endswith("since he was 13") and len(got) == A.NEAR_FACTS + 1          # and no fact twice
+    a.engine = Two([{**asked[0], "s": 0.3}], [{**known, "s": 0.4}])
+    assert a.facts_near([0], guesses=[[1]]) == []                                        # neither is near anything
 
 
 # ── the model's side ─────────────────────────────────────────────────────────────────────────────

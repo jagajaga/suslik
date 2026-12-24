@@ -736,6 +736,10 @@ QUESTION_EMBED_BUDGET = 6.0     # seconds one ask() spends waiting for the embed
 NAME_NEAR = 0.95                # a graph name this close to an unresolved name span is that name spelled otherwise
 PERSON_FACTS = 8
 NEAR_READ = 1500                # facts of the whole graph read to find those in one person's chats
+NEAR_FACTS, GUESSED_FACTS = 12, 8       # facts shown for the question, and more for its guessed answers. Measured on 130
+                                # questions written from facts: 95 found with 8 and no guesses, 106 with 12, 117 with both
+GUESS_NEAR = 0.7                # a fact this close to a guessed answer (statement vs statement) may be the answer
+MAX_GUESSES = 4
 FACT_NEAR = 0.5                 # a fact this close to the question (query vs document cosine) is about it
 MEETING_NEAR = 0.45             # a recording this close to the question is about it (measured: 0.46-0.58
                                 # for the ones asked about, at most 0.44 for the rest)
@@ -1076,26 +1080,35 @@ class Asker:
             out.append(f"    - [{when}] {(r['fact'] or '').strip()[:260]}{gone}")
         return out
 
-    def facts_near(self, vector, years=(), limit: int = 8, past: bool = False) -> list[str]:
-        """Graph facts nearest the question by meaning (the edge vector index)."""
+    def facts_near(self, vector, years=(), limit: int = NEAR_FACTS, past: bool = False, guesses=()) -> list[str]:
+        """Graph facts nearest the question by meaning (the edge vector index), then those nearest `guesses`: vectors of
+        sentences that say what the answer might be. A fact is a statement, and a guessed statement finds ones that no
+        question comes near ("Where do I know X from?": the 536th nearest the question, the first for a guess)."""
         eng = self.engine
         if eng is None or vector is None or not hasattr(eng, "driver"):
             return []
         try:
             with eng.driver.session() as s:
-                rows = s.run('CALL vector_search.search_edges("edge_fact_embedding", $k, $v) YIELD edge, similarity '
-                             "WHERE similarity >= $floor RETURN edge.fact AS fact, edge.valid_at AS valid_at, "
-                             "edge.invalid_at AS invalid_at, "
-                             "edge.group_id AS g, edge.importance AS importance, similarity AS s ORDER BY s DESC",
-                             k=fact_scores.NEAR_POOL, v=list(vector), floor=FACT_NEAR - fact_scores.RECENT_LIFT).data()
+                rows, *guessed = [
+                    s.run('CALL vector_search.search_edges("edge_fact_embedding", $k, $v) YIELD edge, similarity '
+                          "RETURN edge.fact AS fact, edge.valid_at AS valid_at, edge.invalid_at AS invalid_at, "
+                          "edge.group_id AS g, edge.importance AS importance, similarity AS s ORDER BY s DESC",
+                          k=fact_scores.NEAR_POOL, v=list(v)).data() for v in (vector, *guesses)]
         except Exception:
             return []
-        if not any(r["s"] >= FACT_NEAR for r in rows):       # none is about it
+        # each guess is as near its facts as its wording is good: what counts is how far a fact is behind the nearest one
+        guessed = [{**r, "s": r["s"] - got[0]["s"]} for got in guessed if got for r in got if r["s"] >= GUESS_NEAR]
+        if not guessed and not any(r["s"] >= FACT_NEAR for r in rows):       # none is about it
             return []
         if years:
-            rows = [r for r in rows if str(r.get("valid_at") or "")[:4] in {str(y) for y in years}]
+            wanted = {str(y) for y in years}
+            rows, guessed = ([r for r in x if str(r.get("valid_at") or "")[:4] in wanted] for x in (rows, guessed))
+        picks = fact_scores.worth_showing(fact_scores.by_worth(rows, past), limit, past)
+        have = {fact_scores.words_of(r) for r in picks}
+        more = fact_scores.worth_showing(fact_scores.by_worth(guessed, past, recent=0), limit + GUESSED_FACTS, past)
+        picks += [r for r in more if fact_scores.words_of(r) not in have][:GUESSED_FACTS]
         out = []
-        for r in fact_scores.worth_showing(fact_scores.by_worth(rows, past), limit, past):
+        for r in picks:
             when = str(r.get("valid_at") or "")[:10]
             label = eng.label_ns(r.get("g")) if hasattr(eng, "label_ns") else r.get("g")
             out.append(f"- {when or 'undated'} [{label}] {(r.get('fact') or '').strip()[:240]}")
@@ -1272,7 +1285,8 @@ class Asker:
                 "again with `terms` in that language.")
         return out
 
-    def ask(self, question: str, terms: list[str] | None = None, past: bool = False) -> str:
+    def ask(self, question: str, terms: list[str] | None = None, past: bool = False,
+            guesses: list[str] | None = None) -> str:
         t0 = time.monotonic()
         question = (question or "").strip()
         if not question:
@@ -1285,10 +1299,15 @@ class Asker:
         if hasattr(lex.calendar, "refresh"):
             lex.calendar.refresh()
         qvec: list = []
+        gvecs: list = []
+        guesses = [g.strip()[:300] for g in guesses or [] if isinstance(g, str) and g.strip()][:MAX_GUESSES]
         embedding = None
         if lex.embedder is not None:                 # the question's meaning, while the stores are read
-            embedding = threading.Thread(target=lambda: qvec.append(
-                (lex.embedder.embed([question], "query", timeout=QUESTION_EMBED_BUDGET) or [None])[0]), daemon=True)
+            def embed():
+                qvec.append((lex.embedder.embed([question], "query", timeout=QUESTION_EMBED_BUDGET) or [None])[0])
+                if guesses:
+                    gvecs.extend(lex.embedder.embed(guesses, "document", timeout=QUESTION_EMBED_BUDGET) or [])
+            embedding = threading.Thread(target=embed, daemon=True)
             embedding.start()
 
         def question_vector():
@@ -1371,7 +1390,8 @@ class Asker:
         # with a person named too: the fact asked for is often filed under someone else. Ahead of the long sections,
         # which can fill the pack
         said = "\n".join(ppl_lines)
-        near = [ln for ln in self.facts_near(question_vector(), years, past=past) if ln.split("] ", 1)[-1] not in said]
+        question_vector()                            # the guesses' vectors come with it
+        near = [ln for ln in self.facts_near(question_vector(), years, past=past, guesses=list(gvecs)) if ln.split("] ", 1)[-1] not in said]
         if near:
             sections.insert(1 if passages else 0, ("Graph facts closest to the question", near))
         if ppl_lines:
