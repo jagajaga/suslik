@@ -213,6 +213,21 @@ feeder_sent() {
 
 FEEDER_AGAIN_WHY=""
 
+# feed_all_failed OUTPUT...: these passes put nothing into memory and something they tried failed. Such a run ends
+# non-zero: until 2026-12-24 two days of refused calls read "success" and nobody was told. An item the subscription
+# cap held (CapPaused) is not a failure.
+FEED_ALL_FAILED="nothing went into memory: every item failed"
+
+feed_all_failed() {
+  local f bad=1
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    ! grep -qE '(^|[^0-9])[1-9][0-9]* (episode\(s\) )?ingested|ingested [1-9]' "$f" || return 1
+    ! grep -vF CapPaused "$f" | grep -qE '^ *! (deferred|failed|skipped\(timeout\)) |^aborted:|exited non-zero' || bad=0
+  done
+  return $bad
+}
+
 # feeder_paused UNTIL WHY: say the run waits (SUSLIK_JOB_PAUSED); feeder_paused with no arguments: it goes on.
 feeder_paused() {
   [ -n "${SUSLIK_JOB_PAUSED:-}" ] || return 0

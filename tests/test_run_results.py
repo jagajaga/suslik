@@ -74,8 +74,14 @@ def test_telegram_daily_counts_the_chats_this_run_changed(tmp_path):
 
 # ---- WhatsApp import: the messages it added
 
+def settings_stub(tmp: pathlib.Path, text: str = "") -> None:
+    (tmp / "config").mkdir(parents=True, exist_ok=True)
+    (tmp / "config" / "instance_settings.sh").write_text(text)
+
+
 def test_whatsapp_import_says_the_messages_it_added(tmp_path):
     copy(tmp_path, "scripts/whatsapp-daily.sh")
+    settings_stub(tmp_path)
     allowed_stub(tmp_path)
     msgs = tmp_path / "whatsapp-importer" / "data" / "whatsapp-messages.jsonl"
     msgs.parent.mkdir(parents=True)
@@ -87,8 +93,29 @@ def test_whatsapp_import_says_the_messages_it_added(tmp_path):
     assert "importing" not in out.stdout, "the import's own output stays in its daily log"
 
 
+def test_whatsapp_import_links_the_data_folder_and_refuses_another_one(tmp_path):
+    """2026-12-23: live moved to another checkout, the link to the data folder did not, and every import read an empty
+    folder of its own."""
+    data, here = tmp_path / "data", tmp_path / "repo"
+    data.mkdir()
+    (here / "whatsapp-importer").mkdir(parents=True)
+    copy(here, "scripts/whatsapp-daily.sh")
+    settings_stub(here, f'WHATSAPP_DATA_DIR="{data}"\n')
+    allowed_stub(here)
+    stub(here / "scripts" / "whatsapp-import.sh", "echo {} >> whatsapp-importer/data/whatsapp-messages.jsonl")
+    run = ["bash", "scripts/whatsapp-daily.sh"]
+    out = subprocess.run(run, cwd=here, capture_output=True, text=True)
+    assert out.returncode == 0 and results(out.stdout) == [{"count": 1, "unit": "message"}], out.stdout + out.stderr
+    assert (data / "whatsapp-messages.jsonl").exists()
+    (here / "whatsapp-importer" / "data").unlink()
+    (here / "whatsapp-importer" / "data").mkdir()
+    out = subprocess.run(run, cwd=here, capture_output=True, text=True)
+    assert out.returncode == 1 and "not a link to WHATSAPP_DATA_DIR" in out.stderr
+
+
 def test_whatsapp_import_that_fails_says_no_count(tmp_path):
     copy(tmp_path, "scripts/whatsapp-daily.sh")
+    settings_stub(tmp_path)
     allowed_stub(tmp_path)
     stub(tmp_path / "scripts" / "whatsapp-import.sh", "exit 3")
     out = subprocess.run(["bash", "scripts/whatsapp-daily.sh"], cwd=tmp_path, capture_output=True, text=True)
@@ -112,6 +139,62 @@ def test_meetings_feeder_says_the_meetings_it_sent(tmp_path):
     stub(bin_ / "docker-compose", 'echo "crashed"; exit 1')
     out = subprocess.run(["bash", "meetings-incremental.sh"], cwd=tmp_path, capture_output=True, text=True, env=env)
     assert results(out.stdout) == [], "a pass that did not finish says no count (the apps say only Done)"
+
+
+# ---- A run where everything failed is a failed run
+
+HELD = "  ! deferred Meeting: A: CapPaused: the feeders used 0.30 of the week"
+
+
+@pytest.mark.parametrize("passes, failed", [
+    (["  ! deferred Meeting: A: BadRequestError: Error code: 400\nDONE: 0 ingested, 6 already-done, 0 too recent, 1 failed."], True),
+    (["aborted: stopped after 0 ingested / 2 skipped (sustained-failure circuit breaker)"], True),
+    (["    ! failed Email A: APIError: 500\ndone: 0 episode(s) ingested (0 skipped)"], True),
+    (["[2026-12-24] meetings-feeder exited non-zero (resumes next run)"], True),
+    (["  ! deferred A: APIError: 500\ndone: 0 episode(s) ingested (0 skipped)", "done: 3 episode(s) ingested (0 skipped)"], False),
+    (["  Anna (private): ingested 1 (watermark -> 8 days)\n  ! deferred B: TimeoutError: "], False),
+    (["  … 10 ingested\n[2026-12-24] meetings-feeder exited non-zero (resumes next run)"], False),
+    (["done: 0 episode(s) ingested (0 skipped)"], False),
+    ([HELD + "\nDONE: 0 ingested, 6 already-done, 0 too recent, 1 failed."], False),
+    ([], False),
+])
+def test_a_run_that_only_failed_is_told_apart(tmp_path, passes, failed):
+    files = []
+    for i, text in enumerate(passes):
+        files.append(tmp_path / f"{i}.out")
+        files[-1].write_text(text + "\n")
+    out = subprocess.run(["bash", "-c", 'set -u; . scripts/feeder-guard.sh; feed_all_failed "$@"', "-", *map(str, files)],
+                         cwd=ROOT, capture_output=True, text=True)
+    assert (out.returncode == 0) is failed, out.stderr
+
+
+def test_meetings_that_all_fail_end_the_job_as_failed(tmp_path):
+    copy(tmp_path, "meetings-incremental.sh")
+    settings_stub(tmp_path, "GRAPH_LLM_PROVIDER=openai\n")
+    copy(tmp_path, "scripts/feeder-guard.sh")
+    allowed_stub(tmp_path)
+    stub(tmp_path / "bin" / "docker-compose", 'echo "  ! deferred Meeting: A: BadRequestError: 400"; '
+         'echo "DONE: 0 ingested, 1 already-done, 0 too recent, 1 failed."')
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    out = subprocess.run(["bash", "meetings-incremental.sh"], cwd=tmp_path, capture_output=True, text=True, env=env)
+    assert out.returncode == 1 and "every item failed" in out.stdout, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("dotenv, feeds", [("FEEDER_WATERMARK_MODE=daykey\n", True), ("", False)])
+def test_telegram_is_fed_by_the_mode_the_feeder_gets_and_says_when_it_is_not(tmp_path, dotenv, feeds):
+    """2026-12-23: a marker file stayed in the old checkout, and Telegram skipped itself for two days as a "success"."""
+    copy(tmp_path, "feeder-incremental.sh")
+    settings_stub(tmp_path, "GRAPH_LLM_PROVIDER=claude-subscription\n")
+    copy(tmp_path, "scripts/feeder-guard.sh")
+    (tmp_path / "scripts" / "sources.py").write_text("import sys\nprint('paused here')\nsys.exit(1)\n")
+    (tmp_path / ".env").write_text(dotenv)
+    env = {k: v for k, v in os.environ.items() if k != "FEEDER_WATERMARK_MODE"}
+    out = subprocess.run(["bash", "feeder-incremental.sh"], cwd=tmp_path, capture_output=True, text=True, env=env)
+    log = (tmp_path / "incremental.log").read_text()
+    if feeds:
+        assert out.returncode == 0 and "skipping: paused here" in log, "it went past the mode check"
+    else:
+        assert out.returncode == 1 and "not daykey" in out.stdout and "not daykey" in log
 
 
 # ---- Location feeder: the stays (trips) the pass sent

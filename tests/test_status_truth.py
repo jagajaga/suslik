@@ -132,6 +132,8 @@ def _daily(tmp_path, statuses: dict, rc: int = 0):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tmp_path / rel)
     (tmp_path / "scripts" / "sources.py").write_text("import sys\nsys.exit(0)\n")
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "instance_settings.sh").write_text("")
     data = tmp_path / "whatsapp-importer" / "data"
     data.mkdir(parents=True, exist_ok=True)
     (data / ".status.11111111111.json").write_text(json.dumps({"state": "needs_key", "why": "", "at": 1}))  # an old run's

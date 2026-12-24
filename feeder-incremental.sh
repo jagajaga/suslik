@@ -45,9 +45,13 @@ PASS_EPISODES="${TG_PASS_EPISODES:-100}"   # a pass's share of the memory-import
 PROJECT=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1)
 PROJECT="${PROJECT:-$(basename "$PWD")}"
 
-# Only run once day-key is actually deployed: the marker written by deploy-daykey.sh on the first host, or a
-# new install, whose graph starts in day-key mode (the installer writes FEEDER_WATERMARK_MODE=daykey).
-[ -f .daykey-deployed ] || [ "${FEEDER_WATERMARK_MODE:-}" = daykey ] || { log "day-key not deployed yet; skipping"; exit 0; }
+# Only in day-key mode (FEEDER_WATERMARK_MODE=daykey, from the settings or the stack's .env, which is what the
+# feeder's container gets): in the other mode a pass would send days that are in the graph already.
+MODE="${FEEDER_WATERMARK_MODE:-$(sed -n 's/^FEEDER_WATERMARK_MODE=//p' .env 2>/dev/null | tail -1)}"
+if [ "$MODE" != daykey ]; then
+  why="Telegram is not fed: FEEDER_WATERMARK_MODE is not daykey"
+  log "$why"; echo "$why"; exit 1
+fi
 
 source_on memory telegram || { log "skipping: $SOURCE_OFF_WHY"; exit 0; }
 
@@ -132,9 +136,11 @@ all=1
 for f in "$RUN_DIR"/*lane*.out; do grep -qE '^done: 0 episode' "$f" 2>/dev/null || all=0; done
 [ "$all" = 1 ] && log "caught up"
 sent=$(feeder_sent "$RUN_DIR"/*lane*.out)
+failed=""; ! feed_all_failed "$RUN_DIR"/*lane*.out || failed=1
 rm -rf "$RUN_DIR"
 log "incremental end"
 # Nonstop while there is backlog: the next round starts now, or as soon as the cap allows (feeder-guard.sh).
 if feeder_again telegram "$sent"; then log "more to send: the next round starts now"; feeder_loop_exec "$@"; fi
 [ -z "$FEEDER_AGAIN_WHY" ] || log "no next round: $FEEDER_AGAIN_WHY"
+[ -z "$failed" ] || { log "$FEED_ALL_FAILED"; echo "$FEED_ALL_FAILED"; exit 1; }
 exit 0

@@ -63,6 +63,8 @@ feeder_slot_release
 cat "$out" >> "$LOG"
 log "$id rc=$rc: $(grep -E '^(done|aborted):' "$out" | tail -1)"
 import_settle "$source" "$out" "$IMPORT_GRANT"
+failed=""; ! feed_all_failed "$out" || failed=1
 rm -f "$out"
 [ "$rc" = 0 ] || log "$id: pass failed (rc=$rc); resumes on the next run"
+[ -z "$failed" ] || { log "$id: $FEED_ALL_FAILED"; echo "$id: $FEED_ALL_FAILED"; exit 1; }
 exit 0

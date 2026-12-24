@@ -11,6 +11,9 @@ LOG=meetings-incremental.log
 source_on memory meetings || { echo "[$(date '+%F %T')] meetings-incremental skipping: $SOURCE_OFF_WHY" >> "$LOG"; exit 0; }
 exec 9>./.meetings-incremental.lock
 flock -n 9 || { echo "[$(date '+%F %T')] previous meetings-incremental still running; skipping" >> "$LOG"; exit 0; }
+if feeder_cap_paused "${GRAPH_LLM_PROVIDER:-}"; then
+  echo "[$(date '+%F %T')] meetings-incremental paused: $FEEDER_CAP_WHY" >> "$LOG"; exit 0
+fi
 echo "[$(date '+%F %T')] meetings-incremental START" >> "$LOG"
 pass_out=$(mktemp "${TMPDIR:-/tmp}/meetings-pass.XXXXXX")
 timeout 7200 docker-compose --profile feeder run --rm --no-deps \
@@ -20,6 +23,8 @@ timeout 7200 docker-compose --profile feeder run --rm --no-deps \
 cat "$pass_out" >> "$LOG"
 # what the pass put into memory, for the apps' "Feed now" line (scripts/action_outcome.py); no DONE line: no count
 sent=$(sed -nE 's/^DONE: ([0-9]+) ingested.*/\1/p' "$pass_out" | tail -1)
+failed=""; ! feed_all_failed "$pass_out" || failed=1
 rm -f "$pass_out"
 [ -n "$sent" ] && echo "RESULT $sent meeting"
-echo "[$(date '+%F %T')] meetings-incremental END" >> "$LOG"
+echo "[$(date '+%F %T')] meetings-incremental END${failed:+: $FEED_ALL_FAILED}" >> "$LOG"
+[ -z "$failed" ] || { echo "$FEED_ALL_FAILED"; exit 1; }

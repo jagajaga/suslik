@@ -359,6 +359,35 @@ def test_calls_carry_the_identity_block_and_feed_the_shared_cap(tmp_path):
     assert c.state()["calls"] == 2 and c.state()["total"] == 0.41
 
 
+class Refused(Exception):
+    """anthropic.BadRequestError as the client reads it."""
+    status_code = 400
+
+
+FORCED = {"model": "m", "system": "s", "max_tokens": 1, "messages": [], "tools": [{"name": "Facts"}],
+          "tool_choice": {"type": "tool", "name": "Facts", "disable_parallel_tool_use": True}}
+
+
+def test_a_model_that_refuses_a_forced_tool_is_asked_for_it_instead(tmp_path):
+    fake = FakeAsyncClient([Refused('tool_choice: type "tool" and "any" are not supported for this model.')])
+    sub = L.SubscriptionAnthropic(Tokens(), cap(tmp_path)[0], make_client=lambda token: fake)
+    for model in ("m", "m", "other"):
+        asyncio.run(sub.messages.create(**{**FORCED, "model": model}))
+    assert [(c["model"], c["tool_choice"]["type"]) for c in fake.calls] == [
+        ("m", "tool"), ("m", "auto"), ("m", "auto"), ("other", "tool")], "refused once, then remembered for that model"
+    asked = fake.calls[1]
+    assert asked["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+    assert "`Facts`" in asked["system"][-1]["text"] and asked["tools"] == FORCED["tools"]
+
+
+def test_any_other_refusal_is_raised_and_not_sent_again(tmp_path):
+    fake = FakeAsyncClient([Refused("max_tokens: too many")])
+    sub = L.SubscriptionAnthropic(Tokens(), cap(tmp_path)[0], make_client=lambda token: fake)
+    with pytest.raises(Refused):
+        asyncio.run(sub.messages.create(**FORCED))
+    assert len(fake.calls) == 1
+
+
 def test_after_a_429_no_call_is_made_until_the_reset(tmp_path):
     clock = Clock()
     c, _ = cap(tmp_path, clock)

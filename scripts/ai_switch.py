@@ -57,11 +57,14 @@ def settings_for(mode):
     model = p["model"]
     short = model.partition("/")[2]
     graph = "claude-subscription" if mode == "claude" else "gateway"
+    # The memory's feeders send thousands of small calls: on the subscription they stay on the cheap Claude model
+    # whatever the assistant answers with (scripts/installer.py SUBSCRIPTION_IMPORT).
+    feed = installer.GRAPH_ANTHROPIC_MODEL if mode == "claude" else short
     return dict(GLOBAL_AI_MODE=mode, AI_PROVIDER=p["provider"], BOT_MODEL=model,
                 BOT_FALLBACK_MODELS="", BOT_UTILITY_MODEL=model, BOT_LLM_BASE_URL="",
                 GRAPH_LLM_BASE_URL="", GRAPH_LLM_PROVIDER=graph, GRAPH_MCP_LLM_PROVIDER=graph,
-                GRAPH_LLM_MODEL=short, GRAPH_MCP_LLM_MODEL=short, MEMORY_CONSOLIDATE_MODEL=short,
-                INC_LLM_PROVIDER=graph, INC_LLM_MODEL=short, INC_LLM_BASE_URL="",
+                GRAPH_LLM_MODEL=feed, GRAPH_MCP_LLM_MODEL=feed, MEMORY_CONSOLIDATE_MODEL=short,
+                INC_LLM_PROVIDER=graph, INC_LLM_MODEL=feed, INC_LLM_BASE_URL="",
                 PAST_PLANS_MODEL=short, PROACTIVE_MODEL=short, SUSLIK_NAMING_MODEL=short,
                 SUSLIK_FOLDERS_MODEL=short, SUSLIK_LIVE_MODEL=model, SUSLIK_LIVE_ROUTINE_MODEL=model,
                 MEETINGS_OPENCLAW_STATE_HOST_DIR=str(STATE.parent), SUSLIK_AI_DIR=str(STATE), ANTHROPIC_FAILOVER="off")

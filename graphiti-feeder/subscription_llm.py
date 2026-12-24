@@ -60,6 +60,23 @@ class CapPausedCall(_graphiti_rate_limit()):
     """A call refused by the cap; graphiti does not retry RateLimitError."""
 
 
+def refuses_forced_tool(exc, req: dict) -> bool:
+    """The model takes no forced tool: Opus 5.5 and later answer 400 to the tool_choice graphiti always sends."""
+    return ((req.get("tool_choice") or {}).get("type") in ("tool", "any")
+            and getattr(exc, "status_code", None) == 400 and "tool_choice" in str(exc))
+
+
+def unforced(req: dict) -> dict:
+    """The same request with the tool asked for in the system prompt instead of forced."""
+    choice = req.get("tool_choice") or {}
+    if choice.get("type") not in ("tool", "any"):
+        return req
+    named = f"the `{choice['name']}` tool" if choice.get("name") else "one of the tools"
+    ask = f"Answer only by calling {named}, once, with the complete answer as its input. Write no other text."
+    return {**req, "tool_choice": {**{k: v for k, v in choice.items() if k != "name"}, "type": "auto"},
+            "system": [*req["system"], {"type": "text", "text": ask}]}
+
+
 class _Messages:
     def __init__(self, outer):
         self._outer = outer
@@ -83,6 +100,7 @@ class SubscriptionAnthropic:
         self._token = None
         self._sem = None
         self._sem_loop = None
+        self._unforced = set()         # the models that refused a forced tool, learned from their answer
 
     def _default_client(self, token):
         import anthropic
@@ -117,13 +135,24 @@ class SubscriptionAnthropic:
             except subscription_cap.CapPaused as exc:
                 raise CapPausedCall(str(exc)) from exc
             client = self._client_for_token()
+            if req.get("model") in self._unforced:
+                req = unforced(req)
             try:
-                raw = await client.messages.with_raw_response.create(**req)
+                raw = await self._send(client, req)
             except Exception as exc:
-                note_error(self.cap, exc)
-                raise
+                if not refuses_forced_tool(exc, req):
+                    raise
+                self._unforced.add(req.get("model"))
+                raw = await self._send(client, unforced(req))
             self.cap.record(raw.headers)
             return raw.parse()
+
+    async def _send(self, client, req):
+        try:
+            return await client.messages.with_raw_response.create(**req)
+        except Exception as exc:
+            note_error(self.cap, exc)
+            raise
 
 
 def without_api_key(client):

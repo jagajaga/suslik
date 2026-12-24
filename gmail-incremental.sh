@@ -89,8 +89,9 @@ done
 # Reap any container a killed `timeout` may have orphaned.
 docker ps -q --filter name=gmail-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 
-sent=0
+sent=0 fed=()
 for i in $(seq 0 $((N-1))); do
+  [ "${grants[i]}" = 0 ] || fed+=("$G/feed-shard-${i}.log")
   [ "${grants[i]}" = 0 ] || sent=$(( sent + $(feeder_sent "$G/feed-shard-${i}.log" | sed 's/^$/0/') ))
 done
 echo "[$(date '+%F %T')] gmail-incremental END: $sent episode(s) sent by the shards" >> "$LOG"
@@ -98,4 +99,5 @@ echo "[$(date '+%F %T')] gmail-incremental END: $sent episode(s) sent by the sha
 log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 if feeder_again gmail "$sent"; then log "more to send: the next round starts now"; feeder_loop_exec "$@"; fi
 [ -z "$FEEDER_AGAIN_WHY" ] || log "no next round: $FEEDER_AGAIN_WHY"
+if feed_all_failed ${fed[@]+"${fed[@]}"}; then log "$FEED_ALL_FAILED"; echo "$FEED_ALL_FAILED"; exit 1; fi
 exit 0
