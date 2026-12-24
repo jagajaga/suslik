@@ -50,7 +50,7 @@ def shown(card: dict, place: str = "") -> dict:
 class Cards:
     def __init__(self, folder, place: str = ""):
         self.folder, self.place = Path(folder), place       # place: the same folder, as a path in the vault
-        self._stamp, self._cards, self._vectors = None, [], []
+        self._stamp, self._cards, self._vectors = None, [], {}       # vectors by a card's text
 
     def all(self) -> list[dict]:
         """Every card; read again when a file changed. A file that cannot be read leaves the last good set."""
@@ -62,7 +62,7 @@ class Cards:
                          for c in (*d["cards"], *d.get("not_his", []))]
             except (OSError, ValueError, KeyError, TypeError):
                 return self._cards
-            self._stamp, self._cards, self._vectors = stamp, cards, []
+            self._stamp, self._cards = stamp, cards
         return self._cards
 
     def view(self) -> dict:
@@ -90,13 +90,14 @@ class Cards:
         named = [cards[i] for i in sorted(range(len(cards)), key=lambda i: -score[i]) if score[i]][:NAMED]
         near = []
         if embedder is not None and question_vector is not None:
-            if len(self._vectors) != len(cards):
-                texts = [_text(c) for c in cards]
-                self._vectors = [v for i in range(0, len(texts), BATCH)
-                                 for v in embedder.embed(texts[i:i + BATCH], "document", timeout=30) or []]
-            if len(self._vectors) == len(cards):
+            texts = [_text(c) for c in cards]
+            new = [t for t in dict.fromkeys(texts) if t not in self._vectors]       # a changed card, not all of them
+            for i in range(0, len(new), BATCH):
+                self._vectors.update(zip(new[i:i + BATCH], embedder.embed(new[i:i + BATCH], "document", timeout=30) or []))
+            if all(t in self._vectors for t in texts):
+                self._vectors = {t: self._vectors[t] for t in texts}
                 scored = sorted(range(len(cards)), reverse=True,
-                                key=lambda i: sum(a * b for a, b in zip(self._vectors[i], question_vector)))
+                                key=lambda i: sum(a * b for a, b in zip(self._vectors[texts[i]], question_vector)))
                 other = [i for i in scored if "status" not in cards[i]][NOT_HIS:]
                 near = [cards[i] for i in scored if i not in set(other)][:NEAREST]
         picked = named + [c for c in near if not any(c is n for n in named)]

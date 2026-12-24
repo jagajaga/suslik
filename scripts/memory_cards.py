@@ -216,11 +216,12 @@ def bad_subjects(new: list[dict], known=()) -> list[str]:
             + [f"{i}: that id is taken" for n, i in enumerate(ids) if i in known or i in ids[:n]])
 
 
-def problems(vault: Vault, result: dict) -> list[str]:
+def problems(vault: Vault, result: dict, known=()) -> list[str]:
+    """What is wrong with the quotes. known: the cards that have evidence already, by squashed name."""
     out = []
     for kind in ("cards", "not_his"):
         for item in result.get(kind) or []:
-            if kind == "cards" and not item.get("evidence"):
+            if kind == "cards" and not item.get("evidence") and squash(item["name"]) not in known:
                 out.append(f"{item.get('name')}: no evidence")
             for ev in item.get("evidence") or []:
                 if not vault.has(ev):
@@ -229,7 +230,7 @@ def problems(vault: Vault, result: dict) -> list[str]:
 
 
 def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: int = MAX_TURNS,
-        tools=None, check=None) -> dict:
+        tools=None, check=None, known=()) -> dict:
     """One reader, from its task to what it saved. `kept` holds the conversation, so a stopped run goes on. check(saved)
     -> what is wrong with it besides quotes that are not there; it is sent back until nothing is."""
     messages = json.loads(kept.read_text("utf-8")) if kept.exists() else [{"role": "user", "content": task}]
@@ -248,7 +249,7 @@ def run(vault: Vault, system: str, task: str, send, log, kept: Path, max_turns: 
             given, wrong = block["input"], False
             try:
                 if block["name"].startswith("save_"):
-                    bad = problems(vault, given) + (check(given) if check else [])
+                    bad = problems(vault, given, known) + (check(given) if check else [])
                     wrong = bool(bad)
                     text = "Not saved. Put these right:\n" + "\n".join(bad) if bad else "Saved."
                     saved = None if bad else given

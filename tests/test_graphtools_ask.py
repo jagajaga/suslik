@@ -609,6 +609,17 @@ def test_cards_come_first_and_the_machine_made_sentences_are_left_out(asker, mon
     (folder / "many.json").write_text(json.dumps({"cards": many}), "utf-8")
     assert any(ln.startswith("- Rowing boat") for ln in asker.cards.about([1.0, 0.0], [], Emb()))
     assert asker.cards.about(None, ["shelf", "drum"])[0].startswith("- Round shed")    # the rarer word counts more
+    # one card changed: only its text goes to the embedder again
+    class Counting(Emb):
+        sent = []
+
+        def embed(self, texts, kind="document", timeout=8.0):
+            self.sent += texts
+            return super().embed(texts, kind, timeout)
+    many[7] = {**many[7], "is": "Moved to the loft."}
+    (folder / "many.json").write_text(json.dumps({"cards": many}), "utf-8")
+    asker.cards.about([1.0, 0.0], [], Counting())
+    assert len(Counting.sent) == 1 and "loft" in Counting.sent[0]
     # a question about a subject names all its cards
     (folder / "many.json").write_text(json.dumps({"subject": "boxes", "cards": many[:20]}), "utf-8")
     named = asker.cards.about([0.0, 1.0], [], Emb())
