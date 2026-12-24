@@ -9,6 +9,7 @@ const PRIVATE = new net.BlockList();
 for (const [address, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
   ['172.16.0.0', 12], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) PRIVATE.addSubnet(address, bits, 'ipv4');
 for (const [address, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) PRIVATE.addSubnet(address, bits, 'ipv6');
+const REFUSAL_MS = 2000;
 const PRIVATE_NAME = /(^|\.)(localhost|local|lan|internal|modules|home\.arpa|ts\.net)$/;
 
 /** Whether `host` is an address or a name of a private network: the stack's, the tailnet's or a home's. */
@@ -19,7 +20,9 @@ export function privateHost (host) {
   return !name.includes('.') || PRIVATE_NAME.test(name);
 }
 
-/** Where the exit is: `lookup()` answers {country}. check() throws unless it is `country`; an answer serves ttlMs. */
+/**
+ * Where the exit is: `lookup()` answers {country}. check() throws unless it is `country`; an answer serves ttlMs, a
+ * refusal two seconds at most: the owner may just have switched the exit node on. */
 export function exitGuard ({ lookup, country, ttlMs = 15_000, now = Date.now }) {
   const cuts = new Set();
   let last;
@@ -38,7 +41,11 @@ export function exitGuard ({ lookup, country, ttlMs = 15_000, now = Date.now }) 
   return {
     cuts,
     check () {
-      if (!last || now() - last.at > ttlMs) last = { at: now(), answer: ask() };
+      if (!last || now() - last.at > last.ttlMs) {
+        const asked = { at: now(), ttlMs, answer: ask() };
+        asked.answer.catch(() => { asked.ttlMs = Math.min(ttlMs, REFUSAL_MS); });
+        last = asked;
+      }
       return last.answer;
     },
   };

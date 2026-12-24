@@ -88,6 +88,20 @@ test('one lookup serves the connections of a page, until it is old', async () =>
   assert.equal(lookups, 2);
 });
 
+test('a refusal is asked again soon, so a try right after switching the exit node on works', async () => {
+  let country = 'DE';
+  let now = 0;
+  let lookups = 0;
+  const guard = exitGuard({ lookup: async () => { lookups++; return { country }; }, country: 'FR', now: () => now });
+  await assert.rejects(guard.check());
+  country = 'FR';
+  now = 1000;
+  await assert.rejects(guard.check());                 // a page's many connections do not each ask
+  assert.equal(lookups, 1);
+  now = 2001;
+  await guard.check();
+});
+
 test('a private address or a name of the stack is refused before it leaves', async (t) => {
   const { up, port } = await setup(t, async () => ({ country: 'FR' }));
   assert.equal((await connect(t, port, '10.213.7.2')).code, 2);
