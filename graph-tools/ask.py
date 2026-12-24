@@ -735,6 +735,7 @@ def default_lexicon(vault_dir: str, engine=None) -> Lexicon:
 QUESTION_EMBED_BUDGET = 6.0     # seconds one ask() spends waiting for the embedder, all its calls together
 NAME_NEAR = 0.95                # a graph name this close to an unresolved name span is that name spelled otherwise
 PERSON_FACTS = 8
+NEAR_READ = 1500                # facts of the whole graph read to find those in one person's chats
 FACT_NEAR = 0.5                 # a fact this close to the question (query vs document cosine) is about it
 MEETING_NEAR = 0.45             # a recording this close to the question is about it (measured: 0.46-0.58
                                 # for the ones asked about, at most 0.44 for the rest)
@@ -1040,7 +1041,7 @@ class Asker:
                 return p
         return None
 
-    def person_facts(self, p, vector, limit: int = PERSON_FACTS) -> list[str]:
+    def person_facts(self, p, vector, limit: int = PERSON_FACTS, past: bool = False) -> list[str]:
         """The person's graph facts nearest the question by meaning (their own namespaces and the
         entities linked to them), scored by Memgraph against the facts' own embeddings."""
         eng = self.engine
@@ -1061,13 +1062,13 @@ class Asker:
             with eng.driver.session() as s:
                 found = s.run(linked, v=list(vector), k=pool, pid=p.id).data()
                 if p.namespaces:
-                    found += s.run(own, v=list(vector), k=pool, n=400, ns=p.namespaces).data()
+                    found += s.run(own, v=list(vector), k=pool, n=NEAR_READ, ns=p.namespaces).data()
                 for r in found:
                     if r["uuid"] not in rows or rows[r["uuid"]]["s"] < r["s"]:
                         rows[r["uuid"]] = r
         except Exception:
             return []
-        best = fact_scores.important_first(sorted(rows.values(), key=lambda r: -r["s"]), limit)
+        best = fact_scores.worth_showing(sorted(rows.values(), key=lambda r: -r["s"]), limit, past)
         out = []
         for r in sorted(best, key=lambda r: str(r.get("valid_at") or "")):
             when = str(r.get("valid_at") or "")[:10] or "undated"
@@ -1075,8 +1076,8 @@ class Asker:
             out.append(f"    - [{when}] {(r['fact'] or '').strip()[:260]}{gone}")
         return out
 
-    def facts_near(self, vector, years=(), limit: int = 8) -> list[str]:
-        """Graph facts nearest the question by meaning (the edge vector index), when no person is named."""
+    def facts_near(self, vector, years=(), limit: int = 8, past: bool = False) -> list[str]:
+        """Graph facts nearest the question by meaning (the edge vector index)."""
         eng = self.engine
         if eng is None or vector is None or not hasattr(eng, "driver"):
             return []
@@ -1084,14 +1085,15 @@ class Asker:
             with eng.driver.session() as s:
                 rows = s.run('CALL vector_search.search_edges("edge_fact_embedding", $k, $v) YIELD edge, similarity '
                              "WHERE similarity >= $floor RETURN edge.fact AS fact, edge.valid_at AS valid_at, "
+                             "edge.invalid_at AS invalid_at, "
                              "edge.group_id AS g, edge.importance AS importance, similarity AS s ORDER BY s DESC",
-                             k=40, v=list(vector), floor=FACT_NEAR).data()
+                             k=limit * fact_scores.IMPORTANT_POOL, v=list(vector), floor=FACT_NEAR).data()
         except Exception:
             return []
         if years:
             rows = [r for r in rows if str(r.get("valid_at") or "")[:4] in {str(y) for y in years}]
         out = []
-        for r in fact_scores.important_first(rows, limit):
+        for r in fact_scores.worth_showing(rows, limit, past):
             when = str(r.get("valid_at") or "")[:10]
             label = eng.label_ns(r.get("g")) if hasattr(eng, "label_ns") else r.get("g")
             out.append(f"- {when or 'undated'} [{label}] {(r.get('fact') or '').strip()[:240]}")
@@ -1134,7 +1136,7 @@ class Asker:
         return None
 
     def person_section(self, span: str, form: str, p, others, topic: list[str],
-                       years: set[str] = frozenset(), question_vector=None) -> list[str]:
+                       years: set[str] = frozenset(), question_vector=None, past: bool = False) -> list[str]:
         lines = [f"### {p.name} ({p.id}) — matched «{span}»"]
         if others:
             lines.append("  also in the registry under the same name: "
@@ -1174,7 +1176,7 @@ class Asker:
             lines.append(f"- People note [{rel}]:")
             lines += ["    " + ln for ln in card][:16]
         # before the meetings: the section is cut at MAX_PERSON, and a dozen meetings alone fill it
-        near = self.person_facts(p, question_vector() if question_vector else None)
+        near = self.person_facts(p, question_vector() if question_vector else None, past=past)
         if near:
             lines.append("- Graph facts about them closest to the question (dated, oldest first):")
             lines += near
@@ -1268,7 +1270,7 @@ class Asker:
                 "again with `terms` in that language.")
         return out
 
-    def ask(self, question: str, terms: list[str] | None = None) -> str:
+    def ask(self, question: str, terms: list[str] | None = None, past: bool = False) -> str:
         t0 = time.monotonic()
         question = (question or "").strip()
         if not question:
@@ -1293,6 +1295,7 @@ class Asker:
             return qvec[0] if qvec else None
         spans = name_spans(question, lex) + self.participant_words(question)
         days, years = parse_dates(question, today, lex)
+        past = past or bool(days or years)
         topic = topic_terms(question, terms, lex)
         out = [f"# Evidence for: {question}",
                "(Gathered from the people registry, People notes, recorded meetings, calendar, email, chats, "
@@ -1359,10 +1362,16 @@ class Asker:
                 continue
             seen_pid.add(p.id)
             ppl_lines += self.person_section(span, form, p, others, topic_only, {str(y) for y in years},
-                                             question_vector)
+                                             question_vector, past)
         for span, cands in unresolved[:3]:
             ppl_lines.append(f"### «{span}» matches {len(cands)} people in the registry (not resolved):")
             ppl_lines += [f"- {c.name} ({c.id}) — {c.hint()}" for c in cands[:5]]
+        # with a person named too: the fact asked for is often filed under someone else. Ahead of the long sections,
+        # which can fill the pack
+        said = "\n".join(ppl_lines)
+        near = [ln for ln in self.facts_near(question_vector(), years, past=past) if ln.split("] ", 1)[-1] not in said]
+        if near:
+            sections.insert(1 if passages else 0, ("Graph facts closest to the question", near))
         if ppl_lines:
             sections.append(("People", ppl_lines))
         # meetings: by name for names the registry did not resolve, then by topic
@@ -1445,11 +1454,12 @@ class Asker:
                 sections.append(("Notes & messages (full-text)", ft))
         if self.engine is not None and topic_only:
             try:
-                rows = self.engine._fact_rows(topic_only[:8], 40 if years else 10)
+                rows = self.engine._fact_rows(topic_only[:8], 40 if years else 10, past)
                 if years:
                     rows = [r for r in rows if (r.get("valid") or "")[:4] in {str(y) for y in years}]
                 g = []
-                for r in rows[:10]:
+                shown_facts = "\n".join(near)
+                for r in [r for r in rows if (r.get("fact") or "").strip()[:240] not in shown_facts][:10]:
                     when = (r.get("valid") or "")[:10]
                     g.append(f"- {when or 'undated'} [{self.engine.label_ns(r.get('g'))}] "
                              f"{(r.get('fact') or '').strip()[:240]}")
@@ -1457,9 +1467,6 @@ class Asker:
                     sections.append(("Graph facts (topic)", g))
             except Exception:
                 pass
-        near = self.facts_near(question_vector(), years) if not persons else []
-        if near:
-            sections.append(("Graph facts closest to the question", near))
         if not sections:
             out.append("\nNothing found in any store for this question. Try vault_search with synonyms in every "
                        "language of his records, or ask the user for a name/date.")
