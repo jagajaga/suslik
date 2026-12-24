@@ -264,12 +264,14 @@ def test_subjects_are_worked_out_filled_doubted_and_put_in_place(vault, tmp_path
         else:
             content = call("save_cards", **nothing)
         return {"stop_reason": "tool_use", "usage": {}, "content": content}
-    done = ms.work_out(vault, folder, out, "Ann Owner", send)
+    with pytest.raises(RuntimeError, match="cars, sea"):    # the readers stopped: what is found stays
+        ms.work_out(vault, folder, out, "Ann Owner", send, lambda name: None)
+    done = ms.work_out(vault, folder, out, "Ann Owner", None, lambda name: ms.one(vault, out, "Ann Owner", send, name))
     assert [(d["title"], [c["name"] for c in d["cards"]], [c["name"] for c in d["not_his"]]) for d in done] == [
         ("Cars", ["Badger, a car"], ["Volvo"]), ("The sea", ["Boat"], [])]
     assert len(asked) == 4, "a subject nobody changed is not doubted"
     assert json.loads((folder / "things.json").read_text()) == old, "nothing is in place yet"
-    ms.work_out(vault, folder, out, "Ann Owner", None)      # done: nobody is asked again
+    ms.work_out(vault, folder, out, "Ann Owner", None, None)      # done: nobody is asked again
     assert ms.install(folder, out, state_dir) == 2
     assert {f.name: json.loads(f.read_text())["order"] for f in folder.glob("*.json")} == {"cars.json": 1, "sea.json": 2}
     [kept] = (state_dir / "before").glob("*/things.json")

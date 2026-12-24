@@ -49,7 +49,7 @@ class Vault:
         self.machines = {squash(m) for m in machines}      # senders that are programs: what they wrote proves nothing
         self.skip = tuple(skip)          # folders that are not his own words: a machine's notes, what was thrown away
 
-    @lru_cache(maxsize=400)
+    @lru_cache(maxsize=100)
     def messages(self, rel: str) -> list[tuple[str, str, str]]:
         """(when, who, text) of one file, oldest first; a note without message headers is its paragraphs."""
         path = (self.root / rel).resolve()
