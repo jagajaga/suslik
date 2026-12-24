@@ -185,6 +185,8 @@ function upsert (s, input, ts, reject, config) {
   return item;
 }
 
+const MAX_FAILURES = 3;
+
 export class AgentRunner {
   constructor (agents, oc, notify, log = () => {}) {
     Object.assign(this, { agents, oc, notify, log });
@@ -452,7 +454,8 @@ export class AgentRunner {
   async finish (id, runId, cost, status) {
     const store = this.agents;
     const s = store.get(id);
-    const { agent: a, runs: [run] } = s.bundle;
+    const { agent: a, runs } = s.bundle;
+    const run = runs[0];
     if (!s.job || run.id !== runId) return;
     const job = s.job;
     for (const pending of store.toolApprovals.values()) if (pending.job === job.id) pending.resolve(false);
@@ -462,14 +465,20 @@ export class AgentRunner {
     run.endedAt = store.now();
     run.cost = known ? cost : 0;
     run.status = known && job.reported && status === 'ok' ? 'ok' : 'error';
-    if (!known) run.summary = 'Run cost unavailable. Check usage before resuming.';
+    if (!known) run.summary = 'Run cost unavailable. An estimate was counted against the budget.';
     else if (job.retryItems) run.summary = 'Results could not be saved. The last report had invalid fields.';
     else if (!job.reported) run.summary = 'No report received';
     store.refresh(s);
-    b.spentToday += run.cost;
-    b.spentTotal += run.cost;
+    // An unknown cost must not make retries free: count the dearest known run,
+    // or a whole day's budget when no run has a known cost yet.
+    const charged = known ? cost : Math.max(...runs.map(r => r.cost)) || b.perDay;
+    b.spentToday += charged;
+    b.spentTotal += charged;
+    // One bad run waits for the next slot. Only a streak needs the owner.
+    s.failures = run.status === 'error' ? (s.failures || 0) + 1 : 0;
     if (a.state === 'running') {
-      if (run.status === 'error') {
+      if (s.failures >= MAX_FAILURES) {
+        s.failures = 0; // A resumed agent gets the same chances again.
         a.state = 'paused';
         a.pauseReason = 'error';
       } else if (job.finished) {
@@ -492,7 +501,7 @@ export class AgentRunner {
         store.bridge.emitChat(store.bridge.store.chatById(a.chatId));
       }
     }
-    if (a.state !== 'stopped' && (warn || run.status === 'error' || daily || a.notify.mode === 'every-run' ||
+    if (a.state !== 'stopped' && (warn || a.pauseReason === 'error' || daily || a.notify.mode === 'every-run' ||
       (job.matches && a.notify.push === 'matches'))) {
       await this.notify(1, { title: a.title, body: [warn && 'At least 80% of your budget used', run.summary].filter(Boolean).join('\n'),
         target: 'suslik://chat/' + a.chatId });
