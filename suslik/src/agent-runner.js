@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { normalizeCard } from './cards.js';
+import { granted } from './personal-agents.js';
 import { projection } from './agent-projection.js';
 import { attachDiagram } from './agent-diagram.js';
 import { mediaURL } from './interactive-media.js';
@@ -188,9 +189,9 @@ function upsert (s, input, ts, reject, config) {
 const MAX_FAILURES = 3;
 
 // What a standing grant covers: commands, files and browsing, by OpenClaw tool
-// id. Bot administration and every connector (MCP) call still ask: a connector
-// method's name does not prove that it only reads. So do commands that visibly
-// send mail or administer the server. The command check is a tripwire, not a sandbox.
+// id. Bot administration and commands that visibly send mail or administer the
+// server still ask. A connector (MCP) tool asks until the owner grants that
+// exact tool: its name does not prove that it only reads. The command check is a tripwire, not a sandbox.
 const STANDING_TOOLS = new Set(['exec', 'shell', 'bash', 'process', 'terminal', 'write', 'edit', 'apply_patch', 'browser']);
 const ASK_COMMAND = /\b(openclaw|sendmail|msmtp|mailx?|smtps?|docker|sudo|ssh|scp)\b/i;
 export function standingTool (name, detail) {
@@ -237,14 +238,16 @@ export class AgentRunner {
         /access_token|api_key|[\u202a-\u202e\u2066-\u2069]/i.test(detail)) {
       return { ...denied, reason: 'Prepare a separate action in the agent chat for sensitive or long operations.' };
     }
-    const standing = standingTool(name, detail);
-    if (standing && s.alwaysAllow) return { personal: true, allowed: true };
+    // A connector (MCP) tool is granted by its exact id only, never as a group.
+    const connector = name.includes('__');
+    const standing = connector || standingTool(name, detail);
+    if (standing && granted(s.grant, name)) return { personal: true, allowed: true };
     // Show long arguments verbatim in the same message above the buttons.
     // Escape Markdown fences. Never shorten the operation being authorized.
     const long = detail.length > 600;
     const text = long ? 'Check the full request above before allowing this operation.' : detail;
     const card = normalizeCard({ kind: 'buttons', danger: true, title: 'Allow · ' + name, text,
-      options: [{ id: 'allow', label: 'Allow once' }, ...(standing ? [{ id: 'always', label: 'Always allow for this agent' }] : []),
+      options: [{ id: 'allow', label: 'Allow once' }, ...(standing ? [{ id: 'always', label: connector ? 'Always allow this tool for this agent' : 'Always allow for this agent' }] : []),
         { id: 'deny', label: 'Deny' }] });
     const prompt = long ? card.title + '\n\n```\n' + detail.replaceAll('`', '\\u0060') + '\n```' : 'This run needs your approval.';
     const message = store.bridge.store.addMessage(chat.id, { role: 'assistant', text: prompt });
@@ -259,7 +262,7 @@ export class AgentRunner {
       const timer = setTimeout(cancel, 90_000);
       timer.unref?.();
       signal?.addEventListener('abort', cancel, { once: true });
-      store.toolApprovals.set(id, { job, agentId: row.id, standing, resolve, cleanup () {
+      store.toolApprovals.set(id, { job, agentId: row.id, name, standing, resolve, cleanup () {
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
       } });

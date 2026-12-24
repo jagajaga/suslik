@@ -646,7 +646,7 @@ export class Cards {
     this.refresh(c.id);
     this.bridge.mirror?.cardChanged?.(c.chat_id, c.id);
     if (approval) {
-      if (a.option === 'always') this.bridge.personalAgents.allowAlways(approval.agentId);
+      if (a.option === 'always') this.bridge.personalAgents.allowAlways(approval.agentId, approval.name);
       approval.resolve(a.option === 'allow' || a.option === 'always');
     }
     const handled = approval || this.bridge.personalAgents?.answer(c.id, a);

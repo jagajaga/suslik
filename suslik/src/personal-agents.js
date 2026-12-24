@@ -39,6 +39,8 @@ function plan (a) {
   return { ...Object.fromEntries(editable.filter(k => Object.hasOwn(a, k)).map(k => [k, a[k]])), budget: { perDay, total } };
 }
 
+export const granted = (grant, name) => Boolean(name.includes('__') ? grant?.tools.includes(name) : grant?.own);
+
 // One atomic snapshot per agent. Internal job ids and card bindings never go
 // into the public bundle. Only synchronous mutations may write a snapshot.
 export class PersonalAgents {
@@ -288,32 +290,38 @@ export class PersonalAgents {
     if (s.replaces) this.predecessors(s, [s.replaces]);
   }
 
-  // The owner's standing grant for one agent. The card left in its chat turns
-  // it off; so does stopping the agent. It never reaches the public bundle.
-  allowAlways (id) {
+  // The owner's standing grant for one agent: its own tools together, connector
+  // tools one by one. The card left in its chat turns all of it off; so does
+  // stopping the agent. It never reaches the public bundle.
+  allowAlways (id, name) {
     const s = this.get(id);
-    if (s.alwaysAllow) return;
+    if (granted(s.grant, name)) return;
+    const old = s.grant;
+    const own = old?.own || !name.includes('__');
+    const tools = [...(old?.tools || []), ...(name.includes('__') ? [name] : [])];
     const { chatId } = s.bundle.agent;
     const card = normalizeCard({ kind: 'buttons', title: 'Runs without asking',
-      text: 'Commands, files and browsing no longer ask. Connected services, such as mail, and bot settings still do.',
+      text: [own && 'Commands, files and browsing', ...tools].filter(Boolean).join(', ').slice(0, 480) +
+        '. Other connected tools, chat messages and bot settings still ask.',
       options: [{ id: 'ask', label: 'Ask me again' }] });
     const message = this.bridge.store.addMessage(chatId, { role: 'assistant', text: card.title });
-    s.alwaysAllow = this.cards.attachToMessage(this.bridge.store.chatById(chatId), message.id, card, 'agent-always-' + randomUUID());
+    s.grant = { own, tools, card: this.cards.attachToMessage(this.bridge.store.chatById(chatId), message.id, card, 'agent-always-' + randomUUID()) };
     this.save(s);
+    if (old) this.cards.close(old.card, { as: 'replaced', replacedBy: s.grant.card });
     this.bridge.emitChat(this.bridge.store.chatById(chatId));
     // Release the other requests of this run that the grant now covers.
     for (const [other, pending] of this.toolApprovals) {
-      if (pending.agentId !== id || !pending.standing) continue;
+      if (pending.agentId !== id || !pending.standing || !granted(s.grant, pending.name)) continue;
       if (this.cards.row(other)?.state === 'open') this.cards.close(other, { as: 'done', note: 'Always allowed' });
       pending.resolve(true);
     }
   }
 
   answer (card, answer) {
-    const grant = this.db.prepare("SELECT id FROM personal_agents WHERE json_extract(data,'$.alwaysAllow')=?").get(card);
+    const grant = this.db.prepare("SELECT id FROM personal_agents WHERE json_extract(data,'$.grant.card')=?").get(card);
     if (grant) {
       const s = this.get(grant.id);
-      delete s.alwaysAllow;
+      delete s.grant;
       this.save(s);
       return true;
     }
@@ -448,7 +456,7 @@ export class PersonalAgents {
         if (store?.chatById(a.chatId)?.meeting_context === 'Personal agent: ' + a.title + '\nGoal: ' + a.goal) {
           store.updateChat(a.chatId, { meeting_context: '' });
         }
-        const cards = [s.card, s.alwaysAllow, ...s.bundle.items.flatMap(item => item.history.map(event => event.cardId))];
+        const cards = [s.card, s.grant?.card, ...s.bundle.items.flatMap(item => item.history.map(event => event.cardId))];
         for (const card of cards) {
           if (card && (!this.cards.row || this.cards.row(card))) this.cards.close(card, { as: 'replaced', note: 'Agent deleted' });
         }
@@ -545,9 +553,9 @@ export class PersonalAgents {
     }
     const invalidatesCard = op === 'edit' || (Object.hasOwn(allowed, op) && op !== 'run');
     if (invalidatesCard) delete s.pendingEdit;
-    if (op === 'stop' && s.alwaysAllow) {
-      this.cards.close(s.alwaysAllow, { as: 'replaced', note: 'Agent stopped' });
-      delete s.alwaysAllow;
+    if (op === 'stop' && s.grant) {
+      this.cards.close(s.grant.card, { as: 'replaced', note: 'Agent stopped' });
+      delete s.grant;
     }
     if (s.card && invalidatesCard) {
       // A lifecycle command from the Agents screen supersedes the chat buttons.
