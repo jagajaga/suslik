@@ -107,7 +107,9 @@ def live_rows(a):
         q.append("AND date < ?"); args.append(int(a.until_ts))
     rows = [dict(r) for r in con.execute(" ".join(q) + " ORDER BY date DESC", args)]
     versions = {}
-    for v in con.execute("SELECT connection_id, chat_id, message_id, text FROM message_versions ORDER BY replaced_at"):
+    # an edit of a photo with no caption kept no text: there is nothing of it to search or show
+    for v in con.execute("SELECT connection_id, chat_id, message_id, text FROM message_versions "
+                         "WHERE text IS NOT NULL ORDER BY replaced_at"):
         versions.setdefault((v[0], v[1], v[2]), []).append(v[3])
     con.close()
     out = []
