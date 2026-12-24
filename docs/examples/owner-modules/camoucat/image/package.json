@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.0",
     "camoucat": "0.5.12",
     "camoucore": "0.8.3",
     "playwright-core": "1.62.0"
