@@ -6,6 +6,15 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
+. config/instance_settings.sh || exit 1
+# The importer's container writes to WHATSAPP_DATA_DIR; every script here reads whatsapp-importer/data, a link to it
+# (scripts/stack-init.py). A checkout set up in a new place had no link: the import read an empty folder of its own.
+if [ -n "${WHATSAPP_DATA_DIR:-}" ]; then
+  [ -e whatsapp-importer/data ] || ln -sfn "$WHATSAPP_DATA_DIR" whatsapp-importer/data
+  if [ "$(readlink -f whatsapp-importer/data)" != "$(readlink -f "$WHATSAPP_DATA_DIR")" ]; then
+    echo "WhatsApp was not imported: whatsapp-importer/data is not a link to WHATSAPP_DATA_DIR" >&2; exit 1
+  fi
+fi
 mkdir -p whatsapp-importer/data
 exec 9>"whatsapp-importer/data/.daily.lock"
 flock -n 9 || { echo "another WhatsApp import is already running — skipping this tick"; exit 0; }

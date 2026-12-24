@@ -73,7 +73,6 @@ voice/_overnight.log
 .gshard-*.lock
 .incremental.lock
 .gmail-incremental.lock
-.daykey-deployed
 .seed-upto
 .ab-test-done
 # local backups (any *.bak suffix; *.bak-* already covered above)

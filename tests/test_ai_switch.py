@@ -49,8 +49,10 @@ def test_one_account_everywhere(mode, provider, kind, runtime):
     assert all(agent["model"] == model for agent in cfg["agents"]["entries"].values())
     assert original["agents"]["entries"]["main"]["model"] == "old"
     assert settings["ANTHROPIC_FAILOVER"] == "off"
-    for key in ("GRAPH_LLM_MODEL", "GRAPH_MCP_LLM_MODEL", "MEMORY_CONSOLIDATE_MODEL",
-                "PAST_PLANS_MODEL", "PROACTIVE_MODEL", "SUSLIK_NAMING_MODEL"):
+    # the memory's feeders: on the subscription the cheap Claude model, whatever the assistant answers with
+    for key in ("GRAPH_LLM_MODEL", "GRAPH_MCP_LLM_MODEL", "INC_LLM_MODEL"):
+        assert settings[key] == (ai.installer.GRAPH_ANTHROPIC_MODEL if mode == "claude" else model.split("/")[1])
+    for key in ("MEMORY_CONSOLIDATE_MODEL", "PAST_PLANS_MODEL", "PROACTIVE_MODEL", "SUSLIK_NAMING_MODEL"):
         assert settings[key] == model.split("/")[1]
     assert settings["GRAPH_LLM_PROVIDER"] == ("claude-subscription" if mode == "claude" else "gateway")
     assert not ai.installer.ai_plan(settings["AI_PROVIDER"], {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"},

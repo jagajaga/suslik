@@ -31,10 +31,13 @@ list=$(python3 scripts/memory_import.py connectors 2>>"$LOG") || list=""
 [ -n "$list" ] || exit 0                 # none is on: nothing to do, and nothing to log every 30 minutes
 log "connectors-incremental START"
 
+failed=0
 while read -r id _; do
   [ -n "$id" ] || continue
   FEED_LOCK_FD=9 bash scripts/extension-feed.sh "$id" </dev/null     # shares this run's lock
-  [ $? != 75 ] || break
+  rc=$?
+  [ "$rc" != 75 ] || break
+  [ "$rc" = 0 ] || failed=1
 done <<< "$list"
 log "connectors-incremental END"
-exit 0
+exit $failed

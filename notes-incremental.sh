@@ -51,9 +51,11 @@ feeder_slot_release
 cat "$pass_out" >> "$LOG"
 # what the pass put into memory: the import's ledger, and the apps' "Feed now" line; no DONE line: no count
 sent=$(sed -nE 's/^DONE: ([0-9]+) ingested.*/\1/p' "$pass_out" | tail -1)
+failed=""; ! feed_all_failed "$pass_out" || failed=1
 rm -f "$pass_out"
 if [ -n "$dry" ]; then settle 0; log "notes-incremental END (dry run: ${sent:-?} would go in)"; exit 0; fi
 settle "${sent:-}"
 log "notes-incremental END"
 [ -n "$sent" ] && echo "RESULT $sent note"
+[ -z "$failed" ] || { log "$FEED_ALL_FAILED"; echo "$FEED_ALL_FAILED"; exit 1; }
 exit 0

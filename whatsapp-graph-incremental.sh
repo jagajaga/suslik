@@ -147,6 +147,7 @@ if [ -n "$n" ]; then
     && log "whatsapp: $n episode(s) to send, ${g:-?} in the graph"
 fi
 sent=$(feeder_sent "$RUN_DIR"/lane*.out)
+failed=""; ! feed_all_failed "$RUN_DIR"/lane*.out || failed=1
 rm -rf "$RUN_DIR"
 docker ps -q --filter name=whatsapp-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 if [ "$CAPPED" = 1 ]; then
@@ -168,4 +169,5 @@ elif feeder_again whatsapp "$sent"; then
   feeder_loop_exec "$@"
 fi
 [ -z "$FEEDER_AGAIN_WHY" ] || log "no next round: $FEEDER_AGAIN_WHY"
+[ -z "$failed" ] || { log "$FEED_ALL_FAILED"; echo "$FEED_ALL_FAILED"; exit 1; }
 exit 0
