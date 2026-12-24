@@ -1057,7 +1057,7 @@ class Asker:
                "RETURN edge.uuid AS uuid, edge.fact AS fact, edge.valid_at AS valid_at, edge.invalid_at AS invalid_at, "
                "edge.importance AS importance, similarity AS s ORDER BY s DESC LIMIT $k")
         rows: dict = {}
-        pool = limit * fact_scores.IMPORTANT_POOL
+        pool = fact_scores.NEAR_POOL
         try:
             with eng.driver.session() as s:
                 found = s.run(linked, v=list(vector), k=pool, pid=p.id).data()
@@ -1068,7 +1068,7 @@ class Asker:
                         rows[r["uuid"]] = r
         except Exception:
             return []
-        best = fact_scores.worth_showing(sorted(rows.values(), key=lambda r: -r["s"]), limit, past)
+        best = fact_scores.worth_showing(fact_scores.by_worth(rows.values(), past), limit, past)
         out = []
         for r in sorted(best, key=lambda r: str(r.get("valid_at") or "")):
             when = str(r.get("valid_at") or "")[:10] or "undated"
@@ -1087,13 +1087,15 @@ class Asker:
                              "WHERE similarity >= $floor RETURN edge.fact AS fact, edge.valid_at AS valid_at, "
                              "edge.invalid_at AS invalid_at, "
                              "edge.group_id AS g, edge.importance AS importance, similarity AS s ORDER BY s DESC",
-                             k=limit * fact_scores.IMPORTANT_POOL, v=list(vector), floor=FACT_NEAR).data()
+                             k=fact_scores.NEAR_POOL, v=list(vector), floor=FACT_NEAR - fact_scores.RECENT_LIFT).data()
         except Exception:
+            return []
+        if not any(r["s"] >= FACT_NEAR for r in rows):       # none is about it
             return []
         if years:
             rows = [r for r in rows if str(r.get("valid_at") or "")[:4] in {str(y) for y in years}]
         out = []
-        for r in fact_scores.worth_showing(rows, limit, past):
+        for r in fact_scores.worth_showing(fact_scores.by_worth(rows, past), limit, past):
             when = str(r.get("valid_at") or "")[:10]
             label = eng.label_ns(r.get("g")) if hasattr(eng, "label_ns") else r.get("g")
             out.append(f"- {when or 'undated'} [{label}] {(r.get('fact') or '').strip()[:240]}")

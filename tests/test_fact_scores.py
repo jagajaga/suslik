@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -191,11 +192,24 @@ class Near:
 
 def test_the_facts_nearest_a_question_are_picked_the_same_way():
     a = A.Asker.__new__(A.Asker)
-    a.engine = Near([{"fact": f"chatter {i}", "importance": 1, "valid_at": "2024-02-03", "g": "x"} for i in range(9)]
-                    + [{"fact": "drives a Volta", "importance": 4, "valid_at": "2025-02-03", "g": "x"}])
+    a.engine = Near([{"fact": f"chatter {i}", "importance": 1, "valid_at": "2024-02-03", "g": "x", "s": 0.6} for i in range(9)]
+                    + [{"fact": "drives a Volta", "importance": 4, "valid_at": "2025-02-03", "g": "x", "s": 0.6}])
     got = a.facts_near([0.1])
     assert len(got) == 3 and got[0].endswith("drives a Volta") and got[1].endswith("chatter 0")
     assert len(a.facts_near([0.1], years=(2025,))) == 1
+
+
+def test_this_years_fact_comes_before_a_slightly_nearer_old_one_unless_asked_about_the_past():
+    """"Which car do I drive now?": the new one was the 144th, behind cars of 2021 whose words were a little nearer."""
+    old = [{"fact": f"drove car {i} to the lake", "importance": 3, "valid_at": "2015-05-27", "g": "x", "s": 0.51}
+           for i in range(12)]
+    new = {"fact": "bought a Volta", "importance": 5, "valid_at": str(date.today()), "g": "x", "s": 0.46}
+    a = A.Asker.__new__(A.Asker)
+    a.engine = Near([*old, new])
+    assert a.facts_near([0.1])[0].endswith("bought a Volta")
+    assert not any(ln.endswith("bought a Volta") for ln in a.facts_near([0.1], past=True))
+    a.engine = Near([new])
+    assert a.facts_near([0.1]) == []                 # nothing near enough: the question is about none of his facts
 
 
 # ── the model's side ─────────────────────────────────────────────────────────────────────────────
