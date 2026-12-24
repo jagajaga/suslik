@@ -34,8 +34,6 @@ MAX_TURNS = 150
 RESULT_MAX = 14_000        # characters of one tool answer
 FULL = 650_000             # tokens read, after which the reader is told to finish
 TEXT_MAX = 420             # characters of one message in a search answer
-# what a machine wrote about the messages is not evidence, nor is what was thrown away
-DERIVED = ("Memory Summaries", "People", "copilot", "_trash", "Temp", "Templater")
 ANSWERS = "Answers.md"      # what the owner answered when asked, written like a chat
 HEADER = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))? · (.+?)\*\*\s*$", re.M)
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -47,11 +45,11 @@ def squash(text: str) -> str:
 
 
 class Vault:
-    def __init__(self, root, skip=DERIVED, machines=(), answers=None):
+    def __init__(self, root, skip=(), machines=(), answers=None):
         self.root = Path(root).resolve()
         self.answers = Path(answers) if answers and Path(answers).exists() else None
         self.machines = {squash(m) for m in machines}      # senders that are programs: what they wrote proves nothing
-        self.skip = tuple(skip)
+        self.skip = tuple(skip)          # folders that are not his own words: a machine's notes, what was thrown away
 
     @lru_cache(maxsize=400)
     def messages(self, rel: str) -> list[tuple[str, str, str]]:
@@ -301,10 +299,11 @@ def main(argv=None) -> int:
     ap.add_argument("--machine", action="append", default=[], help="a sender that is a program, such as the assistant")
     ap.add_argument("--answers", help="the owner's answers, written like a chat")
     ap.add_argument("--update", help="a file of new messages: bring the cards in --out up to date with them")
+    ap.add_argument("--skip", action="append", default=[], help="a top folder that is no evidence, such as the summaries")
     ap.add_argument("--stop-at", type=float, default=0.15, help="stop when this share of the week is used")
     a = ap.parse_args(argv)
     os.umask(0o077)
-    vault, send, out = Vault(a.vault, machines=a.machine, answers=a.answers), sender(a.state_root, a.stop_at), Path(a.out)
+    vault, send, out = Vault(a.vault, skip=a.skip, machines=a.machine, answers=a.answers), sender(a.state_root, a.stop_at), Path(a.out)
     system = RULES.format(owner=a.owner, today=date.today().isoformat(), about=a.about)
     began = time.time()
 

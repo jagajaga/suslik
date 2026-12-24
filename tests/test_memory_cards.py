@@ -41,7 +41,7 @@ def vault(tmp_path):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, "utf-8")
-    return mc.Vault(tmp_path, machines=["Helper Bot"])
+    return mc.Vault(tmp_path, skip=["Memory Summaries"], machines=["Helper Bot"])
 
 
 def quote(words, who="Ann Owner", when="2020-05-21 14:16", file="Telegram/Bo/Bo.md"):
