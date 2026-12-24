@@ -104,11 +104,44 @@ test('a later report cannot change the action behind an open draft request', asy
   assert.match(env.agents.get(agent.id).bundle.items[0].history.at(-1).text, /changed/);
 });
 
-test('unknown cost pauses instead of making an unmetered retry', async () => {
+test('an unknown cost is estimated, so retries are never unmetered', async () => {
   const env = setup();
   const { agentId, runId } = await running(env);
   await env.runner.finish(agentId, runId, null);
-  assert.equal(env.agents.get(agentId).bundle.agent.pauseReason, 'error');
+  const { agent } = env.agents.get(agentId).bundle;
+  assert.equal(agent.budget.spentTotal, agent.budget.perDay);
+  assert.equal(agent.pauseReason, 'budget');
+});
+
+test('a failed run waits for the next slot, and only three in a row pause the agent', async () => {
+  const notes = [];
+  const { agents, oc } = setup();
+  const runner = new AgentRunner(agents, oc, async (id, body) => notes.push(body));
+  const { agent: { id } } = await agents.draft({ template: 'research', schedule: { everyMinutes: 30 },
+    budget: { perDay: 5, total: 50 }, notify: { mode: 'new-only', push: 'matches' } });
+  agents.command(id, 'start');
+  let now = start;
+  agents.now = () => now;
+  const cycle = async (cost, ok) => {
+    now = Math.max(now, agents.get(id).bundle.agent.nextRunAt);
+    await runner.advance(id);
+    const s = agents.get(id);
+    if (ok) runner.report({ agentId: id, runId: s.bundle.runs[0].id, sessionKey: 'agent:main:cron:' + s.job.id, summary: 'Done' });
+    await runner.finish(id, s.bundle.runs[0].id, cost, ok ? 'ok' : 'error');
+    return agents.get(id).bundle.agent;
+  };
+  await cycle(0.1);
+  assert.equal((await cycle(null)).budget.spentTotal, 0.2);
+  assert.equal((await cycle(0.1, true)).state, 'running');
+  await cycle(0.1);
+  const second = await cycle(0.1);
+  assert.equal(second.state, 'running');
+  assert.ok(second.nextRunAt > now);
+  assert.equal(notes.length, 0);
+  assert.equal((await cycle(0.1)).pauseReason, 'error');
+  assert.equal(notes.length, 1);
+  agents.command(id, 'resume');
+  assert.equal((await cycle(0.1)).state, 'running');
 });
 
 test('owner chat drafts via the plugin API, then a real app card starts only its own agent', async t => {
@@ -271,8 +304,9 @@ test('match the deleted cron job by session id, reject partial billing and enfor
     env.agents.now = () => start + 75;
     await env.runner.advance(report.agentId);
     const { agent } = env.agents.get(report.agentId).bundle;
-    assert.equal(agent.budget.spentTotal, missingCostEntries ? 0 : 2);
-    assert.equal(agent.pauseReason, missingCostEntries ? 'error' : 'budget');
+    assert.equal(agent.budget.spentTotal, missingCostEntries ? agent.budget.perDay : 2);
+    assert.equal(agent.pauseReason, 'budget');
+    if (missingCostEntries) continue;
     env.agents.now = () => start + 86400;
     await env.runner.advance(report.agentId);
     assert.equal(env.agents.get(report.agentId).bundle.agent.state, 'paused');
@@ -402,8 +436,11 @@ test('one approval resumes an agent after an error, a stop or a previous end dat
     agents.command(id, 'start');
     if (state === 'stopped') agents.command(id, 'stop');
     if (state === 'paused') {
-      await runner.advance(id);
-      await runner.finish(id, agents.get(id).bundle.runs[0].id, 0.1, 'error');
+      for (let i = 0; i < 3; i++) {
+        if (i) agents.command(id, 'run');
+        await runner.advance(id);
+        await runner.finish(id, agents.get(id).bundle.runs[0].id, 0.1, 'error');
+      }
       assert.equal(agents.get(id).bundle.agent.pauseReason, 'error');
     }
     const before = agents.get(id).bundle;
