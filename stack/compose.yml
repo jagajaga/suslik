@@ -1564,6 +1564,13 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.144/28
+  # An owner module that says exitNode <-> ts-openclaw, which both join from scripts/owner_modules.py's file. No route
+  # out: such a module leaves through the Tailscale proxy or not at all.
+  exit:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.224/28
   # Outbound internet for the services that call APIs. Members cannot reach each other.
   egress:
     driver_opts:

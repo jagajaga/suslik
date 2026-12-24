@@ -36,15 +36,15 @@ test('every service Suslik connects to is listed once, grouped, and every key th
 
 // What else Suslik connects to, from where it is defined: every connector of the catalog and every one the apps show,
 // every module of the installer that connects an account of the owner's, and every owner-module example. A new one
-// fails here until it is a service (or, for a module that connects no account, named in NOT_A_SERVICE).
+// fails here until it is a service (or, for a module or an example that connects no account, named in NOT_A_SERVICE).
 const MODULE_SERVICE = { sync: 'obsidian', telegram: 'telegram', whatsapp: 'whatsapp', gmail: 'gmail', calendar: 'calendar',
   meetings: 'fireflies', garmin: 'garmin', tailnet: 'tailnet', logins: 'logins' };
-const NOT_A_SERVICE = ['auth', 'media', 'people', 'proactive', 'backup', 'selfadmin', 'suslik'];
+const NOT_A_SERVICE = ['auth', 'media', 'people', 'proactive', 'backup', 'selfadmin', 'suslik', 'camoucat'];
 test('every connector, account module and owner-module example Suslik has is a service on the step', () => {
   const ids = new Set(SERVICES.map((s) => s.id));
   const dirs = (d) => readdirSync(join(repo, d), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
   for (const id of [...dirs('connectors/catalog'), ...dirs('connectors/shown'), ...dirs('docs/examples/owner-modules')]) {
-    assert.ok(ids.has(id), `${id} is not on the services step`);
+    assert.ok(ids.has(id) || NOT_A_SERVICE.includes(id), `${id} is not on the services step`);
   }
   const installer = readFileSync(join(repo, 'scripts/installer.py'), 'utf8');
   const body = installer.slice(installer.indexOf('\nMODULES: dict[str, dict] = {'));

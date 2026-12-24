@@ -224,7 +224,8 @@ project's: it is not reviewed, and no release ships or builds it. What the stack
   checks the same binds again;
 - they sit on `modules`, an internal network shared with connectors-proxy, the scheduler (whose liveness job asks
   each MCP server for its tools, with the module's key, and restarts a container that stops answering; it listens
-  on nothing) and the other owner modules only, and on `egress` when the definition says so. The assistant does not
+  on nothing) and the other owner modules only, on `egress` when the definition says so, and on `exit` when it says
+  `exitNode` (internal, shared with the Tailscale proxy, which can reach private addresses). The assistant does not
   reach them directly: it can only ask self-administration to restart one, with the owner's approval;
 - the key of a module's MCP server stays in the module's folder and in connectors-proxy, which adds it to each request;
   the assistant's settings name only `http://connectors-proxy:8000/m/<id>/mcp`. The assistant never mounts

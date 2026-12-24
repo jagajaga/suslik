@@ -704,7 +704,7 @@ def test_no_service_reads_the_whole_secrets_file():
 def test_networks_are_split():
     nets = STACK["networks"]
     assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik",
-                                                                              "connect", "cx-sandbox", "modules", "contacts",
+                                                                              "connect", "cx-sandbox", "modules", "exit", "contacts",
                                                                               "addonmail"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
@@ -718,6 +718,7 @@ def test_networks_are_split():
     assert SERVICES["memgraph"]["networks"] == ["graph"]
     assert "graph" not in SERVICES["openclaw-gateway"]["networks"]         # reaches it via MCP only
     assert "edge" not in SERVICES["openclaw-gateway"]["networks"]
+    assert members("exit") == set()           # a module that says exitNode and ts-openclaw join it the same way
     assert members("modules") == set()        # the owner's modules and the proxy join it from their own file only
     # the Telegram backup reaches google-actions' contacts operations, and only those (google-actions/contacts.py)
     assert members("contacts") == {"google-actions", "telegram-backup"}
