@@ -295,7 +295,7 @@ export class PersonalAgents {
     if (s.alwaysAllow) return;
     const { chatId } = s.bundle.agent;
     const card = normalizeCard({ kind: 'buttons', title: 'Runs without asking',
-      text: 'Commands, files, browsing and reading from connected services no longer ask. Sending through chat tools and connector changes still do.',
+      text: 'Commands, files and browsing no longer ask. Connected services, such as mail, and bot settings still do.',
       options: [{ id: 'ask', label: 'Ask me again' }] });
     const message = this.bridge.store.addMessage(chatId, { role: 'assistant', text: card.title });
     s.alwaysAllow = this.cards.attachToMessage(this.bridge.store.chatById(chatId), message.id, card, 'agent-always-' + randomUUID());

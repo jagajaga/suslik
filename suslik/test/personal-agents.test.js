@@ -936,7 +936,11 @@ test('always allow is a per-agent owner grant that can be turned off', async t =
   assert.equal((await mail).allowed, false);
 
   assert.equal((await ask('exec', { command: 'curl https://example.com; cat /home/node/.openclaw/workspace/a' })).allowed, true);
-  assert.equal((await ask('gmail__search_threads', {})).allowed, true);
+  // A reassuring method name grants nothing.
+  const connector = ask('gmail__search_threads', {});
+  assert.deepEqual(options(last()), ['allow', 'deny']);
+  await tap(last(), 'deny');
+  assert.equal((await connector).allowed, false);
   assert.equal((await runner.toolPolicy({ sessionKey, name: 'message', send: true })).allowed, false);
   assert.equal((await ask('exec', { command: 'echo password' })).allowed, false);
   for (const command of ['openclaw message send', 'docker ps', 'ssh host']) {

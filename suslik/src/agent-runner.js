@@ -185,13 +185,13 @@ function upsert (s, input, ts, reject, config) {
   return item;
 }
 
-// What a standing grant covers: commands, files, browsing and connector reads.
-// Bot administration, connector writes and commands that visibly send, pay or
-// administer still ask. The command check is a tripwire, not a sandbox.
+// What a standing grant covers: commands, files and browsing, by OpenClaw tool
+// id. Bot administration and every connector (MCP) call still ask: a connector
+// method's name does not prove that it only reads. So do commands that visibly
+// send mail or administer the server. The command check is a tripwire, not a sandbox.
 const STANDING_TOOLS = new Set(['exec', 'shell', 'bash', 'process', 'terminal', 'write', 'edit', 'apply_patch', 'browser']);
 const ASK_COMMAND = /\b(openclaw|sendmail|msmtp|mailx?|smtps?|docker|sudo|ssh|scp)\b/i;
 export function standingTool (name, detail) {
-  if (name.includes('__')) return /__(get|list|search|read|fetch|find|query)(_|$)/.test(name);
   if (!STANDING_TOOLS.has(name)) return false;
   if (['write', 'edit', 'apply_patch', 'browser'].includes(name)) return true;
   // The bot's own folder is called .openclaw; naming a path in it is fine.
