@@ -6,6 +6,7 @@ engine is a small fake, so no graph database is needed.
 """
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import pytest
@@ -574,3 +575,46 @@ def test_one_question_has_one_embedding_budget(asker, monkeypatch):
     asker.lex = ask.Lexicon(corpus=StubCorpus(), months=lexicon.Months(["en", "ru"]), embedder=Slow())
     asker._deadline = ask.time.monotonic() - 1            # spent
     assert asker.near_forms("Кто-то Никто") == [] and calls == []
+
+
+def test_cards_come_first_and_the_machine_made_sentences_are_left_out(asker, monkeypatch, tmp_path):
+    """With cards, the question is answered from them and from his records; without, everything is as before."""
+    import cards
+    shed = {"name": "Round shed", "also_called": ["the Drum", "Барабан"], "status": "now", "is": "His shed by the river.",
+            "since": "2021", "until": "", "sure": "certain",
+            "evidence": [{"file": "Telegram/x.md", "when": "2021-05-01 10:00", "who": "Alex Example", "quote": "built the Drum"}]}
+    boat = {**shed, "name": "Rowing boat", "also_called": [], "status": "ended", "is": "Sold.", "until": "2023"}
+    folder = tmp_path / "Cards"
+    monkeypatch.setattr(asker, "cards", cards.Cards(folder))
+    monkeypatch.setattr(asker, "facts_near", lambda *a, **k: ["- undated [ns x] a sentence"])
+    assert "a sentence" in asker.ask("Where is the Drum?") and "## Cards" not in asker.ask("Where is the Drum?")
+    folder.mkdir()
+    (folder / "things.json").write_text(json.dumps({"cards": [boat, shed], "not_his": [
+        {"name": "Blue kayak", "why": "Rented.", "evidence": []}]}), "utf-8")
+    out = asker.ask("Where is the Drum?")
+    assert "a sentence" not in out and "Graph facts" not in out
+    assert "- Round shed (also called the Drum, Барабан): NOW, since 2021; certain. His shed by the river." in out
+    assert '[2021-05-01 10:00] Alex Example: "built the Drum" [Telegram/x.md]' in out
+    assert "Rowing boat" not in out                          # nothing by meaning without an embedder
+
+    class Emb:
+        def embed(self, texts, kind="document", timeout=8.0):
+            if len(texts) > 200:
+                return None                                  # as the real one does
+            return [[1.0, 0.0] if "boat" in x.lower() or "sail" in x else [0.0, 1.0] for x in texts]
+    got = asker.cards.about([1.0, 0.0], [], Emb())
+    assert got[0].startswith("- Rowing boat: ENDED, 2021 to 2023")
+    assert any(ln.startswith("- NOT HIS: Blue kayak. Rented.") for ln in got)
+    many = [{**shed, "name": f"Box {n}", "also_called": ["shelf"]} for n in range(300)]
+    (folder / "many.json").write_text(json.dumps({"cards": many}), "utf-8")
+    assert any(ln.startswith("- Rowing boat") for ln in asker.cards.about([1.0, 0.0], [], Emb()))
+    assert asker.cards.about(None, ["shelf", "drum"])[0].startswith("- Round shed")    # the rarer word counts more
+    # a question about a subject names all its cards
+    (folder / "many.json").write_text(json.dumps({"subject": "boxes", "cards": many[:12]}), "utf-8")
+    named = asker.cards.about([0.0, 1.0], [], Emb())
+    assert all(any(f"Box {n}" in ln for ln in named) for n in range(12))
+    assert any(ln.startswith("- Also under boxes, NOW: ") for ln in named)
+    (folder / "many.json").unlink()
+    assert len(asker.cards.all()) == 3
+    (folder / "things.json").write_text("{", "utf-8")
+    assert len(asker.cards.all()) == 3                       # a half-written file leaves the last good set

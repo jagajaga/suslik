@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+import cards as _cards
 import fact_scores
 import rawindex as _rawindex
 import vault_search as _vs
@@ -754,6 +755,7 @@ class Asker:
         self._people = people
         self.today = today
         self.meetings = MeetingIndex(self.vault)
+        self.cards = _cards.Cards(self.vault / SUMMARY_DIR / "Cards")
         if lexicon is None:                     # no network: the vault's statistics and the month names
             import lexicon as lx
             lexicon = Lexicon(corpus=lx.CorpusStats(self.vault), months=lx.Months(owner_languages()))
@@ -1193,7 +1195,9 @@ class Asker:
             lines.append(f"- People note [{rel}]:")
             lines += ["    " + ln for ln in card][:16]
         # before the meetings: the section is cut at MAX_PERSON, and a dozen meetings alone fill it
-        near = self.person_facts(p, question_vector() if question_vector else None, past=past)
+        # the machine-made sentences are read only while there are no cards
+        facts = self.engine is not None and not self.cards.all()
+        near = self.person_facts(p, question_vector() if question_vector else None, past=past) if facts else []
         if near:
             lines.append("- Graph facts about them closest to the question (dated, oldest first):")
             lines += near
@@ -1213,7 +1217,7 @@ class Asker:
         if mail:
             lines.append("- Email:")
             lines += ["  " + ln for ln in mail]
-        if self.engine is not None and topic and hasattr(self.engine, "trajectory"):
+        if facts and topic and hasattr(self.engine, "trajectory"):
             tl, seen = [], set()
             for term in topic[:4]:
                 try:
@@ -1227,7 +1231,7 @@ class Asker:
             if tl:
                 lines.append(f"- Graph facts about them mentioning {', '.join(topic[:4])} (dated, oldest first):")
                 lines += sorted(tl)[:12]
-        if self.engine is not None:
+        if facts:
             try:
                 g = self.engine.about(p.id, limit=10)
                 g = "\n".join(ln for ln in g.splitlines()[1:] if ln.strip() and not ln.startswith("_(registry"))
@@ -1384,7 +1388,7 @@ class Asker:
         found: list[str] = []
         passages = self.passages(question, terms, topic_only, days, years, found)
         out += self.languages_note(found)
-        if own:
+        if own and not self.cards.all():
             out.append("No `guesses` came with this question. If the answer is not below, call ask again with them: 3 "
                        "sentences saying what it might be, as a fact about him would be written.")
         if passages:
@@ -1405,9 +1409,15 @@ class Asker:
         # which can fill the pack
         said = "\n".join(ppl_lines)
         question_vector()                            # the guesses' vectors come with it
-        near = [ln for ln in self.facts_near(question_vector(), years, past=past, guesses=list(gvecs), own=own) if ln.split("] ", 1)[-1] not in said]
+        cards = self.cards.about(question_vector(), [*topic_only, *spans], lex.embedder)
+        near = [] if self.cards.all() else [
+            ln for ln in self.facts_near(question_vector(), years, past=past, guesses=list(gvecs), own=own)
+            if ln.split("] ", 1)[-1] not in said]
         if near:
             sections.insert(1 if passages else 0, ("Graph facts closest to the question", near))
+        if cards:
+            sections.insert(0, ("Cards: how things stand in his life, each checked against his messages (a card that is "
+                                "NOW still holds; look in the passages for details and for anything newer)", cards))
         if ppl_lines:
             sections.append(("People", ppl_lines))
         # meetings: by name for names the registry did not resolve, then by topic
@@ -1488,7 +1498,7 @@ class Asker:
                     break
             if ft:
                 sections.append(("Notes & messages (full-text)", ft))
-        if self.engine is not None and topic_only:
+        if self.engine is not None and topic_only and not self.cards.all():
             try:
                 rows = self.engine._fact_rows(topic_only[:8], 40 if years else 10, past)
                 if years:
