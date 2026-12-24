@@ -159,6 +159,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("proactive/common.py", "DAYS_INDEX"): "the config's own day and time-unit values",
     ("proactive/common.py", "INBOX_TITLES"): "interface text shown to the user (i18n output)",
     ("proactive/context.py", "CONTEXT_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("scripts/memory_cards.py", "TOOLS"): "JSON schema of a model's structured output or a tool's parameters",
     ("proactive/promises_sync.py", "MEETING_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("proactive/promises_sync.py", "CHAT_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("scripts/audit/collect.py", "collect_meta"): "field, kind or command ids of this code's own data (not natural-language matching)",
