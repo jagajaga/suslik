@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 MAX_WANT = 5000
 WRITE_ROWS = 1000
@@ -41,6 +42,11 @@ FEW = 3                     # with fewer facts that matter than this, the others
 LITTLE_LAST = f"CASE WHEN e.importance < {UNIMPORTANT} THEN 1 ELSE 0 END"      # in an ORDER BY
 IMPORTANT_POOL = 8          # matches read for each fact shown: about one in three matters and still holds
 POOL_MAX = 200
+NEAR_POOL = 300             # facts nearest a question read to pick from (by_worth): the right one can be the 150th
+# Measured on 150 questions written from facts and 7 real ones: the real ones go from 2 right to 5, none of the 150 lost.
+RECENT_LIFT, RECENT_YEARS = 0.06, 2.0       # added to a new fact's closeness, most of it gone in this many years
+IMPORTANCE_LIFT = 0.01                      # added for each step of importance above UNIMPORTANT
+UNDATED_YEARS = 6                           # a fact with no date counts as this old
 
 
 def important_first(rows: list[dict], limit: int, key: str = "importance") -> list[dict]:
@@ -53,6 +59,21 @@ def important_first(rows: list[dict], limit: int, key: str = "importance") -> li
     kept = max(1, limit // BEST_KEPT)
     pick = rows[:kept] + sorted(rows[kept:], key=little)[:max(0, limit - kept)]
     return sorted(pick[:limit], key=little)
+
+
+def by_worth(rows: list[dict], past: bool = False, today: date | None = None) -> list[dict]:
+    """`rows` by how near the question they are (`s`), with a little more for a fact that matters more and, unless the
+    question is about the past, for a recent one: "which car do I drive" is this year's, not the one of 2021."""
+    today = today or datetime.now(timezone.utc).date()
+
+    def worth(r):
+        try:
+            years = max(0, (today - date.fromisoformat(str(r.get("valid_at"))[:10])).days) / 365
+        except ValueError:
+            years = UNDATED_YEARS
+        lift = 0 if past else RECENT_LIFT * math.exp(-years / RECENT_YEARS)
+        return r["s"] + IMPORTANCE_LIFT * ((r.get("importance") or UNIMPORTANT) - UNIMPORTANT) + lift
+    return sorted(rows, key=worth, reverse=True)
 
 
 def ended(r: dict) -> bool:
