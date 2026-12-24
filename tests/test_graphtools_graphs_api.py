@@ -528,6 +528,16 @@ def test_a_source_he_has_not_turned_on_is_never_behind():
     assert (warn["newestAt"], warn["lastImportAt"]) == (GA.epoch("2026-11-01T07:50:00Z"), GA.epoch("2026-11-02T05:13:00Z"))
 
 
+@pytest.mark.parametrize("chats, stale", [("2026-11-18T07:50:00Z", set()), ("2026-11-10T07:50:00Z", {"whatsapp", "wagroups"})])
+def test_quiet_groups_are_not_behind_while_the_chats_of_the_same_import_are_current(chats, stale):
+    now = datetime(2026, 11, 19, 6, 0, tzinfo=timezone.utc)
+    rows = [{"g": "wa_1", "c": 10, "newest": chats, "written": "2026-11-18T12:00:00Z"},
+            {"g": "wachat_2", "c": 5, "newest": "2026-11-10T07:00:00Z", "written": "2026-11-10T12:00:00Z"}]
+    h = GA.health_from(rows, [], set(), now, {}, {}, None, None, modules={"whatsapp"})
+    assert {s["id"] for s in h["sources"] if s["status"] == "stale"} == stale == {w["source"] for w in h["warnings"]}
+    assert next(c for c in h["catalog"] if c["id"] == "whatsapp")["status"] == ("stale" if stale else "ok")
+
+
 def test_stray_namespaces_are_health_s_other_and_never_a_known_source():
     rows = [{"g": g} for g in ("wa_1", "wachat_2", "tg_3", "tgchat_4", "gmail_x", "notes_d", "meetings", "location",
                                "assistant_ns", "main", "", "scratch")]
