@@ -99,7 +99,7 @@ except Exception as _cr_exc:
 
 
 @mcp.tool()
-def ask(question: str, terms: list[str] | None = None, past: bool = False) -> str:
+def ask(question: str, terms: list[str] | None = None, past: bool = False, guesses: list[str] | None = None) -> str:
     """START HERE for any question about the user's own life: a person (who is X, what do I know
     about X, X's email/phone, when did I last talk to X), a meeting (what did we decide with X), a trip or
     event (when did I go to Y, where did I stay), an email or chat, his notes/diary, or a count (how many
@@ -113,6 +113,12 @@ def ask(question: str, terms: list[str] | None = None, past: bool = False) -> st
     these words match. Each pack starts by naming the languages of his records (each by its most frequent words)
     and any your terms found no passage in: call ask again with terms in those.
 
+    `guesses`: ALWAYS pass 3 different full sentences that say what the answer might be, the way a fact about him is
+    written down: third person, his full name for "I" and the full names of others, in each language his records are
+    written in. Say the kind of thing, never an invented name, brand, place or number. E.g. for "where do I know Robin
+    from?": ["Alex Example has known Robin since school.", "Alex Example met Robin at work.", the same idea in his
+    other language]. They only find facts and are never evidence.
+
     `past`: true when the question is about how things were ("where did X live before"). The graph's facts that are
     over are left out otherwise.
 
@@ -123,7 +129,7 @@ def ask(question: str, terms: list[str] | None = None, past: bool = False) -> st
     read them first and answer from them, naming the source in plain words ("your chat with X on 3 May 2022").
     If the answer is not there, call ask again with other `terms` before saying you don't know; use
     about/vault_search/trajectory only to dig further."""
-    return _ASKER.ask(question, terms=terms, past=past)
+    return _ASKER.ask(question, terms=terms, past=past, guesses=guesses)
 
 
 @mcp.tool()

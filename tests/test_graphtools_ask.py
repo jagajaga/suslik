@@ -325,7 +325,7 @@ def test_the_facts_nearest_a_question_are_shown_with_a_person_named_too(asker, m
     """The fact asked for is often filed under someone else, and the long sections can fill the pack: it comes before
     them, and one already in the person's own section is not said twice."""
     monkeypatch.setattr(asker, "person_facts", lambda p, vector, past=False: ["    - [undated] They met at school"])
-    monkeypatch.setattr(asker, "facts_near", lambda vector, years=(), past=False: [
+    monkeypatch.setattr(asker, "facts_near", lambda vector, years=(), past=False, guesses=(): [
         "- undated [ns x] They met at school", "- 2024-05-01 [ns x] The shed is twelve metres round"])
     out = asker.ask("Сколько мы считали периметр сарая с Донатом?")
     assert out.count("They met at school") == 1
