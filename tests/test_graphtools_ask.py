@@ -325,11 +325,28 @@ def test_the_facts_nearest_a_question_are_shown_with_a_person_named_too(asker, m
     """The fact asked for is often filed under someone else, and the long sections can fill the pack: it comes before
     them, and one already in the person's own section is not said twice."""
     monkeypatch.setattr(asker, "person_facts", lambda p, vector, past=False: ["    - [undated] They met at school"])
-    monkeypatch.setattr(asker, "facts_near", lambda vector, years=(), past=False, guesses=(): [
+    monkeypatch.setattr(asker, "facts_near", lambda vector, years=(), past=False, guesses=(), own=False: [
         "- undated [ns x] They met at school", "- 2024-05-01 [ns x] The shed is twelve metres round"])
     out = asker.ask("Сколько мы считали периметр сарая с Донатом?")
     assert out.count("They met at school") == 1
     assert out.index("The shed is twelve metres round") < out.index("## People")
+
+
+def test_a_question_with_no_guesses_gets_one_said_of_the_owner_by_name(asker, monkeypatch):
+    """The assistant may leave the guesses out: the search then makes one itself, and says that better ones help."""
+    sent = []
+
+    class Emb:
+        def embed(self, texts, kind="document", timeout=8.0):
+            sent.append((kind, list(texts)))
+            return [[0.1]] * len(texts)
+    monkeypatch.setattr(asker.lex, "embedder", Emb())
+    got = []
+    monkeypatch.setattr(asker, "facts_near", lambda v, years=(), past=False, guesses=(), own=False: got.append((len(guesses), own)) or [])
+    out = asker.ask("Where is the shed?")
+    assert ("document", ["Alex Example: Where is the shed?"]) in sent and got == [(1, True)] and "No `guesses` came" in out
+    out = asker.ask("Where is the shed?", guesses=["The shed is by the river.", " ", 5])
+    assert ("document", ["The shed is by the river."]) in sent and got[-1] == (1, False) and "No `guesses` came" not in out
 
 
 def test_a_persons_facts_are_not_cut_off_by_many_meetings(asker, vault, monkeypatch):
