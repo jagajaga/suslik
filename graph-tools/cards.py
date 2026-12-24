@@ -58,7 +58,7 @@ class Cards:
         stamp = [(f.name, f.stat().st_mtime_ns) for f in files]
         if stamp != self._stamp:
             try:
-                cards = [{**c, "subject": d.get("subject", "")} for f in files for d in [json.loads(f.read_text("utf-8"))]
+                cards = [{**c, "subject": d.get("subject", ""), "title": d.get("title") or d.get("subject", "")} for f in files for d in [json.loads(f.read_text("utf-8"))]
                          for c in (*d["cards"], *d.get("not_his", []))]
             except (OSError, ValueError, KeyError, TypeError):
                 return self._cards
@@ -69,10 +69,12 @@ class Cards:
         """Every card by subject, for the apps' Memory page: what holds now, then what ended, then what is not his."""
         order = ("now", "ended", "not_his")
         subjects: dict[str, list] = {}
+        titles = {}
         for card in self.all():
+            titles[card["subject"]] = card["title"]
             subjects.setdefault(card["subject"], []).append(shown(card, self.place))
         return {"view": "cards", "subjects": [
-            {"id": name, "title": name[:1].upper() + name[1:], **{s: sum(c["status"] == s for c in cards) for s in order},
+            {"id": name, "title": titles[name][:1].upper() + titles[name][1:], **{s: sum(c["status"] == s for c in cards) for s in order},
              "cards": sorted(cards, key=lambda c: order.index(c["status"]))} for name, cards in subjects.items()]}
 
     def about(self, question_vector, words: list[str], embedder=None) -> list[str]:
@@ -102,8 +104,9 @@ class Cards:
         for subject in dict.fromkeys(c["subject"] for c in picked):
             if sum(c["subject"] == subject for c in picked) >= SUBJECT:
                 for status, label in (("now", "NOW"), ("ended", "ENDED")):
+                    title = next(c["title"] for c in picked if c["subject"] == subject)
                     more = [c["name"] for c in cards if c["subject"] == subject and c.get("status") == status
                             and not any(c is p for p in picked)]
                     if more:
-                        out.append(f"- Also under {subject}, {label}: {'; '.join(more)}")
+                        out.append(f"- Also under {title}, {label}: {'; '.join(more)}")
         return out

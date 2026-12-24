@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import memory_cards as mc  # noqa: E402
 import memory_cards_daily as daily  # noqa: E402
+import memory_subjects as ms  # noqa: E402
 
 CHAT = """---
 tags: [telegram]
@@ -184,7 +185,7 @@ def test_the_daily_run_changes_only_the_cards_it_saved_and_keeps_the_old_ones(va
     with pytest.raises(RuntimeError):
         daily.update(vault, folder, state_dir, "Ann Owner", lost)
     assert json.loads((state_dir / "state.json").read_text())["seen"] == {}         # read again next time
-    send, sent = reader([{"type": "tool_use", "id": "t", "name": "save_cards", "input": {"cards": [gone], "not_his": []}}])
+    send, sent = reader([{"type": "tool_use", "id": "t", "name": "save_cards", "input": {"cards": [gone], "not_his": [], "new_subjects": []}}])
     assert daily.update(vault, folder, state_dir, "Ann Owner", send) == 1
     assert "Badger is gone" in sent[0][0]["content"]
     now = json.loads((folder / "cars.json").read_text())
@@ -195,9 +196,81 @@ def test_the_daily_run_changes_only_the_cards_it_saved_and_keeps_the_old_ones(va
     assert daily.update(vault, folder, state_dir, "Ann Owner", lost) == 0           # nothing new: nobody is asked
 
 
-def test_the_daily_reader_must_name_a_subject_there_is():
-    [save_tool] = [t for t in daily.tools(["cars"]) if t["name"] == "save_cards"]
-    for kind in ("cards", "not_his"):
-        item = save_tool["input_schema"]["properties"][kind]["items"]
-        assert item["properties"]["subject"]["enum"] == ["cars"] and "subject" in item["required"]
-    assert "ask_him" not in save_tool["input_schema"]["properties"] and "ask_him" in mc.TOOLS[2]["input_schema"]["properties"]
+def call(name, **given):
+    return [{"type": "tool_use", "id": "t", "name": name, "input": given}]
+
+
+def test_the_daily_reader_can_open_a_subject_but_not_use_one_nobody_named(vault, tmp_path):
+    folder, state_dir = tmp_path / "Memory Summaries" / "Cards", tmp_path / "state"
+    mc.write(folder / "cars.json", {"subject": "cars", "title": "Cars", "about": "cars", "cards": [], "not_his": []})
+    mc.write(state_dir / "state.json", {"since": "2024-01-01", "seen": {}, "ran": 0})
+    boat = {**card(quote("I named mine Badger")), "name": "Boat", "subject": "sailing"}
+    new = {"id": "sailing", "title": "Sailing", "about": "His boat."}
+    send, sent = reader(call("save_cards", cards=[boat], not_his=[], new_subjects=[]),
+                        call("save_cards", cards=[boat], not_his=[], new_subjects=[{**new, "id": "cars"}]),
+                        call("save_cards", cards=[boat], not_his=[], new_subjects=[new]))
+    assert daily.update(vault, folder, state_dir, "Ann Owner", send) == 1
+    assert "no subject sailing" in sent[1][-1]["content"][0]["content"] and "that id is taken" in sent[2][-1]["content"][0]["content"]
+    made = json.loads((folder / "sailing.json").read_text())
+    assert (made["title"], [c["name"] for c in made["cards"]]) == ("Sailing", ["Boat"])
+    assert "ask_him" not in daily.tools()[2]["input_schema"]["properties"] and "ask_him" in mc.TOOLS[2]["input_schema"]["properties"]
+
+
+def test_the_subject_finder_sees_where_he_writes_and_what_he_said(vault):
+    chats, said = ms.life(vault, "Ann Owner")
+    assert "Telegram/Bo: 6, 4, 0, 2020-05 to 2024-02" in chats and "Memory Summaries" not in chats
+    assert said == ""                                       # nothing long enough to show
+    (vault.root / "Diary/2022-01-01.md").write_text("A long day at the harbour, painting the boat with Bo again.", "utf-8")
+    assert "[2022-01-01] Diary: A long day at the harbour" in ms.life(vault, "Ann Owner")[1]
+
+
+def test_every_card_gets_exactly_one_subject():
+    s = {"id": "cars", "title": "Cars", "about": ""}
+    ok = {"subjects": [s], "places": [{"card": 1, "subject": "cars"}, {"card": 2, "subject": "cars"}]}
+    assert ms.misplaced(2, ok) == []
+    assert ms.misplaced(3, ok) == ["card 3: no place"]
+    assert ms.misplaced(1, ok) == ["there is no card 2"]
+    assert "card 1: more than one place" in ms.misplaced(2, {**ok, "places": ok["places"] + ok["places"][:1]})
+    assert "card 1: there is no subject homes" in ms.misplaced(1, {**ok, "places": [{"card": 1, "subject": "homes"}]})
+    assert ms.misplaced(0, {"subjects": [s, s, {**s, "id": "His Cars"}], "places": []}) == ["not an id: His Cars", "cars: that id is taken"]
+
+
+def test_a_dropped_card_must_live_on_in_another():
+    old = {"cards": [{"name": "Volvo"}, {"name": "Badger"}], "not_his": []}
+    change = {"cards": [], "not_his": [], "ask_him": [], "drop": [{"name": "Badger", "same_as": "volvo"}]}
+    assert ms.lost(old, change) == [] and mc.merged(old, change)["cards"] == [{"name": "Volvo"}]
+    for same_as in ("Saab", "Badger"):
+        assert ms.lost(old, {**change, "drop": [{"name": "Badger", "same_as": same_as}]})
+
+
+def test_subjects_are_worked_out_filled_doubted_and_put_in_place(vault, tmp_path):
+    folder, out, state_dir = tmp_path / "Cards", tmp_path / "out", tmp_path / "state"
+    old = {"subject": "things", "cards": [card(quote("I named mine Badger")), {**card(quote("I named mine Badger")), "name": "Boat"}],
+           "not_his": []}
+    mc.write(folder / "things.json", old)
+    found = [{"id": "cars", "title": "Cars", "about": "What he drives."}, {"id": "sea", "title": "The sea", "about": "Boats."}]
+    nothing = {"cards": [], "not_his": [], "ask_him": [], "drop": []}
+    asked = []
+
+    def send(body):
+        task = body["messages"][0]["content"]
+        asked.append(task)
+        if "save_subjects" in task:
+            content = call("save_subjects", subjects=found, places=[{"card": 1, "subject": "cars"}, {"card": 2, "subject": "sea"}])
+        elif "Another reader" in task:                      # the second reader finds the new card is not his
+            content = call("save_cards", **{**nothing, "not_his": [{"name": "Volvo", "why": "Bo's", "evidence": []}]})
+        elif "Badger, a car" in task:
+            content = call("save_cards", **{**nothing, "cards": [{**card(quote("I named mine Badger")), "name": "Volvo"}]})
+        else:
+            content = call("save_cards", **nothing)
+        return {"stop_reason": "tool_use", "usage": {}, "content": content}
+    done = ms.work_out(vault, folder, out, "Ann Owner", send)
+    assert [(d["title"], [c["name"] for c in d["cards"]], [c["name"] for c in d["not_his"]]) for d in done] == [
+        ("Cars", ["Badger, a car"], ["Volvo"]), ("The sea", ["Boat"], [])]
+    assert len(asked) == 4, "a subject nobody changed is not doubted"
+    assert json.loads((folder / "things.json").read_text()) == old, "nothing is in place yet"
+    ms.work_out(vault, folder, out, "Ann Owner", None)      # done: nobody is asked again
+    assert ms.install(folder, out, state_dir) == 2
+    assert sorted(f.name for f in folder.glob("*.json")) == ["cars.json", "sea.json"]
+    [kept] = (state_dir / "before").glob("*/things.json")
+    assert json.loads(kept.read_text()) == old
