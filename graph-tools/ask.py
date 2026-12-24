@@ -755,7 +755,7 @@ class Asker:
         self._people = people
         self.today = today
         self.meetings = MeetingIndex(self.vault)
-        self.cards = _cards.Cards(self.vault / SUMMARY_DIR / "Cards")
+        self.cards = _cards.Cards(self.vault / SUMMARY_DIR / "Cards", f"{SUMMARY_DIR}/Cards")
         if lexicon is None:                     # no network: the vault's statistics and the month names
             import lexicon as lx
             lexicon = Lexicon(corpus=lx.CorpusStats(self.vault), months=lx.Months(owner_languages()))

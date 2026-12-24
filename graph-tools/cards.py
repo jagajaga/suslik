@@ -14,6 +14,7 @@ SUBJECT = 4           # so many of the shown cards on one subject: the question 
 NAMED = 6             # and more that the question names
 BATCH = 64            # texts the embedder is sent at once: it refuses a few hundred
 QUOTES = 2            # messages shown under each
+ANSWERS = "Answers.md"   # the owner's own answers, beside the cards (scripts/memory_cards.py names it without its folder)
 
 
 def _text(card: dict) -> str:
@@ -32,7 +33,7 @@ def line(card: dict) -> list[str]:
                   for e in (card.get("evidence") or [])[-QUOTES:]]
 
 
-def shown(card: dict) -> dict:
+def shown(card: dict, place: str = "") -> dict:
     """One card for the apps: its words, and each message with the link that opens it."""
     return {"id": hashlib.sha256(f"{card['subject']}\n{card['name']}".encode()).hexdigest()[:16],
             "name": card["name"], "also": card.get("also_called") or [],
@@ -41,13 +42,14 @@ def shown(card: dict) -> dict:
             "until": card.get("until") or "", "sure": card.get("sure") or "",
             "why": card.get("why") or "" if "status" in card else "",
             "quotes": [{"text": e["quote"], "who": e["who"], "when": e["when"],
-                        "link": "suslik://note/" + quote(e["file"].removesuffix(".md") + ".md")}
+                        "link": "suslik://note/" + quote((f"{place}/" if e["file"] == ANSWERS else "")
+                                                         + e["file"].removesuffix(".md") + ".md")}
                        for e in card.get("evidence") or []]}
 
 
 class Cards:
-    def __init__(self, folder):
-        self.folder = Path(folder)
+    def __init__(self, folder, place: str = ""):
+        self.folder, self.place = Path(folder), place       # place: the same folder, as a path in the vault
         self._stamp, self._cards, self._vectors = None, [], []
 
     def all(self) -> list[dict]:
@@ -68,7 +70,7 @@ class Cards:
         order = ("now", "ended", "not_his")
         subjects: dict[str, list] = {}
         for card in self.all():
-            subjects.setdefault(card["subject"], []).append(shown(card))
+            subjects.setdefault(card["subject"], []).append(shown(card, self.place))
         return {"view": "cards", "subjects": [
             {"id": name, "title": name[:1].upper() + name[1:], **{s: sum(c["status"] == s for c in cards) for s in order},
              "cards": sorted(cards, key=lambda c: order.index(c["status"]))} for name, cards in subjects.items()]}
