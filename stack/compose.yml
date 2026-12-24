@@ -339,6 +339,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
+    # Every request has a thread of its own, and glibc kept a pool of freed memory for each: 0.8 GB became 5.3 in 31
+    # hours, most of it in swap, and feeders waiting for vectors timed out.
+    environment:
+      MALLOC_ARENA_MAX: "2"
     mem_limit: 3g
     cap_drop:
       - ALL
