@@ -185,6 +185,19 @@ function upsert (s, input, ts, reject, config) {
   return item;
 }
 
+// What a standing grant covers: commands, files and browsing, by OpenClaw tool
+// id. Bot administration and every connector (MCP) call still ask: a connector
+// method's name does not prove that it only reads. So do commands that visibly
+// send mail or administer the server. The command check is a tripwire, not a sandbox.
+const STANDING_TOOLS = new Set(['exec', 'shell', 'bash', 'process', 'terminal', 'write', 'edit', 'apply_patch', 'browser']);
+const ASK_COMMAND = /\b(openclaw|sendmail|msmtp|mailx?|smtps?|docker|sudo|ssh|scp)\b/i;
+export function standingTool (name, detail) {
+  if (!STANDING_TOOLS.has(name)) return false;
+  if (['write', 'edit', 'apply_patch', 'browser'].includes(name)) return true;
+  // The bot's own folder is called .openclaw; naming a path in it is fine.
+  return !ASK_COMMAND.test(detail.replace(/\.openclaw\b/gi, ''));
+}
+
 export class AgentRunner {
   constructor (agents, oc, notify, log = () => {}) {
     Object.assign(this, { agents, oc, notify, log });
@@ -203,8 +216,8 @@ export class AgentRunner {
     }
   }
 
-  // The promise belongs to this one HTTP request. No token, reusable grant,
-  // saved user message or subsequent job can replay the owner's decision.
+  // The promise belongs to this one HTTP request. Only the owner's explicit
+  // "Always allow" outlives it: saved per agent, limited to standingTool().
   async toolPolicy ({ sessionKey, name, send, detail }, signal) {
     const job = /(?:^|:)cron:([^:]+)/.exec(sessionKey)?.[1];
     if (!job) throw new BridgeError(400, 'Expected a scheduled session');
@@ -222,12 +235,15 @@ export class AgentRunner {
         /access_token|api_key|[\u202a-\u202e\u2066-\u2069]/i.test(detail)) {
       return { ...denied, reason: 'Prepare a separate action in the agent chat for sensitive or long operations.' };
     }
+    const standing = standingTool(name, detail);
+    if (standing && s.alwaysAllow) return { personal: true, allowed: true };
     // Show long arguments verbatim in the same message above the buttons.
     // Escape Markdown fences. Never shorten the operation being authorized.
     const long = detail.length > 600;
     const text = long ? 'Check the full request above before allowing this operation.' : detail;
-    const card = normalizeCard({ kind: 'buttons', danger: true, title: 'Allow once · ' + name, text,
-      options: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] });
+    const card = normalizeCard({ kind: 'buttons', danger: true, title: 'Allow · ' + name, text,
+      options: [{ id: 'allow', label: 'Allow once' }, ...(standing ? [{ id: 'always', label: 'Always allow for this agent' }] : []),
+        { id: 'deny', label: 'Deny' }] });
     const prompt = long ? card.title + '\n\n```\n' + detail.replaceAll('`', '\\u0060') + '\n```' : 'This run needs your approval.';
     const message = store.bridge.store.addMessage(chat.id, { role: 'assistant', text: prompt });
     const id = store.cards.attachToMessage(chat, message.id, card, 'agent-tool-' + randomUUID());
@@ -241,7 +257,7 @@ export class AgentRunner {
       const timer = setTimeout(cancel, 90_000);
       timer.unref?.();
       signal?.addEventListener('abort', cancel, { once: true });
-      store.toolApprovals.set(id, { job, resolve, cleanup () {
+      store.toolApprovals.set(id, { job, agentId: row.id, standing, resolve, cleanup () {
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
       } });

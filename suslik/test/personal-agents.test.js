@@ -895,6 +895,74 @@ for (const end of ['pause', 'finish', 'delete']) test('only an app tap can relea
   assert.equal((await runner.toolPolicy(payload)).allowed, false);
 });
 
+test('always allow is a per-agent owner grant that can be turned off', async t => {
+  const { openDb, Store } = await import('../src/db.js');
+  const { Bridge } = await import('../src/bridge.js');
+  const { Cards } = await import('../src/cards.js');
+  const { FakeOpenClaw } = await import('./fake-openclaw.js');
+  const { loadConfig } = await import('./test-config.js');
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config: loadConfig({ SUSLIK_SECRET_KEY: 'a'.repeat(64) }) });
+  const cards = new Cards({ store, bridge });
+  const agents = bridge.personalAgents = new PersonalAgents({ db, bridge, cards, zone: () => 'UTC', now: () => start });
+  const runner = bridge.agentRunner = new AgentRunner(agents, setup().oc, async () => {});
+  const { sessionKey, agentId } = await running({ agents, runner });
+  const { chatId } = agents.get(agentId).bundle.agent;
+  const ask = (name, params) => runner.toolPolicy({ sessionKey, name, detail: JSON.stringify(params) });
+  const last = () => [...agents.toolApprovals.keys()].at(-1);
+  const options = id => JSON.parse(cards.row(id).spec).options.map(o => o.id);
+  const tap = (id, option) => cards.answer(chatId, id, { action: 'option', option, clientId: id + option }, 1);
+
+  // Tools outside the grant never offer it, and a forged tap is refused.
+  const admin = ask('gateway', { action: 'restart' });
+  assert.deepEqual(options(last()), ['allow', 'deny']);
+  await assert.rejects(tap(last(), 'always'));
+  await tap(last(), 'deny');
+  assert.equal((await admin).allowed, false);
+
+  const first = ask('exec', { command: 'pwd' });
+  const firstId = last();
+  const second = ask('browser', { action: 'click' });
+  const mail = ask('gmail__send_email', { to: 'a@example.com' });
+  const mailId = last();
+  assert.deepEqual(options(firstId), ['allow', 'always', 'deny']);
+  await tap(firstId, 'always');
+  assert.equal((await first).allowed, true);
+  assert.equal((await second).allowed, true);
+  assert.ok(agents.toolApprovals.has(mailId));
+  await tap(mailId, 'deny');
+  assert.equal((await mail).allowed, false);
+
+  assert.equal((await ask('exec', { command: 'curl https://example.com; cat /home/node/.openclaw/workspace/a' })).allowed, true);
+  // A reassuring method name grants nothing.
+  const connector = ask('gmail__search_threads', {});
+  assert.deepEqual(options(last()), ['allow', 'deny']);
+  await tap(last(), 'deny');
+  assert.equal((await connector).allowed, false);
+  assert.equal((await runner.toolPolicy({ sessionKey, name: 'message', send: true })).allowed, false);
+  assert.equal((await ask('exec', { command: 'echo password' })).allowed, false);
+  for (const command of ['openclaw message send', 'docker ps', 'ssh host']) {
+    const asked = ask('exec', { command });
+    assert.deepEqual(options(last()), ['allow', 'deny']);
+    await tap(last(), 'deny');
+    assert.equal((await asked).allowed, false);
+  }
+
+  // The grant survives an approved edit, but not the owner's "Ask me again".
+  agents.command(agentId, 'edit', { goal: 'Another goal' });
+  const grant = agents.get(agentId).alwaysAllow;
+  assert.ok(grant);
+  await tap(grant, 'ask');
+  const again = ask('exec', { command: 'pwd' });
+  assert.deepEqual(options(last()), ['allow', 'always', 'deny']);
+  await tap(last(), 'always');
+  assert.equal((await again).allowed, true);
+  agents.command(agentId, 'stop');
+  assert.equal(agents.get(agentId).alwaysAllow, undefined);
+});
+
 test('saved galleries page by key, without leaking private links or repeating checks on unchanged results', async () => {
   const env = setup();
   const report = await running(env);
