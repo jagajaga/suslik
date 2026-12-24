@@ -63,7 +63,7 @@ test('only the owner gets graphs; other accounts and strangers do not reach grap
   const index = (await app.inject({ url: '/api/v1/graphs', headers: owner })).json();
   assert.equal(index.enabled, true);
   assert.equal(index.maxNodes, MAX_NODES);
-  assert.deepEqual(index.views, ['network', 'person', 'path', 'meetings', 'pulse', 'health', 'issues']);
+  assert.deepEqual(index.views, ['network', 'person', 'path', 'meetings', 'pulse', 'health', 'issues', 'cards']);
 });
 
 test('the graph index says enabled:false while the graph is off on this server', async () => {

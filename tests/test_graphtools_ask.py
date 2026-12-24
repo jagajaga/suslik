@@ -610,11 +610,30 @@ def test_cards_come_first_and_the_machine_made_sentences_are_left_out(asker, mon
     assert any(ln.startswith("- Rowing boat") for ln in asker.cards.about([1.0, 0.0], [], Emb()))
     assert asker.cards.about(None, ["shelf", "drum"])[0].startswith("- Round shed")    # the rarer word counts more
     # a question about a subject names all its cards
-    (folder / "many.json").write_text(json.dumps({"subject": "boxes", "cards": many[:12]}), "utf-8")
+    (folder / "many.json").write_text(json.dumps({"subject": "boxes", "cards": many[:20]}), "utf-8")
     named = asker.cards.about([0.0, 1.0], [], Emb())
-    assert all(any(f"Box {n}" in ln for ln in named) for n in range(12))
+    assert all(any(f"Box {n}" in ln for ln in named) for n in range(20))
     assert any(ln.startswith("- Also under boxes, NOW: ") for ln in named)
     (folder / "many.json").unlink()
     assert len(asker.cards.all()) == 3
     (folder / "things.json").write_text("{", "utf-8")
     assert len(asker.cards.all()) == 3                       # a half-written file leaves the last good set
+
+
+def test_the_apps_get_every_card_by_subject_with_a_link_to_each_message(tmp_path):
+    import cards
+    import graphs_api
+    e = {"file": "Telegram/Bo & Co/Bo.md", "when": "2024-02-02 09:00", "who": "Bo", "quote": "sold it"}
+    boat = {"name": "Boat", "also_called": ["Drum"], "status": "ended", "is": "Sold.", "since": "2020", "until": "2024",
+            "sure": "certain", "why": "He says so.", "evidence": [e]}
+    (tmp_path / "things.json").write_text(json.dumps({"subject": "vehicles", "cards": [
+        boat, {**boat, "name": "Bike", "status": "now", "until": ""}],
+        "not_his": [{"name": "Tram", "why": "The city's.", "evidence": []}]}), "utf-8")
+    view = cards.Cards(tmp_path).view()
+    [s] = view["subjects"]
+    assert (s["title"], s["now"], s["ended"], s["not_his"]) == ("Vehicles", 1, 1, 1)
+    assert [c["name"] for c in s["cards"]] == ["Bike", "Boat", "Tram"] and len({c["id"] for c in s["cards"]}) == 3
+    assert s["cards"][1]["quotes"] == [{"text": "sold it", "who": "Bo", "when": "2024-02-02 09:00",
+                                       "link": "suslik://note/Telegram/Bo%20%26%20Co/Bo.md"}]
+    assert (s["cards"][2]["text"], s["cards"][2]["status"], s["cards"][2]["why"]) == ("The city's.", "not_his", "")
+    assert "cards" in graphs_api.VIEWS and "cards" not in graphs_api.WARM_VIEWS

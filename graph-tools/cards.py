@@ -3,10 +3,12 @@
 original messages. `ask` shows the ones a question is about first. Files: SUMMARY_DIR/Cards/*.json in the vault."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+from urllib.parse import quote
 
-NEAREST = 10          # cards shown by meaning
+NEAREST = 14          # cards shown by meaning
 NOT_HIS = 3           # of these, at most so many that only look his
 SUBJECT = 4           # so many of the shown cards on one subject: the question is about it, and all its cards are named
 NAMED = 6             # and more that the question names
@@ -30,6 +32,19 @@ def line(card: dict) -> list[str]:
                   for e in (card.get("evidence") or [])[-QUOTES:]]
 
 
+def shown(card: dict) -> dict:
+    """One card for the apps: its words, and each message with the link that opens it."""
+    return {"id": hashlib.sha256(f"{card['subject']}\n{card['name']}".encode()).hexdigest()[:16],
+            "name": card["name"], "also": card.get("also_called") or [],
+            "status": card["status"] if "status" in card else "not_his",
+            "text": card.get("is") or card.get("why") or "", "since": card.get("since") or "",
+            "until": card.get("until") or "", "sure": card.get("sure") or "",
+            "why": card.get("why") or "" if "status" in card else "",
+            "quotes": [{"text": e["quote"], "who": e["who"], "when": e["when"],
+                        "link": "suslik://note/" + quote(e["file"].removesuffix(".md") + ".md")}
+                       for e in card.get("evidence") or []]}
+
+
 class Cards:
     def __init__(self, folder):
         self.folder = Path(folder)
@@ -47,6 +62,16 @@ class Cards:
                 return self._cards
             self._stamp, self._cards, self._vectors = stamp, cards, []
         return self._cards
+
+    def view(self) -> dict:
+        """Every card by subject, for the apps' Memory page: what holds now, then what ended, then what is not his."""
+        order = ("now", "ended", "not_his")
+        subjects: dict[str, list] = {}
+        for card in self.all():
+            subjects.setdefault(card["subject"], []).append(shown(card))
+        return {"view": "cards", "subjects": [
+            {"id": name, "title": name[:1].upper() + name[1:], **{s: sum(c["status"] == s for c in cards) for s in order},
+             "cards": sorted(cards, key=lambda c: order.index(c["status"]))} for name, cards in subjects.items()]}
 
     def about(self, question_vector, words: list[str], embedder=None) -> list[str]:
         """The lines of the cards nearest the question, those it names first."""
