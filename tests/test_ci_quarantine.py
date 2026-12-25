@@ -122,7 +122,7 @@ def test_check_exits_1_on_a_bad_list(tmp_path, monkeypatch):
     bad.write_text(entry_text([{k: v for k, v in GOOD.items() if k != "reason"}]), encoding="utf-8")
     monkeypatch.setattr(cq, "LIST", str(bad))
     assert cq.main(["check"]) == 1
-    bad.write_text(entry_text([GOOD]), encoding="utf-8")
+    bad.write_text(entry_text([dict(GOOD, since=dt.date.today().isoformat())]), encoding="utf-8")
     assert cq.main(["check"]) == 0
 
 
