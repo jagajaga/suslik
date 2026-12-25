@@ -14,6 +14,7 @@
 // (selfadmin/appops.py). Request bodies (a secret, a card) are never logged, cached or kept here; every accepted
 // change puts a notification with a card in the owner's inbox as a tripwire. Contract: docs/API.md "Secrets".
 import crypto from 'node:crypto';
+import { tapRequest } from './approvals.js';
 import fs from 'node:fs';
 
 export class SecretsError extends Error {
@@ -312,31 +313,13 @@ export class Secrets {
 
   async selfadmin () { return shapeSelfadmin(await this.get('/internal/v1/selfadmin')); }
 
-  /**
-   * What the assistant asks to do, as an Inbox item with a push that opens the page where he approves it with his
-   * fingerprint; gone from the Inbox once it is decided. `post(item)` → {id}, `dismiss(inboxId)`.
-   */
-  async announce ({ post, dismiss }) {
-    const v = await this.selfadmin();
-    if (!v.published) return;
-    this.announced ||= new Map();       // request id → its Inbox item's id
-    const waiting = new Set(v.pending.map((p) => p.id));
-    for (const [id, item] of this.announced) {
-      if (waiting.has(id)) continue;
-      this.announced.delete(id);
-      await dismiss(item);
-    }
-    for (const p of v.pending) {
-      if (this.announced.has(p.id) || !(p.expires > this.now() / 1000)) continue;
-      const s = p.summary || {};
-      const change = [s.title, s.diffstat && `${s.diffstat} lines`, s.tests && `tests ${s.tests}`].filter(Boolean).join(' · ');
-      const r = await post({
-        title: p.verb === 'code.apply' && s.title ? `Approve: ${s.title}`.slice(0, 200) : `Approve: ${p.sentence || p.verb}`.slice(0, 200),
-        body: [change, p.reason && `The assistant says: ${String(p.reason).slice(0, 300)}`, 'Open it to approve or deny it under Self-administration.'].filter(Boolean).join('\n\n'),
-        kind: 'security', priority: 'high', target: 'suslik://settings/secrets', dedupeKey: `selfadmin-${p.id.slice(0, 8)}`, expiresAt: p.expires,
-      });
-      this.announced.set(p.id, r.id);
-    }
+  /** A tap on an approval (approvals.js), unsigned: → { id, state: 'waiting' }. */
+  async tap (device, op, args) {
+    this.limit('writes');
+    const { id, body } = tapRequest(device, op, args, this.now());
+    const sent = await this.panel.call('/internal/v1/requests', { method: 'POST', body });
+    if (sent.status !== 202) throw new SecretsError(502, 'panel_error', String(sent.json?.error || 'The server did not take it'));
+    return { id, state: 'waiting' };
   }
 
   async file (id, what) {

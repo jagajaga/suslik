@@ -87,7 +87,7 @@ class Ops:
 
     def ask(self, text: str, buttons: list[tuple[str, str]], photo: str | None = None) -> bool:
         """A request for his approval. A panel only this machine can open is no use as a link on his phone: then the
-        message says where the app has it (the gateway puts it in his Inbox, secrets.js announce)."""
+        message says where the app has it (the gateway puts it in his Inbox, suslik/src/approvals.js)."""
         if execute.panel_url().startswith("http://127.0.0.1"):
             text, buttons = text + "\nApprove or deny it in the Suslik app: it is in your Inbox.", []
         return self.notify(text, buttons, photo=photo)

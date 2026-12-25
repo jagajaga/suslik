@@ -277,3 +277,28 @@ def test_connector_changes_refuse_odd_arguments(app):
                      ("connector.approve", {"id": PROPOSAL, "digest": DIGEST, "secretHash": "nothex"})):
         res = app.send(op, args)
         assert not res["ok"] and "connector" not in res, (op, args)
+
+
+def test_a_tap_in_the_inbox_approves_only_what_the_list_allows_and_only_over_the_panel(env):  # noqa: F811
+    app = Phone(env)
+    rid, res = send(env, "job.run", {"name": "health-summary"})
+    assert res["state"] == "pending"
+    digest = store.load_record(rid)["digest"]
+
+    def tap(channel, args, op="approval.tap"):
+        name, req = app.request(op, args, signed=False)
+        payload = json.loads(req["payload"])
+        req["payload"] = json.dumps({**payload, "device": 7})
+        return appops.handle(env, name + ".json", json.dumps(req).encode(), channel)
+
+    good = {"id": rid, "digest": digest}
+    assert not tap("gateway", good)["ok"], "a file in the gateway's own directory is not enough"
+    assert not tap("panel", {"id": rid, "digest": "0" * len(digest)})["ok"], "not the request he was shown"
+    assert not tap("panel", good, op="approval.approve")["ok"] and not tap("panel", good, op="approval.always")["ok"]
+    assert store.load_record(rid)["state"] == "pending"
+    rec = store.load_record(rid)
+    store.save_record({**rec, "verb": "purchase.confirm"})
+    assert "fingerprint" in tap("panel", good)["message"]
+    store.save_record(rec)
+    assert tap("panel", good)["ok"] and store.load_record(rid)["state"] == "done"
+    assert not appops.TAP & {"purchase.confirm", "pay.fill", "pay.summary", "pay.settings", "login", "policy.set"}
