@@ -176,6 +176,13 @@ bridge.personalAgents = new PersonalAgents({ db, bridge, cards, zone: () => owne
 const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, ownerZone, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
+if (secrets.enabled) {
+  const announce = async () => {
+    await secrets.announce({ post: (item) => notify(1, item), dismiss: (id) => inbox.dismiss(1, id) }).catch((e) => log(`approvals: ${e.message}`));
+    setTimeout(announce, 10_000).unref();
+  };
+  setTimeout(announce, 10_000).unref();
+}
 const internal = buildInternalServer({ auth, bridge, pairing, setupLinks, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
 
 bridge.normalizeStored();

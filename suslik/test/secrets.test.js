@@ -297,3 +297,22 @@ test('this server reads no file but the panel token: not secrets.env, not the pa
     assert.ok(!/['"`][^'"`\n]*(secrets\.env|staged\.json|app-staged-secrets|secrets-panel\/data)/.test(src), `${f} opens a secrets file`);
   }
 });
+
+test('a waiting request becomes one Inbox item that opens the approval page, and leaves when it is decided', async () => {
+  const p = { id: '0ff7e796b60aed74af4c', verb: 'code.apply', sentence: 'add a change', reason: 'You asked', expires: 2000, summary: { title: 'store naps', diffstat: '+78 -0', tests: 'passed' } };
+  let pending = [p, { ...p, id: 'aaaaaaaaaaaaaaaaaaaa', expires: 900 }];
+  const secrets = new Secrets({ panel: { enabled: true, call: async () => ({ status: 200, json: { published: true, pending } }) }, now: () => 1000_000 });
+  const posted = [];
+  const gone = [];
+  const run = () => secrets.announce({ post: async (item) => { posted.push(item); return { id: 'n1' }; }, dismiss: async (id) => { gone.push(id); } });
+  await run();
+  await run();
+  assert.equal(posted.length, 1, 'once, and never an expired one');
+  assert.equal(posted[0].title, 'Approve: store naps');
+  assert.equal(posted[0].target, 'suslik://settings/secrets');
+  assert.equal(posted[0].expiresAt, 2000);
+  assert.match(posted[0].body, /\+78 -0 lines · tests passed[\s\S]*You asked/);
+  pending = [];
+  await run();
+  assert.deepEqual(gone, ['n1']);
+});
