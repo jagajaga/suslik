@@ -13,6 +13,8 @@ import crypto from 'node:crypto';
 export const KEY = 'approval:';
 export const TAP = new Set(['code.apply', 'job.run', 'restart', 'module.set', 'skill.set', 'setting.set', 'undo', 'update.apply', 'module.update',
   'module.restart', 'module.recreate', 'module.switch', 'module.rollback']);
+const YES = { id: 'approve', label: 'Approve' };
+const NO = { id: 'deny', label: 'Deny' };
 const POLL_MS = 1000;
 const DONE_WAIT_MS = 20 * 60_000;       // a change can rebuild an image
 
@@ -58,10 +60,9 @@ export class Approvals {
       const change = [s.diffstat && `${s.diffstat} lines`, s.tests && `tests ${s.tests}`].filter(Boolean).join(', ');
       const body = [p.reason && `The assistant says: ${String(p.reason).slice(0, 300)}`, change && upper(change)].filter(Boolean).join('\n\n');
       const tap = TAP.has(p.verb);
-      const options = [{ id: 'approve', label: 'Approve', style: 'primary' }, { id: 'deny', label: 'Deny' }];
       const r = await this.notify(1, {
         title, body, kind: 'approval', priority: 'high', dedupeKey: KEY + p.id, expiresAt: p.expires,
-        ...(tap ? { actions: options.map(({ id, label }) => ({ id, label })), card: { kind: 'buttons', title, text: change ? upper(change) : undefined, options } }
+        ...(tap ? { actions: [YES, NO], card: { kind: 'buttons', title, text: change ? upper(change) : undefined, options: [{ ...YES, style: 'primary' }, NO] } }
           : { target: 'suslik://settings/secrets' }),
       });
       this.waiting.set(p.id, { item: r.id, digest: p.digest, title, tap });
@@ -94,11 +95,11 @@ export class Approvals {
         out = await this.secrets.state(r.id).catch(() => out);
       }
       text = out.state !== 'done' ? `⏳ Still working: ${ask.title}` : !out.ok ? `⚠️ Not done: ${ask.title}\n\n${out.message}`
-        : option === 'approve' ? `✅ Done: ${ask.title}` : '';
+        : option === 'approve' ? `✅ ${ask.title.replace(/^Install: /, 'Installed: ')}` : '';
       if (out.state === 'done' && !out.ok) this.decided.delete(ask.id);          // still waiting there? then it is asked again
     } catch (e) {
       this.log(`approvals: ${ask.id.slice(0, 8)} ${option}: ${e.message}`);
-      text = `⚠️ Not done: ${ask.title}\n\n${e.message}`;
+      text = `⚠️ Not done: ${ask.title}\n\nYour server did not take the answer. I will ask you again in a moment.`;
       this.decided.delete(ask.id);
     }
     this.log(`approvals: ${ask.id.slice(0, 8)} ${option} device=${device.id}`);

@@ -71,7 +71,7 @@ test('the push has Approve and Deny on it; one tap approves exactly what was sho
   assert.equal(r.statusCode, 200, r.body);
   await until(() => s.pushed.length === 2);
   assert.deepEqual(s.host.taken.map((t) => [t.op, t.args]), [['approval.tap', { id: ID, digest: 'd'.repeat(24) }]]);
-  assert.equal(s.pushed[1].title, '✅ Done: Install: Store naps');
+  assert.equal(s.pushed[1].title, '✅ Installed: Store naps');
   assert.equal(s.inbox.list(1).items.some((i) => i.id === item.id), false, 'off the Inbox');
   assert.equal(sends(s.oc), 0, 'the assistant gets no turn for it');
   await s.poll();

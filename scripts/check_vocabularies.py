@@ -72,6 +72,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/ai-control.js", "registerAiControl"): "public operations on the owner socket, excludes ticket issuance",
     ("suslik/assets/ai-control.js", "names"): "account mode ids mapped to labels on the owner page",
     ("suslik/assets/ai-control.js", "labels"): "global account mode ids mapped to setup option labels",
+    ("suslik/src/approvals.js", "YES"): "the id and label of the Approve button",
+    ("suslik/src/approvals.js", "NO"): "the id and label of the Deny button",
     ("suslik/src/agent-runner.js", "STANDING_TOOLS"): "OpenClaw tool ids the owner's standing grant for an agent covers",
     ("suslik/src/agent-runner.js", "ASK_COMMAND"): "executable names in a shell command that keep asking the owner (not natural-language matching)",
     ("suslik/src/personal-agents.js", "card.options"): "button id and label shown to the owner",
