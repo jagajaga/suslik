@@ -217,7 +217,8 @@ and is listed with a Revoke button on the same page (`scripts/selfadmin grants |
    update waits for, made on that release instead;
 3. runs the tests for the touched areas plus the guard, stack and manifest tests **in a
    container with no network, the clone read-only, no secrets, no capabilities** - because at
-   this point the patch, tests included, is unreviewed text from the assistant;
+   this point the patch, tests included, is unreviewed text from the assistant. A test that also
+   fails on your code without the patch is left out and named in the result;
 4. returns files, diffstat, test result and risk notes, and publishes the diff for the panel.
 
 Nothing live has changed. `code.apply <proposal>` then asks you, showing that summary and a
@@ -322,7 +323,7 @@ Settings (`config/instance.env`; none can be changed by the assistant):
 | `SELFADMIN_SELF_UPDATE` | `on` | `off` refuses `openclaw.update` (the gateway updating itself on your word) |
 | `SELFADMIN_CODE` | `on` | `off` refuses code proposals |
 | `SECRETS_PANEL_URL` | derived from `DOMAIN` | where the panel is reached |
-| `SELFADMIN_TEST_IMAGE`, `SELFADMIN_TEST_DEPS` | `mybot/scheduler:latest`; the checkout's `.venv` site-packages | what the sandboxed tests run in. Without them a proposal is reported as untested and cannot be applied |
+| `SELFADMIN_TEST_IMAGE`, `SELFADMIN_TEST_DEPS` | `mybot/scheduler:latest`; the checkout's `.venv` site-packages, else the service's own copy | what the sandboxed tests run in. The service installs its own copy once, from the hashed locks of the live checkout. When that fails, a proposal is reported as untested and cannot be applied |
 
 ## Limits you should know
 
