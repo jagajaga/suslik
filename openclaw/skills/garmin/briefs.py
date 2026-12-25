@@ -18,6 +18,7 @@ ANALYSIS DISCIPLINE:
 - Distinguish accumulation metrics (steps, active kcal, sedentary seconds, intensity minutes) from point-in-time metrics (RHR, HRV, sleep score, weight, body battery latest). Never compare partial-day accumulations to full-day historical averages without noting the comparison is incomplete.
 - Recovery dips the day after hard training are expected, not a crisis. Frame them as planned recovery unless they persist.
 - Be specific with numbers and trends from the actual data. No generic advice.
+- SLEEP_DATA is the night only. Daytime naps are listed separately under NAPS: add them when you judge total sleep and recovery (state night and naps separately, e.g. "5 h 49 min at night + 40 min nap"), and never call a day short on sleep without checking NAPS.
 
 OUTPUT:
 - Format for the Suslik app (plain markdown). 350-500 words.
