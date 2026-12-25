@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { addSolveCaptcha, launched } from '../docs/examples/owner-modules/camoucat/image/captcha.js';
@@ -102,4 +102,11 @@ test('a second call while one is solving is refused', async (t) => {
 
 test('a server without the tools it follows is refused at the start', () => {
   assert.throws(() => addSolveCaptcha({ _registeredTools: {} }, {}), /no session_open tool/);
+});
+
+test('the container has 2 GB for each browser the server lets open', () => {
+  const module = JSON.parse(readFileSync(new URL('../docs/examples/owner-modules/camoucat/module.json', import.meta.url), 'utf8'));
+  const server = readFileSync(new URL('../docs/examples/owner-modules/camoucat/image/server.js', import.meta.url), 'utf8');
+  const browsers = Number(/const MAX_BROWSERS = (\d+);/.exec(server)[1]);
+  assert.ok(parseInt(module.containers[0].memory, 10) >= 2 * browsers, `${module.containers[0].memory} for ${browsers} browsers`);
 });

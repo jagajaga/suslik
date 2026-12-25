@@ -13,7 +13,7 @@
                  {"source": "captcha-key", "target": "/run/captcha-key", "readOnly": true}],
       "exitNode": true,
       "user": "1000:1000",
-      "memory": "3g",
+      "memory": "6g",
       "shm": "512m",
       "pids": 1024
     }

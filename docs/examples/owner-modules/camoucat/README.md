@@ -73,6 +73,9 @@ It does not solve every captcha.
 
 - Every session is a new identity with no cookies: sign-ins are not kept. Three browsers can be open at once, and those
   of a client idle for 30 minutes are closed.
+- One browser takes about 1 GB before it opens a heavy page, and a tab can grow with every page it visits on one site
+  (85 MB a page on parisattitude.com, not given back until the browser closes). So `memory` is 2 GB for each of the
+  three browsers. With 3 GB, three at once stopped the whole server answering, and its liveness check restarted it.
 - The browser has no window, so `hand_off` (a person takes over) is hidden from the assistant.
 - WebRTC and HTTP/3 have no UDP: the relay carries TCP only.
 - A server without a graphics card is recognisable to some sites. Camoucat does not pass every check.
