@@ -113,6 +113,7 @@ def cmd_day(a) -> None:
     out["activities"] = [dict(zip(("name", "type", "distance_m", "duration_s", "calories", "avg_hr", "max_hr", "training_effect"), r))
                          for r in c.execute("SELECT name, type_key, distance_m, duration_s, calories, avg_hr, max_hr, training_effect "
                                             "FROM activities WHERE date = ? ORDER BY activity_id", (d,))]
+    out["naps"] = gm.naps_for(c, [d])     # daytime sleep on this date; sleep_data is the night only
     print(json.dumps({"date": d, **out}, ensure_ascii=False, indent=1))
 
 

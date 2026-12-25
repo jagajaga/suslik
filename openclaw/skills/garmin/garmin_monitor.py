@@ -171,6 +171,20 @@ def init_db(db_path):
         )
     """)
 
+    # Daytime naps: one row per nap, filed under the nap's own calendar date; and the days Garmin was asked about.
+    cur.execute("CREATE TABLE IF NOT EXISTS naps_asked (date TEXT PRIMARY KEY, naps INTEGER, fields TEXT, asked_at TEXT)")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sleep_naps (
+            date        TEXT NOT NULL,
+            nap_start   TEXT NOT NULL,
+            nap_end     TEXT,
+            nap_min     REAL,
+            feedback    TEXT,
+            fetched_at  TEXT,
+            PRIMARY KEY (date, nap_start)
+        )
+    """)
+
     con.commit()
     con.close()
     log.info("Database initialised at %s", db_path)
@@ -287,6 +301,7 @@ def _mass_kg(val):
 
 
 def fetch_sleep(client: Garmin, date_str: str, con: sqlite3.Connection):
+    fetch_naps(client, date_str, con)
     data = safe_call(client.get_sleep_data, date_str)
     if not data:
         return
@@ -316,6 +331,76 @@ def fetch_sleep(client: Garmin, date_str: str, con: sqlite3.Connection):
     ))
     con.commit()
     log.info("Saved sleep data for %s", date_str)
+
+
+def _nap_time(n: dict, which: str) -> str | None:
+    """A nap's start or end ("start"/"end") as local ISO time: Garmin sends it local, or GMT with an offset, as text or
+    in milliseconds."""
+    keys = {k.lower(): v for k, v in n.items() if which in k.lower() and v is not None}
+    local = next((v for k, v in keys.items() if "local" in k), None)
+    value = local if local is not None else next((v for k, v in keys.items() if "gmt" in k), None)
+    if value is None:
+        return None
+    try:
+        t = (datetime(1970, 1, 1) + timedelta(milliseconds=value) if isinstance(value, (int, float))
+             else datetime.fromisoformat(str(value).replace("Z", "").split(".")[0]))
+    except (ValueError, OverflowError):
+        return None
+    offset = next((v for k, v in keys.items() if "offset" in k and isinstance(v, (int, float))), 0)
+    if local is None and offset:
+        unit = 1 if abs(offset) >= 100_000 else 1000 if abs(offset) >= 900 else 60_000        # ms, seconds or minutes
+        t += timedelta(milliseconds=offset * unit)
+    return t.isoformat(timespec="seconds")
+
+
+def save_naps(naps, con: sqlite3.Connection, date_str: str) -> int:
+    """Store what Garmin's naps call returned for a day. Returns how many. The day is noted as asked, with the fields'
+    names, so a change of Garmin's shows as naps counted but not stored."""
+    if isinstance(naps, dict):
+        naps = next((v for v in naps.values() if isinstance(v, list)), [])
+    naps = [n for n in naps or [] if isinstance(n, dict)]
+    now, saved = datetime.now().isoformat(), 0
+    for n in naps:
+        start, end = _nap_time(n, "start"), _nap_time(n, "end")
+        if not start:
+            continue
+        secs = n.get("napTimeSec")
+        minutes = (secs / 60 if isinstance(secs, (int, float)) else
+                   (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 60 if end else None)
+        con.execute("INSERT OR REPLACE INTO sleep_naps VALUES (?,?,?,?,?,?)",
+                    (n.get("calendarDate") or start[:10], start, end or "", minutes, n.get("napFeedback"), now))
+        saved += 1
+    con.execute("INSERT OR REPLACE INTO naps_asked VALUES (?,?,?,?)",
+                (date_str, len(naps), ",".join(sorted(naps[0])) if naps else "", now))
+    con.commit()
+    return saved
+
+
+def fetch_naps(client: Garmin, date_str: str, con: sqlite3.Connection):
+    """Naps have a call of their own: the night's answer does not have them."""
+    naps = safe_call(client.get_naps, date_str)
+    if naps is not None:
+        save_naps(naps, con, date_str)
+
+
+def backfill_naps(client: Garmin, con: sqlite3.Connection, days: int = 30):
+    """The last days never asked for naps, once each."""
+    asked = {r[0] for r in con.execute("SELECT date FROM naps_asked")}
+    for i in range(days, 0, -1):
+        d = (datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d")
+        if d not in asked:
+            fetch_naps(client, d, con)
+
+
+def naps_for(con: sqlite3.Connection, dates) -> list:
+    """Naps on the given dates, oldest first; [] when the table does not exist yet."""
+    dates = list(dates)
+    try:
+        rows = con.execute(f"SELECT date, nap_start, nap_end, nap_min FROM sleep_naps WHERE date IN ({','.join('?' * len(dates))}) "
+                           "ORDER BY nap_start", dates).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [{"date": d, "start": s, "end": e, "minutes": round(m) if m is not None else None} for d, s, e, m in rows]
 
 
 def _safe_div(val, divisor):
@@ -701,6 +786,10 @@ def analyse_and_recommend(con: sqlite3.Connection, today: str) -> str:
         snap.append(f"👣 {ds['total_steps']:,} steps ({int(ds['total_steps']/goal*100)}%)")
     if sl.get("total_sleep_min"):
         snap.append(f"🛏 {sl['total_sleep_min']/60:.1f}h sleep (score: {sl.get('sleep_score', '?')})")
+    _naps = naps_for(con, (yesterday, today))
+    _nap_total = sum(n["minutes"] or 0 for n in _naps)
+    if _nap_total:
+        snap.append(f"😴 +{_nap_total:.0f} min nap{'s' if len(_naps) > 1 else ''} (24h)")
     if ds.get("resting_hr"):
         snap.append(f"❤️ RHR {ds['resting_hr']} bpm {trend_arrow(rhr_vals)}")
     if ds.get("max_hr"):
@@ -1094,6 +1183,7 @@ def analyse_and_recommend(con: sqlite3.Connection, today: str) -> str:
 
 def backfill(client: Garmin, con: sqlite3.Connection, days: int = 365):
     """Backfill last N days of data to bootstrap trend analysis."""
+    backfill_naps(client, con)
     today = datetime.now()
     for i in range(days, 0, -1):
         d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
@@ -1151,6 +1241,14 @@ def build_ai_context(con: sqlite3.Connection, today: str) -> str:
         cols = [d[0] for d in cur.description]
         acts = [{c: v for c, v in zip(cols, r) if v is not None} for r in rows]
         parts.append(f"=== ACTIVITIES (last 24h) ===\n{json.dumps(acts, indent=2)}")
+
+    # Daytime naps — not part of SLEEP_DATA (that is the night only)
+    naps = naps_for(con, (yesterday, today))
+    if naps:
+        parts.append("=== NAPS (daytime sleep, last 24h; NOT included in SLEEP_DATA totals) ===\n" + json.dumps(naps, indent=2))
+    week_naps = naps_for(con, [(datetime.strptime(today, '%Y-%m-%d') - timedelta(days=i)).strftime('%Y-%m-%d') for i in range(7)])
+    if week_naps:
+        parts.append("=== NAPS (last 7 days) ===\n" + json.dumps(week_naps, indent=2))
 
     # 7-day history (compact)
     for table, key_cols in [
