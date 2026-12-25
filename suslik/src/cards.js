@@ -617,15 +617,15 @@ export class Cards {
   }
 
   /** The app's answer. */
-  async answer (chatId, cardId, body, userId) {
+  async answer (chatId, cardId, body, userId, device = null) {
     const chat = this.bridge.requireChat(chatId, userId);
     const c = this.row(cardId);
     if (!c || c.chat_id !== chat.id || c.message_id == null) throw new CardError(404, 'No such card');
     const clientId = String(body?.clientId || '').slice(0, 64) || null;
-    return this.settle(c, body, { via: 'app', clientId });
+    return this.settle(c, body, { via: 'app', clientId, device });
   }
 
-  async settle (c, body, { via, clientId = null }) {
+  async settle (c, body, { via, clientId = null, device = null }) {
     const card = JSON.parse(c.spec);
     if (c.state !== 'open') {
       if (clientId && c.answer_client_id === clientId) return this.result(c.id);
@@ -636,6 +636,11 @@ export class Cards {
     const toolRequest = c.tool_call_id?.startsWith('inbox:agent-tool-');
     const approval = toolRequest && this.bridge.personalAgents?.toolApprovals?.get(c.id);
     if (toolRequest && (!approval || via !== 'app' || c.user_id !== 1)) throw new CardError(409, 'This approval is unavailable');
+    // One of the server's own requests (approvals.js): only his signed-in device decides, and the bot gets no turn.
+    const item = c.tool_call_id?.startsWith('inbox:') ? c.tool_call_id.slice(6) : '';
+    const own = !!item && !!this.approvals?.is(item);
+    const ask = own && this.approvals.open(item);
+    if (own && (!ask || via !== 'app' || !device || c.user_id !== 1)) throw new CardError(409, 'This request is no longer waiting');
     this.bridge.personalAgents?.beforeAnswer?.(c.id, a);
     a.summary = answerSummary(card, a);
     a.at = nowSec();
@@ -649,7 +654,8 @@ export class Cards {
       if (a.option === 'always') this.bridge.personalAgents.allowAlways(approval.agentId, approval.name);
       approval.resolve(a.option === 'allow' || a.option === 'always');
     }
-    const handled = approval || this.bridge.personalAgents?.answer(c.id, a);
+    if (ask) this.approvals.decide(ask, a.option, device, c.chat_id).catch((e) => this.log(`approvals: ${e.message}`));
+    const handled = approval || ask || this.bridge.personalAgents?.answer(c.id, a);
     const preparation = handled ? false : this.bridge.personalAgents?.preparation(c.id, c.chat_id, a);
     if (preparation === false) {
       // The app expects an answer bubble even when no bot turn should follow.

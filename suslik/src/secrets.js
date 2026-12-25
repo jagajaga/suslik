@@ -14,6 +14,7 @@
 // (selfadmin/appops.py). Request bodies (a secret, a card) are never logged, cached or kept here; every accepted
 // change puts a notification with a card in the owner's inbox as a tripwire. Contract: docs/API.md "Secrets".
 import crypto from 'node:crypto';
+import { tapRequest } from './approvals.js';
 import fs from 'node:fs';
 
 export class SecretsError extends Error {
@@ -311,6 +312,15 @@ export class Secrets {
   async payments () { return shapePayments(await this.get('/internal/v1/payments')); }
 
   async selfadmin () { return shapeSelfadmin(await this.get('/internal/v1/selfadmin')); }
+
+  /** A tap on an approval (approvals.js), unsigned: → { id, state: 'waiting' }. */
+  async tap (device, op, args) {
+    this.limit('writes');
+    const { id, body } = tapRequest(device, op, args, this.now());
+    const sent = await this.panel.call('/internal/v1/requests', { method: 'POST', body });
+    if (sent.status !== 202) throw new SecretsError(502, 'panel_error', String(sent.json?.error || 'The server did not take it'));
+    return { id, state: 'waiting' };
+  }
 
   async file (id, what) {
     if (!PENDING_ID.test(String(id))) throw new SecretsError(404, 'not_found', 'No such request');

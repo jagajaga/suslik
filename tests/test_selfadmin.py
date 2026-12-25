@@ -1009,6 +1009,18 @@ def test_a_copy_keeps_its_own_git_objects(env, monkeypatch, tmp_path):
     assert not (tmp_path / "lost").exists() and any((copy / ".git" / "objects").glob("??/*"))
 
 
+def test_a_request_never_sends_a_link_only_the_server_can_open(env, monkeypatch):
+    sent = []
+    ops = opsmod.Ops(host=env.host) if hasattr(env, "host") else opsmod.Ops()
+    monkeypatch.setattr(ops, "notify", lambda text, buttons, photo=None: sent.append((text, buttons)))
+    monkeypatch.setattr(execute, "panel_url", lambda: "http://127.0.0.1:8080/secure/secrets")
+    ops.ask("May I?", [("Approve", "http://127.0.0.1:8080/x")])
+    monkeypatch.setattr(execute, "panel_url", lambda: "https://bot.example.com/secure/secrets")
+    ops.ask("May I?", [("Approve", "https://bot.example.com/x")])
+    assert "127.0.0.1" not in sent[0][0] and "Inbox" in sent[0][0] and sent[0][1] == []
+    assert sent[1] == ("May I?", [("Approve", "https://bot.example.com/x")])
+
+
 class FakeOps:
     """Runs git for real and answers docker with `docker(argv) -> (rc, output)`."""
 

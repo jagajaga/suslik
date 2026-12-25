@@ -753,6 +753,10 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       const { item, chat } = await inboxChat(req);
       const action = item.actions.find((a) => a.id === String((req.body || {}).actionId ?? ''));
       if (!action) throw new InboxError(400, 'unknown action');
+      if (bridge.cards?.approvals?.is(item.id)) {
+        const card = bridge.cards.approvals.cardOf(item.id);
+        return bridge.cards.answer(chat.id, card?.id, { clientId: `approval-${item.id}`, action: 'option', option: action.id }, req.device.user_id, { id: req.device.id, name: req.device.name });
+      }
       return bridge.sendText(chat.id, { clientId: `inbox-action-${crypto.randomUUID()}`, text: `[action: ${action.label}]` }, req.device.user_id);
     });
 
@@ -860,7 +864,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.post('/api/v1/chats/:id/cards/:cardId/answer', async (req, reply) => {
       if (!bridge.cards) throw new BridgeError(501, 'Cards are not enabled');
       try {
-        return await bridge.cards.answer(req.params.id, req.params.cardId, req.body || {}, req.device.user_id);
+        return await bridge.cards.answer(req.params.id, req.params.cardId, req.body || {}, req.device.user_id, { id: req.device.id, name: req.device.name });
       } catch (e) {
         if (e?.status === 409 && e.card) return reply.code(409).send({ error: e.message, card: e.card });
         throw e;
@@ -1204,7 +1208,10 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     return ownerZone.json();
   });
   // The owner's notifications (the bot is his). Bigger body than the rest: a 20 000-character body and a full card.
-  app.post('/internal/notify', { bodyLimit: 256 * 1024 }, async (req) => botNotify({ inbox, bridge, deliver, log }, 1, req.body));
+  app.post('/internal/notify', { bodyLimit: 256 * 1024 }, async (req) => {
+    if (/^approval:/.test(String(req.body?.dedupeKey ?? ''))) throw new InboxError(400, 'this dedupe key is the server\'s own');
+    return botNotify({ inbox, bridge, deliver, log }, 1, req.body);
+  });
   // The assistant proposes connectors (never approves one: no such route here); the owner gets an Inbox item.
   registerBotConnectors(app, connectors, (body) => botNotify({ inbox, bridge, deliver, log }, 1, body));
   // suslik-cards plugin: the bot's suslik_card tool, and taps on a card's Telegram copy.
