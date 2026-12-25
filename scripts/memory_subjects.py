@@ -45,7 +45,7 @@ STILL = 3 * 3600                   # seconds without news of any size: the impor
 FIND = """Work out the subjects of {owner}'s life: the parts it really divides into, under which he will look things up. Today is {today}.
 
 - They come from his memory, not from a usual list. A subject is there because he lives it: he keeps writing about it, spends time or money on it, or people and decisions hang on it.
-- Call each what it is to him. Something big enough to stand alone, such as one company, one place or one sport, is a subject of its own, under its own name.
+- Call each what it is to him, in plain English as the cards are, whatever language he writes in. Something big enough to stand alone, such as one company, one place or one sport, is a subject of its own, under its own name.
 - He must be able to tell at once where a thing is. Two subjects that would share most of their things are one. One that would hold far more than the others is several. One with next to nothing belongs to its neighbour.
 - Together they cover his life, also what has no card yet: the cards so far were made for a few subjects only, so a part of his life can be missing from them altogether. Look for such parts on purpose, and search before you leave one out.
 - What is long over is no subject of its own, unless it still matters to him.
