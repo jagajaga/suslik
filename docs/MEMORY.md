@@ -224,10 +224,17 @@ are worked out the other way round: one per real thing (a car, a home, a job, a 
 - The subjects are not a fixed list. `scripts/memory_subjects.py` shows one reader where the owner writes, a spread of
   what he wrote over the years and every card there is; it names the subjects of his life and gives each card its place.
   Code checks that no card is left out. `--install` puts the result in place and keeps the cards as they were.
+- Nobody has to start it: `memory-cards.sh first` looks every hour, and makes the first cards once no more messages are
+  coming in (3 hours without growth). When a new source brings far more messages than the cards were made from, it works
+  the subjects and cards out again, from the ones there are. A run that stops, also at the weekly cap, goes on later.
+- What proves nothing is worked out too (`scripts/memory_sources.py`): an assistant's own messages, and folders of notes
+  a machine made up from other notes. `MEMORY_CARDS_SKIP` and `MEMORY_CARDS_MACHINES` can name more.
 - For each subject a reader gets two read-only tools over the vault, search and read (`scripts/memory_cards.py`). It
   follows each thing through all the years and saves cards: what it is, now or ended, since, until, how sure, why.
 - Code checks that every quoted message is in the file, by that sender, on that day. A card that fails is sent back.
-- A second reader gets the cards and tries to prove each one wrong before they are kept.
+- Every new or changed card is then checked (`scripts/memory_check.py`): a reader who sees only what it says, not why,
+  looks it up in the messages. What it finds wrong goes to another reader, who decides who is right and corrects the card.
+  `checked` is the day a card passed; a changed card has none until it is checked again.
 - `Cards/Answers.md` holds what the owner said when asked.
 - `memory-cards.sh` does that daily: every message that is new since the last run goes to one reader with all the cards,
   and it saves only what changed. When something new starts in his life it opens a new subject. The cards as they were stay in `$MYBOT_STATE_DIR/memory-cards/before/`.

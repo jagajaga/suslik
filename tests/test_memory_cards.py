@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import memory_cards as mc  # noqa: E402
 import memory_cards_daily as daily  # noqa: E402
+import memory_check as check  # noqa: E402
+import memory_sources as sources  # noqa: E402
 import memory_subjects as ms  # noqa: E402
 
 CHAT = """---
@@ -280,7 +282,7 @@ def test_a_dropped_card_must_live_on_in_another():
         assert ms.lost(old, {**change, "drop": [{"name": "Badger", "same_as": same_as}]})
 
 
-def test_subjects_are_worked_out_filled_doubted_and_put_in_place(vault, tmp_path):
+def test_subjects_are_worked_out_filled_and_put_in_place(vault, tmp_path):
     folder, out, state_dir = tmp_path / "Cards", tmp_path / "out", tmp_path / "state"
     old = {"subject": "things", "cards": [card(quote("I named mine Badger")), {**card(quote("I named mine Badger")), "name": "Boat"}],
            "not_his": []}
@@ -294,8 +296,6 @@ def test_subjects_are_worked_out_filled_doubted_and_put_in_place(vault, tmp_path
         asked.append(task)
         if "save_subjects" in task:
             content = call("save_subjects", subjects=found, places=[{"card": 1, "subject": "cars"}, {"card": 2, "subject": "sea"}])
-        elif "Another reader" in task:                      # the second reader finds the new card is not his
-            content = call("save_cards", **{**nothing, "not_his": [{"name": "Volvo", "why": "Bo's", "evidence": []}]})
         elif "Badger, a car" in task:
             content = call("save_cards", **{**nothing, "cards": [{**card(quote("I named mine Badger")), "name": "Volvo"}]})
         else:
@@ -305,11 +305,126 @@ def test_subjects_are_worked_out_filled_doubted_and_put_in_place(vault, tmp_path
         ms.work_out(vault, folder, out, "Ann Owner", send, lambda name: None)
     done = ms.work_out(vault, folder, out, "Ann Owner", None, lambda name: ms.one(vault, out, "Ann Owner", send, name))
     assert [(d["title"], [c["name"] for c in d["cards"]], [c["name"] for c in d["not_his"]]) for d in done] == [
-        ("Cars", ["Badger, a car"], ["Volvo"]), ("The sea", ["Boat"], [])]
-    assert len(asked) == 4, "a subject nobody changed is not doubted"
+        ("Cars", ["Badger, a car", "Volvo"], []), ("The sea", ["Boat"], [])]
+    assert len(asked) == 3
     assert json.loads((folder / "things.json").read_text()) == old, "nothing is in place yet"
     ms.work_out(vault, folder, out, "Ann Owner", None, None)      # done: nobody is asked again
     assert ms.install(folder, out, state_dir) == 2
     assert {f.name: json.loads(f.read_text())["order"] for f in folder.glob("*.json")} == {"cars.json": 1, "sea.json": 2}
     [kept] = (state_dir / "before").glob("*/things.json")
     assert json.loads(kept.read_text()) == old
+
+
+def full(name, says, **more):
+    return {**card(quote("I named mine Badger")), "name": name, "is": says, "also_called": [], "why": "his words", **more}
+
+
+def verdict(n, word, true="", *quotes):
+    return {"n": n, "verdict": word, "what_is_true": true, "evidence": list(quotes)}
+
+
+def test_cards_are_checked_blind_put_right_and_not_asked_about_again(vault, tmp_path):
+    folder, state_dir, asked = tmp_path / "Cards", tmp_path / "state", []
+    done = full("Boat", "A boat.", checked="2024-01-01", matters=2, next="")
+    old = {"subject": "cars", "title": "Cars", "about": "", "ask_him": [], "cards": [
+        full("Badger", "Still his.", matters=5, next=""), done], "not_his": [{"name": "Volvo", "why": "Bo's.", "evidence": []}]}
+    mc.write(folder / "cars.json", old)
+    gone = quote("Badger is gone", when="2024-02-02 09:00")
+    fix = {**{k: v for k, v in full("Badger", "Sold in 2024.").items()}, "n": 1, "decision": "correct", "reason": "sold",
+           "kind": "cards", "status": "ended", "until": "2024-02-02", "evidence": [gone]}
+
+    def send(body):
+        task = body["messages"][0]["content"]
+        asked.append(task)
+        if len(body["messages"]) > 1:                      # the first time its quote was nobody's
+            return {"stop_reason": "tool_use", "usage": {}, "content": call("save_corrections", corrections=[fix])}
+        if "The statements" in task:
+            content = call("save_verdicts", verdicts=[verdict(1, "wrong", "It was sold.", gone), verdict(2, "right")])
+        else:
+            content = call("save_corrections", corrections=[{**fix, "evidence": [quote("Badger flew away")]}])
+        return {"stop_reason": "tool_use", "usage": {}, "content": content}
+    assert check.bring(folder, state_dir, lambda path: None) == (0, 0, 2), "the readers stopped: all of it waits"
+    assert json.loads((folder / "cars.json").read_text()) == old
+    each = lambda path: check.job(vault, "Ann Owner", send, path)  # noqa: E731
+    assert check.bring(folder, state_dir, each) == (2, 1, 0)
+    assert "his words" not in asked[0] and "I named mine" not in asked[0] and "Boat" not in asked[0]
+    new = json.loads((folder / "cars.json").read_text())
+    assert [(c["name"], c["is"], c["matters"]) for c in new["cards"]] == [("Badger", "Sold in 2024.", 5), ("Boat", "A boat.", 2)]
+    assert new["cards"][0]["evidence"] == [gone] and all(c["checked"] for k in check.KINDS for c in new[k])
+    assert json.loads(next((state_dir / "before").glob("*-check/cars.json")).read_text()) == old
+    assert check.bring(folder, state_dir, None) == (0, 0, 0) and not (state_dir / "checking").exists()
+
+
+def test_a_verdict_is_kept_until_its_card_is_done(vault, tmp_path):
+    folder, state_dir, jobs = tmp_path / "Cards", tmp_path / "state", []
+    mc.write(folder / "cars.json", {"subject": "cars", "cards": [full("Badger", "Still his.")], "not_his": []})
+
+    def each(path):
+        jobs.append(path.stem.split("-")[0])
+        if jobs[-1] == "check":
+            mc.write(path.with_suffix(".done"), {"verdicts": [verdict(1, "cannot_tell", "Nobody says.")]})
+        elif len(jobs) > 2:
+            mc.write(path.with_suffix(".done"), {"corrections": [{"n": 1, "decision": "keep", "reason": "it is there"}]})
+    assert check.bring(folder, state_dir, each) == (0, 0, 1)
+    assert check.bring(folder, state_dir, each) == (1, 0, 0)
+    assert jobs == ["check", "fix", "fix"]
+
+
+def test_what_is_wrong_with_corrections(vault):
+    cards = [("cards", full("Badger", "His.")), ("cards", full("Boat", "His."))]
+    good = {**full("Badger", "Sold."), "n": 1, "decision": "correct", "reason": "", "kind": "cards"}
+    bad = lambda *given: check.bad_corrections(vault, cards, {1}, {"corrections": list(given)})  # noqa: E731
+    assert bad(good) == [] and bad({"n": 1, "decision": "keep", "reason": ""}) == []
+    assert bad() == ["no single entry for 1"] and bad({**good, "n": 7}) == ["no single entry for 1", "7: no such card"]
+    assert bad({**good, "name": "BOAT"}) == ["1: another card has that name"]
+    assert bad({**good, "since": "last May"}) == ["1: not a date: last May"]
+    moved = check.corrected({"cards": [c for _, c in cards], "not_his": []}, {"corrections": [
+        {"n": 2, "decision": "correct", "kind": "not_his", "name": "Boat", "why": "Bo's", "evidence": []}]}, "2024-03-01")
+    assert moved["not_his"] == [{"name": "Boat", "why": "Bo's", "evidence": [], "checked": "2024-03-01"}]
+
+
+def test_a_changed_card_is_checked_again():
+    sets = {"cars": {"subject": "cars", "cards": [{**full("Badger", "His."), "checked": "2024-01-01"}], "not_his": []}}
+    after = daily.apply(sets, {"cards": [{**full("Badger", "Sold."), "subject": "cars"}], "not_his": [], "new_subjects": []})
+    assert "checked" not in after["cars"]["cards"][0]
+
+
+def test_who_and_what_proves_nothing_is_worked_out_once(tmp_path):
+    for rel, text in {"Telegram/Bo.md": CHAT, "Digest/week.md": "Ann seems to own a Volvo."}.items():
+        (tmp_path / rel).parent.mkdir(exist_ok=True)
+        (tmp_path / rel).write_text(text, "utf-8")
+    vault, state_dir, asked = mc.Vault(tmp_path, skip=["Memory Summaries"]), tmp_path / "state", []
+
+    def send(body):
+        asked.append(body["messages"][0]["content"])
+        wrong = len(body["messages"]) == 1
+        return {"stop_reason": "tool_use", "usage": {}, "content": call(
+            "save_sources", programs=["Nobody" if wrong else "Helper Bot"], folders=["Digest"])}
+    (state_dir / "x").mkdir(parents=True)
+    vault.skip += ("state",)
+    found = sources.sort(vault, state_dir, "Ann Owner", send)
+    assert found["programs"] == ["Helper Bot"] and found["folders"] == ["Digest"] and len(asked) == 2
+    assert "Digest/week.md: Ann seems to own a Volvo." in asked[0] and "Helper Bot (1): You still have Badger" in asked[0]
+    assert sources.sort(vault, state_dir, "Ann Owner", None) == found, "nothing new: nobody is asked"
+    (tmp_path / "Gmail").mkdir()
+    (tmp_path / "Gmail/a.md").write_text(CHAT, "utf-8")
+    assert sources.sort(vault, state_dir, "Ann Owner", send)["looked"] == ["Digest", "Gmail", "Telegram"]
+
+
+def test_the_first_cards_are_made_when_the_imports_have_ended(tmp_path):
+    vault, folder, state_dir = mc.Vault(tmp_path / "vault"), tmp_path / "Cards", tmp_path / "state"
+    chat, hour = tmp_path / "vault/Telegram/Bo.md", 3600
+    chat.parent.mkdir(parents=True)
+
+    def due(size, now):
+        chat.write_text("x" * size, "utf-8")
+        return ms.due(vault, folder, state_dir, now)
+    assert not due(ms.LITTLE - 1, 99 * hour), "too little to work out a life"
+    assert not due(1_000_000, 100 * hour) and not due(2_000_000, 102 * hour), "still coming in"
+    assert not due(2_000_100, 104 * hour) and due(2_000_200, 105 * hour)
+    (state_dir / "subjects").mkdir()
+    assert due(9_000_000, 105 * hour), "a stopped run goes on"
+    (state_dir / "subjects").rmdir()
+    mc.write(folder / "cars.json", {})
+    assert not due(2_000_000, 106 * hour) and not due(2_900_000, 200 * hour), "the daily run brings these up to date"
+    assert not due(3_100_000, 300 * hour) and due(3_100_000, 303 * hour), "another source came"

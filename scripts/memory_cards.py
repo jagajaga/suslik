@@ -3,8 +3,8 @@
 
 A reader (Claude, on the owner's subscription) is given one subject and two read-only tools over the vault: search
 every chat, and read a chat around a moment. It ends by saving cards. Code, not the model, checks that every quoted
-message exists where the card says; a card whose quote is not there is sent back. A second reader then gets the cards
-and tries to prove each one wrong, with the same tools, before they are kept.
+message exists where the card says; a card whose quote is not there is sent back. Another reader then looks up what the
+card says without seeing why, and what it finds wrong is put right (scripts/memory_check.py).
 
 The machine-made sentences in the graph are not read: they were written one chat-day at a time, and mix up who owns
 what. Standard library only.
@@ -49,7 +49,7 @@ class Vault:
         self.machines = {squash(m) for m in machines}      # senders that are programs: what they wrote proves nothing
         self.skip = tuple(skip)          # folders that are not his own words: a machine's notes, what was thrown away
 
-    @lru_cache(maxsize=100)
+    @lru_cache(maxsize=20)              # a big chat is megabytes, and several readers run at once
     def messages(self, rel: str) -> list[tuple[str, str, str]]:
         """(when, who, text) of one file, oldest first; a note without message headers is its paragraphs."""
         path = (self.root / rel).resolve()

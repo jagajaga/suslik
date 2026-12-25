@@ -4,11 +4,12 @@
 
 What was written since the last run, in every chat, mail, note and meeting, goes to one reader together with all the
 cards. It works out what changed, looks at older messages where it needs to, and saves only the cards that change or
-are new; code checks every quote. Each card says how much it matters to him and the next day it is due. The cards as they were are kept beside the state, so nothing is lost. A run that
-stops half-way changes nothing and is made again the next time.
+are new; code checks every quote. Each card says how much it matters to him and the next day it is due. What changed is
+then checked by another reader (scripts/memory_check.py). The cards as they were are kept beside the state, so nothing
+is lost. A run that stops half-way changes nothing and is made again the next time.
 
 Settings: OWNER_NAME, VAULT_HOST_DIR, MEMORY_SUMMARY_DIR; MEMORY_CARDS_SKIP (top folders that are no evidence) and
-MEMORY_CARDS_MACHINES (senders that are programs), comma lists. Last line: `RESULT <n> cards`.
+MEMORY_CARDS_MACHINES (senders that are programs), comma lists, on top of what scripts/memory_sources.py finds. Last line: `RESULT <n> cards`.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or str(ROOT / "config"))
 
 import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 import memory_cards as mc  # noqa: E402
+import memory_check  # noqa: E402
+import memory_sources  # noqa: E402
 
 NEWS_MAX = 700_000        # characters of new messages for one reader
 ROUNDS = 3                # readers a run, when there is more
@@ -230,7 +233,7 @@ def update(vault: mc.Vault, folder: Path, state_dir: Path, owner: str, send) -> 
         if text:
             files = {f: json.loads(f.read_text("utf-8")) for f in sorted(folder.glob("*.json"))}
             sets = {d["subject"]: d for d in files.values()}
-            shown = {s: {kind: [{k: v for k, v in c.items() if k != "evidence"} for c in d[kind]]
+            shown = {s: {kind: [{k: v for k, v in c.items() if k not in ("evidence", "checked")} for c in d[kind]]
                          for kind in ("cards", "not_his")} for s, d in sets.items()}
             subjects = "\n".join(f"- {s}: {d.get('title') or s}. {d.get('about') or ''}" for s, d in sets.items())
             kept = state_dir / "reading.json"
@@ -263,24 +266,33 @@ def places() -> tuple[mc.Vault, Path, Path]:
     root = Path(get("VAULT_HOST_DIR") or "/vault")
     folder = root / (get("MEMORY_SUMMARY_DIR") or "Memory Summaries").strip("/ ") / "Cards"
     base = os.environ.get("MYBOT_STATE_DIR") or os.path.join(os.environ.get("HOME") or "~", ".local", "state", "suslik")
-    vault = mc.Vault(root, skip=[*names("MEMORY_CARDS_SKIP"), folder.parent.relative_to(root).parts[0]],
-                     machines=names("MEMORY_CARDS_MACHINES"), answers=folder / mc.ANSWERS)
-    return vault, folder, Path(os.path.expanduser(base)) / "memory-cards"
+    state_dir = Path(os.path.expanduser(base)) / "memory-cards"
+    try:
+        found = json.loads((state_dir / "sources.json").read_text("utf-8"))
+    except OSError:
+        found = {"folders": [], "programs": []}
+    vault = mc.Vault(root, skip=[*names("MEMORY_CARDS_SKIP"), *found["folders"], folder.parent.relative_to(root).parts[0]],
+                     machines=[*names("MEMORY_CARDS_MACHINES"), *found["programs"]], answers=folder / mc.ANSWERS)
+    return vault, folder, state_dir
 
 
 def main() -> int:
     os.umask(0o077)
     vault, folder, state_dir = places()
     if not any(folder.glob("*.json")):
-        print("no cards yet (scripts/memory_subjects.py makes the first ones)\nRESULT 0 cards")
+        print("no cards yet: they are made when no more messages are coming in (memory-cards.sh first)\nRESULT 0 cards")
         return 0
     if not (state_dir / "state.json").exists():      # the first run starts from the day the cards were made
         made = min(json.loads(f.read_text("utf-8")).get("made") or "9999" for f in folder.glob("*.json"))
         mc.write(state_dir / "state.json", {"since": min(made, date.today().isoformat()), "seen": {}, "ran": 0})
     send = mc.sender(ROOT, stop_at=1.0)
+    memory_sources.sort(vault, state_dir, get("OWNER_NAME"), send)
+    vault = places()[0]
     n = update(vault, folder, state_dir, get("OWNER_NAME"), send)
     if weighed := weigh(vault, folder, state_dir, get("OWNER_NAME"), send):
         print(f"weighed {weighed} cards")
+    checked, right, left = memory_check.bring(folder, state_dir, memory_check.alone)
+    print(f"checked {checked} cards, put {right} right, {left} wait for the next run")
     print(f"RESULT {n} cards")
     return 0
 

@@ -5,10 +5,13 @@
 No list of subjects is written anywhere. One reader (scripts/memory_cards.py) is shown where the owner writes and how
 much, a spread of what he wrote over the years, and every card there is. It names the subjects and gives each card its
 place; code checks that no card is left out. Then, for each subject, a reader finds what is missing and brings the
-cards up to date, and another tries to prove wrong what the first one changed.
+cards up to date. What it changed is checked once it is in place (scripts/memory_check.py).
 
     memory_subjects.py              work it all out, into --out (a stopped run goes on where it was)
     memory_subjects.py --install    put the finished subjects where the assistant and the apps read them
+    memory_subjects.py --due        0 when it is time to do both by itself: there are no cards, or far more messages
+                                    than when they were made, and no more messages are coming in; else 1
+    memory_subjects.py --first      do both (memory-cards.sh first, every hour)
 
 The cards as they were are kept in the state's before/. With no cards yet it makes the first ones.
 """
@@ -19,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -28,11 +32,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import memory_cards as mc  # noqa: E402
 import memory_cards_daily as daily  # noqa: E402
+import memory_sources  # noqa: E402
 
 CHATS, RECENT_CHATS = 250, 100     # chats and folders listed: by all he wrote, and by the last year
 SAID, RECENT_SAID = 1000, 800      # his own messages shown, spread over all the years, and over the last one
 LONG = 40                          # a message shorter than this says too little to show
-READERS = 10                       # subjects read at the same time, each in a process of its own: a search is heavy work
+READERS = min(8, os.cpu_count() or 2)   # subjects read at the same time, each in a process of its own: a search is heavy work
+LITTLE = 300_000                   # bytes of messages and notes: with less there is nothing to work out yet
+MORE = 1.5                         # this many times the bytes the cards were made from: another source came, start over
+STILL = 3 * 3600                   # seconds without news of any size: the imports have ended
 
 FIND = """Work out the subjects of {owner}'s life: the parts it really divides into, under which he will look things up. Today is {today}.
 
@@ -61,21 +69,6 @@ Find every real thing of this subject that has no card, and check that each card
 Then use save_cards for only the cards and "not_his" entries that change or are new, whole, each under the name it has now; the rest stays as it is. "drop" is for a card that is the same thing as another one here. "ask_him" is the full list of questions that are still open.
 
 {cards}"""
-
-DOUBT = """Another reader has just made or changed these cards. Assume each has a mistake and try to prove it wrong from the original messages, with your own searches rather than its quotes:
-- Is it really this thing? Take every name in also_called and check what people use it for across all chats, and look for names the reader missed.
-- Is it really his, and not the other person's in that chat?
-- Is the status right today? For "now", look for its end: sold, given, closed, moved, the money for it. For "ended", look for signs of it afterwards.
-- Is it the same thing as another card of this subject? Is a thing missing?
-- Is an "ask_him" question already answered somewhere?
-Then use save_cards for only what you correct or add, whole, each under the name it has now; a card that is not his is saved in "not_his" under the same name. What stands needs nothing. "ask_him" is the full list of questions that are still open.
-
-Made or changed:
-{changed}
-
-The other cards of this subject:
-{rest}"""
-
 
 def life(vault: mc.Vault, owner: str) -> tuple[str, str]:
     """(where the owner writes, a spread of what he wrote)."""
@@ -159,28 +152,14 @@ def lost(old: dict, change: dict) -> list[str]:
 
 
 def fill(vault: mc.Vault, owner: str, subject: dict, others: str, send, out: Path) -> dict:
-    """One subject brought up to date: what is missing is found, and what changed is doubted."""
+    """One subject brought up to date: what is missing is found."""
     name = subject["subject"]
     system = mc.RULES.format(owner=owner, today=date.today().isoformat(), about=f"{subject['title']}: {subject['about']}")
 
-    def step(stage: str, old: dict, task: str) -> dict:
-        kept = out / f"{name}.{stage}.saved.json"
-        if not kept.exists():
-            mc.write(kept, mc.run(vault, system, task, send, mc.logger(f"{name} {stage}"), out / f"{name}.{stage}.reading.json",
-                                  tools=fill_tools(), check=partial(lost, old)))
-        return json.loads(kept.read_text("utf-8"))
-
-    def text(cards: dict) -> str:
-        return json.dumps(cards, ensure_ascii=False)
-
-    change = step("fill", subject, FILL.format(others=others, cards=text({k: subject[k] for k in ("cards", "not_his")})))
-    new = mc.merged(subject, change)
-    changed = {k: change[k] for k in ("cards", "not_his")}
-    if any(changed.values()):
-        names = {c["name"] for kind in changed.values() for c in kind}
-        rest = {k: [f"{c['name']}. {c.get('is') or c.get('why') or ''}" for c in new[k] if c["name"] not in names] for k in changed}
-        new = mc.merged(new, step("doubt", new, DOUBT.format(changed=text({**changed, "ask_him": change["ask_him"]}), rest=text(rest))))
-    return {**new, "made": date.today().isoformat()}
+    cards = json.dumps({k: subject[k] for k in ("cards", "not_his")}, ensure_ascii=False)
+    change = mc.run(vault, system, FILL.format(others=others, cards=cards), send, mc.logger(name),
+                    out / f"{name}.reading.json", tools=fill_tools(), check=partial(lost, subject))
+    return {**mc.merged(subject, change), "made": date.today().isoformat()}
 
 
 def work_out(vault: mc.Vault, folder: Path, out: Path, owner: str, send, each) -> list[dict]:
@@ -222,10 +201,37 @@ def install(folder: Path, out: Path, state_dir: Path) -> int:
     return len(done)
 
 
+def due(vault: mc.Vault, folder: Path, state_dir: Path, now: float) -> bool:
+    """Whether to work it all out by itself. grown.json: the bytes the cards were made from, and the last size seen."""
+    path = state_dir / "grown.json"
+    seen = json.loads(path.read_text("utf-8")) if path.exists() else {}
+    size = written(vault)
+    if (state_dir / "subjects").exists():             # begun, and stopped half-way
+        return True
+    if any(folder.glob("*.json")):
+        if "made" not in seen:
+            mc.write(path, {"made": size})
+            return False
+        if size < seen["made"] * MORE:
+            return False
+    if size < LITTLE:
+        return False
+    if abs(size - seen.get("size", 0)) > size * 0.02:
+        mc.write(path, {**seen, "size": size, "at": now})
+        return False
+    return now - seen["at"] >= STILL
+
+
+def written(vault: mc.Vault) -> int:
+    return sum(p.stat().st_size for p in vault.root.rglob("*.md") if p.relative_to(vault.root).parts[0] not in vault.skip)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", help="where the work is kept (default: beside the daily job's state)")
     ap.add_argument("--install", action="store_true", help="put the finished subjects in place")
+    ap.add_argument("--due", action="store_true", help="is it time to do it all by itself? 0 or 1")
+    ap.add_argument("--first", action="store_true", help="work it all out and put it in place")
     ap.add_argument("--only", help="bring this one subject up to date (each runs so, in its own process)")
     ap.add_argument("--stop-at", type=float, default=0.9, help="stop when this share of the week's subscription is used")
     a = ap.parse_args(argv)
@@ -235,6 +241,8 @@ def main(argv=None) -> int:
     if a.install:
         print(f"{install(folder, out, state_dir)} subjects in place")
         return 0
+    if a.due:
+        return 0 if due(vault, folder, state_dir, time.time()) else 1
     owner, send = daily.get("OWNER_NAME"), mc.sender(daily.ROOT, a.stop_at)
     if a.only:
         one(vault, out, owner, send, a.only)
@@ -242,8 +250,13 @@ def main(argv=None) -> int:
 
     def each(name: str) -> None:
         subprocess.run([sys.executable, __file__, "--only", name, "--out", str(out), "--stop-at", str(a.stop_at)], check=False)
+    memory_sources.sort(vault, state_dir, owner, send)
+    vault, folder, state_dir = daily.places()
     for d in work_out(vault, folder, out, owner, send, each):
         print(f"{d['title']}: {len(d['cards'])} cards, {len(d['not_his'])} not his. {d['about']}")
+    if a.first:
+        print(f"{install(folder, out, state_dir)} subjects in place")
+        mc.write(state_dir / "grown.json", {"made": written(vault)})
     return 0
 
 

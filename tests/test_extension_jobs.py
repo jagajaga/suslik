@@ -245,7 +245,7 @@ def test_production_descriptions_generate_only_the_platform_runs():
     cat = r.catalogue(r.Roots())
     assert cat.refused == []
     made = g.jobs(cat, taken=frozenset(jobs.load()), strict=True)      # strict: any refusal fails here
-    assert sorted(made) == ["fact-scores", "memory-cards", "memory-consolidate", "notes-incremental", "past-plans"]
+    assert sorted(made) == ["fact-scores", "first-cards", "memory-cards", "memory-consolidate", "notes-incremental", "past-plans"]
     assert made["notes-incremental"].module == "ext:vault" and made["memory-consolidate"].module == "ext:graph"
     assert made["past-plans"].module == made["fact-scores"].module == "ext:graph"
     assert jobs.load_all() == {**jobs.load(), **made}
