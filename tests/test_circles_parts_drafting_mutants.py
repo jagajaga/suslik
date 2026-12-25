@@ -45,9 +45,9 @@ MUTANTS = [
     ("desk-export keeps out a fact naming someone else", "export.py",
      "        cs = got[0]\n", "        cs = got[0]\n        if row.mentions_others:\n            continue\n", RAFA),
     ("desk-export signs a fact its circles do not tick", "export.py",
-     'if (score > 0 or key in close) and any(part_ok(one, ref, cs, TK.starts_unticked(never), rel)\n'
+     'if score > 0 and any(part_ok(one, ref, cs, TK.starts_unticked(never), rel)\n'
      '                                 and (important or ref in (one.get("facts_on") or ())) for one in S.each(pol)):',
-     "if score > 0 or key in close:", NOT_NORTHWIND),
+     "if score > 0:", NOT_NORTHWIND),
     ("a fact he unticked stays in", "ticks.py", " and ref not in off and (not private or ref in on)",
      " and (not private or ref in on)", UNTICKED),
     ("a private fact goes without his tick", "ticks.py", " and ref not in off and (not private or ref in on)",

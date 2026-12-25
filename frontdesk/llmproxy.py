@@ -76,7 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
-           "draft": "d335b32166ed18988b275ddd066ce802cb2b49faaf343e38df52f6ed47ae7fbb"}
+           "draft": "98e7ffa8a72af85c0b8fedf0085b942e7f138a5353bfbbab7434e9886316609a"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
@@ -99,7 +99,7 @@ DRAFT_KEYS = REQUEST_KEYS | {"rows", "manifest", "hisdays", "parse"}
 DRAFTS_PER_ASK = 3                         # a new draft only for new facts, and at most this many per signed ask
 DRAFT_KEEP_MS = 15 * 60_000                # a signed draft is given again for the same ask and facts, in memory only
 DRAFTS_KEPT = 256
-MAX_FACTS = dict(day=14, trip=4, quote=20, part=120)       # by row kind, in the order the writer reads them
+MAX_FACTS = dict(day=14, trip=4, quote=20, part=40)       # by row kind, in the order the writer reads them
 QUOTE_CHARS = 500
 MAX_ROWS_IN = 200
 READ_CHAINS = ("approvers", "askers", "release")       # what it mounts and verifies: never `changes`
@@ -768,9 +768,7 @@ class Proxy:
         facts, refs = [], {}
         order = {k: i for i, k in enumerate(MAX_FACTS)}          # days, trips, quotes, then his part rows
         n = dict.fromkeys(order, 0)
-        place = {o["id"]: i for i, o in enumerate(kept)}         # his part rows as desk-core gave them: best first
-        for o in sorted(kept, key=lambda o: (order[o["k"]], o.get("date") or o.get("from") or "",
-                                             place[o["id"]] if o["k"] == "part" else 0, o["id"])):
+        for o in sorted(kept, key=lambda o: (order[o["k"]], o.get("date") or o.get("from") or "", o["id"])):
             n[o["k"]] += 1
             ref = f"{o['k'][0]}{n[o['k']]}"
             refs[ref] = o["id"]
@@ -818,10 +816,7 @@ def fact_line(o: dict) -> str:
         where = o.get("city") if o.get("precision") == "city" and isinstance(o.get("city"), str) else o.get("country")
         return f"Away {_day_name(o['from'])} to {_day_name(o['to'])}: in {where}"
     if o["k"] == "part":                 # not for quoting: what the owner may be asked to approve in a reply
-        when = [f"known since {o['since']}"] if o.get("since") else []
-        when += [f"ended {o['ended']}"] if o.get("ended") else []
-        return (f"A fact about the owner, to use in your own words, never quoted{' (' + ', '.join(when) + ')' if when else ''}"
-                f': "{o["text"]}"')
+        return f'A fact about the owner, to use in your own words, never quoted: "{o["text"]}"'
     said = "The owner's own words" if o.get("kind") == "statement" else "A fact the owner marked may be quoted"
     return f'{said}: "{o["text"]}"'
 

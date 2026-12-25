@@ -2,8 +2,7 @@
 """What an open question wants from his memory: desk-core -> desk-export (desk-open/wants/<ask>.json, never backed up).
 
 desk-core writes one for each open ask it would draft (the person placed and confirmed, some part of theirs ticked):
-{v, ask, person, words, text, at}, `text` the question as it was asked (its first TEXT letters: desk-export searches
-by its meaning, on the graph's own embedder, nothing leaves the machine), `words` the question's own and its translations', casefolded, at most WORDS, none under
+{v, ask, person, words, at}, `words` the question's own and its translations', casefolded, at most WORDS, none under
 MIN_LEN letters, the language packs' helper words out (lang/*.json `helper_words`: "where", "know", "find"), which
 would rank facts that merely hold them above the ones about the question's subject. desk-export also leaves out the
 words too common in his own memory to pick anything (export.py DF_COMMON). desk-export picks that person's part rows by them (export.py compute_parts), says in
@@ -23,7 +22,6 @@ import proto as P
 
 DIR = os.path.join(P.OPEN_DIR, "wants")
 WORDS = 24
-TEXT = 600
 MIN_LEN = 4                        # shorter ones are mostly the joining words of a language and match inside others
 STEM_FROM = 6                      # a word this long matches by its first letters, so endings do not hide a fact
 _TOKEN = re.compile(r"[^\W_]+")
@@ -75,13 +73,13 @@ def path(circles_dir: str, ask: str) -> str:
     return os.path.join(circles_dir, DIR, f"{ask}.json")
 
 
-def write(circles_dir: str, ask: str, person: str, words: list, at: int, text: str = "") -> dict:
-    """The ask's want, written atomically; one already there with the same words and text is kept as it is (its `at` stands,
+def write(circles_dir: str, ask: str, person: str, words: list, at: int) -> dict:
+    """The ask's want, written atomically; one already there with the same words is kept as it is (its `at` stands,
     so a run that covered it still does). Returns the want as it is now."""
-    old, text = read(circles_dir, ask), " ".join(text.split())[:TEXT]
-    if old is not None and old["person"] == person and old["words"] == words and old["text"] == text:
+    old = read(circles_dir, ask)
+    if old is not None and old["person"] == person and old["words"] == words:
         return old
-    want = {"v": 2, "ask": ask, "person": person, "words": list(words), "text": text, "at": int(at)}
+    want = {"v": 1, "ask": ask, "person": person, "words": list(words), "at": int(at)}
     CH.write_atomic(path(circles_dir, ask), json.dumps(want, ensure_ascii=False).encode(), mode=0o600)
     return want
 
@@ -94,9 +92,8 @@ def drop(circles_dir: str, ask: str) -> None:
 
 
 def _ok(w) -> bool:
-    # exactly what write() makes: six fields, each checked below
-    return isinstance(w, dict) and len(w) == 6 and w.get("v") == 2 and "at" in w \
-        and isinstance(w.get("text"), str) and len(w["text"]) <= TEXT \
+    # exactly what write() makes: five fields, each checked below
+    return isinstance(w, dict) and len(w) == 5 and w.get("v") == 1 and "at" in w \
         and isinstance(w["ask"], str) and _ASK.match(w["ask"]) is not None \
         and isinstance(w["person"], str) and _PERSON.match(w["person"]) is not None \
         and isinstance(w["words"], list) and len(w["words"]) <= WORDS \
