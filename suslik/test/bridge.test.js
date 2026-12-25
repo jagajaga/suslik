@@ -763,3 +763,75 @@ test('only marked commentary is filtered, independent of the words, provider and
     { openclawStreamFallback: undefined },
   ]) assert.equal(messageText({ ...note, ...change }), content[0].text);
 });
+
+/** One reply of a Claude run: text, and the tool it calls next (none: the run's answer). */
+const claude = (id, text, tool) => ({
+  role: 'assistant', provider: 'anthropic', stopReason: tool ? 'toolUse' : 'stop', timestamp: Date.now(), __openclaw: { id, runId: 'c1' },
+  content: [...(text ? [{ type: 'text', text }] : []), ...(tool ? [{ type: 'toolCall', id: tool, name: 'exec', arguments: {} }] : [])],
+});
+
+async function claudeChat () {
+  const s = setup();
+  s.oc.connect();
+  await settle();
+  const chat = await s.bridge.createChat('Naps');
+  await s.bridge.sendText(chat.id, { clientId: 'c1', text: 'Do you read naps?' });
+  await settle();
+  const key = keyOf(s.bridge, chat.id);
+  const snapshots = [];
+  s.bridge.activity.emitSnapshot = (x) => snapshots.push(x);
+  const push = (message) => s.oc.push('session.message', { sessionKey: key, message });
+  const delta = (text) => s.oc.push('chat', { runId: 'c1', sessionKey: key, state: 'delta', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const final = (text) => s.oc.push('chat', { runId: 'c1', sessionKey: key, state: 'final', ...(text ? { message: { role: 'assistant', content: [{ type: 'text', text }] } } : {}) });
+  const shown = async () => (await s.bridge.history(chat.id, 0, 50)).messages.filter((m) => m.role === 'assistant').map((m) => m.text);
+  s.oc.push('chat', { runId: 'c1', sessionKey: key, state: 'status' });
+  return { ...s, chat, key, push, delta, final, shown, snapshots };
+}
+
+test('what Claude writes beside a tool call is a thinking step, never a message', async () => {
+  const { bridge, chat, oc, key, events, push, delta, final, shown, snapshots } = await claudeChat();
+  push(claude('n0', '', 't0'));
+  delta('I will check the data.');
+  oc.push('session.tool', { sessionKey: key, runId: 'c1', stream: 'tool', data: { phase: 'start', toolCallId: 't1', name: 'exec', args: {} } });
+  push(claude('n1', 'I will check the data.', 't1'));
+  delta('I will check the data.\n\nNo code for naps.');
+  push(claude('n2', 'No code for naps.', 't2'));
+  delta('I will check the data.\n\nNo code for naps.\n\nNo, I do not');
+  assert.deepEqual(await shown(), []);
+  push(claude('a1', 'No, I do not read them.'));
+  final('I will check the data.\n\nNo code for naps.\n\nNo, I do not read them.');
+  assert.deepEqual(await shown(), ['No, I do not read them.']);
+  assert.ok(!events.some((x) => x.t === 'message' && /check the data|No code/.test(x.e.text)), 'never flashed on a device');
+  const steps = snapshots.at(-1).steps.map((s) => s.summary || s.kind);
+  assert.deepEqual(steps, ['command', 'I will check the data', 'command', 'No code for naps', 'command']);
+  // The transcript read again changes nothing.
+  oc.histories.set(key, [claude('n1', 'I will check the data.', 't1'), claude('n2', 'No code for naps.', 't2'), claude('a1', 'No, I do not read them.')]);
+  await bridge.syncChat(bridge.store.chatById(chat.id));
+  assert.deepEqual(await shown(), ['No, I do not read them.']);
+});
+
+test('a long answer that goes on to a tool stays, and so does the only thing a run said', async () => {
+  const long = `The plan: ${'word '.repeat(80)}`.trim();
+  const a = await claudeChat();
+  a.push(claude('n1', long, 't1'));
+  a.push(claude('a1', 'Saved.'));
+  a.final(`${long}\n\nSaved.`);
+  assert.deepEqual(await a.shown(), [long, 'Saved.']);
+  const b = await claudeChat();
+  b.push(claude('n1', 'Two helpers are on it.', 't1'));
+  b.final('Two helpers are on it.');
+  assert.deepEqual(await b.shown(), ['Two helpers are on it.']);
+  const c = await claudeChat();
+  c.push(claude('n1', 'Sending it.', 't1'));
+  c.final('');
+  assert.deepEqual(await c.shown(), [], 'a run that ends in silence stays silent');
+});
+
+test('notes stored as messages before are taken off when the chat is read again', async () => {
+  const { bridge, chat, oc, key, shown } = await claudeChat();
+  bridge.store.addMessage(chat.id, { role: 'assistant', text: 'I will check the data.', ocId: 'n1', runId: 'c1' });
+  bridge.store.addMessage(chat.id, { role: 'assistant', text: 'No, I do not.', ocId: 'a1', runId: 'c1' });
+  oc.histories.set(key, [claude('n1', 'I will check the data.', 't1'), claude('a1', 'No, I do not.')]);
+  await bridge.syncChat(bridge.store.chatById(chat.id));
+  assert.deepEqual(await shown(), ['No, I do not.']);
+});

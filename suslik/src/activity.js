@@ -344,6 +344,21 @@ export class ActivityTracker {
     this.showSummary(r, thinkingSummary(text), at);
   }
 
+  /** A working note the model wrote beside a tool call: a step of its own, before that tool's when it already runs. */
+  note (runId, chatId, text, toolCallId, at = this.now()) {
+    const r = this.run(runId, chatId, at);
+    if (r.phase === 'done') return;
+    const summary = thinkingSummary(text, true);
+    if (!summary || r.steps.some((s) => s.toolCallId && s.toolCallId === toolCallId)) return;
+    const tool = r.byTool.get(String(toolCallId || ''));
+    const i = tool ? r.steps.indexOf(tool) : -1;
+    if (i < 0) this.closeThinking(r, at);
+    const start = i < 0 ? at : tool.startedAt;
+    r.steps.splice(i < 0 ? r.steps.length : i, 0, { id: `n${r.steps.length + 1}`, kind: 'thinking', label: 'Thinking', summary, toolCallId, startedAt: start, endedAt: start, status: 'done' });
+    if (r.phase === 'answering') r.phase = 'working';
+    this.push(r);
+  }
+
   showSummary (r, summary, at, itemId) {
     let s = r.thinking;
     if (!s) {

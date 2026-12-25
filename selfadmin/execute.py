@@ -37,8 +37,13 @@ class Host:
     """The side effects, in one place so tests replace them."""
 
     def run(self, argv: list[str], timeout: int = 60, cwd: str | None = None) -> tuple[int, str]:
+        env = None
+        if argv[0] == "git" and argv[1:3] != ["-C", store.ROOT]:
+            # The live repository can be read-only here, with new objects sent elsewhere by these two. A copy keeps
+            # its objects itself: there they were lost with the container's /tmp, and the proposal with them.
+            env = {k: v for k, v in os.environ.items() if k not in ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")}
         try:
-            p = subprocess.run(argv, cwd=cwd or store.ROOT, capture_output=True, text=True,
+            p = subprocess.run(argv, cwd=cwd or store.ROOT, capture_output=True, text=True, env=env,
                                errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
             return p.returncode, (p.stdout or "") + (p.stderr or "")
         except subprocess.TimeoutExpired:

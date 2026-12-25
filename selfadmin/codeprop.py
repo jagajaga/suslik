@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import fnmatch
 import glob
+import hashlib
 import importlib.util
 import os
 import re
@@ -97,6 +98,8 @@ DENY: list[tuple[str, str]] = [
     ("docs/SELF_ADMIN.md", "the description of my own limits"),
     ("docs/SECURITY.md", "the security description"),
 ]
+# What the tests need, locked with hashes
+TEST_LOCKS = ("requirements-dev.txt", "stack/scheduler/requirements.txt")
 ALWAYS_TESTS = ("tests/test_stack.py", "tests/test_jobs_manifest.py", "tests/test_selfadmin.py")
 AREA_TESTS = {"proactive/": ("proactive",), "graph-tools/": ("graphtools", "vault_search", "rag_query")}
 MAX_AGE_S = 24 * 3600
@@ -129,9 +132,9 @@ def select_tests(paths: list[str], tree: str) -> list[str]:
     picked: list[str] = []
     for p in paths:
         base = os.path.basename(p)
-        if p.startswith("tests/") and base.startswith("test_") and base.endswith(".py"):
-            picked.append(p)
-        elif p.startswith("openclaw/skills/"):
+        if base.startswith("test_") and base.endswith(".py"):
+            picked.append(p)              # its own test, also one beside a skill
+        if p.startswith("openclaw/skills/"):
             keys.add(p.split("/")[2].replace("-", "_"))
             keys.add(p.split("/")[2].split("-")[0])
         elif p.startswith("scripts/"):
@@ -158,7 +161,6 @@ def patches():
 
 def fingerprint(mod) -> str:
     """What the code as it runs is made of: the public commit and the declared changes, in order."""
-    import hashlib
     h = hashlib.sha256(mod.git(store.ROOT, "rev-parse", "HEAD").strip().encode())
     for m in mod.on_files(mod.entries()):
         with open(m["file"], "rb") as f:
@@ -242,23 +244,74 @@ def scheduler_image() -> str:
     return name or "mybot/scheduler:latest"
 
 
-def sandbox_argv(tree: str, tests: list[str]) -> list[str] | None:
+def deps_dir() -> str:
+    """Where the packages the tests need are: the setting, the checkout's .venv, or the service's own copy."""
+    named = store.cfg("SELFADMIN_TEST_DEPS")
+    if named:
+        return named
+    found = sorted(glob.glob(os.path.join(store.ROOT, ".venv", "lib", "python3*", "site-packages")))
+    return found[-1] if found else own_deps()
+
+
+def own_deps() -> str:
+    """The service's own copy, one per set of locked requirements and test image."""
+    h = hashlib.sha256((store.cfg("SELFADMIN_TEST_IMAGE") or scheduler_image()).encode())
+    for lock in TEST_LOCKS:
+        try:
+            with open(os.path.join(store.ROOT, lock), "rb") as f:
+                h.update(b"\0" + f.read())
+        except OSError:
+            return ""
+    return store.spath("test-deps", h.hexdigest()[:16])
+
+
+def ensure_deps(ops) -> str:
+    """'' when the tests have their packages, else why not. Missing ones are installed once from the live checkout's
+    hashed locks (never from a proposal), as wheels, in a container that sees only the locks and the new folder."""
+    if os.path.isdir(deps_dir()):
+        return ""
+    target = own_deps()
+    if store.cfg("SELFADMIN_TEST_DEPS") or not target:
+        return "the test packages are not where SELFADMIN_TEST_DEPS says, or the checkout has no lock for them"
+    shutil.rmtree(store.spath("test-deps"), ignore_errors=True)          # of older locks, or half made
+    making = target + ".making"
+    os.makedirs(making, mode=0o700)
+    mounts, reqs = [], []
+    for i, lock in enumerate(TEST_LOCKS):
+        mounts += ["-v", f"{os.path.join(store.ROOT, lock)}:/locks/{i}.txt:ro"]
+        reqs += ["-r", f"/locks/{i}.txt"]
+    name = f"{project()}-selfadmin-test-deps"
+    rc, out = ops.host.run(
+        ["docker", "run", "--rm", "--network", f"{project()}_egress", "--read-only", "--cap-drop", "ALL",
+         "--security-opt", "no-new-privileges:true", "--pids-limit", "256", "--memory", "1g",
+         "--user", f"{os.getuid()}:{os.getgid()}", "--label", f"com.docker.compose.project={project()}",
+         "--tmpfs", "/tmp:size=512m,mode=1777", "-e", "HOME=/tmp", *mounts, "-v", f"{making}:/deps", "--name", name,
+         "--entrypoint", "python3", store.cfg("SELFADMIN_TEST_IMAGE") or scheduler_image(), "-m", "pip", "install", "-q",
+         "--no-cache-dir", "--disable-pip-version-check", "--require-hashes", "--only-binary", ":all:",
+         "--target", "/deps", *reqs], timeout=600)
+    if rc != 0:
+        ops.host.run(["docker", "rm", "-f", name], timeout=60)
+        shutil.rmtree(making, ignore_errors=True)
+        return "the test packages could not be installed: " + cap(ops.redactor.text(ANSI.sub("", out)), 600)
+    os.rename(making, target)
+    return ""
+
+
+def sandbox_argv(tree: str, tests: list[str], skip: list[str] | None = None) -> list[str] | None:
     """The command that runs unreviewed tests: no network, read-only tree, no secrets, no
     capabilities, bounded memory, processes and time. None when there is nothing to run them
     with (then a proposal cannot be applied)."""
-    deps = store.cfg("SELFADMIN_TEST_DEPS")
-    if not deps:
-        found = sorted(glob.glob(os.path.join(store.ROOT, ".venv", "lib", "python3*", "site-packages")))
-        deps = found[-1] if found else ""
+    deps = deps_dir()
     if not deps or not os.path.isdir(deps):
         return None
     image = store.cfg("SELFADMIN_TEST_IMAGE") or scheduler_image()             # python and git
     return ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges:true", "--pids-limit", "512", "--memory", "2g", "--cpus", "2",
             "--user", f"{os.getuid()}:{os.getgid()}", "--label", f"com.docker.compose.project={project()}",
-            "--tmpfs", "/tmp:size=256m,mode=1777", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "--tmpfs", "/tmp:size=256m,mode=1777,exec", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
             "-e", "PYTHONPATH=/deps", "-v", f"{tree}:/src:ro", "-v", f"{deps}:/deps:ro", "-w", "/src",
-            "--name", sandbox_name(tree), "--entrypoint", "python3", image, "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests]
+            "--name", sandbox_name(tree), "--entrypoint", "python3", image, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            *[a for t in skip or [] for a in ("--deselect", t)], *tests]
 
 
 def sandbox_name(tree: str) -> str:
@@ -283,25 +336,50 @@ def patch_paths(patch: str) -> list[str] | None:
     return sorted(set(out))
 
 
-def run_tests(ops, tree: str, paths: list[str]) -> dict:
-    tests = select_tests(paths, tree)
-    argv = sandbox_argv(tree, tests)
-    if not tests or argv is None:
-        return {"ok": False, "ran": [], "output": "no test environment on this installation; a proposal "
-                                                   "that was not tested cannot be applied"}
+def _sandboxed(ops, tree: str, tests: list[str], skip: list[str] | None = None) -> tuple[int, str]:
     # The guard test compares the tree with this installation's own values; they are settings,
     # not secrets, and the assistant's container already reads them.
     live = str(store.settings.env_path())
     target = os.path.join(tree, "config", "instance.env")
     if os.path.isfile(live) and not os.path.lexists(target) and os.path.isdir(os.path.dirname(target)):
         shutil.copyfile(live, target)
-    rc, out = ops.host.run(argv, timeout=900)
+    rc, out = ops.host.run(sandbox_argv(tree, tests, skip), timeout=900)
     ops.host.run(["docker", "rm", "-f", sandbox_name(tree)], timeout=60)      # gone already unless it hung
     try:
         os.remove(target)
     except OSError:
         pass
-    return {"ok": rc == 0, "ran": tests, "output": cap(ops.redactor.text(ANSI.sub("", out)), 2500)}
+    return rc, ANSI.sub("", out)
+
+
+def failing_before(ops, tree: str, tests: list[str]) -> list[str]:
+    """The tests that fail on this installation's code without the proposal (e.g. over one of its own local
+    changes). Read from a run of the code as it is, never from the proposal's own output."""
+    base = os.path.join(os.path.dirname(tree), "base", "wt")
+    try:
+        if _git(ops, os.path.dirname(tree), "clone", "-q", "file://" + tree, base)[0] != 0 \
+                or _git(ops, base, "checkout", "-q", "HEAD~1")[0] != 0:
+            return []
+        there = [t for t in tests if os.path.isfile(os.path.join(base, t))]
+        rc, out = _sandboxed(ops, base, there) if there else (0, "")
+        return sorted(set(re.findall(r"^FAILED (tests/\S+\.py::[^\n]*?)(?: - .*)?$", out, re.M))) if rc == 1 else []
+    finally:
+        shutil.rmtree(os.path.dirname(base), ignore_errors=True)
+
+
+def run_tests(ops, tree: str, paths: list[str]) -> dict:
+    tests = select_tests(paths, tree)
+    why = "there is no test to run" if not tests else ensure_deps(ops)
+    if why:
+        return {"ok": False, "ran": [], "output": f"not tested ({why}); a proposal that was not tested cannot be applied"}
+    rc, out = _sandboxed(ops, tree, tests)
+    before = failing_before(ops, tree, tests) if rc == 1 else []
+    if before:
+        rc, out = _sandboxed(ops, tree, tests, before)
+    res = {"ok": rc == 0, "ran": tests, "output": cap(ops.redactor.text(out), 2500)}
+    if before:
+        res["failed_before"] = before           # they fail without this change too: not counted against it
+    return res
 
 
 def _staged(ops, wt: str) -> list[dict]:
@@ -463,7 +541,7 @@ def v_propose(ops, args):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(diff[:DIFF_CAP] + ("\n[diff cut]\n" if len(diff) > DIFF_CAP else ""))
         prop.update(state="proposed", commit=commit, base=base, files=paths, stats=stats, added=added,
-                    removed=removed, tests_ok=tests["ok"], tests_ran=tests["ran"],
+                    removed=removed, tests_ok=tests["ok"], tests_ran=tests["ran"], tests_failed_before=tests.get("failed_before", []),
                     risk=(imagepatch.risk() if image else []) + _risk_notes(items, added, removed))
         if image:
             prop.update(image=True, openclaw=version, image_fingerprint=imagepatch.fingerprint(),
@@ -485,7 +563,7 @@ def summary_for_owner(pid: str) -> dict | None:
     if not prop or prop.get("state") != "proposed":
         return None
     return {"title": prop["title"], "files": prop.get("stats", {}), "diffstat": f"+{prop.get('added', 0)} -{prop.get('removed', 0)}",
-            "tests": "passed" if prop.get("tests_ok") else "FAILED", "tests_ran": prop.get("tests_ran", []),
+            "tests": "passed" if prop.get("tests_ok") else "FAILED", "tests_ran": prop.get("tests_ran", []), "tests_failed_before": prop.get("tests_failed_before", []),
             "risk": prop.get("risk", []), "commit": prop.get("commit", "")[:12]}
 
 
