@@ -1000,6 +1000,15 @@ def test_the_sandbox_has_no_network_no_secrets_and_a_read_only_tree(env, monkeyp
     assert codeprop.sandbox_argv("/w/tree", ["t"]) is None
 
 
+def test_a_copy_keeps_its_own_git_objects(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(tmp_path / "lost"))
+    copy = tmp_path / "copy"
+    assert execute.Host().run(["git", "init", "-q", str(copy)])[0] == 0
+    (copy / "a").write_text("x")
+    assert execute.Host().run(["git", "-C", str(copy), "add", "a"])[0] == 0
+    assert not (tmp_path / "lost").exists() and any((copy / ".git" / "objects").glob("??/*"))
+
+
 class FakeOps:
     """Runs git for real and answers docker with `docker(argv) -> (rc, output)`."""
 
