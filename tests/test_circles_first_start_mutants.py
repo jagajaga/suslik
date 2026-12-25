@@ -137,10 +137,11 @@ MUTANTS = [
      STAND, "test_the_state_shows_each_job_with_its_last_success_and_one_sentence"),
     ("a job that is well has a sentence of trouble", "core_readers.py", 'None if r["state"] == JS.OK else ', "",
      STAND, "test_the_state_shows_each_job_with_its_last_success_and_one_sentence"),
-    # a flag raised after he signed: a refused polite no goes again as it was
-    ("a no is not sent again", "core_decide.py",
-     'if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] in ("owner", "refusal"):',
-     "if False:", FLAG, "test_a_polite_no_is_sent_again_whatever_the_day_signer_says_meanwhile"),
+    # what an answer about days needs, and what needs none
+    ("a no is not sent again without a statement", "core_decide.py",
+     'if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] != "template":', "if False:", FLAG,
+     "test_a_polite_no_is_sent_again_whatever_the_day_signer_says_meanwhile"),
+    # a flag raised after he signed
     # the open list
     ("an answer whose card is gone is in the open list", "core_routes.py",
      '                if state == "open" and x["state"] != "open":', "                if False:",

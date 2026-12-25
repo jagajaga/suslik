@@ -17,9 +17,15 @@ import core_fold as F
 import core_ops as OPS
 import desk_todo as TD
 import proto as P
+import render as R
+import sender as SND
 import wants as WN
 from core_desk import DAY_MS, DECISION_VALID_MS, NONCE_KEEP_MS, Desk, channel_of, unconfirmed
 from fdhttp import HttpError
+
+OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "quotes", "slot_at",
+                 "switches", "signed", "asker", "nonce", "bind", "cosig", "approved", "draft"}
+
 
 def body_sha256(text: str) -> str:
     """PROTOCOL.md §10: dhash({"text": T}) over the canonical body (the same for the preview)."""
@@ -38,6 +44,7 @@ def canonical(desk: Desk, text: str, langs: tuple) -> str:
     return " ".join(t.split())
 
 
+RELEASE_DELAY_MS = 45 * 60_000                 # a digest's automatic answers go this long after it (§7.2)
 DECLINE_KEEP_MS = 15 * 60_000                  # a quiet Decline keeps its card this long for "Tell {person} no"
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "digest_groups.json"),
           encoding="utf-8") as _f:
@@ -66,7 +73,7 @@ def decide(desk: Desk, signed: dict) -> dict:
         # the padding hides a batch's size: a change leaf, an owner body, a flagged send ride only under decide1
         raise HttpError(422, "batch_change", "a change rides only with one card's decision (asks.decide1)")
     desk._replay_check(env, now + NONCE_KEEP_MS)
-    results = []
+    results, items = [], []
     batch = not one
     applied = None
     if checked["changes"]:
@@ -93,6 +100,9 @@ def decide(desk: Desk, signed: dict) -> dict:
         if x["state"] == "queued":
             d = desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", x["ask"])
             x["slot_at"] = d["slot_at"] if d else x["slot_at"]
+    for person in sorted({r["person"] for r in (desk.db.one("SELECT person FROM asks WHERE id=?", x["ask"])
+                                                 for x in results if x["state"] == "queued") if r}):
+        redraft_unproved(desk, person)
     if applied is None:
         applied = {"records": [], "heads": dict(desk.state().heads), "marks": desk.marks()}
     return {"results": results, "applied": applied}
@@ -170,8 +180,11 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
         return res("changed", "stale_card")
     card = lc[0]
     kind = sl["kind"]
-    # his own words or the polite no: no template answer is drafted any more, so none is sent
-    if sl["do"] != "send" or kind not in ("owner", "refusal"):
+    # the flag is about the days the draft tells: his own words and the polite no tell none, and never wait for it
+    blocking = kind == "template" and any(x.get("blocking") for x in card["risk"])
+    if batch and blocking:
+        return res("refused", "blocking_in_batch")
+    if sl["do"] != "send" or kind not in ("template", "owner", "refusal"):
         return res("refused", "bad_leaf")
     if group and (kind != "owner" or batch):
         return res("refused", "owner_only")              # a peer gets the owner's own words only, for now
@@ -180,16 +193,19 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     if sl.get("flagged") is not None and (batch or sl.get("flagged") is not True or s["index"] != 1
                                           or page["index"] != 0):
         return res("refused", "bad_leaf")
-    if kind == "owner":
+    if blocking and sl.get("flagged") is not True:
+        return res("refused", "flagged")
+    if kind in ("owner",) or (kind == "template" and sl.get("body") is not None):
         if batch:
             return res("refused", "owner_in_batch")
         body = sl.get("body")
         if not isinstance(body, dict) or set(body) != {"text"} or not isinstance(body["text"], str):
             return res("refused", "bad_leaf")
-        if body_sha256(body["text"]) != sl["body_sha256"]:
+        if kind == "owner" and body_sha256(body["text"]) != sl["body_sha256"]:
             return res("refused", "bad_leaf")
         # no draft check: his signed decision is the authority. `check` and `second`, which builds from before its
         # removal still sign, are taken and mean nothing
+    o = desk.read_open(ask_id)
     sent_text = sl["body"]["text"] if kind == "owner" else None      # what the asker reads, for the sealed audit
     if kind == "refusal":
         rb = desk.refusal_body(r)
@@ -206,10 +222,48 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             return res("refused", "wrong_widen")
         if wb.get("once") is not True or wb.get("void"):    # for this answer only: a circle is one level of access,
             return res("refused", "not_once")              # so "Remember for them" is gone (the circles concept)
+    eff = card                     # what is sent: the card, or with this decision's own change leaves applied to it
+    if kind == "template":
+        if pending and o is not None:
+            eff = desk.draft(r, o, held=desk.held_now(r), pending=pending)
+        mat = material(desk, r, o, eff, pending)
+        if mat is None:                          # what it was drafted from is gone: the new card says what it waits for
+            desk.draft_and_sign(ask_id)
+            return res("changed", "changed")
+        b = desk.render_body(mat["parse"], sl.get("parts"), mat["policy"], mat["quotes"], mat["first_day"],
+                             mat["rows"], mat["rel"], r, mat["his"])
+        if b is None:
+            return res("refused", "bad_body")
+        text, prev = b["text"], b["preview"]
+        if sl.get("body") is not None:
+            text, prev = R.with_sentence(text, sl["body"]["text"]), R.with_sentence(prev, sl["body"]["text"])
+        if body_sha256(text) != sl["body_sha256"] or body_sha256(prev) != sl["preview_sha256"]:
+            return res("refused", "bad_body")
+        sent_text = text                 # as adjusted and with any added sentence, not the card's draft
+    # step 8: the rows, recipients and the person's state again, now
     v = desk.view()
+    if o is not None and kind == "template" and not pending:      # (with change leaves, eff was drafted just now)
+        fresh = desk.draft(r, o, held=desk.held_now(r))          # a probe hold raised since the draft stops it
+        if fresh["body"] != card["body"] or [p["rows"] for p in fresh["parts"]] != [p["rows"] for p in card["parts"]] \
+                or fresh["device"] != card["device"]:
+            desk.draft_and_sign(ask_id)
+            desk.db.x("UPDATE asks SET state='open' WHERE id=?", ask_id)
+            return res("changed", "changed")
+    # the day signer's flag statement as the store holds it now: its content (never the signed object, which every
+    # signer run re-signs at a new export_seq) must be the card's, and a card still waiting for one is never sent
+    if kind == "template" and desk.told_range(eff["parts"]) is not None and \
+            (eff.get("flag") is None or flag_content(desk.fresh_flag(eff)) != flag_content(eff["flag"])):
+        desk.draft_and_sign(ask_id)
+        return res("changed", "changed")
+    # his own change ("add …?", a picked parse) can bring in days the card did not tell, and their flag with them: he
+    # has not seen its line, so nothing is written and nothing queued, as the senders would refuse it
+    if kind == "template" and eff.get("flag") is not None and eff["flag"]["obj"].get("flag") is True \
+            and sl.get("flagged") is not True:
+        return res("refused", "flagged")
     if v.askers.get(r["asker"]) is None or v.askers[r["asker"]].revoked:
         return res("refused", "recipient")
-    item = _answer_item(desk, env, s, page, signed, card, checked)
+    item = _answer_item(desk, env, s, page, signed, eff, o, checked, pending)
+    rows_obj = item.pop("_rows_obj")                     # desk-core's own, for the released log; never on the wire
     if group:
         # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py).
         # Never from here, under the person's lock: queued in peer_out with the decision, handed over after
@@ -222,18 +276,21 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
         cur = None if group else put_outbound(desk, db, item)
         if cur is not None:
             files.append(_out_path(desk, cur))
+        unedited = int(kind == "template" and sl.get("parts") is None)
         db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
              "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", ask_id, env["id"],
              json.dumps({"cursor": cur, "C": P.item_commitment(item)}), "queued", None, desk.clock(), kind, r["person"],
-             json.dumps(sorted({p["intent"] for p in card["parts"]})), 0)
+             json.dumps(sorted({p["intent"] for p in eff["parts"]})), unedited)
         db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), ask_id)
         WN.drop(desk.dir, ask_id)                    # its facts are picked no more (wants.py)
-        for intent, ids, values in _told(kind, card):
+        for intent, ids, values in _told(desk, kind, eff, rows_obj, sl.get("parts")):
             db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                  "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], intent, "[]", json.dumps(ids), json.dumps(values),
                  desk.clock())                   # until desk-gate (or the peers module) says when it goes
         if append is not None:
             append()                     # last: it refuses or fails, and everything above is undone with it
+    if not group and kind != "refusal":
+        keep_approval(desk, r["person"], item["decision"])
     texts = {"do": kind, "body": sent_text}
     desk.audit.append("owner.decided", r["person"], ask_id, texts, now_ms=desk.clock())
     if group:
@@ -375,6 +432,41 @@ def resume_waiting(desk: Desk) -> None:
                 desk._wake.notify_all()
 
 
+def withdraw_flagged(desk: Desk) -> int:
+    """An answer on its way whose days the day signer has flagged since: desk-gate checks an answer it holds against the
+    signer's head as it was at the fetch, so it would still leave. desk-core asks for it back, once per answer, and the
+    refusal puts the card in front of the owner again with its line. Only on a statement over the same days that says
+    `flag: true` (the store gives out none but of the signer's newest run, and valid now), and only for a drafted answer
+    he did not sign with that line shown (`flagged`)."""
+    from core_release import ReleaseStore
+    store, n = None, 0
+    for d in desk.db.q("SELECT * FROM decisions WHERE state='queued' AND kind IN ('template', 'auto')"):
+        payload = json.loads(d["payload"] or "{}")
+        cur = payload.get("cursor")
+        if payload.get("waits") or not isinstance(cur, int) or payload.get("withdrawn") == cur:
+            continue                                 # (waiting: desk-gate holds nothing, _with_newer_heads looks itself)
+        item = outbound_item(desk, cur)
+        old = ((item or {}).get("flag") or {}).get("obj") or {}
+        leaf = ((item or {}).get("decision") or {}).get("sender", {}).get("leaf") or {}
+        if not old or leaf.get("flagged") is True:
+            continue
+        store = store or ReleaseStore(desk.dir, desk.state().components, desk.clock())
+        new = store.flag(old["person"], {"from": old["from"], "to": old["to"]})
+        if new is None or new["obj"].get("flag") is not True:
+            continue
+        with desk.db.tx() as db:
+            if db.one("SELECT 1 FROM decisions WHERE ask=? AND state='queued' AND payload=?", d["ask"], d["payload"]) is None:
+                continue                             # undone, gone or sent again since it was read
+            db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "withdraw", "ask": d["ask"],
+                                                                             "C": payload["C"]}), desk.clock())
+            db.x("UPDATE decisions SET payload=? WHERE ask=?", json.dumps({**payload, "withdrawn": cur}), d["ask"])
+        n += 1
+    if n:
+        with desk._wake:
+            desk._wake.notify_all()
+    return n
+
+
 def resume_suspended(desk: Desk, asker: str) -> None:
     """A lifted suspension: each decision the senders held for it is fetched again and re-queued, or, if what the
     owner signed no longer comes out, put back in front of him."""
@@ -396,11 +488,70 @@ def resume_suspended(desk: Desk, asker: str) -> None:
 
 
 def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
-    """The refused item again with the flag statement fetched afresh: his own words and the polite no tell no days,
-    so nothing else of it changes. None for a template answer queued before templates went: it goes back to him."""
-    if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] in ("owner", "refusal"):
-        return {**item, "flag": None}
+    """The refused item with its rows, manifest and flag fetched again, or None if what the owner signed (the body
+    and preview hashes; for an automatic answer, the switches and the body) would no longer come out of them."""
+    fresh = desk.fresh_flag(card)
+    if item.get("type") == "auto" and item.get("draft") is not None:
+        return _rematerialise_draft(desk, r, card, item, fresh)
+    if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] != "template":
+        return {**item, "flag": fresh}                   # his own words and the polite no tell no days: no flag needed
+    if desk.told_range(card["parts"]) is not None and \
+            (fresh is None or flag_content(fresh) != flag_content(card.get("flag"))):
+        return None
+    if item.get("type") == "answer":
+        sl = item["decision"]["sender"]["leaf"]
+        mat = material(desk, r, None, card)
+        if mat is None:
+            return None
+        b = desk.render_body(mat["parse"], sl.get("parts"), mat["policy"], mat["quotes"], mat["first_day"],
+                             mat["rows"], mat["rel"], r, mat["his"])
+        if b is None:
+            return None
+        text, prev = b["text"], b["preview"]
+        if sl.get("body") is not None:
+            text, prev = R.with_sentence(text, sl["body"]["text"]), R.with_sentence(prev, sl["body"]["text"])
+        if body_sha256(text) != sl["body_sha256"] or body_sha256(prev) != sl["preview_sha256"]:
+            return None
+        return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],
+                "quotes": mat["quotes"]} | {"hisdays": mat["hisdays"]}
+    if item.get("type") == "auto":
+        mat = material(desk, r, None, card)
+        if mat is None or (mat["flag"] or {}).get("obj", {}).get("auto") is not True:
+            return None
+        circle = SND.auto_circle(mat["rel"], card["person"], [p["intent"] for p in card["parts"]],
+                                 set(item.get("switches") or []))
+        switches = sorted({(mat["rel"].auto_on(circle, p["intent"]) or {}).get("hash") for p in card["parts"]}
+                          - {None}) if circle else None
+        b = desk.render_body(mat["parse"], None, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
+                             mat["rel"], r, mat["his"])
+        if switches != item["switches"] or b is None or b["text"] != (card.get("body") or {}).get("text"):
+            return None
+        return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],
+                "hisdays": mat["hisdays"]}
     return None
+
+
+def _rematerialise_draft(desk: Desk, r, card: dict, item: dict, flag) -> dict | None:
+    """Suslik's draft going by itself, with the rows it was written from, the manifest, his-days statement and flag
+    fetched again: only while every check of it still passes as at its release (sender.auto_draft), so each row still
+    says what it said when the draft was written."""
+    from core_release import ReleaseStore
+    o = desk.read_open(r["id"])
+    if o is None:
+        return None
+    ctx = desk.context_rows(r, o, desk._parse_of_open(r, o))
+    if not ctx["current"]:
+        return None
+    new = {**item, "rows": ctx["rows"], "manifest": ctx["manifest"], "flag": flag, "hisdays": ctx["hisdays"]}
+    st = desk.state()
+    store = ReleaseStore(desk.dir, st.components, desk.clock())
+    try:
+        SND.auto_draft(new, SND.release_state(st), r["person"], card["parse"]["obj"], r["lang"], r["ask_sha256"],
+                       r["asker"], (store.day_head or {}).get("obj"), (store.export_head or {}).get("obj"),
+                       SND.Ledger(), desk.clock())
+    except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return None
+    return new
 
 
 def delivered(desk: Desk, b: dict) -> dict:
@@ -467,23 +618,150 @@ def _back_to_owner(desk: Desk, r, state: str = "changed") -> None:
         desk.event("changed", f"changed:{r['id']}:{desk.clock()}", through_quiet=False)
 
 
-def _told(kind: str, card: dict) -> list:
-    """The released ledger's lines for a send: the owner's own words tell no row (one empty line, so the person is no
-    longer asked for the first time); a polite no tells nothing."""
+def flag_content(f) -> tuple | None:
+    """What a flag statement says (flag, auto, from, to), whatever run signed it."""
+    return None if f is None else tuple(f["obj"].get(k) for k in ("flag", "auto", "from", "to"))
+
+
+def material(desk: Desk, r, o, card: dict, pending: list | None = None) -> dict | None:
+    """What the card's body was rendered from, fetched again from the release store: the parse, the policy now, the
+    ranked quotes per part, the day manifest and every signed row the card names."""
+    from core_release import ReleaseStore
+    st = desk.state()
+    rel = SND.release_state(st)
+    store = ReleaseStore(desk.dir, st.components, desk.clock())
+    manifest = store.day_manifest(card["person"])
+    parse = (card.get("parse") or {}).get("obj", {}).get("parse") if card.get("parse") else None
+    sub = desk.view().substitutes.get(card["ask"])
+    parse = sub if sub is not None else parse
+    policy = rel.policy_for(card["person"], card["ask"])
+    if pending:
+        policy, parse = desk.with_pending(rel, policy, parse, pending, card["person"], card["ask"])
+    if manifest is None or parse is None:
+        return None
+    rows, quotes = {}, {}
+    qrows = {q["obj"]["id"]: q for q in store.quotes(card["person"])}
+    for p in card["parts"]:
+        for rid in p["rows"]:
+            x = store.day(card["person"], rid.split(":", 2)[2]) if rid.startswith("d:") else \
+                store.trip(card["person"], rid)
+            if x is None:
+                return None
+            rows[rid] = x
+        if p["quotes"]:
+            quotes[str(p["n"])] = list(p["quotes"])
+            for q in p["quotes"]:
+                if q not in qrows:
+                    return None
+                rows[q] = qrows[q]
+    for tid in manifest["obj"].get("trips") or []:
+        t = store.trip(card["person"], tid)
+        if t is None:
+            return None
+        rows[tid] = t
+    hisdays, his = None, None
+    if card.get("hisdays") is not None:
+        hisdays = store.hisdays(card["person"], card["ask"])
+        if not his_same(hisdays, card["hisdays"]):
+            return None                          # his days moved since the card (one is over): back to him
+        his = {e["n"]: e for e in hisdays["obj"]["parts"]}
+    return {"parse": parse, "policy": policy, "quotes": quotes,
+            "first_day": manifest["obj"]["from"], "rows": rows, "manifest": manifest, "rel": rel,
+            "flag": desk.fresh_flag(card, store), "hisdays": hisdays, "his": his}
+
+
+def his_same(new, old) -> bool:
+    """A later run's his-days statement says what the card's said about the question (its run, `at`, `export_seq`,
+    `heads` and `not_after`, may differ): the card's answer stands. The store gave it for the same person and ask."""
+    if new is None:
+        return False
+    a, b = new["obj"], old["obj"]
+    return a["parts"] == b["parts"] and a["reading"] == b["reading"] and a["asked_at"] == b["asked_at"] \
+        and a["asker_tz"] == b["asker_tz"] and a["ask_sha256"] == b["ask_sha256"]
+
+
+def _told(desk: Desk, kind: str, card: dict, rows_obj: dict, adjust) -> list:
+    """The released ledger's lines for a send: (intent, row ids, {days, trips}) of what the body tells. A template
+    tells its drafted parts, narrowed to the days an Adjust kept; the owner's own words tell no row (one empty line,
+    so the person is no longer asked for the first time); a polite no tells nothing."""
     if kind == "refusal":
         return []
-    return [((card["parts"] or [{"intent": "other"}])[0]["intent"], [], {"days": {}, "trips": []})]
+    if kind != "template":
+        return [((card["parts"] or [{"intent": "other"}])[0]["intent"], [], {"days": {}, "trips": []})]
+    keep = {int(a["n"]): a.get("range") for a in adjust or [] if isinstance(a, dict) and isinstance(a.get("n"), int)}
+    out = []
+    for p in card["parts"]:
+        if p["status"] != "draft":
+            continue
+        rng = keep.get(p["n"]) or p.get("range")
+        ids = []
+        for i in p["rows"] + p["quotes"]:
+            o = rows_obj.get(i) or {}
+            if rng and o.get("k") == "day" and not rng["from"] <= o.get("date", "") <= rng["to"]:
+                continue
+            if rng and o.get("k") == "trip" and (o.get("to", "") < rng["from"] or o.get("from", "") > rng["to"]):
+                continue
+            ids.append(i)
+        out.append((p["intent"], ids, desk._values({i: {"obj": rows_obj[i]} for i in ids if i in rows_obj})))
+    return out
 
 
-def _answer_item(desk, env, s, page, signed, card, checked) -> dict:
-    """PROTOCOL.md §10's outbound item: his own words or the polite no, which carry no rows."""
+def _approval_path(desk: Desk, person: str) -> str:
+    return os.path.join(desk.open_dir, "approved", f"{person}.json")
+
+
+def keep_approval(desk: Desk, person: str, dec: dict) -> None:
+    """The person's newest owner-signed decision that sent them an answer (not a refusal): the first-answer proof
+    an automatic answer carries (PROTOCOL.md §10, `approved`). One whose sender leaf carries the owner's own words
+    (`body`) is never kept: no word of his outlives its ask in clear (§7.6), so it is never the proof."""
+    if dec["sender"]["leaf"].get("body") is not None:
+        return
+    approved = {"C": dec["C"], "env": dec["env"], "sender": dec["sender"], "sig": dec["sig"]}
+    old = load_approval(desk, person)
+    if old is not None and old["env"]["ts"] > approved["env"]["ts"]:
+        return
+    CH.write_atomic(_approval_path(desk, person), json.dumps(approved, ensure_ascii=False).encode(), mode=0o600)
+
+
+def redraft_unproved(desk: Desk, person: str) -> None:
+    """Once the person has a proof, their cards that read no_approval (§8.4) are drafted again. Run after a whole
+    decision, so no card signed in the same envelope changes under it; no other card is touched."""
+    if load_approval(desk, person) is None:
+        return
+    for x in desk.db.q("SELECT id FROM asks WHERE state='open' AND person=?", person):
+        lc = desk.load_card(x["id"])
+        if lc is not None and lc[0].get("ready_reason") == "no_approval":
+            desk.draft_and_sign(x["id"])
+
+
+def load_approval(desk: Desk, person: str) -> dict | None:
+    """The approval kept for this person, only if its sender leaf sent them (do "send", kind not refusal)."""
+    try:
+        with open(_approval_path(desk, person), encoding="utf-8") as f:
+            a = json.load(f)
+    except (OSError, ValueError):
+        return None
+    sl = (a.get("sender") or {}).get("leaf") or {}
+    if sl.get("do") != "send" or sl.get("kind") != "template" or sl.get("body") is not None \
+            or (sl.get("to") or {}).get("person") != person or a.get("env", {}).get("op") not in P.DECIDE_OPS:
+        return None
+    return a
+
+
+def _answer_item(desk, env, s, page, signed, card, o, checked, pending=None) -> dict:
+    """PROTOCOL.md §10's outbound item: only the signed rows the body renders from, never a whole slice."""
+    mat = material(desk, None, o, card, pending) if s["leaf"]["kind"] == "template" else None
     dec = {"C": P.commitment(env).hex(), "env": env, "page": {k: page[k] for k in ("leaf", "index", "path")},
            "sender": {k: s[k] for k in ("leaf", "index", "path")}, "sig": signed["sig"]}
     sub = next((i for i in checked["changes"] if i["leaf"]["op"] == "parse.substitute"), None)
     if sub is not None:
         dec["substitute"] = {k: sub[k] for k in ("leaf", "index", "path")}
-    return {"type": "answer", "ask": card["ask"], "decision": dec, "rows": [], "manifest": None,
-            "flag": None, "parse": card.get("parse"), "hisdays": None, "quotes": {}}
+    return {"type": "answer", "ask": card["ask"], "decision": dec,
+            "rows": list(mat["rows"].values()) if mat else [], "manifest": mat["manifest"] if mat else None,
+            "flag": mat["flag"] if mat else desk.fresh_flag(card), "parse": card.get("parse"),
+            "hisdays": mat["hisdays"] if mat else None,
+            "quotes": mat["quotes"] if mat else {},
+            "_rows_obj": {k: x["obj"] for k, x in (mat["rows"] if mat else {}).items()}}
 
 
 # ------------------------------------------------------------------------------------------------ other owner acts
@@ -967,6 +1245,11 @@ def queue_signed_for_gate(desk: Desk, signed: dict, kind: str = "narrow", leaves
 
 # ------------------------------------------------------------------------------------------------ the digest
 
+def _summary(desk: Desk, day: str) -> dict | None:
+    import core_sched as S
+    return S.read_summary(desk, day)
+
+
 def digest_times(v: F.View) -> list:
     """The owner's digest times ("HH:MM" in his home zone, settings `digest`), or the two by default."""
     times = (v.settings.get("digest") or {}).get("times") if isinstance(v.settings.get("digest"), dict) else None
@@ -1028,7 +1311,8 @@ def digest(desk: Desk) -> dict:
                 except (OSError, P.ProtoError, KeyError, TypeError):
                     continue
     return {"at": last // 1000 if last else None, "next_at": nxt // 1000 if nxt else None,
-            "ready": ready,
+            "release_at": (last + 45 * 60_000) // 1000 if last else None, "ready": ready,
             "counts": {"ready": len(ready), "no_draft": by["needs_answer"], "review": by["review"], "held": by["held"],
                        "expiring": len(expiring)},
-            "expiring": expiring, "questions": questions, "marks": desk.marks()}
+            "expiring": expiring, "questions": questions, "marks": desk.marks(),
+            "summary": _summary(desk, today.isoformat())}

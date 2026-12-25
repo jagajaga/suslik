@@ -1,0 +1,3379 @@
+{
+ "about": "Which of his days a question is about (frontdesk/hisdays.py, PROTOCOL.md §9): the asker's dates or slot in her zone (`zone`), drafted at `drafted_at` (ms), his home zone `home` and his parts of the day `hours`. `place` is the outcome when the answer may say whose days they are, `no_place` when it may not: reason null is a draft about `dates`, with `parts` [date, part] still left of them. `away`: his dates on a trip. Invented questions; the cases decided on 17 December 2026.",
+ "hours": {
+  "morning": [
+   8,
+   12
+  ],
+  "afternoon": [
+   12,
+   18
+  ],
+  "evening": [
+   18,
+   23
+  ]
+ },
+ "cases": [
+  {
+   "id": "plain",
+   "why": "Asked and read at once, one zone: nothing changes.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797516060000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "held-over-midnight",
+   "why": "T1. Held on Thursday evening, released on Friday morning: tomorrow is still Friday.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797580800000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "held-two-nights",
+   "why": "T1. Held on Thursday, released on Saturday: the day asked about is over, so no draft about another day.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797667200000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "held-today-over",
+   "why": "T1. Asked about today, released the next day: over, never the new today.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797580800000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "held-week",
+   "why": "T1. A range asked on Sunday and read on Monday stays the week after that Sunday.",
+   "kind": "range",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797235200000,
+   "asked": {
+    "from": "2026-12-14",
+    "to": "2026-12-20"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "model-out-over-midnight",
+   "why": "T1. The model was out of reach at 23:30 and answered at 00:35: the day of asking counts.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797550500000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "seconds-over-midnight",
+   "why": "T1. Asked one minute before midnight, read one minute after it.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797548460000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "held-month-end",
+   "why": "T1. Over the end of a month and a year.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1798794000000,
+   "asked": {
+    "from": "2027-01-01",
+    "to": "2027-01-01"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2027-01-01"
+    ],
+    "parts": [
+     [
+      "2027-01-01",
+      "morning"
+     ],
+     [
+      "2027-01-01",
+      "afternoon"
+     ],
+     [
+      "2027-01-01",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2027-01-01"
+    ],
+    "parts": [
+     [
+      "2027-01-01",
+      "morning"
+     ],
+     [
+      "2027-01-01",
+      "afternoon"
+     ],
+     [
+      "2027-01-01",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tonight-after-his-midnight",
+   "why": "T4. Tonight in New York is not past when it is already Friday in Berlin.",
+   "kind": "part",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797549060000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "tonight-before-his-midnight",
+   "why": "T4. The same question 20 minutes earlier, before his midnight.",
+   "kind": "part",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797547860000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "tomorrow-after-his-midnight",
+   "why": "Tomorrow in New York begins on his today.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797549060000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "today-there-his-yesterday-evening",
+   "why": "Today in Tokyo begins on his Thursday: his today is touched.",
+   "kind": "day",
+   "home": "America/New_York",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797548460000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "today-just-after-midnight-there",
+   "why": "Just after midnight in Tokyo, his afternoon.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797520260000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "today-just-before-midnight-there",
+   "why": "Just before midnight in Tokyo: ten minutes of it are left.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797519060000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-17"
+    ],
+    "parts": [
+     [
+      "2026-12-17",
+      "afternoon"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-17"
+    ],
+    "parts": [
+     [
+      "2026-12-17",
+      "afternoon"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "held-and-two-zones",
+   "why": "T1 and zones: asked in Tokyo on Thursday, released the next day there.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797577200000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "date-line-east",
+   "why": "Asker west, he east of the date line: no part of his Friday lies in the asker's. Their Fridays have one hour in common, at night for him. The answer is about his Friday and says whose it is.",
+   "kind": "day",
+   "home": "Pacific/Auckland",
+   "zone": "Pacific/Honolulu",
+   "drafted_at": 1797573660000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "date-line-west",
+   "why": "Asker east, he west of the date line: no part of his Friday lies in the asker's. Their Fridays have one hour in common, at night for him. The answer is about his Friday and says whose it is.",
+   "kind": "day",
+   "home": "Pacific/Honolulu",
+   "zone": "Pacific/Auckland",
+   "drafted_at": 1797490860000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "date-line-25-hours",
+   "why": "25 hours apart: the asker's Friday touches his Wednesday and Thursday and has no minute in common with his Friday. The answer is still about his Friday and says whose it is.",
+   "kind": "day",
+   "home": "Pacific/Pago_Pago",
+   "zone": "Pacific/Kiritimati",
+   "drafted_at": 1797444060000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "clock-back-25-hours",
+   "why": "The day asked about has 25 hours.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1792864860000,
+   "asked": {
+    "from": "2026-10-25",
+    "to": "2026-10-25"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-10-25"
+    ],
+    "parts": [
+     [
+      "2026-10-25",
+      "morning"
+     ],
+     [
+      "2026-10-25",
+      "afternoon"
+     ],
+     [
+      "2026-10-25",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-10-25"
+    ],
+    "parts": [
+     [
+      "2026-10-25",
+      "morning"
+     ],
+     [
+      "2026-10-25",
+      "afternoon"
+     ],
+     [
+      "2026-10-25",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "clock-forward-23-hours",
+   "why": "The day asked about has 23 hours.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1806174060000,
+   "asked": {
+    "from": "2027-03-28",
+    "to": "2027-03-28"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2027-03-28"
+    ],
+    "parts": [
+     [
+      "2027-03-28",
+      "morning"
+     ],
+     [
+      "2027-03-28",
+      "afternoon"
+     ],
+     [
+      "2027-03-28",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2027-03-28"
+    ],
+    "parts": [
+     [
+      "2027-03-28",
+      "morning"
+     ],
+     [
+      "2027-03-28",
+      "afternoon"
+     ],
+     [
+      "2027-03-28",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "held-over-clock-back",
+   "why": "T1. Held over the night the clocks go back, released at 00:30 of the long day's next day.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1792971000000,
+   "asked": {
+    "from": "2026-10-25",
+    "to": "2026-10-25"
+   },
+   "away": [],
+   "place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "clock-back-two-zones",
+   "why": "The clocks have gone back in Berlin, not yet in New York: 5 hours apart, not 6.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1793196060000,
+   "asked": {
+    "from": "2026-10-28",
+    "to": "2026-10-28"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-10-28"
+    ],
+    "parts": [
+     [
+      "2026-10-28",
+      "afternoon"
+     ],
+     [
+      "2026-10-28",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-10-28"
+    ],
+    "parts": [
+     [
+      "2026-10-28",
+      "afternoon"
+     ],
+     [
+      "2026-10-28",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "read-in-time-drafted-late",
+   "why": "Read at once, but drafted again the next day: the stored day stays, and it is over.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797548700000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "half-the-day-gone",
+   "why": "What still runs gets a draft for the part left, for a whole day too: only the evening.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797528660000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-17"
+    ],
+    "parts": [
+     [
+      "2026-12-17",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-17"
+    ],
+    "parts": [
+     [
+      "2026-12-17",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "held-week-half-gone",
+   "why": "A week released on its Thursday noon: Thursday afternoon to Sunday are left.",
+   "kind": "range",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797507000000,
+   "asked": {
+    "from": "2026-12-14",
+    "to": "2026-12-20"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "week-tokyo-berlin",
+   "why": "A range from another zone: Monday there begins on his Sunday, which is left out. Each day has its own date.",
+   "kind": "range",
+   "home": "Europe/Berlin",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797163260000,
+   "asked": {
+    "from": "2026-12-14",
+    "to": "2026-12-20"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "week-tokyo-berlin-away-one-day",
+   "why": "The same when he is away on the Wednesday: no draft for the whole range, leaving out that day would give the trip away.",
+   "kind": "range",
+   "home": "Europe/Berlin",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797163260000,
+   "asked": {
+    "from": "2026-12-14",
+    "to": "2026-12-20"
+   },
+   "away": [
+    "2026-12-16"
+   ],
+   "place": {
+    "reason": "away",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "week-new-york-berlin-away-one-day",
+   "why": "Away on the Wednesday, but no place has to be named: an ordinary answer.",
+   "kind": "range",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797181260000,
+   "asked": {
+    "from": "2026-12-14",
+    "to": "2026-12-20"
+   },
+   "away": [
+    "2026-12-16"
+   ],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "week-new-york-tokyo",
+   "why": "The other edge: Sunday there ends on his Monday, which is left out.",
+   "kind": "range",
+   "home": "Asia/Tokyo",
+   "zone": "America/New_York",
+   "drafted_at": 1797181260000,
+   "asked": {
+    "from": "2026-12-14",
+    "to": "2026-12-20"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "tomorrow-tokyo-berlin",
+   "why": "A whole day that touches two of his: the answer is about his Friday and says whose it is ('Fri 18 Dec in Germany: mostly free').",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797476460000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "tomorrow-new-york-tokyo",
+   "why": "The same to the east: his Friday, not his Saturday.",
+   "kind": "day",
+   "home": "Asia/Tokyo",
+   "zone": "America/New_York",
+   "drafted_at": 1797526860000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "tomorrow-tokyo-berlin-away",
+   "why": "The same question when he is away on that Friday: 'in Germany' would be false and could give the trip away. No draft, only his card says why.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797476460000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [
+    "2026-12-18"
+   ],
+   "place": {
+    "reason": "away",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "tomorrow-tokyo-berlin-away-the-day-before",
+   "why": "Away on the Thursday only: the answer is about Friday, so it stays.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797476460000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [
+    "2026-12-17"
+   ],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "tomorrow-new-york-berlin-away",
+   "why": "Away, but no place has to be named: an ordinary answer.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797526860000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [
+    "2026-12-18"
+   ],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tomorrow-london-berlin",
+   "why": "An hour apart: his Friday alone, no place named.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/London",
+   "drafted_at": 1797508860000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "today-his-day-is-over",
+   "why": "Thursday morning in New York, already Friday in Tokyo: his Thursday is over and the asker's is not. No draft.",
+   "kind": "day",
+   "home": "Asia/Tokyo",
+   "zone": "America/New_York",
+   "drafted_at": 1797521460000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "week-date-line",
+   "why": "A range over the date line: Monday there is his Sunday, left out; the answer is about his Monday to Sunday.",
+   "kind": "range",
+   "home": "Pacific/Honolulu",
+   "zone": "Pacific/Auckland",
+   "drafted_at": 1797116460000,
+   "asked": {
+    "from": "2026-12-14",
+    "to": "2026-12-20"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "week-new-york-berlin",
+   "why": "A range from another zone whose edges lie at night for him: the same dates, no place needed.",
+   "kind": "range",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797181260000,
+   "asked": {
+    "from": "2026-12-14",
+    "to": "2026-12-20"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-14",
+     "2026-12-15",
+     "2026-12-16",
+     "2026-12-17",
+     "2026-12-18",
+     "2026-12-19",
+     "2026-12-20"
+    ],
+    "parts": [
+     [
+      "2026-12-14",
+      "morning"
+     ],
+     [
+      "2026-12-14",
+      "afternoon"
+     ],
+     [
+      "2026-12-14",
+      "evening"
+     ],
+     [
+      "2026-12-15",
+      "morning"
+     ],
+     [
+      "2026-12-15",
+      "afternoon"
+     ],
+     [
+      "2026-12-15",
+      "evening"
+     ],
+     [
+      "2026-12-16",
+      "morning"
+     ],
+     [
+      "2026-12-16",
+      "afternoon"
+     ],
+     [
+      "2026-12-16",
+      "evening"
+     ],
+     [
+      "2026-12-17",
+      "morning"
+     ],
+     [
+      "2026-12-17",
+      "afternoon"
+     ],
+     [
+      "2026-12-17",
+      "evening"
+     ],
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ],
+     [
+      "2026-12-19",
+      "morning"
+     ],
+     [
+      "2026-12-19",
+      "afternoon"
+     ],
+     [
+      "2026-12-19",
+      "evening"
+     ],
+     [
+      "2026-12-20",
+      "morning"
+     ],
+     [
+      "2026-12-20",
+      "afternoon"
+     ],
+     [
+      "2026-12-20",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "last-minute-of-his-day",
+   "why": "One minute before it is over: not past, but none of his three parts is left, so no draft.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797548340000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "over-at-the-minute",
+   "why": "At the end itself it is over.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797548400000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "signed-before-received-after-midnight",
+   "why": "The signed time in the question counts, not the receipt: signed at 23:57 on Thursday, received at 00:01 on Friday. Tomorrow is Friday.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797548520000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "today-signed-before-midnight",
+   "why": "The same for today: the day it was signed on is over.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797548520000,
+   "asked": {
+    "from": "2026-12-17",
+    "to": "2026-12-17"
+   },
+   "away": [],
+   "place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "friday-on-friday",
+   "why": "On Friday, asked on a Friday: the same day while it lasts.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797580860000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "friday-on-friday-held",
+   "why": "T1. Asked on a Friday, released on Saturday: over, and never the next Friday by itself.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797667200000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "friday-on-thursday-evening",
+   "why": "On Friday, asked on Thursday in New York, when it is already Friday for him.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797552060000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "next-friday-on-friday",
+   "why": "Next Friday, asked on a Friday: the one a week later.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797580860000,
+   "asked": {
+    "from": "2026-12-25",
+    "to": "2026-12-25"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-25"
+    ],
+    "parts": [
+     [
+      "2026-12-25",
+      "morning"
+     ],
+     [
+      "2026-12-25",
+      "afternoon"
+     ],
+     [
+      "2026-12-25",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-25"
+    ],
+    "parts": [
+     [
+      "2026-12-25",
+      "morning"
+     ],
+     [
+      "2026-12-25",
+      "afternoon"
+     ],
+     [
+      "2026-12-25",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "next-friday-on-friday-held",
+   "why": "T1. The same, released on Saturday: still a week after the Friday it was asked on.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797667200000,
+   "asked": {
+    "from": "2026-12-25",
+    "to": "2026-12-25"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-25"
+    ],
+    "parts": [
+     [
+      "2026-12-25",
+      "morning"
+     ],
+     [
+      "2026-12-25",
+      "afternoon"
+     ],
+     [
+      "2026-12-25",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-25"
+    ],
+    "parts": [
+     [
+      "2026-12-25",
+      "morning"
+     ],
+     [
+      "2026-12-25",
+      "afternoon"
+     ],
+     [
+      "2026-12-25",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "friday-on-friday-his-saturday",
+   "why": "By the asker's clock: still Friday in New York, already Saturday for him. The rest of it is at night for him.",
+   "kind": "day",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797638460000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "friday-on-friday-his-thursday",
+   "why": "By the asker's clock: Friday in Tokyo, still Thursday for him. Not a week later.",
+   "kind": "day",
+   "home": "America/New_York",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797548460000,
+   "asked": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ],
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "next-friday-his-thursday",
+   "why": "By the asker's clock: Friday in Tokyo, still Thursday for him. A week after the asker's Friday, not his own next day.",
+   "kind": "day",
+   "home": "America/New_York",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797548460000,
+   "asked": {
+    "from": "2026-12-25",
+    "to": "2026-12-25"
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": true,
+    "dates": [
+     "2026-12-25"
+    ],
+    "parts": [
+     [
+      "2026-12-25",
+      "morning"
+     ],
+     [
+      "2026-12-25",
+      "afternoon"
+     ],
+     [
+      "2026-12-25",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "two_days",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-plain",
+   "why": "One zone.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797505260000,
+   "asked": {
+    "start": "2026-12-18T10:00",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "meeting-tokyo-morning-his-thursday",
+   "why": "T3. Friday 08:00 in Tokyo is his Thursday evening: his Thursday is looked up.",
+   "kind": "meeting",
+   "home": "America/New_York",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797476460000,
+   "asked": {
+    "start": "2026-12-18T08:00",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-17"
+    ],
+    "parts": [
+     [
+      "2026-12-17",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-new-york-evening-his-next-day",
+   "why": "T3. Thursday 20:00 in New York is his Friday night, outside his three parts of the day: no draft.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797526860000,
+   "asked": {
+    "start": "2026-12-17T20:00",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-over-his-midnight",
+   "why": "T3. The meeting begins on his Thursday and ends on his Friday.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797440460000,
+   "asked": {
+    "start": "2026-12-17T17:30",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-part-of-a-day-his-thursday",
+   "why": "A part of a day: Friday morning in Tokyo is his Thursday evening. The answer gives his own date, or none where that would tell how far apart the clocks are.",
+   "kind": "part",
+   "home": "America/New_York",
+   "zone": "Asia/Tokyo",
+   "drafted_at": 1797476460000,
+   "asked": {
+    "start": "2026-12-18T08:00",
+    "minutes": 240
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-17"
+    ],
+    "parts": [
+     [
+      "2026-12-17",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-part-of-a-day-partly-at-night",
+   "why": "A part of a day is told for the part that is not at night for him.",
+   "kind": "part",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797526860000,
+   "asked": {
+    "start": "2026-12-18T12:00",
+    "minutes": 360
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "meeting-partly-at-his-night",
+   "why": "The first half hour is in his evening, the second is not: no draft, a yes would promise both.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797526860000,
+   "asked": {
+    "start": "2026-12-18T16:30",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-partly-before-his-morning",
+   "why": "The same at the other end of the night, in one zone.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797505260000,
+   "asked": {
+    "start": "2026-12-18T07:30",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-two-parts",
+   "why": "The meeting lies in two parts of his day.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797505260000,
+   "asked": {
+    "start": "2026-12-18T11:30",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "morning"
+     ],
+     [
+      "2026-12-18",
+      "afternoon"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "meeting-date-line-25-hours",
+   "why": "T3. Friday there is his Wednesday.",
+   "kind": "meeting",
+   "home": "Pacific/Pago_Pago",
+   "zone": "Pacific/Kiritimati",
+   "drafted_at": 1797372060000,
+   "asked": {
+    "start": "2026-12-18T00:30",
+    "minutes": 30
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-date-line-east",
+   "why": "T3. Thursday afternoon there is his Friday.",
+   "kind": "meeting",
+   "home": "Pacific/Auckland",
+   "zone": "Pacific/Honolulu",
+   "drafted_at": 1797458460000,
+   "asked": {
+    "start": "2026-12-17T14:00",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-12-18"
+    ],
+    "parts": [
+     [
+      "2026-12-18",
+      "afternoon"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-after-the-clock-change",
+   "why": "T3. Asked before the change for a day after it: the difference on the day itself counts, 5 hours and not 6.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1792771260000,
+   "asked": {
+    "start": "2026-10-26T15:00",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-10-26"
+    ],
+    "parts": [
+     [
+      "2026-10-26",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-10-26"
+    ],
+    "parts": [
+     [
+      "2026-10-26",
+      "evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "meeting-held-and-over",
+   "why": "Released after the meeting's time: over, no draft.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1797591600000,
+   "asked": {
+    "start": "2026-12-18T10:00",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "past",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-tonight-past-his-midnight",
+   "why": "T4. Asked at 18:10 in New York for 20:00 there, when his Thursday is over: not over.",
+   "kind": "meeting",
+   "home": "Europe/Berlin",
+   "zone": "America/New_York",
+   "drafted_at": 1797549060000,
+   "asked": {
+    "start": "2026-12-17T20:00",
+    "minutes": 60
+   },
+   "away": [],
+   "place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   },
+   "no_place": {
+    "reason": "night",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-hour-that-is-there-twice",
+   "why": "02:30 comes twice: the first one.",
+   "kind": "meeting",
+   "home": "America/New_York",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1792836060000,
+   "asked": {
+    "start": "2026-10-25T02:30",
+    "minutes": 30
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2026-10-24"
+    ],
+    "parts": [
+     [
+      "2026-10-24",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  },
+  {
+   "id": "meeting-hour-that-is-not-there",
+   "why": "02:30 does not exist: as far after the jump, 03:30.",
+   "kind": "meeting",
+   "home": "America/New_York",
+   "zone": "Europe/Berlin",
+   "drafted_at": 1806145260000,
+   "asked": {
+    "start": "2027-03-28T02:30",
+    "minutes": 30
+   },
+   "away": [],
+   "place": {
+    "reason": null,
+    "name_place": false,
+    "dates": [
+     "2027-03-27"
+    ],
+    "parts": [
+     [
+      "2027-03-27",
+      "evening"
+     ]
+    ]
+   },
+   "no_place": {
+    "reason": "other_day",
+    "name_place": false,
+    "dates": [],
+    "parts": []
+   }
+  }
+ ]
+}

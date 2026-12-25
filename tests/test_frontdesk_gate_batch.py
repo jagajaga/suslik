@@ -7,8 +7,9 @@ import os
 import pytest
 
 import chains as CH
+import gate as G
 import proto as P
-from gate_kit import Server, World
+from gate_kit import AutoYes, Server, World
 
 
 @pytest.fixture
@@ -53,6 +54,22 @@ def test_an_undo_signed_in_a_batch_takes_nothing_back(w):
     assert not w.gate.undone(item, w.gate.view())
     assert not w.gate.undone({"type": "auto", "ask": "ak_1"}, w.gate.view())        # which any undo of its ask stops
     assert CH.undo_seq(w.gate.view().state, "ak_1") == 0
+
+
+def test_a_switch_signed_in_a_batch_turns_no_automatic_answer_on(tmp_path):
+    w = World(tmp_path, sender=AutoYes())
+    auth, sess, _ = w.register()
+    ask_id = w.ask(auth, sess)[0]["ask"]
+    w.clock.t += G.MIN_AFTER_ASK_S + 60
+    on = w.switch()
+    # signed later, in a batch: neither the switch the answer names nor one that makes the real one older
+    _batch(w, "release", "auto_switch.set", "auto:ci_friends:availability",
+           {"circle": "ci_friends", "intent": "availability", "on": True})
+    sw = w.owner.state().records["release"][-1].hash
+    with pytest.raises(G.Refuse) as e:
+        w.gate.accept_auto(w.auto(ask_id, [sw], w.moment()))
+    assert e.value.why == "auto_off"
+    w.gate.accept_auto(w.auto(ask_id, [on], w.moment()))
 
 
 def test_the_narrowing_path_refuses_an_approver_revoke_signed_in_a_batch(w):

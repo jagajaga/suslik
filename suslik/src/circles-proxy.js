@@ -50,6 +50,8 @@ export const CIRCLES_ROUTES = [
   ['delete', '/api/v1/trust-circles/:id'],
   ['put', '/api/v1/trust-circles/:id/members'],
   ['put', '/api/v1/trust-circles/:id/policy', 1024 * 1024],
+  ['get', '/api/v1/trust-circles/:id/auto'],
+  ['put', '/api/v1/trust-circles/:id/auto'],
   ['post', '/api/v1/circles/people'],
   ['post', '/api/v1/circles/people/:id/place'],
   ['get', '/api/v1/askers'],

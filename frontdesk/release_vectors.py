@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The sender-check, fold and his-days vectors (frontdesk/vectors/sender-checks.json, askers-fold.json,
-approvers-fold.json, hisdays.json), made by frontdesk/make_release_vectors.py. Invented owner ("Alex"), asker
-("Dana"), places and texts."""
+"""The render and sender-check vectors (frontdesk/vectors/render.json, sender-checks.json), made by
+frontdesk/make_release_vectors.py. Invented owner ("Alex"), asker ("Dana"), places and texts."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -20,34 +20,247 @@ import sender as S
 from release_world import HOUR, NOW, World, det, key
 
 PERSON, ASKER, CIRCLE = "pe_dana", "as_dana", "tc_friends"
+NEW_PERSON, NEW_ASKER, NEW_CIRCLE = "pe_bo", "as_bo", "tc_work"     # a circle saved in the registry's form
+# someone in two circles (circles are independent sets): SET_WHERE tells where he is (his city) and only free or busy,
+# and has no part on; SET_JOB has job ct_work on and his segments, and tells nothing of where he is
+SET_PERSON, SET_ASKER, SET_WHERE, SET_JOB = "pe_kim", "as_kim", "tc_where", "tc_job"
+# someone in SET_JOB and on Blocked's list (Blocked signs the marker, so its list blocks: nothing from any circle)
+BLK_PERSON, BLK_ASKER, BLOCKED = "pe_lev", "as_lev", "tc_blocked"
+# the signed marker (ticks.blocks): someone in SET_JOB and on an older policy.set2 list with `blocked: true` gets
+# nothing; someone in SET_JOB and in a policy.set2 circle that shares nothing with no marker gets SET_JOB's share
+MRK_PERSON, MRK_ASKER, MARKED = "pe_mia", "as_mia", "tc_marked"
+EMP_PERSON, EMP_ASKER, EMPTY = "pe_ned", "as_ned", "tc_empty"
+TODAY = "2027-01-11"
+
+
+def _utc(d: dt.date, h: int) -> int:
+    return int(dt.datetime(d.year, d.month, d.day, h, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+def day_objs(person=PERSON, first=dt.date(2027, 1, 11), n=14) -> dict:
+    """Unsigned day rows: a week of mixed states, segments with times (owner zone UTC, 08-13-18-23)."""
+    pattern = ["free", "busy", "mixed", "travel", "travel", "free", "free"]
+    out = {}
+    for i in range(n):
+        d = first + dt.timedelta(days=i)
+        p = pattern[i % 7]
+        segs = {"morning": "busy", "afternoon": "free", "evening": "free"} if p == "mixed" else \
+            {s: p for s in R.SEGMENTS}
+        state = "busy" if p == "mixed" else p
+        out[f"d:{person}:{d.isoformat()}"] = {
+            "v": 1, "k": "day", "id": f"d:{person}:{d.isoformat()}", "person": person, "precision": "segments",
+            "date": d.isoformat(), "state": state, "segs": segs,
+            "times": {s: [_utc(d, h), _utc(d, h + 5)] for s, h in zip(R.SEGMENTS, (8, 13, 18))},
+            "local": {s: [f"{h:02d}:00", f"{h + 5:02d}:00"] for s, h in zip(R.SEGMENTS, (8, 13, 18))}}
+    return out
+
+
+def render_rows() -> dict:
+    rows = day_objs()
+    for i, r in rows.items():           # his country, for the answers that must say whose dates they are
+        r["place"] = {"country": "DE"}
+    rows[f"t:{PERSON}:tr_1"] = {"v": 1, "k": "trip", "id": f"t:{PERSON}:tr_1", "person": PERSON, "precision": "city",
+                                "trip": "tr_1", "from": "2027-01-14", "to": "2027-01-15", "country": "Freedonia",
+                                "city": "Fredville", "record": "ab" * 32, "sources": []}
+    rows[f"q:{PERSON}:st_1"] = {"v": 1, "k": "quote", "id": f"q:{PERSON}:st_1", "person": PERSON,
+                                "kind": "statement", "text": "I mostly cycle to work.", "sha256": "cd" * 32,
+                                "salt": "c2FsdA", "mark": "ef" * 32}
+    rows[f"q:{PERSON}:fa_1"] = {"v": 1, "k": "quote", "id": f"q:{PERSON}:fa_1", "person": PERSON, "kind": "fact",
+                                "text": "Alex plays the cello.", "sha256": "12" * 32, "salt": None,
+                                "mark": "34" * 32}
+    return rows
+
+
+def part(n, intent, precision, rng=None, where="none", slot=None, meeting=None, quotes=(), cut=None,
+         name_place=False):
+    return {"n": n, "intent": intent, "range": rng, "slot": slot, "precision": precision, "where": where,
+            "meeting": meeting, "quotes": list(quotes), "cut": cut or {}, "name_place": name_place}
+
+
+WEEK = {"from": "2027-01-11", "to": "2027-01-17"}
+RENDER_CASES = [
+    ("availability by day", [part(0, "availability", "free_busy_day", WEEK)], "en", {}),
+    ("availability with travel", [part(0, "availability", "free_busy_travel_day", WEEK)], "en", {}),
+    ("segments without times (no whereabouts)", [part(0, "availability", "segments",
+                                                       {"from": "2027-01-12", "to": "2027-01-13"})], "en", {}),
+    ("segments with the asker's times", [part(0, "availability", "segments",
+                                               {"from": "2027-01-12", "to": "2027-01-13"}, where="city")], "en",
+     {}),
+    ("whereabouts by country", [part(0, "whereabouts", "country", WEEK)], "en", {}),
+    ("whereabouts by city", [part(0, "whereabouts", "city", WEEK)], "en", {}),
+    ("whereabouts, no trips", [part(0, "whereabouts", "country", {"from": "2027-01-18", "to": "2027-01-19"})],
+     "en", {}),
+    ("plans with trips", [part(0, "plans", "free_busy_day", WEEK, where="country")], "en", {}),
+    ("plans without whereabouts", [part(0, "plans", "free_busy_day", WEEK)], "en", {}),
+    ("quotes", [part(0, "status", "quotable", quotes=[f"q:{PERSON}:st_1", f"q:{PERSON}:fa_1"])], "en", {}),
+    ("meeting, availability around the slot", [part(0, "meeting_request", "segments",
+                                                    {"from": "2027-01-13", "to": "2027-01-13"}, where="city",
+                                                    slot={"start": "2027-01-13T10:00", "minutes": 60})], "en", {}),
+    ("meeting accepted", [part(0, "meeting_request", "segments", {"from": "2027-01-13", "to": "2027-01-13"},
+                               slot={"start": "2027-01-13T10:00", "minutes": 90}, meeting="accept")], "en", {}),
+    ("meeting, another time by segment", [part(0, "meeting_request", "segments",
+                                               {"from": "2027-01-12", "to": "2027-01-17"}, where="city",
+                                               slot={"start": "2027-01-13T10:00", "minutes": 60},
+                                               meeting="suggest")], "en", {}),
+    ("meeting, another day", [part(0, "meeting_request", "free_busy_day", {"from": "2027-01-12", "to": "2027-01-17"},
+                                   slot={"start": "2027-01-13T10:00", "minutes": 60}, meeting="suggest")], "en", {}),
+    ("two parts", [part(0, "availability", "free_busy_day", {"from": "2027-01-11", "to": "2027-01-13"}),
+                   part(1, "whereabouts", "country", WEEK)], "en", {}),
+    ("in Russian, preview in English", [part(0, "availability", "free_busy_travel_day", WEEK),
+                                        part(1, "whereabouts", "city", WEEK)], "ru", {}),
+    ("the owner's wording", [part(0, "availability", "free_busy_day", WEEK)], "en",
+     {"en": {"avail.free": "{owner} has room on {dates}.", "avail.busy": "{owner} is booked {nope}."}}),
+    # an English asker and a Russian-speaking owner: the body in English, his preview in Russian (§8.5)
+    ("in English, preview in Russian: availability", [part(0, "availability", "free_busy_day", WEEK)], "en", {},
+     "ru"),
+    ("in English, preview in Russian: plans with trips", [part(0, "plans", "free_busy_day", WEEK, where="country")],
+     "en", {}, "ru"),
+    # hours beside the asker's clock tell the owner's time zone, which is finer than his country
+    ("segments, only the country allowed", [part(0, "availability", "segments",
+                                                 {"from": "2027-01-12", "to": "2027-01-13"}, where="country")], "en", {}),
+    ("meeting, another time, only the country allowed",
+     [part(0, "meeting_request", "segments", {"from": "2027-01-12", "to": "2027-01-17"}, where="country",
+           slot={"start": "2027-01-13T10:00", "minutes": 60}, meeting="suggest")], "en", {}),
+    # the his-days statement (PROTOCOL.md §9): his dates named by his country, what is left of a day
+    ("his dates, named", [part(0, "availability", "free_busy_travel_day", WEEK, name_place=True)], "en", {}),
+    ("his dates, named, in Russian", [part(0, "availability", "free_busy_travel_day", WEEK, name_place=True)], "ru",
+     {}),
+    ("one asked day on two of his, by segment, named",
+     [part(0, "availability", "segments", {"from": "2027-01-13", "to": "2027-01-14"}, where="country",
+           name_place=True)], "en", {}, "ru"),
+    ("what is left of his day", [part(0, "availability", "segments", {"from": "2027-01-13", "to": "2027-01-14"},
+                                      cut={"2027-01-13": ["afternoon", "evening"]})], "en", {}),
+    ("what is left of his day, with the asker's times", [part(
+        0, "availability", "segments", {"from": "2027-01-13", "to": "2027-01-13"}, where="city",
+        cut={"2027-01-13": ["evening", "evening"]})], "ru", {}),
+    ("a coarse circle on a day half over: the day's own state",
+     [part(0, "availability", "free_busy_day", {"from": "2027-01-13", "to": "2027-01-13"},
+           cut={"2027-01-13": ["evening", "evening"]})], "en", {}),
+    ("no trips on his dates, named", [part(0, "whereabouts", "country", {"from": "2027-01-18", "to": "2027-01-19"},
+                                           name_place=True)], "en", {}),
+]
+
+
+def render_vectors() -> dict:
+    rows = render_rows()
+    cases = []
+    for name, parts, lang, wording, *owner in RENDER_CASES:
+        owner_lang = owner[0] if owner else "en"
+        body, preview = R.render(parts, rows, lang, wording, "Alex", "America/New_York", owner_lang, PERSON)
+        cases.append({"name": name, "parts": parts, "lang": lang, "owner_lang": owner_lang, "wording": wording,
+                      "body": body, "preview": preview, "body_sha256": CN.body_sha256(body),
+                      "preview_sha256": CN.body_sha256(preview)})
+    refusal = R.render_refusal("ru", {}, "Alex", "en")
+    return {"about": "frontdesk/render.py: render(parts, rows, lang, wording, owner_name='Alex', "
+                     "asker_tz='America/New_York', owner_lang, person='pe_dana') -> (body, preview), byte for byte. "
+                     "Rows are the signed rows' objects; an override naming a placeholder the code does not supply "
+                     "is ignored.",
+            "owner_name": "Alex", "asker_tz": "America/New_York", "person": PERSON, "rows": rows, "cases": cases,
+            "refusal": {"lang": "ru", "owner_lang": "en", "body": refusal[0], "preview": refusal[1]},
+            "holding": {"en": R.render_holding("en", {}, "Alex"), "ru": R.render_holding("ru", {}, "Alex")}}
 
 
 # ------------------------------------------------------------------------------------------------ sender checks
 
 ASK = {"text": "Are you around next week?", "owner_only": False, "lang": "en", "tz": "America/New_York"}
+ASK_TOKYO = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz": "Asia/Tokyo"}
 UNCONFIRMED = "9a" * 32                  # a phone of ASKER's that was named and sent its code, never confirmed
+FOUND, FOUND_DENIED = "tf_" + "1f" * 16, "tf_" + "2e" * 16       # trips the day signer found (trip_detect's ids)
 
 
 def sender_vectors() -> dict:
-    """An answer is the owner's own words or the polite no, each signed by him; nothing else leaves."""
     with tempfile.TemporaryDirectory() as tmp:
         d = os.path.join(tmp, "circles")
         w = World(d, label="sv")
         w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+        contours = [{"id": c, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
+                     "deleted": False} for c in ("ct_open", "ct_moved")]
+        w.commit("release", "contours.set", "contours", {"contours": contours})
         w.commit("release", "policy.set", f"policy:{CIRCLE}", {
-            "circle": CIRCLE, "intents": {"availability": "segments"}, "contours": [], "trip_lead_days": 3})
+            "circle": CIRCLE, "intents": {"availability": "segments", "whereabouts": "country", "status": "quotable"},
+            "contours": ["ct_open", "ct_moved"], "trip_lead_days": 3})
         w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
         w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
                                                      "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
         w.confirm_device(ASKER, "cd" * 32)
+        w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
+                 {"circle": CIRCLE, "intent": "availability", "on": True})
+        trip = w.commit("release", "trip.confirm", "trip:tr_1", {"trip": "tr_1", "sha": "ab" * 32,
+                                                                "contours": ["ct_open"], "deleted": False})
+        moved = w.commit("release", "trip.confirm", "trip:tr_2", {"trip": "tr_2", "sha": "ac" * 32,
+                                                                 "contours": ["ct_moved"], "deleted": False})
+        w.commit("release", "trip.confirm", f"trip:{FOUND_DENIED}", {"trip": FOUND_DENIED, "sha": None, "contours": [],
+                                                                    "deleted": True})          # his "Not right?"
+        w.commit("release", "contours.set", "contours", {"contours": [contours[0], {**contours[1], "version": 2}]})
         w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
         # a phone of hers named and sent its code, which the owner never confirmed (CIRCLES-RULES S8): nothing goes to it
         w.commit("askers", "asker.pending", ASKER, {"asker": ASKER, "cred_sha256": UNCONFIRMED})
         w.commit("askers", "asker.nonce", ASKER, {"asker": ASKER, "cred_sha256": UNCONFIRMED, "nonce": w.b64("nonce"),
                                                   "ts": w.now - HOUR})
+        # the two forms of a policy (frontdesk/ticks.py policy_body): CIRCLE's was saved before the registry, so it
+        # carries no `registry`; NEW_CIRCLE's was saved in the registry's form. A trip of no part (`contours: []`)
+        # goes only to a circle in the new form. A mark `by_part` goes to every circle that ticks all of its parts.
+        w.commit("release", "contours.set", "contours", {"contours": [
+            contours[0], {**contours[1], "version": 2}, {**contours[0], "id": "ct_work"},
+            {**contours[0], "id": "ct_wide"}]})
+        w.commit("release", "policy.set", f"policy:{NEW_CIRCLE}", {
+            "circle": NEW_CIRCLE, "intents": {"availability": "segments", "whereabouts": "country", "status": "quotable"},
+            "contours": ["ct_open", "ct_work"], "trip_lead_days": 3, "registry": 2})
+        w.commit("release", "circle.members", f"members:{NEW_CIRCLE}", {"circle": NEW_CIRCLE, "people": [NEW_PERSON]})
+        w.commit("askers", "asker.invite", NEW_ASKER, {"asker": NEW_ASKER, "person": NEW_PERSON,
+                                                         "token_sha256": "ab" * 32, "expires_at": NOW + 7 * 24 * HOUR,
+                                                         "fingerprint": "bc" * 32})
+        w.confirm_device(NEW_ASKER, "ce" * 32)
+        bare = w.commit("release", "trip.confirm", "trip:tr_3", {"trip": "tr_3", "sha": "ad" * 32, "contours": [],
+                                                                  "deleted": False})
+        salt = "c2FsdHNhbHRzYWx0c2FsdA"
+        by_part = {}
+        for sid, text, parts in (("st_bp", "I mostly cycle to work.", ["ct_open"]),
+                                 ("st_bq", "I lead the night shift.", ["ct_open", "ct_work"]),
+                                 ("st_bs", "I sing in a choir.", ["ct_open", "ct_wide"])):
+            sha = P.hx(P.dcbor({"salt": salt, "text": text}))
+            mark = w.commit("release", "statement.mark", f"statement:{sid}", {"sha": sha, "contours": parts,
+                                                                               "receivers": "by_part"})
+            by_part[sid] = (text, sha, mark.hash)        # its row is signed with the others, after the last record
+        # PERSON alone may hear ct_wide (a widening), which CIRCLE does not tick: by_part still names only circles
+        # that tick every part, so st_bs passes his own policy and is refused as not his
+        w.commit("release", "policy.widen", f"widen:{PERSON}:ct_wide", {
+            "person": PERSON, "intent": None, "contour": "ct_wide", "precision": None, "from_ask": None,
+            "once": False, "void": False})
+        w.commit("release", "policy.set", f"policy:{SET_WHERE}", {
+            "circle": SET_WHERE, "intents": {"availability": "free_busy_day", "whereabouts": "city"},
+            "contours": [], "trip_lead_days": 3, "registry": 2})
+        w.commit("release", "policy.set", f"policy:{SET_JOB}", {
+            "circle": SET_JOB, "intents": {"availability": "segments", "status": "quotable"}, "contours": ["ct_work"],
+            "trip_lead_days": 3, "registry": 2})
+        for c in (SET_WHERE, SET_JOB):
+            w.commit("release", "circle.members", f"members:{c}", {
+                "circle": c, "people": [SET_PERSON] + ([BLK_PERSON, MRK_PERSON, EMP_PERSON] if c == SET_JOB else [])})
+        w.commit("release", "policy.set", f"policy:{BLOCKED}", {"circle": BLOCKED, "intents": {}, "contours": [],
+                                                                "trip_lead_days": 3})
+        w.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [BLK_PERSON]})
+        w.commit("askers", "asker.invite", BLK_ASKER, {"asker": BLK_ASKER, "person": BLK_PERSON,
+                                                         "token_sha256": "af" * 32, "expires_at": NOW + 7 * 24 * HOUR,
+                                                         "fingerprint": "bd" * 32})
+        w.confirm_device(BLK_ASKER, "d1" * 32)
+        for circle, person, asker, blocked, n in ((MARKED, MRK_PERSON, MRK_ASKER, True, "d2"),
+                                                  (EMPTY, EMP_PERSON, EMP_ASKER, False, "d3")):
+            # an older record (policy.set2): its signed marker still blocks; without it, it shares nothing
+            w.commit("release", "policy.set2", f"policy:{circle}", {
+                "circle": circle, "kinds": {"availability": "ask", "whereabouts": "ask", "contact": "ask"},
+                "parts": {}, "registry": 3, **({"blocked": True} if blocked else {})})
+            w.commit("release", "circle.members", f"members:{circle}", {"circle": circle, "people": [person]})
+            w.commit("askers", "asker.invite", asker, {"asker": asker, "person": person, "token_sha256": n * 32,
+                                                       "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bd" * 32})
+            w.confirm_device(asker, n * 32)
+        w.commit("askers", "asker.invite", SET_ASKER, {"asker": SET_ASKER, "person": SET_PERSON,
+                                                         "token_sha256": "ac" * 32, "expires_at": NOW + 7 * 24 * HOUR,
+                                                         "fingerprint": "bd" * 32})
+        w.confirm_device(SET_ASKER, "cf" * 32)
+        job_trip = w.commit("release", "trip.confirm", "trip:tr_4", {"trip": "tr_4", "sha": "ae" * 32,
+                                                                    "contours": ["ct_work"], "deleted": False})
         ask_sha = P.ask_sha256(ASK)
         to = {"channel": "link", "asker": ASKER, "person": PERSON}
-        no = R.render_refusal("en", {}, "Alex", "en")
         remember = {}                   # one card's polite no with a Remember (asks.decide1), right and wrong
         for name, person, ask in (("for this card", PERSON, "ak_1"), ("for another person", "pe_eve", "ak_1"),
                                   ("for another ask", PERSON, "ak_9")):
@@ -55,57 +268,97 @@ def sender_vectors() -> dict:
             widen = w.change("release", "policy.widen", f"widen:{person}:status:{len(remember)}", {
                 "person": person, "intent": "status", "contour": None, "precision": "quotable", "from_ask": ask,
                 "once": True, "void": False}, st)
+            no = R.render_refusal("en", {}, "Alex", "en")
             dec = w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1], extra_leaves=[widen],
                              widen=P.leaf_hash(widen).hex())
             CH.append(d, dec["_signed"], st)
             remember[name] = dec
-        parse = w.parse(ask_sha, [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"},
-                                   "slot": None, "topic": None}])
+        # this circle may hear his country, not his city: its rows carry no hours
+        days = {i: {**o, "times": None, "local": None} for i, o in day_objs(n=7).items()}
+        rows = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in days.values()]
+        rows.append(w.trip_row(PERSON, "tr_1", "2027-01-14", "2027-01-15", "Freedonia", None, trip.hash))
+        manifest = w.manifest(PERSON, TODAY, "2027-03-11", [f"t:{PERSON}:tr_1"])
+        flag = w.flags(PERSON, TODAY, "2027-03-11")
+        asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+                 "topic": None}]
+        parse = w.parse(ask_sha, asks)
+        rel = S.release_state(w.state())
+        parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(PERSON), {}, TODAY)
+        body, preview = R.render(parts, {r["obj"]["id"]: r["obj"] for r in rows}, "en", {}, "Alex", ASK["tz"], "en",
+                                 PERSON)
+
+        def his(ask, p):
+            """The day signer's statement for a question asked in his own zone (World.plain_hisdays)."""
+            return w.plain_hisdays(PERSON, ask, ask_sha, NOW - 2 * HOUR, ASK["tz"], p, TODAY)
 
         def item(dec, **kw):
-            """The item desk-core queues for a signed card (core_decide._answer_item): no rows, no statements."""
             dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
-            return {"type": "answer", "ask": "ak_1", "decision": dec, "rows": [], "manifest": None, "flag": None,
-                    "parse": parse, "hisdays": None, "slot_at": NOW, "quotes": {}, **kw}
-
-        text = "Happy to, let's talk Friday!"
-
-        def owner(ask="ak_1", to_=to, body_text=text, preview_text=text, written=text, **kw):
-            return w.decision(ask, ask_sha, to_, "owner", body_text, preview_text, body={"text": written}, **kw)
+            base = {"type": "answer", "ask": "ak_1", "decision": dec, "rows": rows, "manifest": manifest,
+                    "flag": flag, "parse": parse, "slot_at": NOW, "quotes": {}}
+            base.update(kw)
+            if "hisdays" not in kw:
+                base["hisdays"] = his(base["ask"], base["parse"])
+            return base
 
         cases = []
-        good = item(owner())
-        cases.append(("asks.decide1: an owner body", good, {}, NOW))
-        cases.append(("an owner body other than the one signed", item(owner(written="Alex is mostly free.")), {}, NOW))
-        cases.append(("a preview that differs", item(owner(preview_text="Other.")), {}, NOW))
-        cases.append(("a decision moved to another asker", item(owner(to_={**to, "asker": "as_eve"})), {}, NOW))
-        cases.append(("a page leaf naming another ask", item(owner(page_fields={"ask": "ak_2"})), {}, NOW))
-        cases.append(("an answer signed for another ask", item(owner(ask="ak_2")), {}, NOW))
-        cases.append(("another channel", item(owner(to_={**to, "channel": "group"})), {}, NOW))
+        good = item(w.decision("ak_1", ask_sha, to, "template", body, preview))
+        cases.append(("a template answer", good, {}, NOW))
+        cases.append(("a body desk-core changed", item(w.decision("ak_1", ask_sha, to, "template",
+                                                                  "Alex is mostly free.", preview)), {}, NOW))
+        cases.append(("a preview that differs", item(w.decision("ak_1", ask_sha, to, "template", body, "Other.")),
+                      {}, NOW))
+        cases.append(("a decision moved to another asker",
+                      item(w.decision("ak_1", ask_sha, {**to, "asker": "as_eve"}, "template", body, preview)), {},
+                      NOW))
+        cases.append(("a page leaf naming another ask", item(w.decision("ak_1", ask_sha, to, "template", body, preview,
+                                                                        page_fields={"ask": "ak_2"})), {}, NOW))
+        cases.append(("an answer signed for another ask", item(w.decision("ak_2", ask_sha, to, "template", body,
+                                                                          preview)), {}, NOW))
+        cases.append(("another channel", item(w.decision("ak_1", ask_sha, {**to, "channel": "group"}, "template",
+                                                         body, preview)), {}, NOW))
         forged = copy.deepcopy(good)
         forged["decision"]["sig"] = forged["decision"]["sig"][:-4] + "AAAA"
         cases.append(("a forged signature", forged, {}, NOW))
-        cases.append(("a decision older than a day", item(owner(ts=NOW - 25 * HOUR)), {}, NOW))
+        cases.append(("a slice past not_after", good, {}, NOW + 3 * HOUR))
+        cases.append(("a decision older than a day", item(w.decision("ak_1", ask_sha, to, "template", body, preview,
+                                                                     ts=NOW - 25 * HOUR)), {}, NOW))
+        cases.append(("no verified no-flag statement", {**good, "flag": None}, {}, NOW))
+        cases.append(("a left-out trip row", {**good, "rows": rows[:-1]}, {}, NOW))
+        hours = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in day_objs(n=7).values()]
+        cases.append(("hours of the day, for someone who may hear only the country", {**good, "rows": hours + rows[-1:]},
+                      {}, NOW))
+        cases.append(("over the month's released days", good,
+                      {"released": [{"person": PERSON, "days": 179, "at": NOW - 24 * HOUR}]}, NOW))
         cases.append(("a replayed decision", good, {"asks": {"ak_1": NOW - HOUR}}, NOW))
+        cases.append(("the reading of the same words asked another day",
+                      {**good, "parse": w.parse(ask_sha, asks, asked_at=NOW - 26 * HOUR)}, {}, NOW))
+        text = "Happy to, let's talk Friday!"
+        cases.append(("asks.decide1: an owner body",
+                      item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text})), {}, NOW))
         # an app build from before draft-check's removal still names a verdict and a second step: they mean nothing
         cases.append(("asks.decide1: an owner body an old build signed with its check and second step",
-                      item(owner(check="ab" * 32, second=True)), {}, NOW))
-        cases.append(("asks.decide: an owner body in a batch's envelope", item(owner(op=P.DECIDE_BATCH)), {}, NOW))
-        cases.append(("asks.decide: an owner body placed later in a batch", item(owner(first=False)), {}, NOW))
-        hidden = "Happy to\u200b, Friday!"
+                      item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
+                                      check="ab" * 32, second=True)), {}, NOW))
+        cases.append(("asks.decide: an owner body in a batch's envelope",
+                      item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
+                                      op=P.DECIDE_BATCH)), {}, NOW))
+        hidden = "Happy to​, Friday!"
         cases.append(("an owner body not in canonical form",
-                      item(owner(body_text=hidden, preview_text=hidden, written=hidden)), {}, NOW))
-        # no template body is drafted any more (render.py renders none), so none is sent, whatever else holds
-        cases.append(("a template answer", item(w.decision("ak_1", ask_sha, to, "template", text, text)), {}, NOW))
-        # one batch (asks.decide) of two polite noes: both go, each once; the second is checked after the first went
+                      item(w.decision("ak_1", ask_sha, to, "owner", hidden, hidden, body={"text": hidden})), {}, NOW))
+        extra = "My sister knows more."
+        full, full_preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
+        cases.append(("asks.decide1: an added sentence",
+                      item(w.decision("ak_1", ask_sha, to, "template", full, full_preview, body={"text": extra})),
+                      {}, NOW))
+        # one batch (asks.decide) of two cards: both go, each once; the second is checked after the first went
         env = w.envelope(P.DECIDE_BATCH)
         leaves = []
         for ask in ("ak_1", "ak_2"):
-            page = {"t": "decision.page", "salt": w.b64("bp"), "ask": ask, "ask_sha256": ask_sha,
-                    "body_sha256": CN.body_sha256(no[0]), "to": to, "heads_approvers": env["heads"]["approvers"]}
+            page = {"t": "decision.page", "salt": w.b64("bp"), "ask": ask, "ask_sha256": ask_sha, "body_sha256": CN.body_sha256(body),
+                    "to": to, "heads_approvers": env["heads"]["approvers"]}
             leaves += [page, {"t": "decision.sender", "salt": w.b64("bs"), "ask": ask, "ask_sha256": ask_sha,
-                              "do": "send", "kind": "refusal", "card_sha256": "cc" * 32, "to": to,
-                              "body_sha256": CN.body_sha256(no[0]), "preview_sha256": CN.body_sha256(no[1]),
+                              "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to,
+                              "body_sha256": CN.body_sha256(body), "preview_sha256": CN.body_sha256(preview),
                               "page_leaf": P.leaf_hash(page).hex()}]
         signed = w.sign_leaves(env, leaves)
         L = signed["leaves"]
@@ -114,19 +367,133 @@ def sender_vectors() -> dict:
         cases.append(("a batch of two: the first card", item(decs[0]), {}, NOW))
         after_first = "a batch of two: the second card, after the first went"
         cases.append((after_first, item(decs[1], ask="ak_2"), None, NOW))      # ledger filled in below
-        cases.append(("a revoked device", item(owner(ask="ak_r"), ask="ak_r"), {}, NOW))
+        cases.append(("a revoked device", item(w.decision("ak_r", ask_sha, to, "template", body, preview),
+                                               ask="ak_r"), {}, NOW))
+        trip2 = w.trip_row(PERSON, "tr_2", "2027-01-20", "2027-01-21", "Freedonia", None, moved.hash)
+        cases.append(("a trip whose contour changed after it was confirmed", {**good, "rows": rows + [trip2]}, {},
+                      NOW))
+
+        def found(tid, frm, to, **over):
+            """The day signer's row of a trip Suslik found: `detected`, its own contours, no record of his."""
+            return w.signed("day-signer", "row", {
+                "v": 1, "k": "trip", "id": f"t:{PERSON}:{tid}", "person": PERSON, "precision": "country", "trip": tid,
+                "from": frm, "to": to, "country": "DE", "city": None, "record": None, "detected": tid,
+                "contours": ["ct_open"], "sources": ["calendar", "notes"], **w.fresh(), **over})
+
+        def with_found(row, base):
+            return {**base, "rows": rows + [row],
+                    "manifest": w.manifest(PERSON, TODAY, "2027-03-11", [f"t:{PERSON}:tr_1", row["obj"]["id"]])}
+
+        later = found(FOUND, "2027-01-20", "2027-01-21")
+        for name, row in (("a found trip, in a draft he approves", later),
+                          ("a found trip he said is not right", found(FOUND_DENIED, "2027-01-20", "2027-01-21")),
+                          ("a found trip inside the lead time", found(FOUND, "2027-01-13", "2027-01-13")),
+                          ("a found trip of a contour the policy lacks", found(FOUND, "2027-01-20", "2027-01-21",
+                                                                               contours=["ct_other"])),
+                          ("a found trip naming its city to someone who may hear only the country",
+                           found(FOUND, "2027-01-20", "2027-01-21", city="Fredburg"))):
+            cases.append((name, with_found(row, good), {}, NOW))
+        cases.append(("a trip of no part, to a circle saved before the registry",
+                      {**good, "rows": rows + [w.trip_row(PERSON, "tr_3", "2027-01-14", "2027-01-15", "Freedonia",
+                                                          None, bare.hash)]}, {}, NOW))
+        new_to = {"channel": "link", "asker": NEW_ASKER, "person": NEW_PERSON}
+        new_rows = [w.signed("day-signer", "row", {**o, "times": None, "local": None, **w.fresh()})
+                    for o in day_objs(person=NEW_PERSON, n=7).values()]
+        new_rows.append(w.trip_row(NEW_PERSON, "tr_3", "2027-01-14", "2027-01-15", "Freedonia", None, bare.hash))
+        new_parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(NEW_PERSON), {}, TODAY)
+        new_body, new_preview = R.render(new_parts, {r["obj"]["id"]: r["obj"] for r in new_rows}, "en", {}, "Alex",
+                                         ASK["tz"], "en", NEW_PERSON)
+        cases.append(("a trip of no part, to a circle saved in the registry's form",
+                      item(w.decision("ak_bo", ask_sha, new_to, "template", new_body, new_preview), ask="ak_bo",
+                           rows=new_rows,
+                           manifest=w.manifest(NEW_PERSON, TODAY, "2027-03-11", [f"t:{NEW_PERSON}:tr_3"]),
+                           flag=w.flags(NEW_PERSON, TODAY, "2027-03-11"),
+                           hisdays=w.plain_hisdays(NEW_PERSON, "ak_bo", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse,
+                                                   TODAY)), {}, NOW))
+        # someone in two circles gets the union for what has no part (each day at segments, from SET_JOB), and a
+        # part only through a circle that allows all of it alone: job ct_work's trip goes through neither circle
+        set_to = {"channel": "link", "asker": SET_ASKER, "person": SET_PERSON}
+        set_rows = [w.signed("day-signer", "row", {**o, "times": None, "local": None, **w.fresh()})
+                    for o in day_objs(person=SET_PERSON, n=7).values()]
+        set_hours = [w.signed("day-signer", "row", {**o, **w.fresh()})
+                     for o in day_objs(person=SET_PERSON, n=7).values()]
+        set_his = w.plain_hisdays(SET_PERSON, "ak_kim", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse, TODAY)
+        set_parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(SET_PERSON), {}, TODAY)
+        for name, extra, trips in (
+                ("someone in two circles: each day at the finer circle's precision", [], []),
+                ("someone in two circles: a trip of a part one circle has on and the other tells where he is",
+                 [w.trip_row(SET_PERSON, "tr_4", "2027-01-14", "2027-01-15", "Freedonia", None, job_trip.hash)],
+                 [f"t:{SET_PERSON}:tr_4"]),
+                # clock hours need the segments and the city from ONE circle: SET_JOB's segments and SET_WHERE's
+                # city give none, though the union has both
+                ("someone in two circles: clock hours from one circle's segments and the other's city", None, [])):
+            days = set_rows if extra is not None else set_hours
+            extra = extra or []
+            set_body, set_preview = R.render(set_parts, {r["obj"]["id"]: r["obj"] for r in days + extra}, "en",
+                                             {}, "Alex", ASK["tz"], "en", SET_PERSON)
+            cases.append((name, item(w.decision("ak_kim", ask_sha, set_to, "template", set_body, set_preview),
+                                     ask="ak_kim", rows=days + extra,
+                                     manifest=w.manifest(SET_PERSON, TODAY, "2027-03-11", trips),
+                                     flag=w.flags(SET_PERSON, TODAY, "2027-03-11"), hisdays=set_his), {}, NOW))
+        # SET_JOB's days in a template answer to someone also on Blocked's list: refused, as for someone in no circle
+        blk_to = {"channel": "link", "asker": BLK_ASKER, "person": BLK_PERSON}
+        blk_rows = [w.signed("day-signer", "row", {**o, "times": None, "local": None, **w.fresh()})
+                    for o in day_objs(person=BLK_PERSON, n=7).values()]
+        blk_body, blk_preview = R.render(set_parts, {r["obj"]["id"]: r["obj"] for r in blk_rows}, "en", {}, "Alex",
+                                         ASK["tz"], "en", BLK_PERSON)
+        cases.append(("someone on Blocked's list and in a circle that shares their days: nothing from any circle",
+                      item(w.decision("ak_lev", ask_sha, blk_to, "template", blk_body, blk_preview), ask="ak_lev",
+                           rows=blk_rows, manifest=w.manifest(BLK_PERSON, TODAY, "2027-03-11", []),
+                           flag=w.flags(BLK_PERSON, TODAY, "2027-03-11"),
+                           hisdays=w.plain_hisdays(BLK_PERSON, "ak_lev", ask_sha, NOW - 2 * HOUR, ASK["tz"], parse,
+                                                   TODAY)), {}, NOW))
+        # the same days to someone in SET_JOB and on a policy.set2 list: its signed marker blocks (nothing from any
+        # circle); with no marker the list shares nothing and SET_JOB's share goes
+        for person, asker, ask, name in (
+                (MRK_PERSON, MRK_ASKER, "ak_mia", "someone on a list signed with the Blocked marker and in a circle "
+                                                  "that shares their days: nothing from any circle"),
+                (EMP_PERSON, EMP_ASKER, "ak_ned", "someone in a circle that shares nothing, signed with no Blocked "
+                                                  "marker, and in a circle that shares their days: that circle's "
+                                                  "share")):
+            p_rows = [w.signed("day-signer", "row", {**o, "times": None, "local": None, **w.fresh()})
+                      for o in day_objs(person=person, n=7).values()]
+            p_body, p_preview = R.render(set_parts, {r["obj"]["id"]: r["obj"] for r in p_rows}, "en", {}, "Alex",
+                                         ASK["tz"], "en", person)
+            cases.append((name, item(w.decision(ask, ask_sha, {"channel": "link", "asker": asker, "person": person},
+                                                "template", p_body, p_preview), ask=ask,
+                                     rows=p_rows, manifest=w.manifest(person, TODAY, "2027-03-11", []),
+                                     flag=w.flags(person, TODAY, "2027-03-11"),
+                                     hisdays=w.plain_hisdays(person, ask, ask_sha, NOW - 2 * HOUR, ASK["tz"], parse,
+                                                             TODAY)), {}, NOW))
+        status = w.parse(ask_sha, [{**asks[0], "intent": "status", "range": None}])       # a quote tells no day
+        for sid, name in (("st_bp", "a quote marked by_part, every part of it ticked by this circle"),
+                          ("st_bq", "a quote marked by_part, one part of it not ticked by this circle"),
+                          ("st_bs", "a quote marked by_part, every part his to hear, one not ticked by his circle")):
+            q = w.quote_row(PERSON, sid, "statement", *by_part[sid], salt=salt)
+            qs = {"0": [q["obj"]["id"]]}
+            qparts = S.resolve_parts(status["obj"]["parse"], None, rel.policy_for(PERSON), qs, TODAY)
+            qbody, qpreview = R.render(qparts, {q["obj"]["id"]: q["obj"]}, "en", {}, "Alex", ASK["tz"], "en", PERSON)
+            cases.append((name, item(w.decision("ak_1", ask_sha, to, "template", qbody, qpreview), rows=rows + [q],
+                                     parse=status, flag=None, quotes=qs), {}, NOW))
+        no_head = "no signed head of the day signer seen yet"
+        cases.append((no_head, good, {}, NOW))
         for name, dec in remember.items():
             cases.append((f"asks.decide1: a Remember {name}", item(dec), {}, NOW))
+        no = R.render_refusal("en", {}, "Alex", "en")
         cases.append(("the polite no", item(w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1])), {}, NOW))
         # S8: whatever the owner signed, nothing goes to a phone he has not confirmed by its number, whether named and
         # sent its code (ak_n) or never named at all (ak_u); a revoked one keeps `device_revoked` (above)
         for ask in ("ak_n", "ak_u"):
             phone = "a phone sent its code, not confirmed" if ask == "ak_n" else "a phone the log never named"
+            cases.append((f"{phone}: a template answer",
+                          item(w.decision(ask, ask_sha, to, "template", body, preview), ask=ask), {}, NOW))
             cases.append((f"{phone}: the polite no",
                           item(w.decision(ask, ask_sha, to, "refusal", no[0], no[1]), ask=ask), {}, NOW))
-            cases.append((f"{phone}: the owner's own words", item(owner(ask=ask), ask=ask), {}, NOW))
+            cases.append((f"{phone}: the owner's own words",
+                          item(w.decision(ask, ask_sha, to, "owner", text, text, body={"text": text}), ask=ask),
+                          {}, NOW))
             cases.append((f"{phone}: a card in a batch",
-                          item(w.decision(ask, ask_sha, to, "refusal", no[0], no[1], op=P.DECIDE_BATCH), ask=ask),
+                          item(w.decision(ask, ask_sha, to, "template", body, preview, op=P.DECIDE_BATCH), ask=ask),
                           {}, NOW))
         heads = {"day-signer": w.head("day-signer"), "desk-export": w.head("desk-export")}
         st = w.state()
@@ -136,24 +503,288 @@ def sender_vectors() -> dict:
                 records.append(open(CH.record_path(d, chain, r.seq), "rb").read().hex())
         asks = {a: {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR, "cred": c}
                 for a, c in (("ak_1", "cd" * 32), ("ak_2", "cd" * 32), ("ak_r", "ef" * 32), ("ak_u", "99" * 32),
-                             ("ak_n", UNCONFIRMED))}
+                                 ("ak_n", UNCONFIRMED))}
+        asks["ak_bo"] = {"asker": NEW_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
+                         "cred": "ce" * 32}
+        asks["ak_kim"] = {"asker": SET_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
+                          "cred": "cf" * 32}
+        asks["ak_lev"] = {"asker": BLK_ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
+                          "cred": "d1" * 32}
+        for a_, asker, cred in (("ak_mia", MRK_ASKER, "d2"), ("ak_ned", EMP_ASKER, "d3")):
+            asks[a_] = {"asker": asker, "ask": ASK, "received_at": NOW - 2 * HOUR, "asked_at": NOW - 2 * HOUR,
+                        "cred": cred * 32}
+        asks["ak_tokyo"] = {"asker": ASKER, "ask": ASK_TOKYO, "received_at": NOW - 2 * HOUR,
+                            "asked_at": NOW - 2 * HOUR, "cred": "cd" * 32}
         state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link", asks=asks)
+        named = {"asker": ASKER, "cred_sha256": "cd" * 32, "ask_lang": ASK["lang"], "ask_tz": ASK["tz"]}
+        auto = {"type": "auto", "ask": "ak_1", "rows": rows, "manifest": manifest, "flag": flag,
+                "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **named), "slot_at": NOW,
+                "switches": [r.hash for r in w.state().records["release"] if r.op == "auto_switch.set"],
+                "approved": w.approved(to)}
+
+        def bind(body=DRAFT_TEXT, **over):
+            b, c = w.bind({"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": ask_sha, "to": to,
+                           "body_sha256": CN.body_sha256(body), "at": NOW - HOUR, **over})
+            return {"bind": b, "cosig": c}
+
+        auto["hisdays"] = his("ak_1", auto["parse"])
+        auto.update(bind(body))
+        # never the template: the form with no draft (its body rendered from the rows) is refused, whatever else holds
+        cases.append(("phase 3: a template answer, no draft of Suslik's", auto, {}, NOW))
+        drafted, drafts = draft_cases(w, state, auto, rows, ask_sha, to, later,
+                                      w.quote_row(PERSON, "st_bp", "statement", *by_part["st_bp"], salt=salt))
+        auto = drafted                              # every other rule of an automatic answer, on Suslik's written one
+        cases.append(("phase 3: no answer the owner approved to this person", {**auto, "approved": None}, {}, NOW))
+        cases.append(("phase 3: an approved answer to another person",
+                      {**auto, "approved": w.approved({**to, "person": "pe_eve"})}, {}, NOW))
+        cases.append(("phase 3: an approved polite no", {**auto, "approved": w.approved(to, "refusal")}, {}, NOW))
+        cases.append(("phase 3: no co-signature of the day signer", {**auto, "cosig": None}, {}, NOW))
+        cases.append(("phase 3: a bind over another body", {**auto, **bind("Not this answer.")}, {}, NOW))
+        cases.append(("phase 3: a bind made before the ask arrived", {**auto, **bind(at=NOW - 3 * HOUR)}, {}, NOW))
+        cases.append(("phase 3: a parse naming another asker",
+                      {**auto, "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **{**named, "asker": "as_other"})}, {}, NOW))
+        cases.append(("phase 3: the reading of the same words asked another day",
+                      {**auto, "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **named, asked_at=NOW - 26 * HOUR)},
+                      {}, NOW))
+        cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {}, NOW))
+        cases.append(("phase 3: an ask from an unconfirmed device", {**auto, "ask": "ak_u"},
+                      {}, NOW))
+        cases.append(("phase 3: an ask from a phone sent its code, not confirmed", {**auto, "ask": "ak_n"}, {}, NOW))
+        today = [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"}, "slot": None,
+                  "topic": None}]
+        today_parse = w.parse(ask_sha, today, **named)
+        cases.append(("phase 3: a part about today (the manifest's from)",
+                      {**auto, "parse": today_parse, "hisdays": his("ak_1", today_parse)}, {}, NOW))
+        cases.append(("past not_after: the day signer's home-zone midnight has passed", auto,
+                      {}, NOW + 3 * HOUR))
+        cases += drafts
+        # the flag rule (PROTOCOL.md §10 "Flags"): what the statement says, and how the card was signed
+        yes = w.flags(PERSON, TODAY, "2027-03-11", flag=True)
+        alone = w.decision("ak_1", ask_sha, to, "template", body, preview, flagged=True)
+        batch = w.decision("ak_1", ask_sha, to, "template", body, preview, flagged=True, op=P.DECIDE_BATCH)
+        plain = w.decision("ak_1", ask_sha, to, "template", body, preview)
+        forged_yes = {**yes, "sig": flag["sig"]}
+        old = w.signed("day-signer", "flags", {**yes["obj"], "not_after": NOW - 1})
+        for name, dec, f in (
+                ("signed alone with the flag line", alone, yes),
+                ("signed alone with the flag line, no longer flagged", alone, flag),
+                ("flagged, signed without the flag line (or flagged since)", plain, yes),
+                ("flagged, the flag line signed in a batch of one", batch, yes),
+                ("the flag line signed, and no statement", alone, None),
+                ("the flag line signed, a statement about another person", alone,
+                 w.flags("pe_eve", TODAY, "2027-03-11", flag=True)),
+                ("the flag line signed, a statement over some of the days", alone,
+                 w.flags(PERSON, TODAY, "2027-01-13", flag=True)),
+                ("the flag line signed, a statement that has expired", alone, old),
+                ("the flag line signed, a statement the day signer did not sign", alone, forged_yes),
+                ("the flag line signed, another component's statement", alone,
+                 w.signed("desk-export", "flags", yes["obj"]))):
+            cases.append((f"flags: {name}", item(dec, flag=f), {}, NOW))
+        cases.append(("flags: an automatic answer about a flagged day, claiming the flag line",
+                      {**auto, "flag": yes, "flagged": True}, {}, NOW))
+        cases += his_days_cases(w, rel, item, good, auto, rows, manifest, ask_sha, to)
         out = []
         first = S.Ledger()
         for name, it, ledger, now in cases:
+            case_heads = {"desk-export": heads["desk-export"]} if name == no_head else None
             if name == after_first:
                 ledger = json.loads(first.to_json())
-            got = S.check_outbound(it, state, S.Ledger(**ledger), now)
+            st_case = dataclasses.replace(state, heads=case_heads) if case_heads else state
+            got = S.check_outbound(it, st_case, S.Ledger(**ledger), now)
             if name == "a batch of two: the first card":
                 first.record(got, now)
             out.append({"name": name, "item": it, "ledger": ledger, "now": now, "ok": got.ok, "code": got.code,
-                        "released_days": got.released_days})
+                        "released_days": got.released_days, **({"heads": case_heads} if case_heads else {})})
         return {"about": "frontdesk/sender.py check_outbound(item, state, ledger, now): replay the records from the "
                          "genesis (chains.verify), fold them (release_state), take `heads` as the newest signed heads "
                          "seen and `asks` as the gate's own record of who sent each ask (and from which device credential), "
-                         "then each case must give `code` ('ok' or the refusal).",
+                         "then each case must give `code` ('ok' or the refusal). A case's own `heads`, where it has "
+                         "them, replace the shared ones. Items of type `auto` are phase 3's automatic answers "
+                         "(PROTOCOL.md §10).",
                 "genesis_hex": w.genesis_raw.hex(), "records_hex": records, "heads": heads, "channel": "link",
                 "asks": state.asks, "cases": out}
+
+
+DRAFT_TEXT = "I'm free on Tuesday and Wednesday, my time."
+
+
+def draft_cases(w, state, auto, rows, ask_sha, to, found, quote) -> tuple[dict, list]:
+    """Suslik's written answer going by itself (PROTOCOL.md §10, sender.auto_draft): the draft desk-llm-proxy signed,
+    the rows it was written from (none of today), and the bind over that text.
+    `found`: a found trip's row after the lead time; `quote`: a quote row this circle may hear. Returns (the item that
+    goes, the cases)."""
+    import draft_schema as DS
+    text = DRAFT_TEXT
+    given = [r for r in rows if r["obj"]["k"] != "day" or r["obj"]["date"] > TODAY]
+    pol = S._auto_policy(auto, state.rel, PERSON, auto["parse"]["obj"])[2]
+    his_obj = auto["hisdays"]["obj"]
+    other_his = w.signed("day-signer", "hisdays", {**his_obj, "ask_sha256": "ab" * 32})
+
+    def draft(rs=given, his=his_obj, **over):
+        return w.signed("desk-llm-proxy", "draft", {
+            "v": 1, "k": "draft", "ask_sha256": ask_sha, "asker": ASKER,
+            "context_sha256": DS.context_sha256([r["obj"] for r in rs], his, DS.not_ticked(pol)), "dropped": 0,
+            "kind": "answer", "why": None, "text": over.pop("text", text), "preview": None,
+            "lang": over.pop("lang", "en"),
+            "used": [rs[1]["obj"]["id"]], "missing": [], "model": "stand-in", "at": NOW - HOUR, **over})
+
+    def bound(body=text, written=text, lang="en", **item):
+        b, c = w.bind({"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": ask_sha, "to": to,
+                       "body_sha256": CN.body_sha256(body), "at": NOW - HOUR})
+        return {**auto, "rows": given, "draft": draft(text=written, lang=lang), "bind": b, "cosig": c, **item}
+
+    good = bound()
+    with_found = given + [found]
+    found_manifest = w.manifest(PERSON, TODAY, "2027-03-11", [r["obj"]["id"] for r in with_found
+                                                              if r["obj"]["k"] == "trip"])
+    # the asked days (the 12th to the 14th) and a trip to the 15th: the trip's own days count too
+    short = [r for r in given if r["obj"]["k"] == "trip" or r["obj"]["date"] <= "2027-01-14"]
+    # one of his own parts' facts (desk-export's part row), which no automatic answer may carry: refused on its kind,
+    # before anything else is read of it
+    likes = "I like long walks by the sea."
+    part = w.signed("desk-export", "row", {
+        "v": 1, "k": "part", "id": f"p:{PERSON}:edge:likes", "person": PERSON, "key": "edge:likes", "text": likes,
+        "sha256": P.hx(likes.encode("utf-8")), "never": [], "tier": 1, "contours": ["ct_open"], **w.fresh()})
+    # "I am free on Tuesday and Wednesday" in Russian, written as escapes so the tree holds no Cyrillic here
+    ru = "\u042f \u0441\u0432\u043e\u0431\u043e\u0434\u0435\u043d \u0432\u043e \u0432\u0442\u043e\u0440\u043d\u0438\u043a \u0438 \u0432 \u0441\u0440\u0435\u0434\u0443."
+    return good, [
+        ("phase 3: a draft with a found trip", {**good, "rows": with_found, "manifest": found_manifest,
+                                                "draft": draft(with_found)}, {}, NOW),
+        ("phase 3: a draft with a trip the manifest does not list",
+         {**good, "manifest": w.manifest(PERSON, TODAY, "2027-03-11", [])}, {}, NOW),
+        ("phase 3: a draft with a his-days statement for another question",
+         {**good, "hisdays": other_his, "draft": draft(his=other_his["obj"])}, {}, NOW),
+        ("phase 3: a draft with a quote, where quotes never go by themselves",
+         {**good, "rows": given + [quote], "draft": draft(given + [quote])}, {}, NOW),
+        ("phase 3: a draft whose trip runs past the asked days", {**good, "rows": short, "draft": draft(short)}, {},
+         NOW),
+        ("phase 3: a draft not in canonical form", bound("I'm free on  Tuesday.", "I'm free on  Tuesday."), {}, NOW),
+        ("phase 3: Suslik's written answer", good, {}, NOW),
+        ("phase 3: Suslik's holding reply", {**good, "draft": draft(kind="holding")}, {}, NOW),
+        ("phase 3: Suslik's polite no", {**good, "draft": draft(kind="decline")}, {}, NOW),
+        ("phase 3: a draft written for another ask", {**good, "draft": draft(ask_sha256="ab" * 32)}, {}, NOW),
+        ("phase 3: a draft written for another asker", {**good, "draft": draft(asker="as_other")}, {}, NOW),
+        ("phase 3: a draft some of whose rows the proxy dropped", {**good, "draft": draft(dropped=1)}, {}, NOW),
+        ("phase 3: a draft that cites none of its rows", {**good, "draft": draft(used=[])}, {}, NOW),
+        ("phase 3: a draft citing a row it was not given",
+         {**good, "draft": draft(used=[given[1]["obj"]["id"], "dy_not_given"])}, {}, NOW),
+        ("phase 3: a draft not desk-llm-proxy's", {**good, "draft": w.signed("desk-core", "draft",
+                                                                             draft()["obj"])}, {}, NOW),
+        ("phase 3: a bind over another text than the draft's", bound("Not this answer."), {}, NOW),
+        ("phase 3: a draft written from a row that is no longer given", {**good, "rows": given[:-1]}, {}, NOW),
+        ("phase 3: a draft written from a row of today", {**good, "rows": rows, "draft": draft(rows)}, {}, NOW),
+        ("phase 3: a draft written before a day changed", {**good, "draft": draft(given[:-1])}, {}, NOW),
+        ("phase 3: a draft over a range not cleared for automatic answers",
+         {**good, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {}, NOW),
+        # the review of #270 (round 3): each rule of the one shared check on its own
+        ("phase 3: a draft over days the day signer flagged, its statement saying auto all the same",
+         {**good, "flag": w.flags(PERSON, TODAY, "2027-03-11", flag=True, auto=True)}, {}, NOW),
+        ("phase 3: a draft with a part row of his, where his parts never go by themselves",
+         {**good, "rows": given + [part], "draft": draft(given + [part])}, {}, NOW),
+        ("phase 3: a draft in its own language, neither his nor the asker's", bound(ru, ru, lang="ru"), {}, NOW),
+    ]
+
+
+def _entry(dates, n=0, **over) -> dict:
+    return {"n": n, "dates": dates, "cut": {}, "dropped": [], "name_place": False, "whole": False, "reason": None,
+            **over}
+
+
+def his_days_cases(w, rel, item, good, auto, rows, manifest, ask_sha, to) -> list:
+    """The senders' side of the his-days statement (PROTOCOL.md §9; A2's list): an answer tells exactly the
+    statement's dates of HIS, names his country where it says so, and goes only with the statement for this
+    question."""
+    def asks(frm, to_=None):
+        return [{"intent": "availability", "range": {"from": frm, "to": to_ or frm}, "slot": None, "topic": None}]
+
+    def placed(place, first=dt.date(2027, 1, 11), n=7):
+        return [w.signed("day-signer", "row", {**o, "times": None, "local": None, "place": place, **w.fresh()})
+                for o in day_objs(first=first, n=n).values()] + rows[-1:]
+
+    def answer(entries, asked, rows_=rows, adjust=None, tz=ASK["tz"], ask="ak_1", the_ask=ASK, drafted=None, **kw):
+        """A template answer drafted from the day signer's statement with these entries, as desk-core drafts it
+        (`drafted`: the entries desk-core drafted from instead, where it went wrong)."""
+        sha = P.ask_sha256(the_ask)
+        p = w.parse(sha, asked)
+        st = w.hisdays(PERSON, ask, sha, NOW - 2 * HOUR, tz, {"kind": "proxy", "sha256": P.dhash(p["obj"])},
+                       entries)
+        try:
+            prts = S.resolve_parts(p["obj"]["parse"], adjust, rel.policy_for(PERSON), {}, TODAY,
+                                   {e["n"]: e for e in (drafted or entries)})
+            body, preview = R.render(prts, {r["obj"]["id"]: r["obj"] for r in rows_}, "en", {}, "Alex",
+                                     the_ask["tz"], "en", PERSON)
+        except (S.Refusal, R.RenderError):
+            body = preview = "Not drafted."
+        fields = {"parts": adjust} if adjust is not None else {}
+        return item(w.decision(ask, sha, to, "template", body, preview, **fields), ask=ask, parse=p, rows=rows_,
+                    hisdays=st, **kw)
+
+    de = placed({"country": "DE"})
+    two = _entry(["2027-01-15", "2027-01-16"], name_place=True, whole=True)
+    stale = w.signed("day-signer", "hisdays", {**good["hisdays"]["obj"], "not_after": NOW - 1})
+    kept = w.manifest(PERSON, TODAY, "2027-03-11", [f"t:{PERSON}:tr_1"])
+    kept = w.signed("day-signer", "manifest", {**kept["obj"], "kept": {"date": "2027-01-10", "until": NOW + 30 * 60_000}})
+    yesterday = placed(None, dt.date(2027, 1, 10), 8)
+    cases = [
+        ("his days: no statement", {**good, "hisdays": None}, NOW),
+        ("his days: a statement that has expired", {**good, "hisdays": stale}, NOW),
+        ("his days: the asker's zone given as another", answer([_entry(["2027-01-15"])], asks("2027-01-15"),
+                                                              tz="Europe/Berlin"), NOW),
+        ("his days: at night for him", answer([_entry([], reason="night")], asks("2027-01-15")), NOW),
+        ("his days: one asked day on two of his, named", answer([two], asks("2027-01-15"), de), NOW),
+        ("his days: named, a row with no place", answer([two], asks("2027-01-15"), placed(None)), NOW),
+        ("his days: a row naming a city", answer([two], asks("2027-01-15"),
+                                                  placed({"country": "DE", "city": "Fredburg"})), NOW),
+        ("his days: Adjust keeps one of the two", answer([two], asks("2027-01-15"), de,
+                                                          adjust=[{"n": 0, "range": {"from": "2027-01-15",
+                                                                                     "to": "2027-01-15"}}]), NOW),
+        ("his days: Adjust reaches past his dates", answer([_entry(["2027-01-15"])], asks("2027-01-15"),
+                                                           adjust=[{"n": 0, "range": {"from": "2027-01-15",
+                                                                                      "to": "2027-01-16"}}]), NOW),
+        ("his days: an edge date left out of the text and the count",
+         answer([_entry(["2027-01-12", "2027-01-13"], dropped=["2027-01-14"])], asks("2027-01-12", "2027-01-14")),
+         NOW),
+        ("his days: drafted with a date the statement leaves out",
+         answer([_entry(["2027-01-12"], dropped=["2027-01-13"])], asks("2027-01-12", "2027-01-13"),
+                drafted=[_entry(["2027-01-12", "2027-01-13"])]), NOW),
+        ("his days: drafted for what was left of his day, sent after that part began",
+         answer([_entry([TODAY], cut={TODAY: ["evening", "evening"]})], asks(TODAY)), NOW + HOUR),
+        ("his days: the asker's last date over 14 hours ago", answer([_entry([TODAY])], asks("2027-01-09")), NOW),
+        ("his days: his yesterday, kept past his midnight",
+         answer([_entry(["2027-01-10"])], asks("2027-01-10"), yesterday, manifest=kept,
+                flag=w.flags(PERSON, "2027-01-10", "2027-03-11")), NOW),
+        ("his days: his yesterday, no longer kept",
+         answer([_entry(["2027-01-10"])], asks("2027-01-10"), yesterday, manifest=kept,
+                flag=w.flags(PERSON, "2027-01-10", "2027-03-11")), NOW + 30 * 60_000),
+    ]
+    # an asker in Tokyo asks "Are you free on Friday?": her Friday runs from his Thursday 16:00 to his Friday 16:00
+    # (Berlin, January). The shared cases (v7) answer it two ways. Asked as a whole day and named, the answer is about
+    # his whole Friday (tomorrow-tokyo-berlin: his Thursday touched, left out). Drafted at his Friday 08:00 and not
+    # named, it tells the part left of her day on his: his Friday morning and afternoon (held-and-two-zones).
+    tokyo = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in (
+        {**day_objs(n=4)[f"d:{PERSON}:2027-01-14"], "state": "busy", "times": None, "local": None,
+         "segs": {"morning": "busy", "afternoon": "free", "evening": "free"}, "place": {"country": "DE"}},
+        {**day_objs(n=5)[f"d:{PERSON}:2027-01-15"], "state": "free", "times": None, "local": None,
+         "segs": {"morning": "free", "afternoon": "free", "evening": "busy"}, "place": {"country": "DE"}})]
+    home = w.manifest(PERSON, TODAY, "2027-03-11")            # no trip that week
+    whole = _entry(["2027-01-15"], name_place=True, dropped=["2027-01-14"])
+    held = _entry(["2027-01-15"], cut={"2027-01-15": ["morning", "afternoon"]})
+    her = asks("2027-01-15")
+    tk = {"tz": "Asia/Tokyo", "ask": "ak_tokyo", "the_ask": ASK_TOKYO, "manifest": home}
+    cases += [
+        ("his days: a Tokyo Friday asked as a day, his whole Friday named",
+         answer([whole], her, tokyo, **tk), NOW),
+        ("his days: a Tokyo Friday drafted at his Friday 08:00, his morning and afternoon",
+         answer([held], her, tokyo, **tk), NOW),
+        ("his days: a Tokyo Friday drafted at his Friday 08:00, answered with his evening too",
+         answer([held], her, tokyo, drafted=[{**held, "cut": {}}], **tk), NOW),
+    ]
+    reading = {"kind": "proxy", "sha256": P.dhash(auto["parse"]["obj"])}
+    for name, entry in (("named", _entry(["2027-01-12", "2027-01-13", "2027-01-14"], name_place=True)),
+                        ("on other dates of his", _entry(["2027-01-13", "2027-01-14", "2027-01-15"]))):
+        st = w.hisdays(PERSON, "ak_1", ask_sha, NOW - 2 * HOUR, ASK["tz"], reading, [entry])
+        cases.append((f"phase 3: his days {name}", {**auto, "hisdays": st}, NOW))
+    return [(name, it, {}, now) for name, it, now in cases]
 
 
 def askers_view(view) -> dict:
@@ -930,11 +1561,81 @@ def _ms(iso: str) -> int:
 
 
 def hisdays_vectors() -> dict:
-    """His days (PROTOCOL.md §9): the country of a home zone, and which of his days a manifest still holds a row for."""
+    """The his-days statement (PROTOCOL.md §9): the country of a home zone, whether a statement is the one for a
+    question (apart from its signature and freshness), whether a part may go with its Adjust, and the senders' coarse
+    "period over". A Tokyo asker's "Friday" is the owner's Thursday evening and Friday in Berlin."""
     zones = [{"tz": z, "country": P.zone_country(z)} for z in (
         "Europe/Berlin", "Europe/Busingen", "Europe/Vaduz", "Europe/Zurich", "Asia/Calcutta", "Europe/Kiev",
         "Asia/Tokyo", "America/New_York", "Atlantic/Canary", "Europe/Madrid", "Pacific/Auckland", "UTC", "Etc/GMT+3",
         "GMT", "Nowhere/Else")]
+    question = {"ask": "ak_TOKYOFRIDAY", "ask_sha256": "ab" * 32, "asked_at": _ms("2027-01-13T09:00:00+00:00"),
+                "tz": "Asia/Tokyo"}
+    reading = {"kind": "proxy", "sha256": "cd" * 32}
+    entry = {"n": 0, "dates": ["2027-01-14", "2027-01-15"], "cut": {}, "dropped": [], "name_place": True,
+             "whole": True, "reason": None}
+    good = {"v": 1, "k": "hisdays", "id": "h:pe_kim:ak_TOKYOFRIDAY", "ask": question["ask"],
+            "ask_sha256": question["ask_sha256"], "asked_at": question["asked_at"], "asker_tz": "Asia/Tokyo",
+            "reading": reading, "person": "pe_kim", "parts": [entry], "at": question["asked_at"] + 60_000,
+            "export_seq": 7, "heads": {c: "00" * 32 for c in P.CHAINS}, "not_after": question["asked_at"] + 3_600_000}
+
+    def obj(**over):
+        o = copy.deepcopy(good)
+        o.update(over)
+        return o
+
+    def part(**over):
+        return obj(parts=[{**entry, **over}])
+
+    cases = [
+        ("the statement for this question", good, ["availability"], "ok"),
+        ("a Tokyo asker's Friday with the asker's zone given as Berlin", obj(asker_tz="Europe/Berlin"), ["availability"],
+         "wrong_statement"),
+        ("another time the question was signed at", obj(asked_at=good["asked_at"] + 1), ["availability"], "wrong_statement"),
+        ("another question", obj(ask_sha256="ef" * 32), ["availability"], "wrong_statement"),
+        ("another person", obj(person="pe_lee"), ["availability"], "wrong_statement"),
+        ("an id of another person", obj(id="h:pe_lee:ak_TOKYOFRIDAY"), ["availability"], "wrong_statement"),
+        ("another reading of the same question", obj(reading={"kind": "proxy", "sha256": "ef" * 32}), ["availability"],
+         "wrong_statement"),
+        ("the owner's substitute named where the proxy's reading goes", obj(reading={**reading, "kind": "substitute"}),
+         ["availability"], "wrong_statement"),
+        ("a part that tells days with no entry", good, ["availability", "plans"], "wrong_statement"),
+        ("an entry for a quote part", obj(parts=[{**entry, "n": 0}]), ["recommendation"], "wrong_statement"),
+        ("a quote part, then a part that tells days", obj(parts=[{**entry, "n": 1}]), ["recommendation", "availability"],
+         "ok"),
+        ("an entry with a field of its own", part(over_at=good["at"]), ["availability"], "wrong_statement"),
+        ("parts of a date it does not answer", part(cut={"2027-01-16": ["evening", "evening"]}), ["availability"],
+         "wrong_statement"),
+        ("parts of a date, by a segment that does not exist", part(cut={"2027-01-14": ["night", "evening"]}), ["availability"],
+         "wrong_statement"),
+        ("the part still running on his Thursday", part(cut={"2027-01-14": ["evening", "evening"]}), ["availability"], "ok"),
+        ("his Friday up to the part her Friday reaches", part(cut={"2027-01-15": ["morning", "afternoon"]}),
+         ["availability"], "ok"),
+        ("parts out of order", part(cut={"2027-01-15": ["afternoon", "morning"]}), ["availability"], "wrong_statement"),
+        ("a date told whole, given as cut", part(cut={"2027-01-15": ["morning", "evening"]}), ["availability"],
+         "wrong_statement"),
+        ("one part, not a pair", part(cut={"2027-01-15": "morning"}), ["availability"], "wrong_statement"),
+        ("an edge date both left out and answered", part(dropped=["2027-01-15"]), ["availability"], "wrong_statement"),
+        ("dates out of order", part(dates=["2027-01-15", "2027-01-14"]), ["availability"], "wrong_statement"),
+        ("a reason no reader knows", part(reason="far"), ["availability"], "wrong_statement"),
+        ("no dates and no reason", part(dates=[]), ["availability"], "wrong_statement"),
+        ("no dates, at night for him", part(dates=[], whole=False, reason="night"), ["availability"], "ok"),
+        ("a part the reading gives no dates", part(dates=[], whole=False, name_place=False, reason="no_range"),
+         ["availability"], "ok"),
+    ]
+    parts = [
+        ("a reason the day signer gave", {**entry, "reason": "two_days"}, None, "not_answerable"),
+        ("the whole part", entry, None, "ok"),
+        ("one asked day touches two of his, and Adjust keeps one", entry, {"from": "2027-01-15", "to": "2027-01-15"},
+         "one_of_two_days"),
+        ("both of his dates kept", entry, {"from": "2027-01-14", "to": "2027-01-15"}, "ok"),
+        ("days of their own, one kept", {**entry, "whole": False}, {"from": "2027-01-15", "to": "2027-01-15"}, "ok"),
+        ("a date the statement does not answer", entry, {"from": "2027-01-15", "to": "2027-01-16"}, "widens_range"),
+    ]
+    fri_over = _ms("2027-01-16T00:00:00+09:00") + S.PASSED_AFTER_MS
+    passed = [{"what": what, "range": {"from": "2027-01-15", "to": "2027-01-15"}, "tz": "Asia/Tokyo", "now": now,
+               "passed": S.passed({"from": "2027-01-15", "to": "2027-01-15"}, "Asia/Tokyo", now)}
+              for what, now in (("14 hours after her Friday, less a millisecond", fri_over - 1),
+                                ("14 hours after her Friday", fri_over))]
     m = {"from": "2027-01-15", "to": "2027-03-15", "kept": {"date": "2027-01-14", "until": _ms("2027-01-15T00:35:00+01:00")}}
     manifest = [{"what": what, "manifest": mm, "date": d, "now": now, "in": S.in_manifest(mm, d, now)} for what, mm, d, now in (
         ("his today", m, "2027-01-15", _ms("2027-01-15T00:20:00+01:00")),
@@ -942,13 +1643,19 @@ def hisdays_vectors() -> dict:
         ("his yesterday, once it is no longer kept", m, "2027-01-14", m["kept"]["until"]),
         ("the day before his yesterday", m, "2027-01-13", _ms("2027-01-15T00:20:00+01:00")),
         ("his yesterday, with nothing kept", {**m, "kept": None}, "2027-01-14", _ms("2027-01-15T00:20:00+01:00")))]
-    return {"about": "PROTOCOL.md §9, his days. `zones`: zone_country, by zone.tab (never zone1970.tab) and tzdata's "
-                     "links; null for no country. `manifest`: in_manifest, his today from `from` and his yesterday's "
+    return {"about": "PROTOCOL.md §9, the his-days statement. `zones`: zone_country, by zone.tab (never zone1970.tab) "
+                     "and tzdata's links; null for no country. `statements`: hisdays_code(obj, question, person, "
+                     "reading, intents) for a statement whose signature and freshness are good. `parts`: "
+                     "his_part_code(entry, Adjust's range in his dates or null). `passed`: the senders' coarse check. `manifest`: in_manifest, his today from `from` and his yesterday's "
                      "row while `kept` lasts.",
-            "zones": zones, "manifest": manifest}
+            "zones": zones, "question": question, "person": "pe_kim", "reading": reading,
+            "statements": [{"what": w, "obj": o, "intents": i, "code": S.hisdays_code(o, question, "pe_kim", reading, i),
+                            "want": c} for w, o, i, c in cases],
+            "parts": [{"what": w, "entry": e, "range": r, "code": S.his_part_code(e, r), "want": c} for w, e, r, c in parts],
+            "passed": passed, "manifest": manifest}
 
 
 def vectors() -> dict:
-    return {"sender-checks.json": sender_vectors(),
+    return {"render.json": render_vectors(), "sender-checks.json": sender_vectors(),
             "askers-fold.json": askers_fold_vectors(), "approvers-fold.json": approvers_fold_vectors(),
             "hisdays.json": hisdays_vectors()}

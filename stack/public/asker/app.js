@@ -474,9 +474,9 @@ async function copy(text, button) {
 }
 
 // ── the thread ──
-function answerBox(text, when) {
+function answerBox(text, auto, when) {
   const box = el("div", "answer");
-  box.append(el("p", "from", say("from_owner")), el("p", "a", text));
+  box.append(el("p", "from", say(auto ? "from_auto" : "from_owner")), el("p", "a", text));
   if (when) box.append(el("p", "when", fmtDate(when)));
   return box;
 }
@@ -523,20 +523,27 @@ async function renderAsk(item) {
   card.dataset.state = item.state;
   if (item.state === "answered") {
     let why = "missing";
-    const opts = { chain, askId: mine?.id, askSha256: mine?.h, asker: store.asker,
+    // an automatic answer carries its envelope instead of the owner's signature (phase 3), and says so
+    const auto = item.answer?.auto === true;
+    const credSha256 = store.credPub ? L.hex(await L.sha256(L.unb64u(store.credPub))) : null;
+    const opts = { chain, askId: mine?.id, askSha256: mine?.h, ask: mine?.ask, asker: store.asker, credSha256,
                    seenHead: store.heads?.[chain?.fingerprint] ?? null, revoked };
     if (chain && store.asker && pinState !== "none") {
-      if (mine) why = await L.verifyAnswer(item.answer, opts);
-      // asked on another device: checked against the id and hash the gate lists, which the owner's signature binds
+      if (mine) why = auto ? await L.verifyAuto(item.answer, opts) : await L.verifyAnswer(item.answer, opts);
+      // asked on another device: checked against the id and hash the gate lists, which the owner's signature binds;
+      // an automatic answer is checked only where it was asked (its parse needs that browser's key); here its line says
+      // only that one may have come, for "automatic" is the gate's word, unchecked
       else {
         const ownIds = new Set((store.history || []).map((x) => x.id));
         why = await L.verifyOtherDevice(item, { chain, asker: store.asker, ownIds, seenHead: opts.seenHead, revoked });
       }
     }
-    if (why === "") {
-      card.append(answerBox(item.answer.body.text, item.answered_at));
+    if (!mine && why === "auto") {
+      card.append(line("auto_elsewhere"));
+    } else if (why === "") {
+      card.append(answerBox(item.answer.body.text, auto, item.answered_at));
       if (mine && !mine.answer) {
-        mine.answer = { text: item.answer.body.text, at: item.answered_at };
+        mine.answer = { text: item.answer.body.text, at: item.answered_at, auto };
         save(store);
       }
     } else {
@@ -590,7 +597,7 @@ async function refresh() {
     if (shown.has(o.id) || !o.answer) continue;
     const card = el("section", "card qa");
     card.append(el("p", "label", say("you_asked", { date: fmtDate(o.at) })), el("p", "q", o.ask.text),
-                answerBox(o.answer.text, o.answer.at));
+                answerBox(o.answer.text, o.answer.auto, o.answer.at));
     old.push(card);
   }
   const all = [...old, ...cards];

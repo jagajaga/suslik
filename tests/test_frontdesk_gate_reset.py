@@ -13,7 +13,7 @@ import gate as G
 import proto as P
 import pytest
 from frontdesk_kit import Owner
-from gate_kit import Server, World, Yes
+from gate_kit import AutoYes, Server, World, Yes
 
 TO = {"channel": "link", "asker": "as_dana", "person": "pe_dana"}
 PARTS = ("desk-core", "day-signer", "desk-llm-proxy")
@@ -211,13 +211,15 @@ def test_the_old_chains_under_the_new_anchor_are_not_read(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("op", ["stop.all", "heads.min", None])
 @pytest.mark.parametrize("held", ["waiting for its slot", "offered again", "offered first"])
-def test_an_old_answer_never_goes_out_after_the_start_over(tmp_path, monkeypatch, held, op):
+@pytest.mark.parametrize("kind", ["signed", "auto"])
+def test_an_old_answer_never_goes_out_after_the_start_over(tmp_path, monkeypatch, kind, held, op):
     """The new genesis names the same phone and the same parts, and the same asker is invited and registered again: the
     stop no longer counts, and the answer signed before it still goes nowhere (its device is the old set-up's)."""
-    w = World(tmp_path)
+    w = World(tmp_path, sender=AutoYes() if kind == "auto" else None)
     ask_id, ask = _asked(w)
-    w.clock.t += 660
-    item = w.answer(ask_id, ask)
+    w.clock.t += G.MIN_AFTER_ASK_S + 60
+    ahead = min(120, G.RELEASE_AHEAD_S - 60)
+    item = w.auto(ask_id, [w.switch()], w.moment(w.clock.t + ahead)) if kind == "auto" else w.answer(ask_id, ask)
     if held != "offered first":
         w.gate.handle_outbound(item)
         assert w.gate.store.one("SELECT 1 FROM pending WHERE ask=?", (ask_id,))
@@ -225,6 +227,8 @@ def test_an_old_answer_never_goes_out_after_the_start_over(tmp_path, monkeypatch
         w.gate.narrow(_narrowing(w, op))
     tok = _start_over(w, monkeypatch, tmp_path)
     w.register(token=tok)
+    if kind == "auto":
+        w.switch()
     if held != "waiting for its slot":
         assert _why(w, item)
     assert not _slot(w, ask_id)
