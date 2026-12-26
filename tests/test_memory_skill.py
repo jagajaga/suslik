@@ -86,13 +86,16 @@ def test_every_pack_says_to_look_further_before_saying_it_is_not_there():
     text = (ROOT / "graph-tools" / "ask.py").read_text(encoding="utf-8")
     assert "               BEFORE_ANSWERING]" in text and "is not missing yet" in text
     assert "If something is missing, say so" not in text
+    server = (ROOT / "graph-tools" / "server.py").read_text(encoding="utf-8")
+    for tool in ("search_messages", "read_messages"):       # what it is told to use is there
+        assert tool in text and f"def {tool}(" in server, tool
     assert "is no sign that it isn't in his records" in _section("Answering a question about his life")
 
 
 def test_a_tool_that_returns_text_sends_it_once():
     """Without structured_output=False the server sends a text twice, and the bot reads both copies."""
     tree = ast.parse((ROOT / "graph-tools" / "server.py").read_text(encoding="utf-8"))
-    tools = [(f, d) for f in tree.body if isinstance(f, ast.FunctionDef) for d in f.decorator_list
+    tools = [(f, d) for f in tree.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) for d in f.decorator_list
              if isinstance(d, ast.Call) and ast.unparse(d.func) == "mcp.tool" and ast.unparse(f.returns) == "str"]
     assert len(tools) > 10
     assert [f.name for f, d in tools if "structured_output=False" not in ast.unparse(d)] == []

@@ -9,12 +9,11 @@ card says without seeing why, and what it finds wrong is put right (scripts/memo
 The machine-made sentences in the graph are not read: they were written one chat-day at a time, and mix up who owns
 what. Standard library only.
 
-Here: the vault as a reader sees it, the rules, and one reader's run. scripts/memory_subjects.py works out the subjects
+Here: the rules and one reader's run; the vault as a reader sees it is graph-tools/vault_messages.py. scripts/memory_subjects.py works out the subjects
 and makes the cards; scripts/memory_cards_daily.py keeps them up to date.
 """
 from __future__ import annotations
 
-import bisect
 import json
 import os
 import re
@@ -22,111 +21,16 @@ import subprocess
 import sys
 import time
 import urllib.error
-from functools import lru_cache
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "graphiti-feeder"))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "graphiti-feeder"))
+sys.path.append(str(ROOT / "graph-tools"))
+from vault_messages import ANSWERS, Vault, squash  # noqa: E402,F401  (the vault as a reader and the assistant see it)
 
 MODEL, EFFORT = "claude-opus-5-6", "xhigh"
 MAX_TURNS = 150
-RESULT_MAX = 14_000        # characters of one tool answer
 FULL = 650_000             # tokens read, after which the reader is told to finish
-TEXT_MAX = 420             # characters of one message in a search answer
-ANSWERS = "Answers.md"      # what the owner answered when asked, written like a chat
-HEADER = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))? · (.+?)\*\*\s*$", re.M)
-DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
-LINK = re.compile(r"(!?\[[^\]]*\])\([^)]*\)")
-
-
-def squash(text: str) -> str:
-    return " ".join(text.split()).casefold()
-
-
-class Vault:
-    def __init__(self, root, skip=(), machines=(), answers=None):
-        self.root = Path(root).resolve()
-        self.answers = Path(answers) if answers and Path(answers).exists() else None
-        self.machines = {squash(m) for m in machines}      # senders that are programs: what they wrote proves nothing
-        self.skip = tuple(skip)          # folders that are not his own words: a machine's notes, what was thrown away
-
-    @lru_cache(maxsize=20)              # a big chat is megabytes, and several readers run at once
-    def messages(self, rel: str) -> list[tuple[str, str, str]]:
-        """(when, who, text) of one file, oldest first; a note without message headers is its paragraphs."""
-        path = (self.root / rel).resolve()
-        if self.answers and rel == ANSWERS:
-            path = self.answers
-        elif self.root not in path.parents or path.suffix != ".md" or rel.split("/")[0] in self.skip:
-            raise ValueError(f"no such file: {rel}")
-        text = path.read_text("utf-8", "replace")
-        heads = list(HEADER.finditer(text))
-        if heads:
-            ends = [h.start() for h in heads[1:]] + [len(text)]
-            out = [(f"{h[1]} {h[2] or ''}".strip(), h[3].strip(), LINK.sub(r"\1", text[h.end():e]).strip())
-                   for h, e in zip(heads, ends) if squash(h[3]) not in self.machines]
-            return sorted(out, key=lambda m: m[0])
-        day = DAY.search(Path(rel).name) or DAY.search(text[:800])
-        return [(day[0] if day else "", "(note)", p.strip()) for p in LINK.sub(r"\1", text).split("\n\n") if p.strip()]
-
-    def files(self, pattern: str, folder: str = "") -> list[str]:
-        base = (self.root / folder).resolve()
-        if base != self.root and self.root not in base.parents or not base.is_dir():
-            raise ValueError(f"no such folder: {folder}")
-        run = subprocess.run(["grep", "-rliE", "--include=*.md", *(f"--exclude-dir={d}" for d in self.skip),
-                              "-e", pattern, str(base)], capture_output=True, text=True, timeout=120,
-                             env={**os.environ, "LC_ALL": "C.UTF-8"})
-        if run.returncode > 1:
-            raise ValueError(run.stderr.strip()[:300])
-        own = [ANSWERS] if self.answers and not folder else []       # few, so always looked through
-        return own + [str(Path(f).relative_to(self.root)) for f in run.stdout.splitlines()]
-
-    def search(self, pattern: str, folder: str = "", who: str = "", since: str = "", until: str = "",
-               order: str = "newest", limit: int = 40, **_) -> str:
-        rx = re.compile(pattern, re.I)
-        hits, seen, per_file = [], set(), {}
-        for rel in self.files(pattern, folder):
-            for when, sender, text in self.messages(rel):
-                if (since and when < since) or (until and when[:len(until)] > until) \
-                        or (who and who.casefold() not in sender.casefold()):
-                    continue
-                if (m := rx.search(text)) and (when, sender, text) not in seen:
-                    seen.add((when, sender, text))
-                    per_file[rel] = per_file.get(rel, 0) + 1
-                    start = max(0, m.start() - TEXT_MAX // 2)
-                    hits.append((when, rel, sender, " ".join(text[start:start + TEXT_MAX].split())))
-        if not hits:
-            return "No message matches."
-        hits.sort()
-        limit = max(1, min(int(limit), 120))
-        if order == "newest":
-            shown = hits[::-1][:limit]
-        elif order == "spread" and len(hits) > limit:
-            shown = [hits[i * len(hits) // limit] for i in range(limit)]
-        else:
-            shown = hits[:limit]
-        years: dict[str, int] = {}
-        for h in hits:
-            years[h[0][:4]] = years.get(h[0][:4], 0) + 1
-        top = sorted(per_file.items(), key=lambda x: -x[1])[:12]
-        return (f"{len(hits)} messages match, {len(shown)} shown ({order}). By year: {years}\n"
-                f"Most in: {'; '.join(f'{f} ({n})' for f, n in top)}\n"
-                + "\n".join(f"[{w}] {f} | {s}: {t}" for w, f, s, t in shown))[:RESULT_MAX]
-
-    def read(self, file: str, when: str, before: int = 15, after: int = 25, **_) -> str:
-        msgs = self.messages(file)
-        at = bisect.bisect_left([m[0] for m in msgs], when)
-        part = msgs[max(0, at - min(int(before), 100)):at + min(int(after), 150)]
-        return "\n".join(f"[{w}] {s}: {t[:1500]}" for w, s, t in part)[:RESULT_MAX] or "Nothing there."
-
-    def has(self, ev: dict) -> bool:
-        """The quoted words are in that file, said by that person on that day."""
-        try:
-            msgs = self.messages(ev["file"])
-        except (ValueError, OSError):
-            return False
-        quote = squash(ev["quote"])
-        return len(quote) > 2 and any(
-            quote in squash(t) and w[:10] == ev["when"][:10] and squash(ev["who"]) == squash(s) for w, s, t in msgs)
-
 
 TEXT = {"type": "string"}
 
@@ -154,7 +58,10 @@ TOOLS = [
                          ("folder", "who", "since", "until", "order", "limit"))},
     {"name": "read", "description": "Read one file around a moment, to see who said what and what was answered.",
      "input_schema": obj({"file": TEXT, "when": {**TEXT, "description": "YYYY-MM-DD or YYYY-MM-DD HH:MM"},
-                          "before": {"type": "integer"}, "after": {"type": "integer"}}, ("before", "after"))},
+                          "before": {"type": "integer"}, "after": {"type": "integer"},
+                          "around": {**TEXT, "description": "words from the message or the line of a transcript to "
+                                                            "read around: a note or a recording has one date"}},
+                         ("before", "after", "around"))},
     {"name": "save_cards", "description": (
         "Save the finished cards. Every quote is checked against the file; if one is not found nothing is saved and "
         "you are told which."),

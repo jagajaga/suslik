@@ -49,6 +49,23 @@ def vault(tmp_path):
     return mc.Vault(tmp_path, skip=["Memory Summaries"], machines=["Helper Bot"])
 
 
+def test_a_recording_is_read_around_the_words_of_a_line_since_all_its_lines_have_one_date(vault):
+    lines = [f"**[00:{i:02d}:00] Bo:** remark {i}" for i in range(50)]
+    (vault.root / "Diary" / "2024-05-05 call.md").write_text("\n\n".join(lines), "utf-8")
+    got = vault.read("Diary/2024-05-05 call.md", "2024-05-05", before=1, after=2, around="Bo:** remark 40")
+    assert "remark 39" in got and "remark 41" in got and "remark 5\n" not in got
+
+
+def test_the_assistants_own_chat_is_searched_only_when_it_is_named(vault):
+    path = vault.root / "Telegram" / "Helper" / "Helper.md"
+    path.parent.mkdir()
+    path.write_text("**2024-03-03 10:00 · Helper**\nI sold Badger for you\n", "utf-8")
+    mine = mc.Vault(vault.root, only_asked=("Telegram/Helper/",))
+    assert "for you" not in mine.search("badger")
+    assert "for you" in mine.search("badger", folder="Telegram/Helper")
+    assert "for you" in vault.search("badger")
+
+
 def quote(words, who="Ann Owner", when="2020-05-21 14:16", file="Telegram/Bo/Bo.md"):
     return {"file": file, "when": when, "who": who, "quote": words}
 

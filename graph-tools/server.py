@@ -8,7 +8,10 @@ the MCP SDK's DNS-rebinding allowlist, exactly like graphiti). Tools return read
 calling model reasons over — every line is a real graph fact it can cite.
 """
 import os
+import re
+import subprocess
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 
 import sys
@@ -21,6 +24,7 @@ import graphs_api as _graphs_api
 ENG = _engine.from_env()
 _VAULT_DIR = _vault_search.vault_dir()
 import rawindex as _rawindex
+import vault_messages as _vault_messages
 import threading as _threading
 import time as _time
 
@@ -71,6 +75,12 @@ if float(os.environ.get("GRAPH_IDENTITY_EVERY_H") or "24") > 0:
 
 _ASKER = _ask.Asker(_VAULT_DIR, engine=ENG, lexicon=_ask.default_lexicon(_VAULT_DIR, ENG), raw=_RAW)
 _threading.Thread(target=_ASKER.cards.warm, args=(_ASKER.lex.embedder,), name="cards", daemon=True).start()
+
+# Every message of the vault, for search_messages and read_messages: without the cards (ask gives them), what was thrown
+# away, and the assistant's own chat unless it is named.
+_MESSAGES = _vault_messages.Vault(_VAULT_DIR, skip=(_ask.SUMMARY_DIR.split("/")[0], *_rawindex.ALWAYS_SKIP),
+                                  only_asked=_ask.SKIP_DIRS,
+                                  answers=os.path.join(_VAULT_DIR, _ask.SUMMARY_DIR, "Cards", _vault_messages.ANSWERS))
 
 # Rides on the RETURNED DATA, not on a skill's instructions — because the agent frequently answers
 # straight from these tools without invoking the advise skill, which is where the verification mandate
@@ -130,9 +140,8 @@ def ask(question: str, terms: list[str] | None = None, past: bool = False, guess
     Telegram/WhatsApp chats, the diary, raw full-text and the graph — and returns one evidence pack where
     every line has a date and a [source path]. Its first section, PASSAGES, is his own records (the ground truth):
     read them first and answer from them, naming the source in plain words ("your chat with X on 3 May 2022").
-    If any part of the answer is not there, call ask again with other `terms` and `guesses`, and read the messages
-    around the nearest ones in their files, before saying his records don't have it; use about/vault_search/trajectory
-    only to dig further."""
+    If any part of the answer is not there, look for it with search_messages and read_messages before saying his records
+    don't have it."""
     return _ASKER.ask(question, terms=terms, past=past, guesses=guesses)
 
 
@@ -208,6 +217,42 @@ def recall(terms: list[str], limit: int = 25, past: bool = False) -> str:
             out += ("\n\n── Bridges (rare literals shared across sources — the cross-source join) ──\n"
                     + bridges)
     return out + _VERIFY_FOOTER
+
+
+@mcp.tool(structured_output=False)
+async def search_messages(pattern: str, who: str = "", since: str = "", until: str = "", folder: str = "",
+                          order: str = "newest", limit: int = 40) -> str:
+    """Search every message he sent or got, and every mail, note, diary entry, calendar day and meeting transcript, one
+    message at a time: each hit with its date, sender, file and words. THE way to look for a detail `ask` did not bring
+    (a sum, a date, a reason, a name) and to follow a matter to its end; better than grep, which loses who said it and
+    when.
+
+    `pattern`: a case-insensitive extended regular expression matched inside one message. Give word stems and
+    alternatives in every language and spelling his circle uses, e.g. "rent|deposit|loyer|caution". Two words that must
+    both appear need both orders: "a.*b|b.*a".
+    `who`: only messages by this sender (part of the name; his own by his name). `since`, `until`: YYYY-MM-DD.
+    `folder`: a part of the vault, e.g. "Gmail", "Real Meetings", "Telegram/<chat>".
+    `order`: "newest", "oldest" or "spread" (over the whole time). `limit`: up to 120.
+
+    The answer starts with how many match, in which years and in which files: too many, narrow it; none, use other
+    words. A whole week of one chat: pattern "." with folder, since and until."""
+    try:
+        return await anyio.to_thread.run_sync(lambda: _MESSAGES.search(         # seconds: other questions go on meanwhile
+            pattern, folder=folder, who=who, since=since, until=until, order=order, limit=limit))
+    except (ValueError, OSError, re.error, subprocess.TimeoutExpired) as e:
+        return f"The search failed: {str(e)[:300]}"
+
+
+@mcp.tool(structured_output=False)
+async def read_messages(file: str, when: str, around: str = "", before: int = 15, after: int = 25) -> str:
+    """Read one chat, mail, note or transcript around a moment: who said what before it and what was answered. `file` as
+    a passage or search_messages gives it, `when`: YYYY-MM-DD or YYYY-MM-DD HH:MM, `around`: a few words of the
+    message to read around, needed in a recording or a note, where every line has the same date. `before` and `after`:
+    how many messages."""
+    try:
+        return await anyio.to_thread.run_sync(lambda: _MESSAGES.read(file, when, before, after, around))
+    except (ValueError, OSError) as e:
+        return f"It cannot be read: {str(e)[:300]}"
 
 
 @mcp.tool(structured_output=False)
@@ -370,7 +415,6 @@ if os.environ.get("GRAPHS_BACKGROUND", "1") != "0":
 
 @mcp.custom_route("/graphs/{view}", methods=["GET"])
 async def graphs(request):
-    import anyio
     from starlette.responses import JSONResponse
     view = request.path_params.get("view", "")
     try:
@@ -387,7 +431,6 @@ async def graphs(request):
 async def memory_ask(request):
     """ask's evidence pack over plain HTTP, for the Suslik gateway's live call assistant (suslik/src/live-memory.js):
     the same search the bot's ask tool runs, read-only and without model calls. ?q=<question>&term=<query>…"""
-    import anyio
     from starlette.responses import JSONResponse
     q = (request.query_params.get("q") or "").strip()[:1000]
     terms = [t.strip()[:80] for t in request.query_params.getlist("term") if t.strip()][:8]
@@ -405,7 +448,6 @@ async def memory_ask(request):
 @mcp.custom_route("/graphs/facts/{uuid}/{action}", methods=["POST"])
 async def graphs_fact(request):
     """The owner's fix of one fact from the apps' review of dates (date, remove, fine): graphs_api.fact_action."""
-    import anyio
     from starlette.responses import JSONResponse
     uuid, action = request.path_params.get("uuid", ""), request.path_params.get("action", "")
     try:

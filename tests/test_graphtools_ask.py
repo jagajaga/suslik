@@ -320,7 +320,7 @@ def test_ask_person_in_oblique_case_gets_card_chat_and_topic_lines(asker):
     assert "Олег автосервис" in out                            # the other record is mentioned, not used
     assert "first message 2015-09-02, last message 2026-10-11" in out
     assert "периметром 12 метров" in out
-    assert "Мой_Ассистент" not in out                       # the bot's own chat is never evidence
+    assert "[Telegram/Мой_Ассистент" not in out             # the bot's own chat is never evidence
 
 
 def test_the_facts_nearest_a_question_are_shown_with_a_person_named_too(asker, monkeypatch):
