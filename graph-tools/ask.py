@@ -32,6 +32,7 @@ Standard library only; `engine` and `people` are injected (graph-tools Engine / 
 """
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import subprocess
@@ -64,9 +65,14 @@ _NOTES = settings.rules("notes_folders")
 DIARY_DIRS = tuple(_NOTES.get("own_writing_folders") or _NOTES.get("default_folders") or ())
 # The consolidation job's notes (scripts/memory_consolidate.py): summaries written from the records, shown as such.
 SUMMARY_DIR = (os.environ.get("MEMORY_SUMMARY_DIR") or settings.get("MEMORY_SUMMARY_DIR") or "Memory Summaries").strip("/ ")
-MAX_PACK = 20000          # chars: the whole evidence pack
-PASSAGES = 10              # raw passages first in the pack
-PASSAGE_CHARS = 900       # chars of one passage (a window around its first matching word)
+MAX_PACK = 44000          # chars: the whole evidence pack
+MAX_PASSAGES = 28000       # chars: its passages, so the people, meetings and email after them keep their place
+# Passages first in the pack: these many found by the words of the question and `terms`, and as many by its meaning.
+# Measured on 99 questions whose answers are in one person's records (2026-12-26): the message with the answer was
+# shown for 36 with 10 found by words, and for 72 with 20 and 20.
+PASSAGES = 20
+NEAR_MESSAGES = 60         # facts nearest the question, and each guess, whose messages are looked up
+PASSAGE_CHARS = 900       # chars of one passage: the part of it that says the most of the words
 MAX_PERSON = 4500         # chars: one person's section
 GREP_TIMEOUT = 15
 
@@ -78,7 +84,28 @@ _ISO = re.compile(r"\b(20\d\d|19\d\d)-(\d\d)-(\d\d)\b")
 _DMY = re.compile(r"\b(\d{1,2})\s+([^\W\d_]+)\.?(?:,?\s+((?:19|20)\d\d))?")
 _MDY = re.compile(r"\b([^\W\d_]+)\.?\s+(\d{1,2})(?:[^\W\d_]{1,2})?(?:,?\s+((?:19|20)\d\d))?\b")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+\w")
+_ISO_DAY = re.compile(r"\[(\d{4}-\d\d-\d\d)\b")
+# who said it and when, before each message as the graph keeps it: "[2016-03-04 10:05] Ada Sample (#12): …"
+_SAID = re.compile(r"^\[\d{4}-\d\d-\d\d[^\]]*\]\s*(?:[^\n]{0,80}?\(#[^)\n]*\):|[^:\n]{1,80}:)?")
 _YEAR = re.compile(r"\b((?:19|20)\d\d)\b")
+
+
+# Rides on every pack: the bot reads the pack each time and its memory skill seldom. It said "your records don't have
+# it" after one search for most of the questions it got wrong (2026-12-26), and his records had it.
+BEFORE_ANSWERING = (
+    "Before you answer, check every part of the question (who, when, how much, why, how it ended):\n"
+    "- A part not answered below is not missing yet: this is one search. Look for it with search_messages (word stems in "
+    "each of his languages; the person who dealt with it as `who`; the weeks around it as `since` and `until`) and "
+    "read_messages around the nearest passage. People write a sum in a list and give a reason in a call. Only then say "
+    "that his records don't have it, and only about that part.\n"
+    "- Look for anything later on the same matter, which may have changed it (a new offer, a cancellation, the final "
+    "price), and give the last word.\n"
+    "- Check that what you found is the one he asks about, by every detail he named, and not another of its kind.\n"
+    "- What you did for him yourself (a form, a booking, a reply) is not below but in your own chat with him: "
+    "search_messages says when it has something, and in which folder.\n"
+    "How to call them: searchMessages({pattern: \"stem1|stem2|stem3\", who, since: \"YYYY-MM-DD\", until, folder}), one "
+    "regular expression with every wording in it, so that one call does for many words; readMessages({file, when, "
+    "around}).")
 
 
 # ── question parsing ─────────────────────────────────────────────────────────────────────────────
@@ -1244,31 +1271,87 @@ class Asker:
         return (text[:MAX_PERSON] + " …").splitlines() if len(text) > MAX_PERSON else lines
 
     # main ----------------------------------------------------------------------------------------
-    def passages(self, question: str, terms, topic: list[str], days, years, bodies=None) -> list[str]:
+    def messages_near(self, vectors, words: list[str], limit: int = PASSAGES, skip=frozenset()) -> list[dict]:
+        """The messages nearest `vectors` (the question and the guesses at its answer) by meaning, best first: whoever
+        wrote "the kidneys gave out" is found for "what did my cat die of?", where no word is the same. The graph's
+        facts are only the way there: what is returned is the message a fact was read from, as it stands in the vault.
+        -> [{"id", "path", "day", "body", "words"}], `words` being the facts that led to it."""
+        eng = self.engine
+        vectors = [v for v in vectors if v is not None]
+        if not vectors or self.raw is None or not hasattr(eng, "driver"):
+            return []
+        score: dict[str, float] = {}
+        seen: dict[str, dict] = {}
+        try:
+            with eng.driver.session() as s:
+                for v in vectors:
+                    rows = s.run('CALL vector_search.search_edges("edge_fact_embedding", $k, $v) YIELD edge, similarity '
+                                 "UNWIND edge.episodes AS u MATCH (e:Episodic {uuid: u}) "
+                                 "RETURN u, e.content AS text, e.group_id AS g, toString(e.valid_at) AS at, "
+                                 "edge.fact AS fact, similarity AS s ORDER BY s DESC", k=NEAR_MESSAGES, v=list(v)).data()
+                    ranked = dict.fromkeys(r["u"] for r in rows)
+                    for rank, u in enumerate(ranked):
+                        score[u] = score.get(u, 0.0) + 1 / (60 + rank)
+                    for r in rows:
+                        seen.setdefault(r["u"], {**r, "facts": []})["facts"].append(r["fact"] or "")
+        except Exception:                                # fail open: the words alone
+            return []
+        out: list[dict] = []
+        have = set(skip)
+        for u in sorted(score, key=lambda u: -score[u]):
+            e = seen[u]
+            said = [_SAID.sub("", ln).strip() for ln in (e["text"] or "").splitlines()]
+            said = sorted((ln for ln in said if len(ln) >= 12), key=len, reverse=True)[:5]
+            day = next(iter(_ISO_DAY.findall(e["text"] or "")), (e["at"] or "")[:10])
+            units = [x for x in self.raw.holding(day, said) if x["id"] not in have]
+            if not units:                                # the bot's own chat, a place's visits: not in the index
+                continue
+            near = [*words, *e["facts"][:3]]
+            weights = _rawindex.word_weights(near, [x["body"] for x in units])
+            unit = max(units, key=lambda x: _rawindex.weight_in(x["body"], weights, PASSAGE_CHARS))
+            have.add(unit["id"])
+            out.append({**unit, "words": near})
+            if len(out) >= limit:
+                break
+        return out
+
+    def passages(self, question: str, terms, topic: list[str], days, years, bodies=None, vectors=()) -> list[str]:
         """The raw-index units that best match the question and each of the caller's `terms` (each term is one
-        query: its words together), dated and with their vault path. Empty without an index. The units found are
-        added to `bodies` when it is given."""
+        query: its words together), and those nearest `vectors` by meaning, in turns, dated and with their vault path.
+        Empty without an index. The units found by words are added to `bodies` when it is given."""
         if self.raw is None:
             return []
         queries = [" ".join(topic)] if topic else []
         queries += [t for t in (terms or []) if isinstance(t, str) and t.strip()]
-        if not queries:
-            return []
-        try:
-            hits = self.raw.search(queries, years=years, days={d.isoformat() for d in days}, limit=PASSAGES)
-        except Exception:                            # fail open: the other sections still answer
-            return []
+        words = [w for q in queries for w in q.split()]
+        hits = []
+        if queries:
+            try:
+                hits = self.raw.search(queries, years=years, days={d.isoformat() for d in days}, limit=PASSAGES)
+            except Exception:                            # fail open: the other sections still answer
+                hits = []
         if bodies is not None:
             bodies += [h["body"] for h in hits]
-        words = [w for q in queries for w in q.split()]
-        out = []
-        for h in hits:
-            body = _rawindex.excerpt(h["body"], words, PASSAGE_CHARS)
+        near = self.messages_near(vectors, words, skip={h.get("id") for h in hits})
+        found = [h for pair in itertools.zip_longest(hits, near) for h in pair if h is not None]
+        weights: dict[str, float] = {}
+        if found:
+            weights = _rawindex.word_weights([w for h in found for w in h.get("words", words)], [h["body"] for h in found])
+        out: list[str] = []
+        size = 0
+        for h in found:
+            mine = h.get("words", words)
+            own = {k: weights[k] for k in _rawindex.query_keys(mine) if k in weights}
+            body = _rawindex.excerpt(h["body"], mine, PASSAGE_CHARS, own)
             head, _, rest = body.partition("\n")
             kind = " · summary written from his records, not a record: cite the records its lines link to" \
                 if h["path"].startswith(SUMMARY_DIR + "/") else ""
-            out.append(f"▸ [{h['path']}] {h['day'] or 'undated'}{kind}")
-            out += ["    " + ln for ln in rest.splitlines() if ln.strip()]
+            lines = [f"▸ [{h['path']}] {h['day'] or 'undated'}{kind}",
+                     *("    " + ln for ln in rest.splitlines() if ln.strip())]
+            size += sum(len(ln) + 1 for ln in lines)
+            if size > MAX_PASSAGES:
+                break
+            out += lines
         return out
 
     def owner_name(self) -> str:
@@ -1335,10 +1418,9 @@ class Asker:
         topic = topic_terms(question, terms, lex)
         out = [f"# Evidence for: {question}",
                "(Gathered from the people registry, People notes, recorded meetings, calendar, email, chats, "
-               "notes and the graph. Every line has a date and a [source path]. The passages come first: they are "
-               "his own records, the ground truth. Answer from these lines; "
-               "state names, dates and numbers only as they appear here. If something is missing, say so "
-               "or follow up with vault_search/about.)"]
+               "notes and the graph. Every line has a date and a [source path]. The passages are his own records, the "
+               "ground truth. Answer from these lines; state names, dates and numbers only as they appear here.)",
+               BEFORE_ANSWERING]
         sections: list[tuple[str, list[str]]] = []
         persons, unresolved, places = [], [], []
         for span, form, p, cands in self.resolve_spans(spans):
@@ -1386,7 +1468,8 @@ class Asker:
                 if len(st) >= 3 and st.lower() not in {t.lower() for t in topic_only}:
                     topic_only.insert(0, st)
         found: list[str] = []
-        passages = self.passages(question, terms, topic_only, days, years, found)
+        meaning = question_vector()                  # the guesses' vectors come with it
+        passages = self.passages(question, terms, topic_only, days, years, found, [meaning, *gvecs])
         out += self.languages_note(found)
         if own and not self.cards.all():
             out.append("No `guesses` came with this question. If the answer is not below, call ask again with them: 3 "
@@ -1408,7 +1491,6 @@ class Asker:
         # with a person named too: the fact asked for is often filed under someone else. Ahead of the long sections,
         # which can fill the pack
         said = "\n".join(ppl_lines)
-        question_vector()                            # the guesses' vectors come with it
         cards = self.cards.about(question_vector(), [*topic_only, *spans], lex.embedder)
         near = [] if self.cards.all() else [
             ln for ln in self.facts_near(question_vector(), years, past=past, guesses=list(gvecs), own=own)
@@ -1417,7 +1499,8 @@ class Asker:
             sections.insert(1 if passages else 0, ("Graph facts closest to the question", near))
         if cards:
             sections.insert(0, ("Cards: how things stand in his life, each checked against his messages (a card that is "
-                                "NOW still holds; look in the passages for details and for anything newer)", cards))
+                                "NOW still holds; look in the passages for details and for anything newer. What a card "
+                                "does not mention can still be in his records)", cards))
         if ppl_lines:
             sections.append(("People", ppl_lines))
         # meetings: by name for names the registry did not resolve, then by topic

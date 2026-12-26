@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -997,6 +998,89 @@ def test_the_sandbox_has_no_network_no_secrets_and_a_read_only_tree(env, monkeyp
     assert len(mounts) == 2 and all(m.endswith(":ro") for m in mounts)
     monkeypatch.setenv("SELFADMIN_TEST_DEPS", str(tmp_path / "missing"))
     assert codeprop.sandbox_argv("/w/tree", ["t"]) is None
+
+
+def test_a_copy_keeps_its_own_git_objects(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(tmp_path / "lost"))
+    copy = tmp_path / "copy"
+    assert execute.Host().run(["git", "init", "-q", str(copy)])[0] == 0
+    (copy / "a").write_text("x")
+    assert execute.Host().run(["git", "-C", str(copy), "add", "a"])[0] == 0
+    assert not (tmp_path / "lost").exists() and any((copy / ".git" / "objects").glob("??/*"))
+
+
+def test_a_request_never_sends_a_link_only_the_server_can_open(env, monkeypatch):
+    sent = []
+    ops = opsmod.Ops(host=env.host) if hasattr(env, "host") else opsmod.Ops()
+    monkeypatch.setattr(ops, "notify", lambda text, buttons, photo=None: sent.append((text, buttons)))
+    monkeypatch.setattr(execute, "panel_url", lambda: "http://127.0.0.1:8080/secure/secrets")
+    ops.ask("May I?", [("Approve", "http://127.0.0.1:8080/x")])
+    monkeypatch.setattr(execute, "panel_url", lambda: "https://bot.example.com/secure/secrets")
+    ops.ask("May I?", [("Approve", "https://bot.example.com/x")])
+    assert "127.0.0.1" not in sent[0][0] and "Inbox" in sent[0][0] and sent[0][1] == []
+    assert sent[1] == ("May I?", [("Approve", "https://bot.example.com/x")])
+
+
+class FakeOps:
+    """Runs git for real and answers docker with `docker(argv) -> (rc, output)`."""
+
+    def __init__(self, docker):
+        self.host, self.redactor, self.calls = self, SimpleNamespace(text=lambda t: t), []
+        self.docker = docker
+
+    def run(self, argv, timeout=60, cwd=None):
+        if argv[0] != "docker":
+            p = subprocess.run(argv, capture_output=True, text=True, check=False)
+            return p.returncode, p.stdout + p.stderr
+        self.calls.append(argv)
+        return self.docker(argv)
+
+
+def test_missing_test_packages_are_installed_once_from_the_live_locks(env, monkeypatch, tmp_path):
+    monkeypatch.delenv("SELFADMIN_TEST_DEPS", raising=False)
+    root = tmp_path / "live"
+    for lock in codeprop.TEST_LOCKS:
+        (root / lock).parent.mkdir(parents=True, exist_ok=True)
+        (root / lock).write_text("pytest==1 --hash=sha256:0\n")
+    monkeypatch.setattr(store, "ROOT", str(root))
+    monkeypatch.setattr(codeprop, "scheduler_image", lambda: "sched:1")
+    ops = FakeOps(lambda argv: (1, "no route"))
+    assert "no route" in codeprop.ensure_deps(ops) and not os.path.isdir(codeprop.deps_dir())
+    ops = FakeOps(lambda argv: (0, ""))
+    assert codeprop.ensure_deps(ops) == "" and os.path.isdir(codeprop.deps_dir())
+    joined = " ".join(ops.calls[0])
+    assert "--require-hashes" in joined and "--only-binary :all:" in joined and "--cap-drop ALL" in joined
+    assert codeprop.ensure_deps(ops) == "" and len(ops.calls) == 1
+    first = codeprop.deps_dir()
+    (root / codeprop.TEST_LOCKS[0]).write_text("pytest==2 --hash=sha256:0\n")
+    assert codeprop.deps_dir() != first, "a new lock needs new packages"
+
+
+@pytest.mark.parametrize("breaks,ok", [(False, True), (True, False)])
+def test_a_test_that_fails_without_the_proposal_does_not_block_it(env, monkeypatch, tmp_path, breaks, ok):
+    monkeypatch.setenv("SELFADMIN_TEST_DEPS", str(tmp_path))
+    wt = tmp_path / "p" / "wt"
+    (wt / "tests").mkdir(parents=True)
+    git = ["git", "-C", str(wt), "-c", "user.name=x", "-c", "user.email=x@example.com"]
+    subprocess.run(["git", "init", "-q", str(wt)], check=True)
+    (wt / "tests" / "test_stack.py").write_text("")
+    for title in ("base", "proposal"):
+        (wt / "a.txt").write_text(title)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", title], check=True)
+
+    def docker(argv):
+        if argv[1] != "run":
+            return 0, ""
+        old = "tests/test_stack.py::test_old[a b]"
+        failed = [] if old in argv else [old]
+        if breaks and f"{wt}:/src:ro" in argv:
+            failed.append("tests/test_stack.py::test_new")
+        return (1 if failed else 0), "".join(f"FAILED {t} - assert 0\n" for t in failed)
+
+    res = codeprop.run_tests(FakeOps(docker), str(wt), ["docs/x.md"])
+    assert res["ok"] is ok and res["failed_before"] == ["tests/test_stack.py::test_old[a b]"]
+    assert not (tmp_path / "p" / "base").exists()
 
 
 def test_test_selection_always_includes_the_guards(tmp_path):

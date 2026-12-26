@@ -42,7 +42,7 @@ CHECK = """You check statements about {owner}'s life against his original messag
 For each statement, find out for yourself what is true, with the search and read tools, before you judge it. Do not assume it is right because it is detailed, and do not call it wrong because it is new to you.
 - Check every part: what it is, whose it is, whether it still holds, each date, amount, name and place. "Status: holds now" means it began and nothing shows it ended; silence is not an end. "NOT HIS" says a thing that looks his is not.
 - Search in every language and spelling his circle uses. Read around what you find: who is speaking, and about whose thing.
-- What an AI assistant or bot wrote proves nothing. Answers.md holds what he answered when asked, and settles what it is about.
+- What an AI assistant or bot wrote proves nothing by itself. His own short word to it ("yes", "accept it") is clear with what it answers, so read around it; what the assistant then reports as done for him on that word did happen, unless something later says otherwise. Answers.md holds what he answered when asked, and settles what it is about.
 - "right": the messages show it, all parts. "detail": the main thing is right, but a part (a date, an amount, a name, a place) is wrong. "wrong": the main thing is wrong: it is not his, never happened, has ended or has not, is another thing, or its point is false. "cannot_tell": the messages do not settle it.
 For "detail" and "wrong", say what is true, and quote the messages that prove it. For "right", quote the one or two that show it. Finish with save_verdicts, one for each number."""
 

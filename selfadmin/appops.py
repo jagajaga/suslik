@@ -49,7 +49,12 @@ LABEL_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 MAX_VALUE_LEN = 8192
 # What may be done without the phone's signature: only what takes power away.
 UNSIGNED = {"pay.off", "approval.deny", "selfadmin.lock"}
-OPS = {"device.enroll", "secret.set", "secret.clear", "google.unlink", "slack.unlink", "grant.revoke", "card.save",
+# One tap on the Inbox item in a signed-in device of his (the gateway's word for it, over the panel's internal API that
+# the assistant has no token for): enough for what can be undone or is tested first. Money, sign-ins and the approval
+# rules are not here and stay with the phone's signature.
+TAP = {"code.apply", "job.run", "restart", "module.set", "skill.set", "setting.set", "undo", "update.apply",
+       "module.update", "module.restart", "module.recreate", "module.switch", "module.rollback"}
+OPS = {"approval.tap", "device.enroll", "secret.set", "secret.clear", "google.unlink", "slack.unlink", "grant.revoke", "card.save",
        "card.delete", "pay.save", "pay.limits", "pay.on", "pay.off", "approval.approve", "approval.always",
        "approval.deny", "selfadmin.lock", "selfadmin.unlock", "device.forget", "connector.approve", "connector.on",
        "connector.delete", "addon.rollback", "backup.key.export", "backup.key.confirm", "backup.destination",
@@ -247,7 +252,7 @@ def handle(ops, name: str, raw: bytes | None, channel: str = "gateway") -> dict:
             return _enroll(ops, who, payload_text, key, sig, args)
         dev = next((d for d in devices() if d.get("key") == key), None)
         proven = bool(dev) and signed(payload_text, key, sig)
-        if not proven and op not in UNSIGNED:
+        if not proven and op not in UNSIGNED and not (op == "approval.tap" and channel == "panel"):
             ops.audit(rid, who, "app_rejected", op, "not signed by an enrolled phone")
             raise Refused("this phone is not set up for changes; set it up with your code first")
         if proven:                  # which phone (its enrolled name) and which gateway device carried it
@@ -393,7 +398,7 @@ def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
             return "It was not locked."
         ops.unlock(by)
         return "Unlocked."
-    if op in ("approval.approve", "approval.always", "approval.deny"):
+    if op in ("approval.approve", "approval.always", "approval.deny", "approval.tap"):
         from .ops import enabled
         if not enabled():
             raise ValueError("self-administration is switched off")
@@ -401,10 +406,12 @@ def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
         rec = store.load_record(aid) if verbs.ID_RE.match(aid) else None
         if not rec or rec.get("state") != "pending":
             raise ValueError("nothing like that is waiting (decided or expired)")
-        decision = {"approval.approve": "approve", "approval.always": "always", "approval.deny": "deny"}[op]
+        if op == "approval.tap" and rec.get("verb") not in TAP:
+            raise ValueError("this one needs your fingerprint: Settings, Secrets, Self-administration")
+        decision = "approve" if op == "approval.tap" else op.removeprefix("approval.")
         purchase = rec.get("verb") == "purchase.confirm" and decision in ("approve", "always")
         try:
-            state = ops.decide(rec, decision, None, by, a.get("digest"), proof="phone" if decision != "deny" else None)
+            state = ops.decide(rec, decision, None, by, a.get("digest"), proof=None if decision == "deny" else "tap" if op == "approval.tap" else "phone")
         except Refused:
             raise
         except ValueError as e:

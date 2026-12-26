@@ -8,7 +8,10 @@ the MCP SDK's DNS-rebinding allowlist, exactly like graphiti). Tools return read
 calling model reasons over — every line is a real graph fact it can cite.
 """
 import os
+import re
+import subprocess
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 
 import sys
@@ -21,6 +24,7 @@ import graphs_api as _graphs_api
 ENG = _engine.from_env()
 _VAULT_DIR = _vault_search.vault_dir()
 import rawindex as _rawindex
+import vault_messages as _vault_messages
 import threading as _threading
 import time as _time
 
@@ -72,6 +76,12 @@ if float(os.environ.get("GRAPH_IDENTITY_EVERY_H") or "24") > 0:
 _ASKER = _ask.Asker(_VAULT_DIR, engine=ENG, lexicon=_ask.default_lexicon(_VAULT_DIR, ENG), raw=_RAW)
 _threading.Thread(target=_ASKER.cards.warm, args=(_ASKER.lex.embedder,), name="cards", daemon=True).start()
 
+# Every message of the vault, for search_messages and read_messages: without the cards (ask gives them), what was thrown
+# away, and the assistant's own chat unless it is named.
+_MESSAGES = _vault_messages.Vault(_VAULT_DIR, skip=(_ask.SUMMARY_DIR.split("/")[0], *_rawindex.ALWAYS_SKIP),
+                                  only_asked=_ask.SKIP_DIRS,
+                                  answers=os.path.join(_VAULT_DIR, _ask.SUMMARY_DIR, "Cards", _vault_messages.ANSWERS))
+
 # Rides on the RETURNED DATA, not on a skill's instructions — because the agent frequently answers
 # straight from these tools without invoking the advise skill, which is where the verification mandate
 # used to live. An opt-in guard the caller can skip is not a guard. Verified failure this prevents:
@@ -85,6 +95,8 @@ _VERIFY_FOOTER = (
     "number, a date borrowed from a different thread, two separate matters merged into one. State a "
     "specific only if it appears verbatim above or ground_check confirms it."
 )
+# A tool that returns text says structured_output=False: without it the server sends the same text twice, once more as
+# {"result": …}, and the bot reads both.
 mcp = FastMCP("graph-tools", host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))
 
 # Shared gazetteer — built once from the roster file at startup (same file Engine uses).
@@ -99,7 +111,7 @@ except Exception as _cr_exc:
     print(f"context_reflex unavailable, context_pointers disabled: {_cr_exc}", file=sys.stderr)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def ask(question: str, terms: list[str] | None = None, past: bool = False, guesses: list[str] | None = None) -> str:
     """START HERE for any question about the user's own life: a person (who is X, what do I know
     about X, X's email/phone, when did I last talk to X), a meeting (what did we decide with X), a trip or
@@ -110,15 +122,15 @@ def ask(question: str, terms: list[str] | None = None, past: bool = False, guess
     `terms`: ALWAYS pass 4-8 short search queries (1-4 words each) that would find the answer in his raw
     chats, emails and diary, in EVERY language his records are written in, with names in every script they are
     written in and likely synonyms, e.g. for "when did I get my new flat?": ["new flat", "moved flat", "flat keys",
-    "rent contract"] and the same queries in each of his other languages. The passages section finds only what
-    these words match. Each pack starts by naming the languages of his records (each by its most frequent words)
+    "rent contract"] and the same queries in each of his other languages. Half of the passages are found by these
+    words, half by the meaning of the question and `guesses`. Each pack starts by naming the languages of his records (each by its most frequent words)
     and any your terms found no passage in: call ask again with terms in those.
 
     `guesses`: ALWAYS pass 3 different full sentences that say what the answer might be, the way a fact about him is
     written down: third person, his full name for "I" and the full names of others, in each language his records are
     written in. Say the kind of thing, never an invented name, brand, place or number. E.g. for "where do I know Robin
     from?": ["Alex Example has known Robin since school.", "Alex Example met Robin at work.", the same idea in his
-    other language]. They only find facts and are never evidence.
+    other language]. They find messages that say the same in other words, and are never evidence.
 
     `past`: true when the question is about how things were ("where did X live before"). The graph's facts that are
     over are left out otherwise.
@@ -128,12 +140,12 @@ def ask(question: str, terms: list[str] | None = None, past: bool = False, guess
     Telegram/WhatsApp chats, the diary, raw full-text and the graph — and returns one evidence pack where
     every line has a date and a [source path]. Its first section, PASSAGES, is his own records (the ground truth):
     read them first and answer from them, naming the source in plain words ("your chat with X on 3 May 2022").
-    If the answer is not there, call ask again with other `terms` before saying you don't know; use
-    about/vault_search/trajectory only to dig further."""
+    If any part of the answer is not there, look for it with search_messages and read_messages before saying his records
+    don't have it."""
     return _ASKER.ask(question, terms=terms, past=past, guesses=guesses)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def people_for(terms: list[str], limit: int = 15) -> str:
     """Find the user's REAL CONTACTS connected to a place or topic, ranked, each with evidence facts.
     Noise (Ferraris, channels, one-off mentions) is auto-filtered by grounding against the user's roster.
@@ -144,7 +156,7 @@ def people_for(terms: list[str], limit: int = 15) -> str:
     return ENG.people_for(terms, limit=limit)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def relationship(a: str, b: str, limit: int = 25) -> str:
     """How two people/entities relate — facts mentioning BOTH, grouped by WHOSE chat they came from
     (the perspective). Use for 'what is X to Y?', 'what does X think about Y?', 'how do X and Y know each
@@ -156,7 +168,7 @@ def relationship(a: str, b: str, limit: int = 25) -> str:
     return ENG.relationship(a, b, limit=limit)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def about(person: str, limit: int = 30) -> str:
     """A contact's profile from the graph: summary + facts from THEIR OWN chat, plus how OTHER chats
     refer to them, with current facts separated from superseded ones. Use for 'what do you know about
@@ -180,7 +192,7 @@ def verify(refs: list[str], group_id: str | None = None) -> dict:
     return ENG.verify(refs, group_id=group_id)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def recall(terms: list[str], limit: int = 25, past: bool = False) -> str:
     """General fact recall about a topic, each labelled with whose chat — and the user's OWN facts pulled
     out separately. Use to GROUND a task (an incoming email, a plan) in what the graph already knows about
@@ -207,7 +219,43 @@ def recall(terms: list[str], limit: int = 25, past: bool = False) -> str:
     return out + _VERIFY_FOOTER
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
+async def search_messages(pattern: str, who: str = "", since: str = "", until: str = "", folder: str = "",
+                          order: str = "newest", limit: int = 40) -> str:
+    """Search every message he sent or got, and every mail, note, diary entry, calendar day and meeting transcript, one
+    message at a time: each hit with its date, sender, file and words. THE way to look for a detail `ask` did not bring
+    (a sum, a date, a reason, a name) and to follow a matter to its end; better than grep, which loses who said it and
+    when.
+
+    `pattern`: a case-insensitive extended regular expression matched inside one message. Give word stems and
+    alternatives in every language and spelling his circle uses, e.g. "rent|deposit|loyer|caution". Two words that must
+    both appear need both orders: "a.*b|b.*a".
+    `who`: only messages by this sender (part of the name; his own by his name). `since`, `until`: YYYY-MM-DD.
+    `folder`: a part of the vault, e.g. "Gmail", "Real Meetings", "Telegram/<chat>".
+    `order`: "newest", "oldest" or "spread" (over the whole time). `limit`: up to 120.
+
+    The answer starts with how many match, in which years and in which files: too many, narrow it; none, use other
+    words. A whole week of one chat: pattern "." with folder, since and until."""
+    try:
+        return await anyio.to_thread.run_sync(lambda: _MESSAGES.search(         # seconds: other questions go on meanwhile
+            pattern, folder=folder, who=who, since=since, until=until, order=order, limit=limit))
+    except (ValueError, OSError, re.error, subprocess.TimeoutExpired) as e:
+        return f"The search failed: {str(e)[:300]}"
+
+
+@mcp.tool(structured_output=False)
+async def read_messages(file: str, when: str, around: str = "", before: int = 15, after: int = 25) -> str:
+    """Read one chat, mail, note or transcript around a moment: who said what before it and what was answered. `file` as
+    a passage or search_messages gives it, `when`: YYYY-MM-DD or YYYY-MM-DD HH:MM, `around`: a few words of the
+    message to read around, needed in a recording or a note, where every line has the same date. `before` and `after`:
+    how many messages."""
+    try:
+        return await anyio.to_thread.run_sync(lambda: _MESSAGES.read(file, when, before, after, around))
+    except (ValueError, OSError) as e:
+        return f"It cannot be read: {str(e)[:300]}"
+
+
+@mcp.tool(structured_output=False)
 def vault_search(terms: list[str], limit: int = 8) -> str:
     """Raw full-text search across ALL the user's notes (emails, Telegram, WhatsApp, own notes) — the
     exact-string layer the entity graph lacks. Use whenever recall/about/people_for come back thin or
@@ -224,7 +272,7 @@ def vault_search(terms: list[str], limit: int = 8) -> str:
     return block + _VERIFY_FOOTER
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def bridge(literal: str, df_gate: int = 5) -> str:
     """Find which OTHER sources share a RARE literal — the cross-source join the graph cannot make.
 
@@ -242,7 +290,7 @@ def bridge(literal: str, df_gate: int = 5) -> str:
     return _vault_search.bridge(_VAULT_DIR, literal, df_gate=df_gate)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def ground_check(claims: list[str]) -> str:
     """Verify — BEFORE stating them — that concrete specifics are literally in the vault. Pass EVERY
     specific your answer will assert: a phone, email, street address, building/room, appointment
@@ -254,7 +302,7 @@ def ground_check(claims: list[str]) -> str:
     return _vault_search.ground_check(_VAULT_DIR, claims)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def trajectory(person: str, kind: str | None = None) -> str:
     """Temporal progression of facts for a known contact — ordered oldest to newest.
 
@@ -270,7 +318,7 @@ def trajectory(person: str, kind: str | None = None) -> str:
     return ENG.trajectory(person, kind=kind)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def staleness(days: int = 90) -> str:
     """List roster contacts whose newest graph fact is older than `days` days.
 
@@ -282,7 +330,7 @@ def staleness(days: int = 90) -> str:
     return ENG.staleness(days=days)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def connection(person: str, source: str | None = None, limit: int = 5) -> str:
     """How the user is connected to `person` (or how `source` is): the chats/emails/groups/meetings
     where they meet, mutual contacts, and if there is no direct tie the shortest chain of people —
@@ -291,7 +339,7 @@ def connection(person: str, source: str | None = None, limit: int = 5) -> str:
     return ENG.connection(person, source=source, limit=limit)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def circles(person: str | None = None, limit: int = 8) -> str:
     """The user's social circles: groups of people linked to EACH OTHER (work, school, a group chat
     crowd), with where they meet and the people bridging circles. With `person`: their circle and
@@ -299,7 +347,7 @@ def circles(person: str | None = None, limit: int = 8) -> str:
     return ENG.circles(person, limit=limit)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def key_people(scope: str | None = None, limit: int = 15) -> str:
     """Who matters. No scope: the most-linked people and the bridges in the user's whole network.
     scope = a group chat's name, a namespace id or 'meetings': the people with the most facts there,
@@ -307,7 +355,7 @@ def key_people(scope: str | None = None, limit: int = 15) -> str:
     return ENG.key_people(scope, limit=limit)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def related_meetings(meeting: str, limit: int = 5) -> str:
     """Recorded meetings that share the most people and topics with one meeting, picked by words of
     its title and/or its date (YYYY-MM-DD; the latest if several match). Use for 'what else did we
@@ -336,7 +384,7 @@ def graph_view(mode: str = "person", subject: str | None = None, source: str | N
     return ENG.graph_view(mode, subject=subject, source=source, limit=limit, lang=lang)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def context_pointers(text: str) -> str:
     """Call at the start of a turn with the user's message to surface known contacts you should pull
     profiles for before answering.  Returns an advisory block listing roster contacts found in the
@@ -367,7 +415,6 @@ if os.environ.get("GRAPHS_BACKGROUND", "1") != "0":
 
 @mcp.custom_route("/graphs/{view}", methods=["GET"])
 async def graphs(request):
-    import anyio
     from starlette.responses import JSONResponse
     view = request.path_params.get("view", "")
     try:
@@ -384,7 +431,6 @@ async def graphs(request):
 async def memory_ask(request):
     """ask's evidence pack over plain HTTP, for the Suslik gateway's live call assistant (suslik/src/live-memory.js):
     the same search the bot's ask tool runs, read-only and without model calls. ?q=<question>&term=<query>…"""
-    import anyio
     from starlette.responses import JSONResponse
     q = (request.query_params.get("q") or "").strip()[:1000]
     terms = [t.strip()[:80] for t in request.query_params.getlist("term") if t.strip()][:8]
@@ -402,7 +448,6 @@ async def memory_ask(request):
 @mcp.custom_route("/graphs/facts/{uuid}/{action}", methods=["POST"])
 async def graphs_fact(request):
     """The owner's fix of one fact from the apps' review of dates (date, remove, fine): graphs_api.fact_action."""
-    import anyio
     from starlette.responses import JSONResponse
     uuid, action = request.path_params.get("uuid", ""), request.path_params.get("action", "")
     try:

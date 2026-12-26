@@ -27,6 +27,12 @@ phone ──(device token)──▶ Suslik gateway ──file──▶ ~/suslik-
   checks the signature with openssl, the age (5 minutes) and that the nonce is new, then applies it.
   The gateway only carries the file: it cannot make or alter a change.
 - Turning payments off and denying a request take power away and need no signature.
+- A waiting request also comes as an Inbox item with a push that has **Approve** and **Deny** on it (`suslik/src/approvals.js`).
+  One tap in a signed-in device of the owner decides, without the phone's signature, for the verbs in `selfadmin/appops.py` `TAP`
+  only: a tested code change, a restart, a job, a switch or a setting, an update, an undo. So whoever holds a signed-in,
+  unlocked device can approve these, and the host trusts the gateway for them. Purchases, payments, sign-ins and the approval rules still need the
+  signature; their item opens Settings, Secrets. The assistant cannot tap: a decision comes from `/api/v1` only, never from the bot
+  listener or a card's Telegram copy, and it has no token for the panel's internal API.
 - Secret changes go to `scripts/apply-staged-secrets.py` through a host-only file
   (`app-staged-secrets.json`). Changes staged by the web panel now need the owner's code too: the
   panel is reachable from other containers on its network, so a staged file proves nothing alone.

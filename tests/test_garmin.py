@@ -100,6 +100,44 @@ def test_save_report_feeds_the_next_context(data, tmp_path):
 # ── Garmin on the connector framework (connectors spec §7, §8): session first, the password sealed ──────────────────
 # The orchestrator, the engine and the adapter run together here in one process: the "container" is the engine called
 # with the argument list and mounts the create body names, with a stand-in for Garmin's library in its place.
+class NapClient:
+    def __init__(self, naps):
+        self.naps, self.asked = naps, []
+
+    def get_naps(self, d):
+        self.asked.append(d)
+        return self.naps
+
+    def get_sleep_data(self, d):
+        return None
+
+
+def test_naps_come_from_their_own_call_in_local_time_even_without_a_night(data):
+    con = sqlite3.connect(data / "garmin.sqlite")
+    client = NapClient([{"calendarDate": "2026-03-02", "napTimeSec": 1800, "napFeedback": "GOOD",
+                         "napStartTimestampGMT": "2026-03-02T13:00:00", "napEndTimestampGMT": "2026-03-02T13:30:00",
+                         "startTimeOffset": 60, "endTimeOffset": 60}])
+    gm.fetch_sleep(client, "2026-03-02", con)
+    gm.fetch_sleep(client, "2026-03-02", con)
+    assert con.execute("SELECT date, nap_start, nap_end, nap_min, feedback FROM sleep_naps").fetchall() == [
+        ("2026-03-02", "2026-03-02T14:00:00", "2026-03-02T14:30:00", 30, "GOOD")]
+
+
+def test_nap_times_in_milliseconds_and_an_unreadable_nap_is_counted_not_stored(data):
+    con = sqlite3.connect(data / "garmin.sqlite")
+    assert gm.save_naps([{"startTimestampGMT": 1772456400000, "endTimestampGMT": 1772458200000},
+                         {"somethingNew": 1}], con, "2026-03-02") == 1
+    assert con.execute("SELECT nap_start, nap_min FROM sleep_naps").fetchall() == [("2026-03-02T13:00:00", 30)]
+    assert con.execute("SELECT naps, fields FROM naps_asked").fetchall() == [(2, "endTimestampGMT,startTimestampGMT")]
+
+
+def test_the_last_30_days_are_asked_for_naps_once(data):
+    con, client = sqlite3.connect(data / "garmin.sqlite"), NapClient([])
+    gm.backfill_naps(client, con)
+    gm.backfill_naps(client, con)
+    assert len(client.asked) == len(set(client.asked)) == 30
+
+
 import copy  # noqa: E402
 import importlib.util  # noqa: E402
 import io  # noqa: E402

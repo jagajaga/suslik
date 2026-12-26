@@ -26,7 +26,7 @@ requests you can refuse.** Specifically it must not be able to
 | read or exfiltrate a secret | no verb returns one. Results, the audit log, stored requests and the approval page pass through a redactor that masks every value of the secrets files literally, then token and address patterns. A "set this secret" request only makes the host send **you** a link to your panel; the value goes from your browser to the host applier and never through chat or the model |
 | weaken its own guardrails | the switch and the approval method are settings it cannot write (`config/` is mounted read-only in its container; no verb changes `SELFADMIN*`, `EXEC_MODE`, endpoints or identity). Code proposals cannot touch the service, the approval page, its own skill, the stack and unit files, the guard tests or this document |
 | act through a forged file | the request and result directories are the only places it can write that the host reads. They are opened without following links, size-capped, and treated as hostile; a decision file there is just a malformed request |
-| wear you down | at most 5 requests wait at once, 12 state-changing requests and 6 link messages are accepted per hour; a request expires after 30 minutes; one message per request |
+| wear you down | at most 5 requests wait at once, 12 state-changing requests and 6 link messages are accepted per hour; a request expires after 30 minutes (a tested code change: after a day, like its proposal); one message per request, and one item in the Suslik app's Inbox |
 | send you somewhere else to "approve" | links are removed from the reason before it is stored or shown; the only link in the host's message is to your own panel |
 
 What a hijacked assistant **can** still do here: ask (you see the request and say no); make
@@ -217,7 +217,8 @@ and is listed with a Revoke button on the same page (`scripts/selfadmin grants |
    update waits for, made on that release instead;
 3. runs the tests for the touched areas plus the guard, stack and manifest tests **in a
    container with no network, the clone read-only, no secrets, no capabilities** - because at
-   this point the patch, tests included, is unreviewed text from the assistant;
+   this point the patch, tests included, is unreviewed text from the assistant. A test that also
+   fails on your code without the patch is left out and named in the result;
 4. returns files, diffstat, test result and risk notes, and publishes the diff for the panel.
 
 Nothing live has changed. `code.apply <proposal>` then asks you, showing that summary and a
@@ -322,7 +323,7 @@ Settings (`config/instance.env`; none can be changed by the assistant):
 | `SELFADMIN_SELF_UPDATE` | `on` | `off` refuses `openclaw.update` (the gateway updating itself on your word) |
 | `SELFADMIN_CODE` | `on` | `off` refuses code proposals |
 | `SECRETS_PANEL_URL` | derived from `DOMAIN` | where the panel is reached |
-| `SELFADMIN_TEST_IMAGE`, `SELFADMIN_TEST_DEPS` | `mybot/scheduler:latest`; the checkout's `.venv` site-packages | what the sandboxed tests run in. Without them a proposal is reported as untested and cannot be applied |
+| `SELFADMIN_TEST_IMAGE`, `SELFADMIN_TEST_DEPS` | `mybot/scheduler:latest`; the checkout's `.venv` site-packages, else the service's own copy | what the sandboxed tests run in. The service installs its own copy once, from the hashed locks of the live checkout. When that fails, a proposal is reported as untested and cannot be applied |
 
 ## Limits you should know
 

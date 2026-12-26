@@ -82,6 +82,21 @@ export function isCommentary (block) {
   return block?.phase === 'commentary' || textPhase(block) === 'commentary';
 }
 
+/** A longer text beside a tool call is an answer (the model saves something after it), never a working note. */
+export const NOTE_MAX = 300;
+
+/**
+ * The same working note from a model that does not mark it (Claude: plain text in the reply that calls a tool; 264 of
+ * them in three days, all but one under 241 characters, and that one was an answer). Told by the structure, not the
+ * words. '' when the row is a reply.
+ */
+export function workingNote (row) {
+  if (row?.role !== 'assistant' || !Array.isArray(row.content)) return '';
+  if (row.stopReason !== 'toolUse' && !row.content.some((b) => b?.type === 'toolCall')) return '';
+  const text = displayText(messageText(row)).trim();
+  return text.length <= NOTE_MAX ? text : '';
+}
+
 function textPhase (block) {
   const sig = block?.textSignature;
   if (sig && typeof sig === 'object') return sig.phase;
@@ -398,6 +413,11 @@ export class Bridge extends EventEmitter {
     this.agentId = config.openclaw.agentId;
     this.log = log;
     this.runs = new Map();
+    /** runId → ids of its rows kept as working notes (hidden), until the run ends */
+    this.notes = new Map();
+    /** The bot's model does not mark its working notes (Claude): a short text waits before it is shown */
+    this.unmarkedNotes = false;
+    this.newestReply = 0;
     this.emitTimers = new Map();
     this.subscribed = new Set();
     /** Thinking steps of running turns (activity.js): live sockets only, never stored, mirrored or pushed. */
@@ -759,6 +779,10 @@ export class Bridge extends EventEmitter {
     const changed = [];
     this.store.tx(() => {
       for (const row of rows) this.ingestRow(chat, row, { emit: false, changed });
+      for (const runId of new Set(rows.map((r) => r.__openclaw?.runId).filter((id) => this.notes.has(id)))) {
+        const live = this.runs.has(runId) || (this.activity.runs.get(runId)?.phase ?? 'done') !== 'done';
+        if (!live) this.settleNotes(chat.id, runId, { emit: !!chat.synced });
+      }
     });
     // What the sync changed or added in a chat the devices already hold (photos attached to an
     // earlier reply by a sync never showed — stored silently, and the chat's last message was the same, so the app's
@@ -785,17 +809,28 @@ export class Bridge extends EventEmitter {
   ingestRow (chat, row, { emit = true, changed = null } = {}) {
     const role = row?.role;
     if (role !== 'user' && role !== 'assistant') return null;
+    if (role === 'assistant' && row.provider && (row.timestamp || 0) >= this.newestReply) {
+      this.newestReply = row.timestamp || 0;
+      this.unmarkedNotes = row.provider === 'anthropic';
+    }
     const raw = messageText(row);
     if (isInternalRow(role, raw)) return null;
     const text = displayText(raw);
     const attachments = rowAttachments(row, this.files, chat.user_id);
     if (!text.trim() && !attachments.length) return null;
+    const note = !attachments.length && !!workingNote(row);
     const meta = row.__openclaw || {};
     const ocId = meta.id || null;
     const date = Math.floor((row.timestamp || meta.recordTimestampMs || Date.now()) / 1000);
     let msg = ocId ? this.store.messageByOc(chat.id, ocId) : null;
     // A chat forked into its Telegram topic's session already shows the rows the fork copied.
     if (!msg && chat.mirror_since && (date < chat.mirror_since || this.mirror?.isForkedRow(chat.id, ocId))) return null;
+    if (msg && note) {
+      // A note shown as a reply before this was told apart: off the chat once the run's reply is there.
+      if (!msg.hidden && !msg.card && !msg.widget && !msg.favourite_at && !this.notes.get(msg.run_id)?.has(msg.id) && this.store.db.prepare(`SELECT 1 FROM messages
+        WHERE chat_id = ? AND run_id = ? AND role = 'assistant' AND hidden = 0 AND id > ?`).get(chat.id, msg.run_id, msg.id)) this.dropMessages(chat, [msg.id]);
+      return this.store.message(chat.id, msg.id);
+    }
     if (msg) {
       const fields = {};
       // The owner's own sends keep what he wrote: the bot may have got more (a reply's quote, a card answer, context).
@@ -831,6 +866,15 @@ export class Bridge extends EventEmitter {
     if (!match && role === 'assistant') {
       match = candidates.slice().reverse().find((m) => cutShort(m.text, text) && Math.abs(m.date - date) <= RECENT_SEC);
     }
+    if (note) {
+      // Kept as a hidden row: the run's live text repeats it, and hidden rows count as shown (runUnshown).
+      msg = match ? this.store.updateMessage(chat.id, match.id, { oc_id: ocId, text, streaming: 0 })
+        : this.store.addMessage(chat.id, { role, text, date, ocId, runId: meta.runId || null });
+      if (match) this.dropMessages(chat, [msg.id]);
+      else this.store.q.hideMessage.run(chat.id, msg.id);
+      if (msg.run_id) this.notes.set(msg.run_id, (this.notes.get(msg.run_id) || new Set()).add(msg.id));
+      return this.store.message(chat.id, msg.id);
+    }
     if (match && role === 'user') {
       // Our own send: keep what the app showed (its text and uploaded files), just map the row.
       msg = this.store.updateMessage(chat.id, match.id, { oc_id: ocId });
@@ -853,6 +897,17 @@ export class Bridge extends EventEmitter {
       if (role === 'assistant' && msg.run_id && !this.runs.has(msg.run_id)) this.mirror?.runFinished(chat.id, msg.run_id);
     } else changed?.push(msg);
     return msg;
+  }
+
+  /** A finished run whose notes are all it said (it handed over to a sub-agent): the last one is its reply. */
+  settleNotes (chatId, runId, { said = true, emit = true } = {}) {
+    const ids = [...(this.notes.get(runId) || [])];
+    this.notes.delete(runId);
+    if (!ids.length || !said) return;
+    const rows = this.store.db.prepare("SELECT id FROM messages WHERE chat_id = ? AND run_id = ? AND role = 'assistant'").all(chatId, runId);
+    if (rows.some((m) => !ids.includes(m.id))) return;
+    this.store.db.prepare('UPDATE messages SET hidden = 0 WHERE chat_id = ? AND id = ?').run(chatId, ids.at(-1));
+    if (emit) this.emitMessage(this.store.message(chatId, ids.at(-1)));
   }
 
   /**
@@ -1025,6 +1080,8 @@ export class Bridge extends EventEmitter {
     // A row can follow its richer tool event or arrive twice. Don't restart
     // commentary for a tool already on screen or overwrite its live label.
     const known = row.content.some((b) => b?.type === 'toolCall' && run.byTool.has(b.id));
+    const note = workingNote(row);
+    if (note) this.activity.note(runId, chat.id, note, row.content.find((b) => b?.type === 'toolCall')?.id, at);
     for (const b of row.content) {
       if (!known && b?.type === 'text' && isCommentary(b) && !isStatusNotice(b) && typeof b.text === 'string') {
         this.activity.thinking(runId, chat.id, b.text, at);
@@ -1094,10 +1151,12 @@ export class Bridge extends EventEmitter {
         }
         if (!snapshot) break;
         run.text = snapshot;
-        this.activity.answering(p.runId, chat.id);
         this.emitTyping(chat.id, true);
         // After a tool call the snapshot repeats the run's earlier replies, which their rows already show.
         const fresh = this.runUnshown(chat.id, p.runId, snapshot).rest;
+        // Claude's text may still turn out to be a note: it waits until it is too long for one, or the run ends.
+        if (this.unmarkedNotes && run.msgId == null && fresh.trim().length <= NOTE_MAX) break;
+        this.activity.answering(p.runId, chat.id);
         if (!fresh) break;
         if (run.msgId == null) {
           const same = this.store.unmapped(chat.id, 'assistant').find((m) => m.run_id === p.runId && m.streaming);
@@ -1157,6 +1216,7 @@ export class Bridge extends EventEmitter {
             this.emitMessage(msg);
           }
         }
+        this.settleNotes(chat.id, p.runId, { said: !!finalText });
         // Close any bubble of this run left open (e.g. stream cut by a tool call).
         for (const m of this.store.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND run_id = ? AND streaming = 1').all(chat.id, p.runId)) {
           this.emitMessage(this.store.updateMessage(chat.id, m.id, { streaming: 0 }));

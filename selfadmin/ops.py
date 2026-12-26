@@ -85,6 +85,13 @@ class Ops:
     def audit(self, rid: str, actor: str, event: str, verb: str = "", detail: str = "") -> None:
         store.audit(self.redactor, rid, actor, event, verb, detail)
 
+    def ask(self, text: str, buttons: list[tuple[str, str]], photo: str | None = None) -> bool:
+        """A request for his approval. A panel only this machine can open is no use as a link on his phone: then the
+        message says where the app has it (the gateway puts it in his Inbox, suslik/src/approvals.js)."""
+        if execute.panel_url().startswith("http://127.0.0.1"):
+            text, buttons = text + "\nApprove or deny it in the Suslik app: it is in your Inbox.", []
+        return self.notify(text, buttons, photo=photo)
+
     def notify(self, text: str, buttons: list[tuple[str, str]], photo: str | None = None) -> bool:
         """One message to the owner, from the host itself (not through the assistant). In
         `outbox` mode it is written to a file instead; nothing is sent. `photo` is the path of a
@@ -247,7 +254,10 @@ class Ops:
         minutes = int(execute.policy()["expiry_minutes"])
         if verb == "purchase.confirm":
             minutes = min(minutes, 15)           # a checkout page does not wait long either
-        rec.update(state="pending", expires=int(self.now()) + 60 * minutes)
+        expires = int(self.now()) + 60 * minutes
+        if verb == "code.apply":                 # bound to one tested change: it waits as long as that is valid
+            expires = max(expires, int(codeprop.load(args["proposal"])["created"]) + codeprop.MAX_AGE_S)
+        rec.update(state="pending", expires=expires)
         self.finish(rec, "pending", False, "Waiting for the owner's approval. They got one message with the request "
                     "and approve or deny it in their panel. I cannot approve it and must not ask for the code. "
                     "Ask again with the same id to see the outcome.")
@@ -286,8 +296,8 @@ class Ops:
             ev = store.load_json(logins.evidence_path(rec["id"]), {})
             url = f"{execute.panel_url()}/selfadmin?r={rec['id']}"
             shot = logins.shot_path(rec["id"])
-            self.notify(logins.owner_message(name, rec, ev), [("Approve", url + "&d=approve"), ("Deny", url + "&d=deny")],
-                        photo=shot if os.path.exists(shot) else None)
+            self.ask(logins.owner_message(name, rec, ev), [("Approve", url + "&d=approve"), ("Deny", url + "&d=deny")],
+                     photo=shot if os.path.exists(shot) else None)
             return
         lines = [f"🔐 {name} asks to {verbs.sentence(verb, args)}.",
                  f"Request: {verb} {json.dumps(args, ensure_ascii=False)}",
@@ -306,7 +316,7 @@ class Ops:
         buttons = [("Approve", url + "&d=approve"), ("Deny", url + "&d=deny")]
         if verbs.kind_of(verb, args) and execute.policy()["always_allow"] == "on":
             buttons.append(("Always allow this kind", url + "&d=always"))
-        self.notify("\n".join(lines), buttons)
+        self.ask("\n".join(lines), buttons)
 
     @staticmethod
     def _error_message(rec: dict, verb: str, args: dict, e: Exception) -> str:

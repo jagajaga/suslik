@@ -86,7 +86,8 @@ It does not solve every captcha.
 Change the versions in `image/package.json` (`camoucore` is the one `camoucat` names), run
 `npm install --package-lock-only --ignore-scripts` in `image/`. For `captchakraken`, change `image/requirements.in` to
 the same version and run the command it names. Then `scripts/stack build camoucat` and
-`scripts/stack up -d`. The build fetches the browser release that version was tested with.
+`scripts/stack up -d`. The build fetches the browser release that version was tested with. `overrides`
+in `package.json` gives `camoucore` the same MCP library and `zod` as the server: it pins older ones with known holes.
 
 Open chats keep the old list of tools, and may say Camoucat is offline. While no chat is working, run:
 
