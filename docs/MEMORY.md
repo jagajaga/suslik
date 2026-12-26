@@ -45,6 +45,12 @@ Passages come first because the records hold more than the extracted facts do. O
 over one owner's real data, the graph facts linked to the right episode held the answer for 49% of questions.
 `ask` with passages first answered 61% of a 150-question sample, up from 48% before.
 
+Half of the passages are found by the words of the question and the queries, half by meaning: the graph's facts nearest
+the question lead to the messages they were read from, and the messages are shown, not the facts. What one search does
+not bring, the assistant looks for with `search_messages` (by words, sender, dates and folder, one message at a time) and
+`read_messages` (a chat around a moment). Both are `graph-tools/vault_messages.py`, which the readers that write and
+check the cards use too.
+
 Which languages to search in is read from the records, never configured (`rawindex.language_groups`). After each
 update the index samples up to 3,000 units and groups the words found in many of them by the units they share: one
 language's common words fill the same units, so each group is a language. Every pack starts by naming those languages,

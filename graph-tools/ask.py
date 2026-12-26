@@ -94,14 +94,16 @@ _YEAR = re.compile(r"\b((?:19|20)\d\d)\b")
 # it" after one search for most of the questions it got wrong (2026-12-26), and his records had it.
 BEFORE_ANSWERING = (
     "Before you answer, check every part of the question (who, when, how much, why, how it ended):\n"
-    "- A part not answered below is not missing yet: this is one search. Call ask again with other `terms` and "
-    "`guesses` for that part, and read the file of the nearest passage around it (grep -n, then the lines before and "
-    "after; people write a sum in a list, a reason in a call). Only then say that his records don't have it, and only "
-    "about that part.\n"
+    "- A part not answered below is not missing yet: this is one search. Look for it with search_messages (word stems in "
+    "each of his languages; the person who dealt with it as `who`; the weeks around it as `since` and `until`) and "
+    "read_messages around the nearest passage. People write a sum in a list and give a reason in a call. Only then say "
+    "that his records don't have it, and only about that part.\n"
     "- Look for anything later on the same matter, which may have changed it (a new offer, a cancellation, the final "
     "price), and give the last word.\n"
     "- Check that what you found is the one he asks about, by every detail he named, and not another of its kind.\n"
-    "- What you did for him yourself (a form, a booking, a reply) is not below: it is in your own chat with him.")
+    + (f"- What you did for him yourself (a form, a booking, a reply) is not below: search_messages with folder "
+       f"\"{SKIP_DIRS[0].rstrip('/')}\". It shows what was done; about his life your own words prove nothing."
+       if SKIP_DIRS else ""))
 
 
 # ── question parsing ─────────────────────────────────────────────────────────────────────────────
