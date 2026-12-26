@@ -94,6 +94,7 @@ How to work
 - He keeps what he has until something shows it ended. Silence is not an end. So for every thing, look for the end on purpose: sold, given, returned, closed, moved, broken, replaced, the money received for it. And look for the latest sign that it is still his.
 - Wanting, looking at, advertising, renting, borrowing and joking are not having. A thing put up for sale is still his until it is sold.
 - Say where the words come from when they weigh less: what an AI assistant or bot wrote in a chat proves nothing, and a guess by a friend proves little.
+- His own words to an assistant count like any others. A short one ("yes", "accept it") is clear only with what it answers: read around it. What the assistant then reports as done for him, on his word (a form sent, a permit confirmed), did happen unless something later says otherwise; quote his word, and say in "why" that the assistant reported the rest.
 - Things change hands. A friend's in one year and "mine" in another is usually one thing that passed to him, not a contradiction: look at the order of the dates.
 - When two messages disagree, find a third.
 - What he answered when asked is in the file Answers.md. It is his own word and settles what it is about.

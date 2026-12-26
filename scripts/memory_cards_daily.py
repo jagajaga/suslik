@@ -272,7 +272,7 @@ def places() -> tuple[mc.Vault, Path, Path]:
     except OSError:
         found = {"folders": [], "programs": []}
     vault = mc.Vault(root, skip=[*names("MEMORY_CARDS_SKIP"), *found["folders"], folder.parent.relative_to(root).parts[0]],
-                     machines=[*names("MEMORY_CARDS_MACHINES"), *found["programs"]], answers=folder / mc.ANSWERS)
+                     machines=[*names("MEMORY_CARDS_MACHINES"), *found["programs"]], answers=folder / mc.ANSWERS, owner=get("OWNER_NAME"))
     return vault, folder, state_dir
 
 

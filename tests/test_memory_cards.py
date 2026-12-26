@@ -61,9 +61,40 @@ def test_the_assistants_own_chat_is_searched_only_when_it_is_named(vault):
     path.parent.mkdir()
     path.write_text("**2024-03-03 10:00 · Helper**\nI sold Badger for you\n", "utf-8")
     mine = mc.Vault(vault.root, only_asked=("Telegram/Helper/",))
-    assert "for you" not in mine.search("badger")
+    found = mine.search("badger")
+    assert "for you" not in found and '1 more in your own chat with him' in found and 'folder "Telegram/Helper"' in found
     assert "for you" in mine.search("badger", folder="Telegram/Helper")
     assert "for you" in vault.search("badger")
+
+
+def test_what_he_agreed_to_with_an_assistant_can_be_read_with_what_he_answered(vault):
+    """The program's words are no evidence and are not searched, but "Badger is gone" alone would not say what it answers."""
+    around = vault.read("Telegram/Bo/Bo.md", "2024-02-02")
+    assert "Helper Bot (a program): You still have Badger" in around
+    assert "1 more were written by programs" in vault.search("still have badger")
+    assert "You still have" in vault.search("badger", who="Helper Bot")
+    assert not vault.has(quote("You still have Badger", who="Helper Bot", when="2024-02-03 09:00"))
+
+
+def test_what_he_wrote_in_the_app_is_his_though_the_bot_copied_it(vault):
+    path = vault.root / "Telegram" / "Helper" / "Helper.md"
+    path.parent.mkdir()
+    path.write_text("**2024-03-03 10:00 · Helper Bot**\nAccept the free permit?\n\n"
+                    "**2024-03-03 10:01 · Helper Bot**\n📱 Accept the permit\n", "utf-8")
+    his = mc.Vault(vault.root, machines=["Helper Bot"], owner="Ann Owner")
+    assert his.has(quote("Accept the permit", when="2024-03-03 10:01", file="Telegram/Helper/Helper.md"))
+    assert his.search("permit").startswith("1 messages match")
+    assert "Helper Bot (a program): Accept the free" in his.read("Telegram/Helper/Helper.md", "2024-03-03")
+
+
+def test_a_file_that_changed_is_read_again_and_one_outside_the_days_is_not_shown(vault):
+    path = vault.root / "Telegram" / "Bo" / "Bo.md"
+    assert "Kestrel" not in vault.read("Telegram/Bo/Bo.md", "2024-02-02")
+    path.write_text(CHAT + "\n**2024-02-04 09:00 · Ann Owner**\nNow a Kestrel\n", "utf-8")
+    import os
+    os.utime(path, (2_000_000_000, 2_000_000_000))
+    assert "Kestrel" in vault.read("Telegram/Bo/Bo.md", "2024-02-02")
+    assert vault.search("badger", since="2021-01-01", until="2021-12-31").startswith("1 messages match")
 
 
 def quote(words, who="Ann Owner", when="2020-05-21 14:16", file="Telegram/Bo/Bo.md"):
@@ -173,7 +204,6 @@ def test_what_is_new_is_told_once_and_late_backups_are_not_missed(vault):
     late = vault.root / "WhatsApp/Cy.md"
     late.parent.mkdir()
     late.write_text("**2024-01-15 10:00 · Cy**\nan older chat, backed up late\n", "utf-8")
-    vault.messages.cache_clear()
     text = daily.news(vault, state)[0]
     assert "same minute" in text and "backed up late" in text and "Badger is gone" not in text
 

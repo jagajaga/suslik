@@ -101,9 +101,11 @@ BEFORE_ANSWERING = (
     "- Look for anything later on the same matter, which may have changed it (a new offer, a cancellation, the final "
     "price), and give the last word.\n"
     "- Check that what you found is the one he asks about, by every detail he named, and not another of its kind.\n"
-    + (f"- What you did for him yourself (a form, a booking, a reply) is not below: search_messages with folder "
-       f"\"{SKIP_DIRS[0].rstrip('/')}\". It shows what was done; about his life your own words prove nothing."
-       if SKIP_DIRS else ""))
+    "- What you did for him yourself (a form, a booking, a reply) is not below but in your own chat with him: "
+    "search_messages says when it has something, and in which folder.\n"
+    "How to call them: searchMessages({pattern: \"stem1|stem2|stem3\", who, since: \"YYYY-MM-DD\", until, folder}), one "
+    "regular expression with every wording in it, so that one call does for many words; readMessages({file, when, "
+    "around}).")
 
 
 # ── question parsing ─────────────────────────────────────────────────────────────────────────────
