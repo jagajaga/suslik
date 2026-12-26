@@ -35,6 +35,8 @@ def _install(tmp_path, example=EXAMPLE) -> pathlib.Path:
         (folder / d).mkdir(mode=0o700)
     (folder / "token").write_text("0" * 64 + "\n")
     (folder / "token").chmod(0o600)
+    if example.name == "camoucat":
+        (folder / "captcha-key").touch(mode=0o600)
     return folder
 
 
@@ -96,6 +98,13 @@ def test_the_camoucat_example_goes_out_through_the_exit_node_alone(tmp_path):
     assert c["exitNode"] is True and "egress" not in c
     assert c["environment"]["CAMOUCAT_TELEMETRY"] == "0"
     assert om._from_lines(str(CAMOUCAT / "image" / "Dockerfile")) == [c["build"]["from"]]
+
+
+def test_the_two_halves_of_camoucats_captcha_solver_are_one_version():
+    image = CAMOUCAT / "image"
+    version = json.loads((image / "package.json").read_text())["dependencies"]["captchakraken"]
+    for name in ("requirements.in", "requirements.txt"):
+        assert f"captchakraken=={version}" in (image / name).read_text(), name
 
 
 # ── refusals ───────────────────────────────────────────────────────────────────────────────────

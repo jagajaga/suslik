@@ -1,6 +1,6 @@
 {
   "id": "camoucat",
-  "version": 1,
+  "version": 2,
   "title": "Camoucat",
   "blurb": "A second browser for the assistant, daijro/camoucat, that leaves only through your exit node and looks like an ordinary Firefox there.",
   "containers": [
@@ -9,10 +9,11 @@
       "build": {"context": "image",
                 "from": "node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202"},
       "environment": {"EXIT_COUNTRY": "FR", "EXIT_LOCALE": "fr-FR", "CAMOUCAT_TELEMETRY": "0"},
-      "mounts": [{"source": "token", "target": "/run/camoucat-token", "readOnly": true}],
+      "mounts": [{"source": "token", "target": "/run/camoucat-token", "readOnly": true},
+                 {"source": "captcha-key", "target": "/run/captcha-key", "readOnly": true}],
       "exitNode": true,
       "user": "1000:1000",
-      "memory": "3g",
+      "memory": "6g",
       "shm": "512m",
       "pids": 1024
     }

@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# CaptchaKraken's engine, whose calls to the hosted API leave through the relay (exit.js) like the browser's.
+HTTPS_PROXY=socks5h://127.0.0.1:1055 exec /opt/captcha/bin/python "$@"
