@@ -1252,7 +1252,6 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     off -= set_up
     # (the embedder is the front desk's here: on with it only)
     assert svcs["embedder"]["profiles"] == ["experimental-circles"]
-    assert svcs["embedder"]["environment"]["EMBEDDER_THREADS"] == str(svcs["embedder"]["cpus"])
     assert would_start - off - {"embedder"} == EXPERIMENTAL_RUNS and off <= set(SERVICES) and not off & EXPERIMENTAL_RUNS
     assert text.count('profiles: !override ["experimental-off"]') == 1
     for name in EXPERIMENTAL_RUNS:

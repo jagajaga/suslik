@@ -279,7 +279,7 @@ def test_a_question_of_helper_words_and_a_name_is_searched_by_the_name(p, monkey
     assert WN.words_of(["Where do you know Ilvana from?"]) == ["ilvana"]
     assert WN.words_of(["Find me the email about the Vespa, I need to pick it up"]) == ["email", "vespa", "pick"]
     assert WN.words_of(["Did Will call about it?"]) == ["will", "call"]            # a capital inside: a name
-    assert WN.words_of(["Where do you know them from?"]) == []                     # its meaning alone finds facts
+    assert WN.words_of(["Where do you know them from?"]) == ["where", "know", "them", "from"]   # nothing else to go by
     C = EX.contours_rule()
     con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
     ilvana = {f"z{i}": f"Alex met Ilvana at the Eastport design meetup, day {i}." for i in range(3)}
