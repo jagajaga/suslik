@@ -37,6 +37,7 @@ One writer (the updater thread); readers open their own read-only connections. S
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -271,6 +272,7 @@ class RawIndex:
             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER);
             CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, path TEXT, day TEXT, body TEXT, keys TEXT);
             CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path);
+            CREATE INDEX IF NOT EXISTS chunks_day ON chunks(day);
             CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, content='chunks', content_rowid='id',
                 tokenize='{TOKENIZE}', prefix='3 4 5');
             CREATE VIRTUAL TABLE IF NOT EXISTS vocab USING fts5vocab(docs, 'row');
@@ -429,7 +431,7 @@ class RawIndex:
         fused by reciprocal rank; units on the asked days or in the asked years rank higher. `only_years` keeps
         units dated in those years alone, and `skip_prefixes` leaves out vault paths that start with one of them
         (both inside the query, so they do not use up `per_query`).
-        -> [{"path", "day", "body", "score"}]"""
+        -> [{"id", "path", "day", "body", "score"}]"""
         con = self._connect_ro()
         if con is None:
             return []
@@ -487,7 +489,7 @@ class RawIndex:
                     score *= 2.0
                 elif day and day[:4] in years:
                     score *= 1.5
-                out.append({"path": path, "day": day, "body": body, "score": score})
+                out.append({"id": rid, "path": path, "day": day, "body": body, "score": score})
             out.sort(key=lambda r: -r["score"])
             return out[:limit]
         except sqlite3.Error:
@@ -495,21 +497,95 @@ class RawIndex:
         finally:
             con.close()
 
+    def holding(self, day: str, lines: list[str], limit: int = 4) -> list[dict]:
+        """The units of `day` that hold one of `lines` word for word: where a message known from elsewhere (the graph
+        keeps a copy of each it read) stands in the vault. -> [{"id", "path", "day", "body"}]"""
+        lines = [ln for ln in lines if ln.strip()]
+        con = self._connect_ro() if day and lines else None
+        if con is None:
+            return []
+        try:
+            rows = con.execute("SELECT id, path, day, body FROM chunks WHERE day = ? AND ("
+                               + " OR ".join(["instr(body, ?) > 0"] * len(lines)) + ") ORDER BY id LIMIT ?",
+                               (day, *lines, limit)).fetchall()
+            return [{"id": i, "path": path, "day": on, "body": body} for i, path, on, body in rows]
+        except sqlite3.Error:
+            return []
+        finally:
+            con.close()
 
-def excerpt(body: str, words: list[str], width: int = 900) -> str:
-    """A window of `body` around its first matching word (the unit's header line kept)."""
+
+def query_keys(words: list[str]) -> list[str]:
+    """What to look for in a folded text for each query word: the word without its last two letters (its ending)."""
+    keys = []
+    for w in (q for text in words for q in query_words(text)):
+        s = fold(w) if WIDE.search(w) else fold(w)[:max(3, len(fold(w)) - 2)]
+        if (len(s) >= 3 or WIDE.search(s)) and s not in keys:
+            keys.append(s)
+    return keys
+
+
+def word_weights(words: list[str], bodies: list[str]) -> dict[str, float]:
+    """How much each query word tells `bodies` apart: a word in most of them says little about which part answers."""
+    low = [fold(b) for b in bodies]
+    return {k: math.log(1 + len(low) / (1 + sum(k in b for b in low))) for k in query_keys(words)}
+
+
+def _segments(text: str, longest: int = 300) -> list[tuple[int, int]]:
+    """`text` as consecutive spans: its lines, a long one cut at a space."""
+    out, at = [], 0
+    for line in text.splitlines(keepends=True):
+        end = at + len(line)
+        while end - at > longest:
+            cut_at = text.rfind(" ", at + 1, at + longest) + 1 or at + longest
+            out.append((at, cut_at))
+            at = cut_at
+        out.append((at, end))
+        at = end
+    return out
+
+
+def _best_window(text: str, weights: dict[str, float], width: int) -> tuple[float, int, int]:
+    """(weight, start, end) of the `width` characters of `text` that hold the most of the weighed words, each counted
+    once. A message in it keeps the line that says who wrote it and when."""
+    segs = _segments(text)
+    found = [{k for k in weights if k in low} for low in (fold(text[a:b]) for a, b in segs)]
+    best = (0.0, 0, min(len(text), width))
+    for i, (start, _) in enumerate(segs):
+        if not found[i]:
+            continue                        # a better window starts at a line that matches
+        have: set[str] = set()
+        last = i
+        for j in range(i, len(segs)):
+            if segs[j][1] - start > width and j > i:
+                break
+            if found[j] - have:
+                have |= found[j]
+                last = j
+        weight = sum(weights[k] for k in have)
+        if weight > best[0] + 1e-9:
+            best = (weight, start, segs[last][1])
+    weight, start, end = best
+    if weight:                              # the room left over: a third of it before the first match, the rest after
+        start = max(0, start - max(0, width - (end - start)) // 3)
+        start = text.rfind("\n", 0, start) + 1 if start else 0
+        end = min(len(text), start + width)
+        heads = [m.start() for m in MESSAGE_HEADER.finditer(text, 0, start)]
+        if heads and not MESSAGE_HEADER.match(text, start) and start - heads[-1] < width // 2:
+            start = heads[-1]
+    return weight, start, end
+
+
+def excerpt(body: str, words: list[str], width: int = 900, weights: dict[str, float] | None = None) -> str:
+    """The part of `body` that says the most of `words` (the unit's header line kept). `weights` (word_weights) tells
+    which of them count; without it all count the same."""
     head, _, rest = body.partition("\n")
     if len(rest) <= width:
         return body
-    low = fold(rest)
-    pos = -1
-    for w in words:
-        s = fold(w) if WIDE.search(w) else fold(w)[:max(3, len(fold(w)) - 2)]
-        if len(s) >= 3 or WIDE.search(s):
-            p = low.find(s)
-            if p >= 0 and (pos < 0 or p < pos):
-                pos = p
-    start = max(0, pos - width // 3) if pos >= 0 else 0
-    start = rest.rfind("\n", 0, start) + 1 if start else 0
-    piece = rest[start:start + width]
-    return f"{head}\n{'… ' if start else ''}{piece.strip()}{' …' if start + width < len(rest) else ''}"
+    _, start, end = _best_window(rest, weights if weights is not None else dict.fromkeys(query_keys(words), 1.0), width)
+    return f"{head}\n{'… ' if start else ''}{rest[start:end].strip()}{' …' if end < len(rest) else ''}"
+
+
+def weight_in(body: str, weights: dict[str, float], width: int = 900) -> float:
+    """How much of the weighed words the best part of `body` says (excerpt)."""
+    return _best_window(body.partition("\n")[2], weights, width)[0]

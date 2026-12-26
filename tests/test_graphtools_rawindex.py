@@ -128,6 +128,57 @@ def test_excerpt_keeps_the_header_and_centres_on_the_match():
     assert ex.startswith("Hdr · 2016-01-01\n") and "needle" in ex and len(ex) < 300
 
 
+def test_excerpt_shows_the_part_that_says_the_most_and_who_wrote_it():
+    """One word of the question stands early in a long day of messages, the answer further down."""
+    talk = [f"**2016-01-01 0{i // 60}:{i % 60:02d} · Ada Sample**\nabout the boat and the weather {i}\n" for i in range(120)]
+    talk[90] = "**2016-01-01 01:30 · Ravi**\nthe boat licence costs 400 crowns\n"
+    body = "Hdr · 2016-01-01\n" + "\n".join(talk)
+    ex = R.excerpt(body, ["boat licence", "crowns"], 300, R.word_weights(["boat licence", "crowns"], [body, "x\nboat"]))
+    assert "400 crowns" in ex and "· Ravi**" in ex and len(ex) < 500
+
+
+def test_a_message_known_from_elsewhere_is_found_in_its_file(index):
+    got = index.holding("2016-03-04", ["Przeprowadziliśmy się w Brenwalu w lutym, mieszkanie przy rzece."])
+    assert [g["path"] for g in got] == ["Telegram/Ada Sample/2016.md"]
+    assert index.holding("2016-03-05", ["Przeprowadziliśmy się w Brenwalu w lutym"]) == [] == index.holding("", ["x"])
+
+
+class _Graph:
+    """An engine whose vector search answers every question with the messages it is given."""
+    def __init__(self, rows):
+        self.rows, self.driver = rows, self
+
+    def session(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def run(self, query, **kw):
+        return self
+
+    def data(self):
+        return self.rows
+
+
+def test_a_message_that_says_it_in_other_words_is_found_by_meaning(index, vault):
+    """No word of the question is in the message: the graph leads there, and what is shown is the message in its
+    file, never the graph's own sentence. A message of the bot's own chat is not in the index and is left out."""
+    said = "Przeprowadziliśmy się w Brenwalu w lutym, mieszkanie przy rzece."
+    rows = [{"u": "1", "text": f"[2016-03-04 10:05] Me (#me): {said}", "g": "tg_1", "at": "2016-03-04T10:05:00Z",
+             "fact": "Me changed address", "s": 0.9},
+            {"u": "2", "text": "[2016-03-04 10:00] Bot (#9): przeprowadzka do Brenwala", "g": "tg_9",
+             "at": "2016-03-04T10:00:00Z", "fact": "Bot said so", "s": 0.8}]
+    a = ask.Asker(str(vault), engine=_Graph(rows), lexicon=ask.Lexicon(), raw=index)
+    out = "\n".join(a.passages("since when is his address new?", ["address"], [], [], [], vectors=[[0.1]]))
+    assert out.startswith("▸ [Telegram/Ada Sample/2016.md] 2016-03-04") and said in out
+    assert "changed address" not in out and "Bot" not in out
+    assert a.passages("since when is his address new?", ["address"], [], [], []) == []
+
+
 def test_only_years_keeps_units_of_those_years_alone(index):
     hits = index.search(["przeprowadzka Brenwal", "sailing licence"], only_years={2017}, limit=10)
     assert hits and {h["day"][:4] for h in hits} == {"2017"}

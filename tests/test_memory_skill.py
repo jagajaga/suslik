@@ -79,3 +79,20 @@ def test_the_skill_and_the_ask_tool_both_ask_for_guessed_answers():
 
 def test_the_language_guard_can_fail():
     assert _named_languages("queries in German and Japanese") == ["German", "Japanese"]
+
+
+def test_every_pack_says_to_look_further_before_saying_it_is_not_there():
+    """The bot reads the pack each time and this skill seldom, so the rule is on the pack (2026-12-26)."""
+    text = (ROOT / "graph-tools" / "ask.py").read_text(encoding="utf-8")
+    assert "               BEFORE_ANSWERING]" in text and "is not missing yet" in text
+    assert "If something is missing, say so" not in text
+    assert "is no sign that it isn't in his records" in _section("Answering a question about his life")
+
+
+def test_a_tool_that_returns_text_sends_it_once():
+    """Without structured_output=False the server sends a text twice, and the bot reads both copies."""
+    tree = ast.parse((ROOT / "graph-tools" / "server.py").read_text(encoding="utf-8"))
+    tools = [(f, d) for f in tree.body if isinstance(f, ast.FunctionDef) for d in f.decorator_list
+             if isinstance(d, ast.Call) and ast.unparse(d.func) == "mcp.tool" and ast.unparse(f.returns) == "str"]
+    assert len(tools) > 10
+    assert [f.name for f, d in tools if "structured_output=False" not in ast.unparse(d)] == []

@@ -441,9 +441,9 @@ def test_ask_fails_open_when_stores_break(vault):
 
 
 def test_ask_pack_is_capped(asker, monkeypatch):
-    monkeypatch.setattr(ask, "MAX_PACK", 600)
+    monkeypatch.setattr(ask, "MAX_PACK", 600 + len(ask.BEFORE_ANSWERING))
     out = asker.ask("What did we decide with Ian about Quartz tooling?")
-    assert len(out) < 900
+    assert len(out) < 900 + len(ask.BEFORE_ANSWERING)
 
 
 def test_ask_empty_question():
