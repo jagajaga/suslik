@@ -276,3 +276,30 @@ def test_no_change_blocks_the_update_while_its_rework_is_ready(repo):
         assert [i for i, st in states.items() if st in ("blocked", "reworked")] == [v["waiting"]["patch"]]
         seen.append(states["02-c-thirty"])
     assert seen == ["blocked", "blocked", "reworked"] and states["01-a-ten"] == "applied"
+
+
+def test_changes_that_went_in_one_by_one_and_were_built_upon_are_retired(repo):
+    """Two changes on the same line, both in the release's history, and the release went on: neither fits its files."""
+    path = repo["up"] / "scripts" / "tool.py"
+    patches.add(repo["co"], a_patch(repo, "b20", "B = 2", "B = 20"), "B twenty", "x")
+    patches.add(repo["co"], a_patch(repo, "b21", "B = 20", "B = 21"), "B twenty-one", "x")
+    for b in (20, 21, 99):
+        sha = release(repo, lambda up, b=b: path.write_text(tool(1, b, 3)))
+    r = patches.plan(repo["co"], sha)
+    assert r["blocked"] is None and [c["outcome"] for c in r["changes"]] == ["retired", "retired"]
+    patches.record_waiting(r, "v1.1.0")
+    patches.lift(repo["co"])
+    sh(repo["co"], "git", "merge", "-q", "--ff-only", sha)
+    assert patches.lay(repo["co"], release="v1.1.0") == {"laid": [], "retired": ["01-b-twenty", "02-b-twenty-one"]}
+    assert (open(os.path.join(repo["co"], "scripts", "tool.py")).read()) == tool(1, 99, 3)
+    assert patches.check(repo["co"])["ok"] and "contained" not in patches.status()
+
+
+def test_a_change_the_release_never_had_still_blocks_even_one_that_puts_an_old_version_back(repo):
+    path = repo["up"] / "scripts" / "tool.py"
+    release(repo, lambda up: path.write_text(tool(1, 5, 3)))
+    sh(repo["co"], "git", "merge", "-q", "--ff-only", "origin/main")
+    patches.add(repo["co"], a_patch(repo, "back", "B = 5", "B = 2"), "B back to two", "x")     # as v1.0.0 had it
+    sha = release(repo, lambda up: path.write_text(tool(1, 6, 3)))
+    r = patches.plan(repo["co"], sha)
+    assert r["contained"] == [] and r["blocked"] == "01-b-back-to-two"

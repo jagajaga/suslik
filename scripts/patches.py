@@ -282,15 +282,51 @@ def _onto(root: str, env: dict, f: str) -> str:
     return "empty" if git(root, "write-tree", env=env).strip() == before else "applies"
 
 
+def _results(patch_file: str) -> dict[str, str]:
+    """What the change leaves at each path: {path: blob id, as its `index` line has it (it may be short)}."""
+    out, path = {}, None
+    with open(patch_file, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if m := re.match(r"^diff --git a/\S+ b/(\S+)$", line):
+                path = m.group(1)
+                out[path] = ""
+            elif path and not out[path] and (m := re.match(r"^index [0-9a-f]+\.\.([0-9a-f]{7,})\b", line)):
+                out[path] = m.group(1)
+    return out
+
+
+def contained(root: str, sha: str, items: list[dict]) -> set[str]:
+    """The changes that went into the release one by one and were built upon there: they no longer apply to its files,
+    yet it has them. The proof is the content: between HEAD and `sha`, each path of the change was exactly what this
+    change, or a later one of the list on top of it, leaves there. Only commits HEAD lacks count, so a change that puts
+    an older version back is never taken for one of them."""
+    results = [_results(m.get("next") or m["file"]) for m in items]
+    history: dict[str, set[str]] = {}
+
+    def had(path: str, blob: str) -> bool:
+        if path not in history:
+            raw = git(root, "log", "--format=", "--raw", "--no-abbrev", "--no-renames", "-m", f"HEAD..{sha}", "--", path)
+            history[path] = {line.split()[3] for line in raw.splitlines() if line.startswith(":")}
+        return bool(blob.strip("0")) and any(b.startswith(blob) for b in history[path])
+
+    return {m["id"] for i, m in enumerate(items)
+            if results[i] and all(any(had(p, r[p]) for r in results[i:] if p in r) for p in results[i])}
+
+
 def plan(root: str, sha: str, test: bool = False, d: str | None = None, runner=None) -> dict:
     """Each change against `sha`, in order, in a throwaway index (and worktree when testing): applies (merged three
     ways when its context moved) / retired (sha already has it) / blocked. {sha, changes: [{id, title, outcome,
     detail}], blocked: id | None}."""
     items = [m for m in entries(d) if m["state"] == "applied"]
+    have = contained(root, sha, items)
     env, path = _tmp_index(root, sha)
     out, blocked, rebased = [], None, []
     try:
         for m in items:
+            if m["id"] in have:
+                out.append({"id": m["id"], "title": m.get("title", ""), "outcome": "retired",
+                            "detail": "the release already contains it"})
+                continue
             f = m.get("next") or m["file"]
             prev = git(root, "write-tree", env=env).strip()
             got = _onto(root, env, f)
@@ -305,7 +341,7 @@ def plan(root: str, sha: str, test: bool = False, d: str | None = None, runner=N
                 blocked = blocked or m["id"]
     finally:
         _rm(path)
-    result = {"sha": sha, "changes": out, "blocked": blocked}
+    result = {"sha": sha, "changes": out, "blocked": blocked, "contained": sorted(have)}
     if test and not blocked and rebased:
         failed = run_tests(root, sha, rebased, runner=runner)
         if failed:
@@ -402,6 +438,8 @@ def lay(root: str = ROOT, release: str = "", d: str | None = None) -> dict:
     release = release or git(root, "describe", "--tags", "--always", "HEAD", check=False).strip() or head[:12]
     today = dt.date.today().isoformat()
     laid, retired = [], []
+    planned = status(d).get("contained") or {}
+    have = planned.get("ids", []) if planned.get("sha") == head else []     # `plan` saw it before the checkout moved
     env, path = _tmp_index(root, head)
     try:
         for m in entries(d):
@@ -414,7 +452,7 @@ def lay(root: str = ROOT, release: str = "", d: str | None = None) -> dict:
                 continue
             f = m.get("next") or m["file"]
             prev = git(root, "write-tree", env=env).strip()
-            got = _onto(root, env, f)
+            got = "empty" if m["id"] in have else _onto(root, env, f)
             if got == "conflict":
                 raise PatchError(f"{m['id']} ({m.get('title', '')}) conflicts with {release}; the files have the public "
                                  f"code plus {', '.join(laid) or 'no change'}")
@@ -438,6 +476,7 @@ def lay(root: str = ROOT, release: str = "", d: str | None = None) -> dict:
     finally:
         _rm(path)
     s = status(d)
+    s.pop("contained", None)
     s.update(waiting=None, head=head, laid_at=int(dt.datetime.now().timestamp()))
     save_status(s, d)
     return {"laid": laid, "retired": retired}
@@ -524,6 +563,7 @@ def rework(pid: str, d: str | None = None) -> dict:
 def record_waiting(result: dict, release: str, d: str | None = None) -> None:
     """After a plan: the update waits for the blocking change, or nothing waits."""
     s = status(d)
+    s["contained"] = {"sha": result["sha"], "ids": result.get("contained", [])}
     if result.get("blocked"):
         c = next(c for c in result["changes"] if c["id"] == result["blocked"])
         s["waiting"] = {"release": release, "sha": result["sha"], "patch": c["id"], "detail": c["detail"],
