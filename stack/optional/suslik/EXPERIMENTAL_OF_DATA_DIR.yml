@@ -14,9 +14,9 @@ x-off: &off
 
 # Circles (phases 2 and 3: the front desk), off unless the instance's own settings switch it on deliberately with
 # COMPOSE_PROFILES=experimental-circles (scripts/stack takes only `experimental-*` profiles from it, and only here).
-# What it costs when on (docs/CHANNELS.md "Circles"): memory caps of about 4.5 GB in all with no swap (embedder 2600m, desk-gate 256m,
+# What it costs when on (docs/CHANNELS.md "Circles"): memory caps of about 2 GB in all with no swap (desk-gate 256m,
 # desk-core 512m, desk-llm 192m, desk-llm-proxy 256m, desk-egress 128m, the day signer 512m, desk-edge 64m), CPU caps
-# of 4.75 cores, a few MB of disk in this instance's own DATA_DIR/circles, and model calls on the Claude subscription
+# of 3.75 cores, a few MB of disk in this instance's own DATA_DIR/circles, and model calls on the Claude subscription
 # of the main instance's assistant (its token, read-only) when AI_PROVIDER=claude-subscription here, then on
 # DESK_LLM_API_KEY when set, for what the subscription refuses (one parse per question that allows it). Nothing lives in this instance's Memgraph. The
 # run-on-demand jobs (desk-export, desk-inputs) have the `jobs` profile: no `up` starts them here either,
@@ -116,12 +116,7 @@ services:
   graph-tools-proxy: *off
   scheduler: *off
   docker-proxy: *off
-  # a part of the front desk here: desk-export searches his facts by a question's meaning
-  embedder:
-    <<: *circles
-    mem_limit: 2600m
-    memswap_limit: 2600m
-    cpus: 1
+  embedder: *off
   suslik-connect: *off
   cx-egress: *off
   connectors-proxy: *off
@@ -290,11 +285,9 @@ services:
   # contour-label, and its automatic parts (scripts/experimental.py label, parts): the model is the main instance's
   # assistant's subscription, read-only, as trip-detect's is (the parts take it from AI_PROVIDER, all this instance
   # sets); with CONTOUR_PARTS_KEY_FALLBACK=1 in its settings, what the subscription refuses goes to this instance's
-  # front-desk key (its own STATE_DIR/secrets/desk-llm.env, stack/compose.yml). The parts
-  # leave the vault's mail alone here: no draft reads it, and the embedder is for the questions (desk-export)
+  # front-desk key (its own STATE_DIR/secrets/desk-llm.env, stack/compose.yml). No embedder runs here, so the parts
+  # leave the vault's mail units alone ("embedder: URLError" in their status)
   contour-label:
-    environment:
-      CONTOUR_PARTS_UNITS: "0"
     volumes:
       - type: bind
         source: ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/state
