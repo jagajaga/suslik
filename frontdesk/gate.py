@@ -17,6 +17,8 @@ What it does, and nothing else:
   - before anything leaves: its own checks (the direct narrowing path, the recipient, the ask's hash, the approver
     signature at the current head) and then the senders' check (frontdesk/sender.py `check_outbound`); delivery at
     once, after the same checks run again; a signed receipt and a ledger row per delivered answer;
+  - phase 3's automatic answers: the owner's switches as this reader verified them, the senders' `check_auto`, and
+    delivery only at a digest's release moment, never at a slot, with the envelope the page verifies;
   - GET /v1/approvers for the page to verify answers; the confirmation nonce relay; opt-in, content-free Web Push
     through desk-egress to the push hosts a setting names; POST /v1/narrow, the owner's direct narrowing path.
 
@@ -61,6 +63,14 @@ GATE_CHAINS = ("approvers", "askers", "release")      # what it mounts; never `c
 HOLD_S, JITTER_S = 2.0, 1.0             # the holding reply: 2 s plus up to 1 s, for every authenticated ask
 SENT_FOR_S = 120                        # "sent" becomes "waiting" after this, on the gate's clock alone
 SLOT_S = 1800                           # an ask closes at a random offset within this after its ask_ttl (§7.1)
+MIN_AFTER_ASK_S = 600                   # an automatic answer never leaves sooner than 10 minutes after the ask
+# The owner's own answers leave as soon as they are checked. Phase 3: automatic answers leave only at a digest's release
+# moment (its time plus a fixed delay, §7.2). The digest times are a `changes` setting, which the gate never mounts (§4), so it takes the moment desk-core
+# names (`slot_at`) only within these bounds: a whole minute, near the gate's own clock, and at most a few distinct
+# moments in any 24 hours, so a faulty desk-core cannot turn automatic answers into per-ask timing.
+RELEASE_LATE_S = 5 * 60                 # an automatic answer may reach the gate up to this long after its moment
+RELEASE_AHEAD_S = 5 * 60                # ... or this long before it
+MAX_MOMENTS_PER_DAY = 6                 # distinct release moments the gate takes in any 24 hours
 VISIBLE_S = 7 * 86400                   # a delivered answer stays 7 days after delivery
 INVITE_TTL_MS = 7 * 86400 * 1000        # an invite is valid 7 days unless its record says less
 QUEUE_CAP = 1000                        # asks waiting for desk-core while it is down, held ones included
@@ -86,9 +96,12 @@ COUNT_REPORT_S = 86400                  # a passkey's refused sign count reaches
 NONCE_AFTER_REGISTER_S = 7 * 86400
 RATE_WINDOW_S, RATE_MAX = 600, 120      # one fixed limit per session, above every budget: it reveals no policy
 COOKIE = "__Host-desk"
-NARROW_OPS = frozenset({"asker.revoke", "approver.revoke", "stop.all", "heads.min", "asks.undo"})
+NARROW_OPS = frozenset({"asker.revoke", "approver.revoke", "auto_switch.set", "stop.all", "heads.min", "asks.undo"})
 LANG_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}")
 ID_RE = re.compile(r"[A-Za-z0-9_\-:.]{1,80}")
+# PROTOCOL.md §12: the binding of an automatic answer, signed by desk-core and co-signed by the day signer (its
+# fields: P.BIND_FIELDS)
+BIND_SIGNER, AUTO_COSIGNER, BIND_KIND = "desk-core", "day-signer", "bind"
 
 # The asker host (ASKER_PUBLIC_NAME): a bare DNS name of two labels or more, lowercase. No scheme, port, path or
 # trailing dot: it is the passkeys' RP ID exactly, and the origin is https:// and it, nothing else.
@@ -428,6 +441,7 @@ CREATE TABLE IF NOT EXISTS narrow (hash TEXT NOT NULL, op TEXT NOT NULL, body TE
 CREATE TABLE IF NOT EXISTS taken (ask TEXT NOT NULL, c TEXT NOT NULL, PRIMARY KEY (ask, c));
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS pending (ask TEXT PRIMARY KEY, kind TEXT NOT NULL, item TEXT NOT NULL, ctx TEXT NOT NULL);
 """
 
@@ -1088,7 +1102,7 @@ class Gate:
         put it back to the owner (PROTOCOL.md §12). Over the inbound queue, never to the asker: the ask stays as it
         was on the page, "asking the owner", exactly as for any ask not yet answered. A second copy of an answer already
         stored (desk-core queued it again for a notice it had heard before) is no refusal: that answer still goes."""
-        ask = item.get("ask") if isinstance(item, dict) and item.get("type") == "answer" else None
+        ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None
         if isinstance(ask, str) and 0 < len(ask) <= 64:
             c = P.item_commitment(item)
             with self.store.tx():
@@ -1100,12 +1114,14 @@ class Gate:
         """The commitment of the answer stored for an ask, or gone out for it."""
         row = self.store.one("SELECT answer FROM asks WHERE id=? AND delivered=1", (ask_id,))
         answer = json.loads(row[0]) if row and row[0] else {}
-        return answer.get("C")
+        return P.item_commitment({"type": "auto", "bind": answer["bind"]}) if answer.get("auto") else answer.get("C")
 
     def handle_outbound(self, item: dict) -> None:
         kind = (item or {}).get("type")
         if kind == "answer":
             self.accept_answer(item)
+        elif kind == "auto":
+            self.accept_auto(item)
         elif kind == "close":
             # the owner's Deny, Later or a hold: drop the question's text; the page still sees "waiting" until the
             # gate's own close, so a "no" looks the same as every other outcome (§7.2)
@@ -1166,6 +1182,8 @@ class Gate:
         n, under = 0, self.view()
         for it, page in self._verify_owner(signed, NARROW_OPS, under):
             leaf = it["leaf"]
+            if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:
+                raise Refuse("widens")                 # only "off" travels on the narrowing path
             if leaf["op"] == "heads.min" and not _is_heads(leaf["body"].get("heads")):
                 raise Refuse("heads")                  # kept, it would be a floor nobody can read
             effective = None
@@ -1424,6 +1442,8 @@ class Gate:
         now = self.clock()
         page, text = self.check_gate_side(item, v, asker, cred, ask_h)
         res = self._senders_check(item, v, now)
+        if _field(res, "auto") is True:
+            raise Refuse("sender took a decision for an automatic answer")
         rendered = _field(res, "body")
         if text is None:
             text = rendered
@@ -1435,10 +1455,76 @@ class Gate:
         # the owner chose to send at once: no delivery slot, the next release_due lets it go
         self._deliver(item, v, asker, now, now, {**page, "body": {"text": text}}, kind="answer")
 
+    def accept_auto(self, item: dict) -> None:
+        """Phase 3 (§7.2, §19): an answer no one signed per ask. It leaves only at a digest's release moment, after the
+        gate's own narrowing checks and the senders' check of its whole envelope (frontdesk/sender.py `check_auto`),
+        and the page gets that envelope to verify itself: the owner's switches, the signed parse, rows and flag."""
+        ask_id, asker, cred, ask_h, received, v = self._open_ask(item)
+        now = self.clock()
+        self.check_narrowed(item, v, asker, cred)
+        switches = self.auto_switches(item, v)
+        moment = self.release_moment(item, received, now)
+        self.check_heads_min(item, v)
+        row = self.store.one("SELECT ask FROM asks WHERE id=?", (ask_id,))
+        asked = json.loads(row[0]) if row and row[0] else {}
+        meta = {"lang": asked.get("lang"), "tz": asked.get("tz")}
+        self.check_bind(item, v, asker, cred, ask_h, received, meta)
+        res = self._senders_check(item, v, now)
+        if _field(res, "auto") is not True:
+            raise Refuse("sender did not check an automatic answer")
+        text = self._auto_text(item, res)
+        answer = {"auto": True, "ask_sha256": ask_h, "body": {"text": text}, "switches": switches,
+                  "parse": _signed_part(item.get("parse")), "flag": _signed_part(item.get("flag")),
+                  # Suslik's written answer reaches the page as his own words do: the text, never a row it was
+                  # written from (a day, a trip, a quote or a part of his the answer may not even use)
+                  "rows": [] if item.get("draft") is not None else [_signed_part(r) for r in item.get("rows") or []],
+                  "bind": _signed_part(item.get("bind")),
+                  "cosig": {"sig": item["cosig"].get("sig"), "by": item["cosig"].get("by")}}
+        if item.get("draft") is not None:       # Suslik's written answer: the page checks it is his for this ask
+            answer["draft"] = _signed_part(item["draft"])
+        self._deliver(item, v, asker, now, moment, answer, pin=int(moment * 1000), kind="auto", meta=meta)
+
+    def _auto_text(self, item: dict, res) -> str:
+        """The senders' rendering, which must be the text desk-core and the day signer bound (`body_sha256`)."""
+        text = _field(res, "body")
+        if not isinstance(text, str) or not text:
+            raise Refuse("no body")
+        if P.dhash({"text": text}) != item["bind"]["obj"]["body_sha256"]:
+            raise Refuse("bind")
+        return text
+
+    def check_bind(self, item: dict, v: View, asker: str, cred: str, ask_h: str, received: float, meta: dict) -> None:
+        """PROTOCOL.md §12: desk-core's `bind` and the day signer's `cosig` over one obj that names this ask, this
+        asker and the text; the signed parse names the same asker, key and the ask's own lang and tz. desk-gate only
+        relays them; it checks them so that an item the page would refuse never takes a slot."""
+        b, c = item.get("bind"), item.get("cosig")
+        if not isinstance(b, dict) or set(b) != {"obj", "sig", "by"} or b["by"] != BIND_SIGNER \
+                or not isinstance(c, dict) or set(c) != {"sig", "by"} or c["by"] != AUTO_COSIGNER:
+            raise Refuse("bind")
+        o = b["obj"]
+        if not isinstance(o, dict) or set(o) != P.BIND_FIELDS or o.get("v") != 1 or o.get("k") != "auto":
+            raise Refuse("bind")
+        for signer, sig in ((BIND_SIGNER, b["sig"]), (AUTO_COSIGNER, c["sig"])):
+            pub = v.state.components.get(signer)
+            if not pub or not isinstance(sig, str) or not P.component_verify(pub, signer, BIND_KIND, o, sig):
+                raise Refuse("bind")
+        to = o.get("to")
+        slot = item.get("slot_at")
+        if o.get("ask") != item.get("ask") or o.get("ask_sha256") != ask_h or not isinstance(to, dict) \
+                or to.get("channel") != "link" or to.get("asker") != asker \
+                or not isinstance(o.get("body_sha256"), str) or not isinstance(o.get("at"), int) \
+                or isinstance(o.get("at"), bool) or not isinstance(slot, int) \
+                or not int(received * 1000) <= o["at"] <= slot:
+            raise Refuse("bind")
+        parse = (item.get("parse") or {}).get("obj") if isinstance(item.get("parse"), dict) else None
+        if not isinstance(parse, dict) or parse.get("asker") != asker or parse.get("cred_sha256") != cred \
+                or parse.get("ask_lang") != meta.get("lang") or parse.get("ask_tz") != meta.get("tz"):
+            raise Refuse("bind")
+
     def _deliver(self, item: dict, v: View, asker: str, now: float, deliver_at: float, answer: dict,
-                 kind: str = "answer") -> None:
+                 pin: int | None = None, kind: str = "answer", meta: dict | None = None) -> None:
         """Store the answer for its slot, with what its re-check there needs (release_due): the item, the senders'
-        inputs and record at this fetch."""
+        inputs and record at this fetch, and the ask's own lang and tz (its text is gone by then)."""
         ask_id = item["ask"]
         # an ask closes on the gate's clock unless a verified answer went first (§7.1 step 11): one whose slot or
         # moment falls at or after its close would show "answered" after the page already showed "closed"
@@ -1446,12 +1532,16 @@ class Gate:
             raise Refuse("closed")
         ctx = dict(getattr(self._snd, "fetched", None) or {})
         self._snd.fetched = None
+        if meta is not None:
+            ctx["meta"] = meta
         dates = released_dates(item.get("rows"))
         receipt = {"v": 1, "k": "receipt", "ask": ask_id, "person": v.persons.get(asker, ""), "asker": asker,
                    "released_days": len(dates), "at": int(now * 1000)}
         signed_receipt = {"obj": receipt, "sig": P.component_sign(self.key, READER, "receipt", receipt), "by": READER}
         with self.store.tx():                   # the answer, its ledger row, its slot and the outbound cursor: together
             self._ack_outbound()
+            if pin is not None:
+                self.store.q("INSERT OR IGNORE INTO moments(at) VALUES(?)", (pin,))
             # one answer per ask: a second fetch of it that passed _open_ask at the same time stores nothing
             if not self.store.q("UPDATE asks SET delivered=1, deliver_at=?, answer=?, visible_until=?, ask=NULL, "
                                 "assertion=NULL WHERE id=? AND delivered=0 RETURNING id",
@@ -1510,6 +1600,14 @@ class Gate:
         asker, cred, ask_h, close_at = row
         if now >= close_at:                      # a slot run late: the page has shown "closed" since close_at
             raise Refuse("closed")
+        if kind == "auto":
+            self.check_narrowed(item, v, asker, cred)
+            self.auto_switches(item, v)
+            self.check_heads_min(item, v)
+            received = self.store.one("SELECT received FROM asks WHERE id=?", (item.get("ask"),))[0]
+            self.check_bind(item, v, asker, cred, ask_h, received, ctx.get("meta") or {})
+            self._auto_text(item, self._senders_check(item, v, now, recheck=ctx))
+            return
         self.check_gate_side(item, v, asker, cred, ask_h)
         self._senders_check(item, v, now, recheck=ctx)
 
@@ -1585,6 +1683,50 @@ class Gate:
             raise Refuse("suspended")
         if self.undone(item, v):
             raise Refuse("undone")
+
+    def auto_switches(self, item: dict, v: View) -> list[dict]:
+        """The owner's `auto_switch.set` records the item names: each in this reader's release chain, on, the newest for
+        its circle and intent, all for one circle, and not switched off on the direct path. Their page forms go to the
+        page, which verifies them itself."""
+        named = item.get("switches")
+        if not isinstance(named, list) or not named or len(named) > 8 or not all(isinstance(h, str) for h in named):
+            raise Refuse("auto_off")
+        newest = {}
+        for rec in v.state.records["release"]:
+            if rec.op == "auto_switch.set" and not rec.in_batch:
+                newest[(rec.body.get("circle"), rec.body.get("intent"))] = rec
+        off = {(n["body"].get("circle"), n["body"].get("intent")) for n in self.narrowings("auto_switch.set")
+               if n["body"].get("on") is False}
+        out, circles = [], set()
+        for h in dict.fromkeys(named):
+            seq = v.state.positions["release"].get(h)
+            rec = v.state.records["release"][seq - 1] if seq else None
+            if rec is None or rec.op != "auto_switch.set" or rec.body.get("on") is not True:
+                raise Refuse("auto_off")
+            key = (rec.body.get("circle"), rec.body.get("intent"))
+            if newest.get(key) is not rec or key in off:
+                raise Refuse("auto_off")
+            circles.add(key[0])
+            out.append(page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
+        if len(circles) != 1:
+            raise Refuse("auto_off")
+        return out
+
+    def release_moment(self, item: dict, received: float, now: float) -> float:
+        """The digest release moment desk-core names, taken only within the gate's bounds (see RELEASE_LATE_S)."""
+        at = item.get("slot_at")
+        if not isinstance(at, int) or isinstance(at, bool) or at % 60_000:
+            raise Refuse("not a release moment")
+        t = at / 1000
+        if not now - RELEASE_LATE_S <= t <= now + RELEASE_AHEAD_S:
+            raise Refuse("not a release moment")
+        if t < received + MIN_AFTER_ASK_S:
+            raise Refuse("too soon after the ask")
+        recent = {m for (m,) in self.store.q("SELECT at FROM moments WHERE at > ?", (at - 86_400_000,))
+                  if m < at + 86_400_000}
+        if at not in recent and len(recent) >= MAX_MOMENTS_PER_DAY:
+            raise Refuse("too many release moments")
+        return t
 
     def check_heads_min(self, item: dict, v: View) -> None:
         """Slices computed from heads older than a minimum-heads record on the direct path are refused, and while the
@@ -1702,6 +1844,7 @@ class Gate:
         self.store.q("DELETE FROM count_reports WHERE at<=?", (now - COUNT_REPORT_S,))
         self.store.q("DELETE FROM nonces WHERE at<=?", (now - NONCE_AFTER_REGISTER_S,))
         self.store.q("DELETE FROM ledger WHERE at<=?", (now - 400 * 86400,))
+        self.store.q("DELETE FROM moments WHERE at<=?", (int((now - 2 * 86400) * 1000),))
         self.store.q("DELETE FROM pending WHERE ask NOT IN (SELECT id FROM asks)")
 
     def notify(self, asker: str, cred: str | None = None) -> None:
@@ -1773,6 +1916,11 @@ def _field(res, name: str):
         return _field(res[1], name)
     v = getattr(res, name, None)
     return v.get("text") if isinstance(v, dict) else v
+
+
+def _signed_part(o) -> dict | None:
+    """A component-signed object as the page gets it: {obj, sig, by} and nothing else."""
+    return {"obj": o.get("obj"), "sig": o.get("sig"), "by": o.get("by")} if isinstance(o, dict) else None
 
 
 def ledger_delta(before: dict, after: dict) -> dict:

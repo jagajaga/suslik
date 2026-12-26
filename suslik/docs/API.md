@@ -964,8 +964,8 @@ description, merge, split, delete and add that follow a preview as needing the s
 
 People the owner invites ask his Suslik a question by link or QR; the front desk (desk-core, behind these routes)
 drafts an answer from what his policy for that person allows, and **nothing leaves without his signature**, checked by
-the process that sends it (the circles design, jagajaga/suslik#94, §7–§9 and §14.1; the bytes in `frontdesk/PROTOCOL.md`). An answer is the owner's own words or the polite no;
-nothing is sent automatically.
+the process that sends it (the circles design, jagajaga/suslik#94, §7–§9 and §14.1; the bytes in `frontdesk/PROTOCOL.md`). Phase 3 adds the
+owner's own switch for automatic answers, per circle and kind of question, off by default.
 
 Owner only (another account: 403), device token as everywhere. The gateway passes these routes to desk-core literally
 (`suslik/src/circles-proxy.js`), request and response bodies unchanged; the review, search and suggestion reads stay on
@@ -1027,8 +1027,8 @@ reads come from the cache).
   `lang`, the language actually served (English when the owner's is not there). The app picks the form for `lang` and
   `n` and fills the placeholders; `frontdesk/plural_vectors.json` holds the cases every reader must give, and
   `frontdesk/plural.py` is the server's. Below, such a word is listed by its bare key: `sendReady`, `line.asks`,
-  `collapsed.line`, `lines.expiring`, `lines.held`, `lines.no_draft`, `lines.review` and the asker page's
-  `asker.counter`.
+  `summary.line`, `summary.fell_back`, `learned.line`, `auto.line`, `collapsed.line`, `lines.expiring`, `lines.held`,
+  `lines.no_draft`, `lines.review` and the asker page's `asker.counter`.
 - **`Words` keys** on the circles screens (each answer carries the ones its screen uses): `send`, `sendReady`
   ("Send {n} ready"), `edit`, `deny` ("Decline"), `declined`, `declined.line`, `tellNo` ("Tell {person} no"), `more`,
   `later`, `undo`, `adjust`, `addSentence`,
@@ -1040,7 +1040,7 @@ reads come from the cache).
   `sendNumber` (the signing sheet's line for sending a phone the number to confirm it), `cannotConfirm`,
   `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
   `circle`, `noCircle`, `circle.several` (over the people in more than one circle), `circle.several.blocked` (one of them in a circle that blocks), `circle.member.blocked` ("Blocked by {circle}: gets nothing", beside each person a circle's or the people list's "blocked" names; {circle} the blocking lists' names), `members`, `policy`, `urgent`, the circle form's rows (`yourData`, `answers` with
-  `answers.approve`, and `circle.oldForm`, the banner over a circle
+  `answers.approve` and `answers.auto` and its `answers.auto.line`, and `circle.oldForm`, the banner over a circle
   saved in an old form; the circles answer adds the registry's own words for the ready-made circle names, Blocked and
   the never list, from frontdesk/circle_parts.json), the circle editor's (`circle.count` ("{n} people", the count and its
   noun joined by a no-break space), `circle.empty` and `circle.empty.line` (a circle that shares nothing: it blocks
@@ -1051,7 +1051,7 @@ reads come from the cache).
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `askerHost`,
-  `save`, `cancel`, `confirm`, `done`,
+  `autoSwitch`, `autoRecommended`, `learnedFrom`, `dailySummary`, `save`, `cancel`, `confirm`, `done`,
   `delete`, `newCircle`, `people`, `enrol` (the button that sets circles up on this device: the genesis, or joining as
   an approver), `scan`, `recover`, `recoveryShown`, `recoveryTypeBack`, `devices`, `history`, `name`,
   `needsServer`, `offline`, `unverified`, `stopAll`, `liftStop`, `addTrip`, `tripFormat` (an example of the typed
@@ -1393,6 +1393,10 @@ CardItem = {
   "previous": null | {"ask": "ak_…", "question": "<text>", "body": "<text>" | null, "at": 1795620000000},
   "receipt": null | {"obj", "sig", "by": "desk-gate"},
   "refusal": null | {"text", "preview"},
+  "partial": null | {"parts": [{"n": 0}], "text", "preview"},
+  "learned": null | Learned,
+  "auto": null | {"goes": true, "release_at": 1795622700000, "why": null}      // an automatic circle's ask: see below
+        | {"goes": false, "release_at": null, "why": "<code>"},
   "unset": ["owner_name"], "waits_for": ["day-signer"], "waits_line": null | "<one sentence>",   // what holds its draft up
   "names": {"person": "<hint>", "circle": "<hint>" | null},
   "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",    // null: it is open
@@ -1437,13 +1441,16 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
 - **`refusal`**: the polite no, rendered from the language pack (and the owner's wording) for this asker; the app
   shows it literally and signs `kind: "refusal"` with `body_sha256` = `dhash({"text": text})` and `preview_sha256` =
   `dhash({"text": preview})`. The sender renders it again and refuses any byte of difference.
+- **`partial`** ("Send the parts I can answer", only when some parts have a draft and some do not): the body of the
+  drafted parts alone; the app signs it as a template decision with the sender leaf's `parts` = `partial.parts`.
 - **Part numbers.** `parts[].n` is the part's index in the parse's `asks` (from 0), as Adjust names them.
 - **`receipt`**: desk-gate's signed receipt for this person, if any: the app's "not the first answered ask" (§15.2).
 - **The open list** (`state=open`) holds the open asks, and the answers the owner has sent that have not gone yet, with
   their card and `decided` (`queued`, `undoing`, `suspended`): that is where "Will send at" and Undo belong. One leaves
   it when desk-gate says that it has gone. Such an entry never counts as a waiting ask: not in the digest's counts, not
   in `collapsed`, and an app's own count takes only entries with `decided: null`. An ask that came back (an undo, a
-  refusal) is open like any other: `decided` is null. `updated` is the server's time of this answer in whole seconds, not of the last change.
+  refusal) is open like any other: `decided` is null. Automatic answers on their way are in the digest's `summary`
+  instead. `updated` is the server's time of this answer in whole seconds, not of the last change.
 - **`state`**: `open`, `sent`, `closed`, `changed` ("This ask changed": the rows, recipients or the person's state
   changed between signing and sending; decide again).
 - **The to-dos above the cards** (the Questions tab, `frontdesk/desk_todo.py`). An open question that is not a card
@@ -1473,14 +1480,37 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
     graph-tools not answering within 4 s: `suggested` is null, and the app asks `first.question.none` with "Choose a
     circle" alone. A reason is shown only with its circle, in `suggested.line`. Words: `first.title`,
     `first.question` (`{circle}` the circle's name), `first.yes`, `first.choose`, `line`.
+- **`learned`** (phase 3, "Rules learned from approvals"): see below.
+- **`auto`** (an ask whose person's circle answers by itself; `null` for every other ask, and once it is decided): in
+  an automatic circle what goes when the owner does not answer is **Suslik's written answer**, the card's
+  `suggestion` text exactly, never a template sentence. `goes: true`: that text leaves at `release_at` (ms, a whole
+  minute) unless he answers first; the app shows the one text (the draft) and the words `auto.goes` ("Goes
+  automatically at {time} unless you answer first"), filling `{time}` from `release_at` in its own zone. `release_at`
+  is the release moment (the digest's time plus 45 minutes) of the first digest at or after the question, its ready
+  draft and this `goes: true` itself were all there. `goes: false`: nothing goes by itself, and the question waits
+  for him. That stays true when the reason clears without him (a draft arriving): an answer
+  goes only at the release of a digest since whose time the card has said `goes: true` of that very text, without a
+  break, so he always has "Goes automatically at {time}" in front of him for the whole 45 minutes before anything
+  goes, and the app may say "Nothing goes out until you tap Send" whenever `goes` is false. Only a digest that went
+  out on time releases anything: after desk-core was down over a digest, or once he moves his digest times to a time
+  already past, `release_at` is the next digest's release. A change of his digest times or home zone starts the
+  card's word again, so `release_at` may move later, never earlier than 45 minutes from the change. `why` says why (app words
+  are not needed; the card's own lines say what he must do): `unavailable`, `hold`, `suspended`, `over_budget`,
+  `writing` (an old build posted a text of his own to `…/check` in the last 30 minutes), `undone` (he
+  took its answer back), `first_ask` and `no_approval` (a first answer to a person always waits for him),
+  `no_draft`, `not_an_answer` (a holding reply or a polite no), `auto_uncited` (the draft tells nothing of what it
+  was given), `later`, `substitute`, `auto_ungranted` (the
+  circle shares nothing of this kind of question), any `ready_reason` of an automatic answer (`unconfirmed`,
+  `quote`, `today`, `blocking`, `auto_blocked`, `policy_precision`), or a code of the senders' check of the draft
+  (`auto_context`: what it was written from changed; `policy_contour`, `row_precision`, …; PROTOCOL.md §10).
 
 ```json
 GET /api/v1/asks/digest → {
   "title", "text", "words": Words,
-  "at": 1795620000, "next_at": 1795663200,
+  "at": 1795620000, "next_at": 1795663200, "release_at": 1795622700 | null,
   "ready": ["cd_…"], "counts": {"ready": 3, "no_draft": 2, "review": 2, "held": 1, "expiring": 1},
   // each open card counts in the group frontdesk/vectors/digest_groups.json gives its ready_reason: ready, held,
-  // needs_answer (counts.no_draft: no draft at all) or review (a draft to check first); the
+  // needs_answer (counts.no_draft: no template draft at all) or review (a full template draft to check first); the
   // apps' Asks row groups by the same table
   "lines": [{"id": "expiring" | "no_draft" | "review" | "held" | "unsorted", "text": "<one sentence>"}],
   "expiring": ["cd_…"],
@@ -1488,7 +1518,8 @@ GET /api/v1/asks/digest → {
   // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9. Empty today: the day
   // signer decides whose each calendar is and reads it as it is now, and desk-export asks nothing about a lapsed
   // mark, so neither publishes a question (each run clears what an older one left)
-  "marks": [{"obj", "sig", "by"}] }
+  "marks": [{"obj", "sig", "by"}],
+  "summary": null | AutoSummary }
 ```
 
 The digest is the owner's batch moment (§8.5): default 09:00 and 19:00, his times in `circles-settings`. "Send N
@@ -1501,7 +1532,9 @@ missing is redrafted within half a minute of their coming, and one whose flag st
 the newest rows; neither is pushed again, and a card whose text an old build posted to `…/check` in the last 30 minutes stays.
 A decision signed over the card before answers `changed`, and the ask stays open.
 `marks`: every reader's signed mark, for the head-behind alarm.
-An answer he signs goes out at once (`decided.slot_at`, the moment desk-gate stored it).
+`release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers
+go out: Suslik's written answers to the questions that were in this digest with their draft (each card's own
+`auto.release_at`). An answer he signs goes out at once (`decided.slot_at`, the moment desk-gate stored it).
 
 ```json
 POST /api/v1/asks/decisions      signed: op "asks.decide" (PROTOCOL.md §3 and §10)
@@ -1516,8 +1549,10 @@ One envelope holds one or more decisions, two leaves each (`decision.page`, `dec
 or none, is refused as `bad_leaf`. Only a single card's decision may carry change leaves: "add …?" for this answer
 (`policy.widen` with `once: true` and `from_ask` this ask, whose leaf hash is the sender leaf's `widen`; one without
 `once: true` is refused as `not_once`), an accepted slot (`slot.accept`), or "No AI reads this" (`parse.substitute`). `kind: "owner"` bodies are signed one at a time (below).
-`kind: "refusal"` is the polite no (the card item's `refusal`, re-rendered by the sender); the senders refuse any other
-kind. A card
+`kind: "refusal"` is the polite no (the card item's `refusal`, re-rendered by the sender). `parts` on the sender leaf
+is "Send the parts I can answer" and Adjust (`[{n, precision?, range?, meeting?: "accept" | "suggest"}]`, narrowing
+only). "Add a sentence" is a template decision with `body: {text}` (the owner's sentence alone, in canonical form like an
+owner body); the signed body is the template body, a blank line, then the sentence. A card
 with a blocking flag is signed alone, its sender leaf carrying `flagged: true`. A single card's decision puts the page
 leaf at index 0 and the sender leaf at 1, its change leaves after them. A decision
 stays valid for 24 hours; desk-core accepts a queued offline one if the card's body and the rows behind it are
@@ -1536,7 +1571,8 @@ batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_
 that asked is one he has not confirmed by its number).
 
 **Nothing goes to an unconfirmed phone.** A phone the askers chain names but has not confirmed, or never named, gets
-no answer of any kind: his own words, the polite no ("Tell {person} no" too), or a card in a batch. desk-core refuses the decision as `unconfirmed` and queues nothing. The senders refuse
+no answer of any kind: a template, parts of one, his own words, the polite no ("Tell {person} no" too), a card in a
+batch, or an automatic answer. desk-core refuses the decision as `unconfirmed` and queues nothing. The senders refuse
 any such answer that still reaches them with the same code (PROTOCOL.md §10 "Recipients' devices"), and a revoked
 phone keeps `device_revoked`. The refusal is final, not a hold: once he confirms the phone, the card is drafted again
 and he decides again. Its question still comes to him under `to_confirm`, where the app offers confirming the phone
@@ -1643,11 +1679,11 @@ GET /api/v1/trust-circles → {
   "versions": {"<chain>:<obj>": n} }
 Circle = {"id": "tc_…", "members": ["pe_…"], "blocked": [{"person": "pe_…", "by": ["tc_…"]}],
           "policy": Policy3 | null, "blocks": false, "urgent": false,
-          "budgets": Budgets | null, "names": {"circle": "<hint>"}}
+          "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"}}
 POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set3 (release) [+ circle.members
                                           (release)] [+ contour.name (changes)]
 PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set3, circle.members, budgets.set,
-                                          contour.name: one Save is one envelope
+                                          auto_switch.set, contour.name: one Save is one envelope
 DELETE /api/v1/trust-circles/:id          signed: circle.delete (release)
 PUT    /api/v1/trust-circles/:id/members  signed: circle.members (release)
 PUT    /api/v1/trust-circles/:id/policy   signed: policy.set3 (release)
@@ -1668,7 +1704,7 @@ voids their widenings (the app lists them first) and redrafts their open asks; s
 together or not at all. Deleting a circle takes its members out of it. A person in no circle gets nothing released:
 their question waits, and nothing is shared until the owner places them. Clock hours on day rows go only where one
 circle tells both the segments and the city, never from one circle's segments and another's city. A list that
-blocks gives anyone on it nothing from any circle, however many others they are in: no data, no
+blocks gives anyone on it nothing from any circle, however many others they are in: no data, no automatic answer, no
 widening, only the polite no (PROTOCOL.md §4). A circle blocks when its policy.set3, as signed, carries the marker
 `blocked: true` (Blocked), or while its newest policy is an older record that blocked (a policy.set2 with the marker,
 or an old-form policy.set that shares nothing). A policy.set3 with nothing ticked and no marker blocks nobody: it
@@ -1679,10 +1715,11 @@ under `circle.several` for the owner to check. `blocked` names those of their ci
 person gets nothing at all, and the app shows them once with `circle.several.blocked` (`{circles}` their other
 circles, `{blocked}` the ones that block) so he can take them off one list. Each circle's own `blocked` lists those of
 its people another list blocks (`by`), and the people list's `blocked` the lists that block each person: the app
-shows such a person with `circle.member.blocked` (Friends' screen does not show them as an ordinary member: they get
-nothing from it). Their questions never reach a model (no parse, no
+shows such a person with `circle.member.blocked` (Friends' screen, under its Automatic switch, does not show them as
+an ordinary member: they get nothing from it, automatic answers included). Their questions never reach a model (no parse, no
 draft) and are never urgent: the card says `ready_reason: "blocked"` and its suggestion `failed` with `why:
-"blocked"`; the owner can still say no. When no circle lets a thing go, the
+"blocked"`; the owner can still say no. An automatic answer goes through one circle and takes that circle's
+own budgets (then the person's own), not the largest of their circles. When no circle lets a thing go, the
 reason given is that of a circle that shares it and refuses it for something else (its whereabouts, say), before one
 that has it off.
 
@@ -1779,7 +1816,8 @@ GET   /api/v1/circles-settings → {
             // changed). This matches the days only, never the country: "Not right?" on DE 25-27 Jan also keeps a
             // found FR 26-28 Jan out (it fails closed; `country` is recorded, not compared). Every trip.confirm may
             // carry `from` and `to`.
-  "budgets": Budgets, "asker_host": {"name": null | "<host>", "can_set": false, "line"} }
+  "budgets": Budgets, "asker_host": {"name": null | "<host>", "can_set": false, "line"},
+  "auto_explainer": {"title", "text"} }
 POST  /api/v1/circles/changes   signed: any of the ops in the table below marked "changes route"
 ```
 
@@ -1851,6 +1889,7 @@ otherwise the route named above.
 | release | `statement.mark` | `statement:<st>` | `{sha, contours, receivers: "by_part" \| {circles: [tc], people: [pe]}}` (`"by_part"`: every circle whose policy ticks all of `contours`, whoever is in it now) | C |
 | release | `quote.mark` | `quote:<key>` | `{key: "edge:<uuid>", sha256, contours, receivers}` | C |
 | release | `trip.confirm` | `trip:<tr>` | `{trip, sha, contours, receivers?, deleted: bool, from?, to?, country?}` (content: `{from, to, country, city}` as JSON text; without `receivers`, everyone whose policy allows some whereabouts and has every contour it carries on: a trip of a part a circle has off is plain busy there, and a trip of no contour goes only to circles saved in the registry's form; a contour of it never shared or deleted holds it from everyone; `from`, `to` (YYYY-MM-DD), the trip's days, required on "Not right?" for a found trip: no found trip on those days is signed again) | C |
+| release | `auto_switch.set` | `auto:<circle>:<intent>` | `{circle, intent, on: bool}` | `PUT …/auto` (phase 3) |
 | release | `stop.all` | `stop` | `{on: true}` | C, and the direct path |
 | release | `lift.stop` | `stop` | `{stop: "<record hash>"}` | C |
 | release | `heads.min` | `heads.min` | `{heads: {chain: hex}, seqs: {chain: n}}` | C, and the direct path |
@@ -1882,6 +1921,49 @@ gate_share, global_days_month: null | n}` (defaults 10, 40, 5, 10, 120, 180, 5, 
 
 Text leaves (`{t: "text", salt, sha256}`) are not records: op `preview` (sha256 = the canonical ask's `ask_sha256`)
 and op `draft.check` (sha256 = `body_sha256` = `dhash({"text": body})` of the canonical body). Decision leaves bind `body_sha256` and `preview_sha256` the same way (PROTOCOL.md §10, "Hashes the leaves bind").
+
+### Phase 3: automatic answers, by the owner's switch
+
+```json
+GET /api/v1/trust-circles/:id/auto → {
+  "title", "text", "words": Words,
+  "explainer": "<what spec §7.2 and W4 say: an automatic answer is verified by the asker page as automatic, so an
+                 ask that falls back to approval tells the asker something stopped the automatic path>",
+  "rows": [Auto] }
+Auto = {"intent": "availability", "on": false, "allowed": true,
+        "unedited_in_row": 7, "recommended": false,
+        "line": "<'7 of the recommended 20 unedited sends in a row'>"}
+PUT /api/v1/trust-circles/:id/auto   signed: auto_switch.set (release), one leaf per changed intent
+```
+
+**Not available yet.** Until the sender signs the daily summary and the apps check it, desk-core runs without its
+`AUTO_ANSWERS` setting, and then every row has `allowed: false` and `recommended: false`, a leaf with `on: true` is
+409 `auto_unavailable` (its `error` is the line for the owner; `on: false` is still taken), no switch that was signed
+releases anything, and `explainer` here and `auto_explainer.text` in the settings answer say so in one line.
+
+Once available, only template intents (`availability`, `whereabouts`, `plans`, `meeting_request`) can be switched on; quote intents
+never (`allowed: false`), nor an intent the circle shares nothing of (`allowed: false`; a leaf with `on: true` is 422
+`auto_ungranted`, judged by the circle's policy after the save, its own `policy.set` leaf included; a policy.set3 grants no intent). "≥ 20 unedited sends in a row" is a recommendation shown beside the switch, never a lock.
+Switching off also goes on the direct path. Automatic answers are composed only at digest release moments, go out
+only at the circle's own precision, to a confirmed device, never to a first ask, never about today, and fall back to an
+ordinary card on any blocking flag or other reason (the card's `ready_reason` says which).
+
+```json
+AutoSummary = {"day": "YYYY-MM-DD", "sent": 2, "fell_back": 1,      // counts
+               "sealed": ["<base64url>"]}
+// one part per release run, sealed to the audit key (PROTOCOL.md §6, purpose "digest"); the app opens each and
+// merges them: dCBOR({v: 1, k: "auto_summary", day, sent: [{ask: "ak_…", person: "pe_…", intent, body: "<as sent>",
+//                     preview: "<the card's body.preview: the same answer in the owner's language>"}],
+//                     fell_back: [{ask, person, reason: "<code>"}]})
+// a part written before `preview` existed has none: show the body alone
+Learned = {"prefill": true, "ticked": true, "from": ["ak_…"],
+           "line": "<'Filled in from your last 3 answers to Dana'>"}
+```
+
+**Rules learned from approvals.** From the owner's own past signed decisions, desk-core proposes pre-filled drafts
+(`learned` on a card); it suggests no widenings. They may pre-fill and pre-tick a draft, and are always labelled; in v1 mode
+they never send: only a signed `auto_switch` lets the senders release without a decision. The digest carries the daily
+`summary` of what went automatically.
 
 ### Connected Susliks (phase 4)
 
@@ -1932,7 +2014,7 @@ these; the apps only see inbox items and pushes.
 
 The app also posts narrowings straight to desk-gate on the asker host, bypassing the gateway and desk-core:
 `POST https://<asker host>/v1/narrow` with the same signed envelope (`asker.revoke`, `approver.revoke`,
-`stop.all`, `heads.min`, `asks.undo`). An `approver.revoke` goes there as the signed
+`auto_switch.set` with `on: false`, `stop.all`, `heads.min`, `asks.undo`). An `approver.revoke` goes there as the signed
 envelope alone, without `wraps`: desk-gate takes no other field. `202 {applied}`: it is kept. `503 {error: "busy"}`:
 desk-gate cannot read the set-up right now (while the owner starts over on the host) and has kept nothing: post it
 again, as after a `429`. Any other 4xx is final. Recorded in `suslik/features.yml` as `direct` calls.

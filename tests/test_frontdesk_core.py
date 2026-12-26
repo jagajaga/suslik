@@ -24,6 +24,7 @@ def kit(tmp_path):
 def ready_ask(kit, **kw):
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
     ask_id, s, out = kit.ask(**kw)
     assert s == 200, out
     kit.desk.process_pending()
@@ -429,11 +430,21 @@ def test_the_mount_for_federation(kit):
         R.mount_peers(kit.router, kit.desk, types.SimpleNamespace(ROUTES=[("GET", "/v1/asks", ping)]))
 
 
-def test_the_vector_pins_the_dates_in_the_words():
-    """The apps fill {date} from the words pack's `date.*`, and dates.json is what core_routes.format_date writes."""
+def test_the_dates_in_the_words_are_the_language_packs_and_the_vector_pins_them():
+    """The apps fill {date} from the words pack's `date.*`: the month and weekday names, the cards' form and the
+    range are the language pack's own (one date style on a card, whoever wrote it), and dates.json is what
+    core_routes.format_date writes."""
     import datetime as dt
 
     import core_routes as R
+    import render as RN
+    for lang in ("en", "ru"):
+        w, p = R.words(lang), RN.pack(lang)
+        assert [w[f"date.month.{i}"] for i in range(1, 13)] == p["months"]
+        assert [w[f"date.weekday.{i}"] for i in range(1, 8)] == p["weekdays"]
+        assert (w["date.weekday_day"], w["date.range"]) == (p["t"]["date"], p["t"]["range"])
+        d = dt.date(2027, 1, 14)
+        assert R.format_date(lang, d, "weekday") == RN._T(lang, None).date(d)
     vec = json.load(open(os.path.join(os.path.dirname(__file__), "..", "frontdesk", "vectors", "dates.json"),
                          encoding="utf-8"))
     for c in vec["cases"]:
@@ -476,7 +487,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     # a ru asker-page line names no one where the name would have to be declined (after a preposition, or as the one
     # shown or sent to) or would need a gender (a past-tense verb); where the nominative fits, it names the owner
     ru_drops = {k: {"{owner}"} for k in (
-        "asker.check_code_next", "asker.check_title", "asker.failed", "asker.held",
+        "asker.check_code_next", "asker.check_title", "asker.failed", "asker.from_auto", "asker.held",
         "asker.placeholder", "asker.placeholder_more", "asker.unchecked", "asker.unconfirmed",   # declined
         "asker.check_started", "asker.confirmed")}                                                 # a gender
     for k in base(en):                                             # with the same placeholders in every form
@@ -488,7 +499,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
-@pytest.mark.parametrize("where, counted", [("core_words.json", 20), ("vectors/words.json", 1)])
+@pytest.mark.parametrize("where, counted", [("core_words.json", 24), ("vectors/words.json", 1)])
 def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
     """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare
     key, only "<key>#<form>" for exactly its language's CLDR forms, each with the count in it; each language's map
@@ -553,12 +564,11 @@ def test_the_server_fills_a_count_with_its_languages_form():
     assert [PL.counted(ru, "line.asks", n) for n in (1, 3, 11, 21, 22, 25)] == [
         "1 вопрос ждёт вас", "3 вопроса ждут вас", "11 вопросов ждут вас", "21 вопрос ждёт вас", "22 вопроса ждут вас",
         "25 вопросов ждут вас"]
-    assert [PL.counted(en, "lines.expiring", n) for n in (1, 2)] == [
-        "1 expires within a day", "2 expire within a day"]
-    assert [PL.counted(ru, "circle.count", n) for n in (1, 3, 5)] == [
-        "1\u00a0человек", "3\u00a0человека", "5\u00a0человек"]
-    assert PL.counted(en, "circle.unblocked.line", 2, people="Dana, Bob") == \
-        "2\u00a0people get what their circles share again: Dana, Bob"
+    assert [PL.counted(en, "summary.line", n) for n in (1, 2)] == [
+        "1 answer went automatically", "2 answers went automatically"]
+    assert [PL.counted(ru, "summary.line", n) for n in (1, 3, 5)] == [
+        "Автоматически ушёл 1 ответ", "Автоматически ушло 3 ответа", "Автоматически ушло 5 ответов"]
+    assert PL.counted(en, "auto.line", 3, total=5) == "Unedited sends in a row: 3 of 5 recommended"
     assert R.words("xx")["lang"] == "en"                           # the fallback says it is English
 
 
@@ -741,8 +751,42 @@ def test_desk_core_publishes_its_heads_for_the_readers_trigger(kit):
     assert not dirty.due(kit.dir, "day-signer", heads_file, os.path.join("days", "head.json"), 3600_000, NOW)
 
 # ------------------------------------------------------------------------------------------------ his days
-# desk-core never works out his dates itself: no day of his reaches a draft (context_rows hands the drafter his part
-# rows alone).
+# desk-core drafts a question about days only from the day signer's his-days statement: the card answers HIS dates,
+# names the statement it drew on, and has no draft where the statement says there is none. A substituted reading has
+# no statement. desk-core never works out his dates itself.
+
+WEDNESDAY = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-20"}, "slot": None,
+                       "topic": None}], "about": "owner", "lang": "en"}
+COUNTRY = {"availability": "free_busy_day", "whereabouts": "country"}
+
+
+@pytest.fixture
+def his_kit(tmp_path):
+    """Home in Berlin; the asker in Tokyo asks about Wednesday 20 January."""
+    k = Kit(tmp_path, parse=WEDNESDAY)
+    k.home_zone = "Europe/Berlin"
+    return k
+
+
+def _his_ask(kit, intents=COUNTRY, tz="Asia/Tokyo"):
+    kit.setup_person(intents=intents)
+    kit.days(kit.person, "2027-01-19", 4)
+    a, s, out = kit.ask(text="Are you free on Wednesday?", tz=tz)
+    assert s == 200, out
+    kit.desk.process_pending()
+    return a
+
+
+def test_an_answer_about_his_other_date_never_goes_automatically():
+    """The senders take an automatic answer only about the asker's own dates, whole; desk-core falls back first."""
+    base = {"device": "confirmed", "first": False, "body": {"text": "x"}, "flag": {"obj": {"flag": False, "auto": True}},
+            "parse": {"obj": {"parse": WEDNESDAY}}}
+    plain = {"n": 0, "dates": ["2027-01-20"], "cut": {}, "dropped": [], "name_place": False, "whole": False,
+             "reason": None}
+    assert S._his_plain({**base, "hisdays": {"obj": {"parts": [plain]}}})
+    for over in ({"dropped": ["2027-01-19"]}, {"name_place": True}, {"cut": {"2027-01-20": ["morning", "afternoon"]}},
+                 {"dates": ["2027-01-19"]}, {"whole": True}):
+        assert not S._his_plain({**base, "hisdays": {"obj": {"parts": [{**plain, **over}]}}}), over
 
 
 def test_desk_core_never_works_out_his_dates_itself():
@@ -759,7 +803,7 @@ def test_desk_core_never_works_out_his_dates_itself():
         names = {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | \
             {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
         assert not {"hisdays", "daysign"} & names, f.name
-    for fn in (core_desk.Desk.draft, core_desk.Desk._part):
+    for fn in (core_desk.Desk.draft, core_desk.Desk._part, core_desk.Desk.render_body):
         assert "home_tz" not in inspect.getsource(fn), fn.__name__
 
 
@@ -1052,3 +1096,25 @@ def test_after_his_sends_no_question_or_body_is_left_in_clear(fk):
     found = [(str(p.relative_to(fk.dir)), x) for p in Path(fk.dir).rglob("*") if p.is_file()
              for x in secrets if x.encode() in p.read_bytes()]
     assert found == []
+
+
+def test_an_automatic_answer_names_the_owners_switch_and_carries_its_rows(fk, monkeypatch):
+    """The automatic path as it stands: no card is drafted from a template any more, so a card never passes its
+    template rules (_auto_blocker) and no answer of his is a template proof (load_approval). Past those two, the item
+    handed to the senders names the switch he signed for the circle and carries the rows Suslik's draft was written
+    from, exactly."""
+    a = asked(fk)
+    fk.owner.commit("release", "auto_switch.set", f"auto:{fk.circle}:availability",
+                    {"circle": fk.circle, "intent": "availability", "on": True})
+    monkeypatch.setattr(S, "_auto_blocker", lambda card, v, circle: None)
+    monkeypatch.setattr(D, "load_approval", lambda desk, person: {"C": "00" * 32})
+    got = []
+    monkeypatch.setattr(SND, "auto_draft", lambda item, *rest: got.append(item))
+    r, o = fk.desk.db.one("SELECT * FROM asks WHERE id=?", a), fk.desk.read_open(a)
+    ctx = fk.desk.context_rows(r, o, fk.desk._parse_of_open(r, o))
+    assert ctx["current"] and ctx["rows"]
+    why, item = S.auto_item(fk.desk, r, fk.card(a)[0], o)
+    assert why is None and got == [item]
+    switch = SND.release_state(fk.owner.state()).auto_on(fk.circle, "availability")
+    assert item["switches"] == [switch["hash"]]
+    assert item["rows"] == ctx["rows"] and item["draft"] == o["suggestion"]["signed"]

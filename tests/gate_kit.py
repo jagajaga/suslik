@@ -71,6 +71,18 @@ class Yes:
         return {"ok": self.ok}
 
 
+class AutoYes(Yes):
+    """The senders' `check_auto` as a stand-in: an automatic answer, rendered as `body`."""
+
+    def __init__(self, body="Free on Friday.", ok=True, auto=True):
+        super().__init__(ok)
+        self.body, self.auto = body, auto
+
+    def __call__(self, item, state, ledger, now):
+        self.calls.append((item, ledger, now))
+        return {"ok": self.ok, "auto": self.auto, "body": self.body}
+
+
 def sha(text: str) -> str:
     """A body's hash as decisions bind it: dhash({"text": T})."""
     return P.dhash({"text": text})
@@ -179,6 +191,64 @@ class World:
                              "sender": signed["leaves"][1], "sig": signed["sig"]},
                 "rows": rows, "manifest": {"obj": {"k": "manifest", "heads": heads}, "sig": "", "by": "desk-export"},
                 "flag": None, "parse": None, "body": {"text": body_text or text}}
+
+    def switch(self, circle="ci_friends", intent="availability", on=True) -> str:
+        """The owner's `auto_switch.set` for a circle and an intent, in the release chain; returns its record hash."""
+        self.owner.commit("release", "auto_switch.set", f"auto:{circle}:{intent}",
+                          {"circle": circle, "intent": intent, "on": on})
+        return self.owner.state().records["release"][-1].hash
+
+    def moment(self, after: float | None = None) -> int:
+        """A whole minute (ms) at or after `after` (default: the gate's clock), as a digest release moment is."""
+        t = int((self.clock.t if after is None else after) * 1000)
+        return -(-t // 60_000) * 60_000
+
+    def auto(self, ask_id, switches, slot_at, person="pe_dana", ask_sha256="0" * 64, flag=False, flag_auto=None,
+             intents=("availability",), row_person=None, body="Free on Friday.", bind=None, parse_extra=None,
+             cosign=True, draft=None, **extra):
+        """desk-core's automatic answer as the senders' `check_auto` reads it (frontdesk/sender.py), with desk-core's
+        `bind` and the day signer's `cosig` (PROTOCOL.md §12) over the ask as the gate stored it. Its parts are signed
+        with the owner's enrolled component keys where he has them, and carry a placeholder otherwise. `bind` replaces
+        fields of the bound obj, `parse_extra` of the parse; `cosign=False` leaves the cosig out. `draft` (a dict of
+        fields to replace, {} for none) adds Suslik's written answer of `body`, signed by desk-llm-proxy."""
+        heads = dict(self.owner.state().heads)
+
+        def signed(k, kind, obj, by):
+            obj = {"v": 1, "k": k, **obj}
+            key = self.owner.comp_keys.get(by)
+            return {"obj": obj, "sig": P.component_sign(key, by, kind, obj) if key else "s" * 86, "by": by}
+
+        row = self.gate.store.one("SELECT asker, cred, ask_sha256, ask, received FROM asks WHERE id=?", (ask_id,))
+        asker, cred, stored_h, asked, received = row if row else ("as_dana", "", ask_sha256, None, 0)
+        asked = json.loads(asked) if asked else {"lang": "en", "tz": "Europe/Lisbon"}
+        obj = {"v": 1, "k": "auto", "ask": ask_id, "ask_sha256": stored_h,
+               "to": {"channel": "link", "asker": asker, "person": person}, "body_sha256": P.dhash({"text": body}),
+               "at": int(received * 1000) + 1, **(bind or {})}
+        dc, ds = self.owner.comp_keys.get("desk-core"), self.owner.comp_keys.get("day-signer")
+        bound = {"bind": {"obj": obj, "sig": P.component_sign(dc, "desk-core", "bind", obj) if dc else "s" * 86,
+                          "by": "desk-core"}}
+        if cosign:
+            bound["cosig"] = {"sig": P.component_sign(ds, "day-signer", "bind", obj) if ds else "s" * 86,
+                              "by": "day-signer"}
+        if draft is not None:
+            extra["draft"] = signed("draft", "draft", {
+                "ask_sha256": ask_sha256, "asker": asker, "context_sha256": "0" * 64, "dropped": 0, "kind": "answer",
+                "why": None, "text": body, "preview": None, "lang": "en", "used": [], "missing": [], "model": "m",
+                "at": int(received * 1000), **draft}, "desk-llm-proxy")
+        return {"type": "auto", "ask": ask_id, "switches": list(switches), **bound,
+                "rows": [signed("day", "row", {"id": f"d:{row_person or person}:2031-01-10",
+                                               "person": row_person or person, "precision": "free_busy_day",
+                                               "date": "2031-01-10", "state": "free", "segs": None,
+                                               "heads": heads}, "day-signer")],
+                "manifest": signed("manifest", "manifest", {"person": person, "heads": heads}, "day-signer"),
+                "flag": signed("flags", "flags", {"person": person, "from": "2031-01-10", "to": "2031-01-10",
+                                                  "flag": flag, "auto": (not flag) if flag_auto is None else flag_auto,
+                                                  "heads": heads}, "day-signer"),
+                "parse": signed("parse", "parse", {"ask_sha256": ask_sha256, "parse": {
+                    "asks": [{"intent": i, "range": None, "slot": None, "topic": None} for i in intents],
+                    "about": "owner", "lang": "en"}, "asker": asker, "cred_sha256": cred, "ask_lang": asked["lang"],
+                    "ask_tz": asked["tz"], **(parse_extra or {})}, "desk-llm-proxy"),
+                "slot_at": slot_at, **extra}
 
     def narrow(self, op, body, chain="release", obj=None, key=None):
         # an askers leaf names its asker as desk-core writes it (core_ops.OPS: obj = body.asker)

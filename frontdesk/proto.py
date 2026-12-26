@@ -341,9 +341,12 @@ def commitment(env: dict) -> bytes:
 
 
 def item_commitment(item: dict) -> str | None:
-    """Which decision an outbound answer is (PROTOCOL.md §12, hex): its envelope's C. The same when desk-core queues
-    it again. None for an item without one."""
+    """Which decision an outbound answer is (PROTOCOL.md §12, hex): its envelope's C, or for an automatic answer,
+    which no one signs per ask, the hash of its bound obj. The same when desk-core queues it again with fresh rows.
+    None for an item with neither."""
     try:
+        if item.get("type") == "auto":
+            return dhash(item["bind"]["obj"])
         return commitment(item["decision"]["env"]).hex()
     except (ProtoError, KeyError, TypeError, AttributeError):
         return None
@@ -618,3 +621,4 @@ def confirmation_code(cred_pub_b64u: str, asker_id: str, nonce_b64u: str) -> str
 # calendar, a fact of his memory (graph-tools/trip_detect.py says it; the day signer and desk-core check its shape)
 TRIP_SOURCES = ("calendar", "notes")
 OPEN_DIR = "desk-open"  # desk-core's open asks' clear text, never backed up (CIRCLES.md §4, §7.6)
+BIND_FIELDS = frozenset({"v", "k", "ask", "ask_sha256", "to", "body_sha256", "at"})  # PROTOCOL.md §10: the bound obj
