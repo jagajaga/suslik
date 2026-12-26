@@ -335,8 +335,8 @@ def test_the_writer_is_told_since_when_a_fact_is_known_and_when_it_ended(p, monk
     monkeypatch.setitem(DAYS, "d1", ("2023-08-05T12:06:00.000000+00:00", "2024-01-02T00:00:00.000000+00:00[Etc/UTC]"))
     share(kit, ["ct_tennis"])
     card, system = drafted(kit, model, "Which racket do you play with these days?", OTHER)
-    assert f'(known since 2020-11-05, over a year ago): "{texts["d0"]}"' in system
-    assert f'(known since 2023-08-05, over a year ago, ended 2024-01-02): "{texts["d1"]}"' in system
+    assert f'(known since 2020-11-05): "{texts["d0"]}"' in system
+    assert f'(known since 2023-08-05, ended 2024-01-02): "{texts["d1"]}"' in system
     assert f'never quoted: "{texts["d2"]}"' in system
 
 

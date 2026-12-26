@@ -76,8 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f",
-           "draft": "45d59c7ef46fb5f140acd41cd49852a1c7c70c7699403ef651ac0ca1437bf120",
-           "respell": "1edf22b6951bf141f30ab1c163c34edad45674aea6edf874d687e8db192b35ae"}
+           "draft": "198882c13d7567f9659227618c9a632f4bb3cdd84b1913c396f1e122e525b773"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
 # what writes the drafts: the owner's setting (DRAFT_MODEL), this when unset; the questions keep MODEL
 DRAFT_MODEL = "claude-sonnet-5-5"
@@ -596,7 +595,7 @@ class Proxy:
         # this person's own (a widening for one other ask is not this one's); where one of their circles answers the
         # ask by itself, that circle's own policy alone, the one the senders check an automatic answer against
         policy = SND.draft_policy(rel, person, self.reading(req["parse"], rel, h, who))
-        facts, refs, kept, his, dropped = self.facts(req, rel, person, policy, h, asked_at)
+        facts, refs, kept, his, dropped = self.facts(req, rel, person, policy, h)
         unticked = DS.not_ticked(policy)
         ctx = DS.context_sha256(kept, his, unticked)
         one = served_name("draft", name, ctx)
@@ -630,17 +629,8 @@ class Proxy:
                                f"\nReply language: {reply_lang}", facts_block(facts, unticked)))
         res = {"kind": None, "why": "model", "text": None, "preview": None, "used": [], "missing": []}
         try:
-            until = time.monotonic() + DRAFT_TIMEOUT_S
             out = json.loads(_text(self.provider(request_body(system, ask["text"], DS.json_schema(), DRAFT_MAX_TOKENS,
                                                               self.draft_model), timeout=DRAFT_TIMEOUT_S)))
-            # a nickname copied from a fact in another language (told not to, the model still does): the reply is
-            # respelled once, in the same time, and checked as any other
-            for field, lang in (("text", reply_lang), ("preview", owner_lang)):
-                if words := DS.other_letters(out, field, owner_lang, reply_lang):
-                    out[field] = _text(self.provider(
-                        request_body(f"{self.prompts['respell']}\nTarget language: {lang}\nListed words: {', '.join(words)}",
-                                     out[field], None, DRAFT_MAX_TOKENS, self.draft_model),
-                        timeout=max(1, until - time.monotonic())))
             res = {**DS.check(out, refs, owner_lang, reply_lang, unticked), "why": None}
         except TimeoutError as e:           # sent, and too slow: it may have been written, so the try counts
             self.unclaim_draft(name, one, spent=True)
@@ -724,7 +714,7 @@ class Proxy:
                     self.heads[signer] = doc
         return {s: d["obj"] for s, d in self.heads.items()}
 
-    def facts(self, req, rel, person: str, policy: dict, ask_hash: str, asked_at: int):
+    def facts(self, req, rel, person: str, policy: dict, ask_hash: str):
         """(the facts, their references, the row objects kept, the his-days statement or None, how many were
         dropped). Every row goes through the senders' own check (sender._rows): its signer, this person, fresh
         against the newest head, within the policy's precision, contours and receivers. A day row also within the
@@ -776,7 +766,6 @@ class Proxy:
             except (SND.Refusal, ValueError, KeyError, TypeError, AttributeError):
                 dropped += 1
         facts, refs = [], {}
-        year_ago = (dt.datetime.fromtimestamp(asked_at // 1000, dt.UTC).date() - dt.timedelta(days=365)).isoformat()
         order = {k: i for i, k in enumerate(MAX_FACTS)}          # days, trips, quotes, then his part rows
         n = dict.fromkeys(order, 0)
         place = {o["id"]: i for i, o in enumerate(kept)}         # his part rows as desk-core gave them: best first
@@ -785,7 +774,7 @@ class Proxy:
             n[o["k"]] += 1
             ref = f"{o['k'][0]}{n[o['k']]}"
             refs[ref] = o["id"]
-            facts.append(f"[{ref}] {fact_line(o, year_ago)}")
+            facts.append(f"[{ref}] {fact_line(o)}")
         for e in (his or {}).get("parts") or []:
             if isinstance(e, dict) and e.get("reason") is None and e.get("dates") and isinstance(e.get("n"), int):
                 facts.append(f"Part {e['n'] + 1} of the question is about the owner's days "
@@ -812,7 +801,7 @@ def _day_name(d: str) -> str:
 DAY_STATE = {"free": "free", "busy": "busy", "travel": "away, travelling"}
 
 
-def fact_line(o: dict, year_ago: str = "") -> str:
+def fact_line(o: dict) -> str:
     """One row as one line, in a fixed form and in English, from its fields alone. A day row's clock times (`times`,
     `local`) never go in: with the asker's own clock they would tell his time zone, which only the day signer knows."""
     if o["k"] == "day":
@@ -830,7 +819,6 @@ def fact_line(o: dict, year_ago: str = "") -> str:
         return f"Away {_day_name(o['from'])} to {_day_name(o['to'])}: in {where}"
     if o["k"] == "part":                 # not for quoting: what the owner may be asked to approve in a reply
         when = [f"known since {o['since']}"] if o.get("since") else []
-        when += ["over a year ago"] if when and o["since"] < year_ago else []
         when += [f"ended {o['ended']}"] if o.get("ended") else []
         return (f"A fact about the owner, to use in your own words, never quoted{' (' + ', '.join(when) + ')' if when else ''}"
                 f': "{o["text"]}"')
