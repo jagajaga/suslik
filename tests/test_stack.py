@@ -719,8 +719,8 @@ def test_networks_are_split():
     assert "graph" not in SERVICES["openclaw-gateway"]["networks"]         # reaches it via MCP only
     assert "edge" not in SERVICES["openclaw-gateway"]["networks"]
     assert members("exit") == set()           # a module that says exitNode and ts-openclaw join it the same way
-    # the owner's modules join it from their own file; the proxy reaches those and Dropbox there, each with its key
-    assert members("modules") == {"connectors-proxy", "dropbox-files"}
+    # the owner's modules and connectors/cloud's join it from their own files; the proxy reaches them, each with its key
+    assert members("modules") == {"connectors-proxy"}
     # the Telegram backup reaches google-actions' contacts operations, and only those (google-actions/contacts.py)
     assert members("contacts") == {"google-actions", "telegram-backup"}
     assert SERVICES["google-actions"]["environment"]["GOOGLE_ACTIONS_CONTACTS_NET"] == \

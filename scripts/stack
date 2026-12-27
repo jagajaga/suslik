@@ -121,6 +121,20 @@ if [ -f "$fragment_list" ]; then
   done < "$fragment_list"
 fi
 
+# The storage services signed in to through rclone (connectors/cloud/<id>, scripts/cloud_signin.py): each is a module of
+# its id with its own compose file, which joins while the module is on (its profile is the module's, above), or is named
+# with --profile, as whoever switches one off does to remove its container.
+while IFS= read -r module; do
+  [[ $module =~ ^[a-z][a-z0-9-]{0,63}$ ]] || continue
+  file="$ROOT/connectors/cloud/$module/compose.yml"
+  if [ -f "$file" ] && [ ! -L "$file" ] && [ ! -L "${file%/*}" ]; then fragments+=(-f "$file"); fi
+done < <({ instance_list MODULES
+  named=
+  for arg in "$@"; do
+    [ "$named" != --profile ] || printf '%s\n' "$arg"
+    named="$arg"
+  done; } | sort -u)
+
 # The owner's own modules (docs/modules/owner-modules.md): OWNER_MODULES names folders of DATA_DIR/modules. Each is
 # checked by scripts/owner_modules.py, which writes one compose file for those it accepts, with the stack's
 # hardening, and says why it refused any other (on stderr, and that module is left out). Each comes with its profile

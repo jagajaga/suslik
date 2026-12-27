@@ -233,7 +233,7 @@ def test_the_fragments_file_sits_in_the_stacks_state_directory(tmp_path):
 
 
 # ── scripts/stack includes the listed fragments, and nothing else ──────────────────────────────
-def _stack(tmp_path, listed, *, extra=None, state_dir=None):
+def _stack(tmp_path, listed, *, extra=None, state_dir=None, modules="auth", args=("up", "-d")):
     root = tmp_path / "root"
     for d in ("scripts", "config", "stack", "state", "connectors/catalog/recorder", "connectors/catalog/other"):
         (root / d).mkdir(parents=True, exist_ok=True)
@@ -241,7 +241,8 @@ def _stack(tmp_path, listed, *, extra=None, state_dir=None):
     shutil.copy(os.path.join(ROOT, "config", "instance_settings.sh"), root / "config" / "instance_settings.sh")
     shutil.copy(os.path.join(TREE, "catalog", "recorder", "compose.yml"), root / "connectors/catalog/recorder/compose.yml")
     (root / "outside.yml").write_text("services: {}\n")
-    (root / "connectors/catalog/other/compose.yml").symlink_to(root / "outside.yml")
+    if not (root / "connectors/catalog/other/compose.yml").is_symlink():
+        (root / "connectors/catalog/other/compose.yml").symlink_to(root / "outside.yml")
     for setup in extra or []:
         setup(root)
     state = pathlib.Path(state_dir) if state_dir else root / "state"
@@ -251,11 +252,11 @@ def _stack(tmp_path, listed, *, extra=None, state_dir=None):
     fake.mkdir(exist_ok=True)
     (fake / "docker").write_text('#!/bin/sh\n[ "$1 $2" = "compose version" ] && exit 0\necho "ARGS=$*"\n')
     (fake / "docker").chmod(0o755)
-    (tmp_path / "instance.env").write_text("STACK_LAYOUT=hardened\nMODULES=auth\n"
+    (tmp_path / "instance.env").write_text(f"STACK_LAYOUT=hardened\nMODULES={modules}\n"
                                            + (f"STATE_DIR={state_dir}\n" if state_dir else ""))
     env = {"PATH": f"{fake}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(tmp_path / "instance.env"),
            "HOME": str(tmp_path)}
-    p = subprocess.run([str(root / "scripts" / "stack"), "up", "-d"], capture_output=True, text=True, env=env)
+    p = subprocess.run([str(root / "scripts" / "stack"), *args], capture_output=True, text=True, env=env)
     return p, root
 
 
@@ -269,6 +270,36 @@ def test_the_stack_includes_a_listed_fragment_and_its_profile(tmp_path):
 def test_the_stack_reads_the_list_where_state_dir_says(tmp_path):
     p, root = _stack(tmp_path, ["connectors/catalog/recorder/compose.yml"], state_dir=str(tmp_path / "srv-state"))
     assert p.returncode == 0 and f"-f {root}/connectors/catalog/recorder/compose.yml" in p.stdout
+
+
+def _cloud(root):
+    for name in ("dropbox-files", "linked"):
+        (root / "connectors/cloud" / name).mkdir(parents=True, exist_ok=True)
+    shutil.copy(os.path.join(ROOT, "connectors/cloud/dropbox-files/compose.yml"), root / "connectors/cloud/dropbox-files")
+    if not (root / "connectors/cloud/linked/compose.yml").is_symlink():
+        (root / "connectors/cloud/linked/compose.yml").symlink_to(root / "outside.yml")
+
+
+def test_a_storage_services_file_joins_only_with_its_module(tmp_path):
+    p, root = _stack(tmp_path, [], extra=[_cloud])
+    assert p.returncode == 0 and "connectors/cloud" not in p.stdout                    # off
+    p, _ = _stack(tmp_path, [], extra=[_cloud], modules="auth,dropbox-files,linked")
+    assert p.stdout.count(f"-f {root}/connectors/cloud/dropbox-files/compose.yml") == 1 and "--profile dropbox-files" in p.stdout
+    assert "cloud/linked" not in p.stdout                                                # never through a link
+    # switched off already: whoever removes its container names its profile
+    p, _ = _stack(tmp_path, [], extra=[_cloud], args=("--profile", "dropbox-files", "rm", "-sf", "dropbox-files"))
+    assert p.returncode == 0 and f"-f {root}/connectors/cloud/dropbox-files/compose.yml" in p.stdout
+
+
+def test_a_storage_services_file_defines_its_own_hardened_service_alone():
+    import yaml
+    for d in sorted(pathlib.Path(ROOT, "connectors", "cloud").iterdir()):
+        doc = yaml.safe_load((d / "compose.yml").read_text())
+        assert set(doc) == {"services"} and set(doc["services"]) == {d.name}
+        svc = doc["services"][d.name]
+        assert svc["profiles"] == [d.name] and svc["read_only"] is True and svc["cap_drop"] == ["ALL"]
+        assert svc["security_opt"] == ["no-new-privileges:true"] and "ports" not in svc
+        assert all(v.endswith(":ro") for v in svc["volumes"])
 
 
 def test_the_stack_without_fragments_runs_as_today(tmp_path):
