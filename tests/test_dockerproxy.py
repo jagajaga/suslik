@@ -75,6 +75,40 @@ def test_create_refuses_every_way_out(host):
     assert decide("POST", "/containers/create", create(**host)) != ""
 
 
+# ── the host's front-door network (SUSLIK_AUTH_NETWORK) ──────────────────────────────────────────────────────
+FD = proxy.Policy("bot", ["/opt/bot"], realpath=lambda p: p, front_door="door")
+
+
+def _on_door(service, net="door", mode="bot_graph", **labels_):
+    body = create(NetworkMode=mode, Binds=[])
+    body["Labels"] = {**OWN, "com.docker.compose.service": service, **labels_}
+    body["NetworkingConfig"] = {"EndpointsConfig": {"bot_graph": {}, net: {}}}
+    return body
+
+
+def test_a_front_door_service_can_be_made_again_on_its_network():
+    """Allowing a Drive in the app makes the assistant's container again; refused, it kept its old settings."""
+    make = lambda b, p=FD: p.decide("POST", "/containers/create", {}, b, labels)                    # noqa: E731
+    for service in ("openclaw-gateway", "suslik-gateway", "graph-ui", "media-proxy"):
+        assert make(_on_door(service)) == "" and make(_on_door(service, mode="door")) == ""
+    assert make(_on_door("openclaw-gateway", net="other")) == "network outside this project"
+    assert make(_on_door("openclaw-gateway"), P) == "network outside this project"  # not configured
+    assert make(_on_door("openclaw-gateway", **{proxy.EXTENSION_LABEL: "x"})) == "network outside this project"
+    assert make(_on_door("openclaw-gateway", **{proxy.SANDBOX_LABEL: "x"})) == "network outside this project"
+    body = _on_door("openclaw-gateway")
+    body["Labels"]["com.docker.compose.project"] = "other"
+    assert make(body)
+
+
+def test_a_front_door_service_can_join_its_network_later():
+    known = {("containers", "gw"): {**OWN, "com.docker.compose.service": "openclaw-gateway"},
+             ("containers", "run"): {**OWN, proxy.SANDBOX_LABEL: "x"},
+             ("containers", "theirs"): {"com.docker.compose.service": "openclaw-gateway"}, ("networks", "door"): {}}
+    join = lambda c, p=FD: p.decide("POST", "/networks/door/connect", {}, {"Container": c}, lambda k, i: known.get((k, i)))  # noqa: E731
+    assert join("gw") == ""
+    assert join("run") and join("theirs") and join("nobody") and join("gw", P)
+
+
 def test_create_needs_this_projects_label_and_networks():
     body = create()
     body["Labels"] = {"com.docker.compose.project": "other"}

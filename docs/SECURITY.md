@@ -119,6 +119,8 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
   a digest from `ghcr.io/jagajaga/suslik-stable` can also take that service's official image
   name when the digest and destination match the checkout's `images.lock` and `VERSION`.
 - this project's plain volumes
+- the host's front-door network (`SUSLIK_AUTH_NETWORK`), where `stack/optional` puts
+  some of the stack's services; never for a connector sandbox or an extension's container;
 - this project's networks, as plain local bridges inside the stack's own subnet (`STACK_NET`),
   so a module switched on from the apps can bring the network it is the first to use.
 - removing a gateway image this installation built (`mybot/openclaw-browser`, by tag or by an id
