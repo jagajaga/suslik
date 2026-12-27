@@ -744,11 +744,6 @@ MODULES: dict[str, dict] = {
         "next": "Sign in from the Suslik app: Settings ▸ Connections ▸ Add a Connector ▸ Garmin "
                 "(docs/modules/garmin.md). The login stays with the sync job; the assistant reads only the data",
     },
-    "dropbox-files": {
-        "what": "your Dropbox for the assistant, read only",
-        "secrets": [], "requires": [],
-        "next": "Sign in from the Suslik app: Settings ▸ Connections ▸ Dropbox (docs/modules/dropbox-files.md)",
-    },
     "tailnet": {
         "what": "route the assistant's browser through a Tailscale exit node",
         "secrets": [], "requires": [],
@@ -824,8 +819,6 @@ STATES: dict[str, tuple[str, str]] = {
                                  "encrypted media and the vault are proven from a synthetic backup"),
     "gmail": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
     "calendar": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
-    "dropbox-files": ("experimental", "never run by the test: it needs a Dropbox account. The sign-in and the service are tested "
-                                      "with a stand-in for Dropbox"),
     "tailnet": ("experimental", "never run by the test: it needs a tailnet"),
     "garmin": ("experimental", "never run by the test: it needs a Garmin account. The sign-in and the job are tested "
                                "with a stand-in for Garmin"),
@@ -840,6 +833,27 @@ STATES: dict[str, tuple[str, str]] = {
                                "and a test site. Filling logins needs the older layout for now: here the module "
                                "sets the password manager up and checks it, and scripts/logins enable refuses"),
 }
+
+
+def cloud_modules(root: str = ROOT) -> dict[str, str]:
+    """{id: title} of the storage services signed in to through rclone (connectors/cloud/<id>/connector.json,
+    scripts/cloud_signin.py): each is a module of its id, described there and nowhere here."""
+    out = {}
+    folder = os.path.join(root, "connectors", "cloud")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        try:
+            with open(os.path.join(folder, name, "connector.json"), encoding="utf-8") as f:
+                out[name] = str(json.load(f)["title"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+for _id, _title in cloud_modules().items():
+    MODULES[_id] = {"what": f"your {_title} for the assistant, read only", "secrets": [], "requires": [],
+                    "next": f"Sign in from the Suslik app: Settings ▸ Connections ▸ {_title} (docs/modules/{_id}.md)"}
+    STATES[_id] = ("experimental", f"never run by the test: it needs a {_title} account. The sign-in and the service "
+                                   "are tested with a stand-in")
 
 
 def with_requirements(modules: list[str]) -> list[str]:
