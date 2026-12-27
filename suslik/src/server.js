@@ -1213,7 +1213,7 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     return botNotify({ inbox, bridge, deliver, log }, 1, req.body);
   });
   // The assistant proposes connectors (never approves one: no such route here); the owner gets an Inbox item.
-  registerBotConnectors(app, connectors, (body) => botNotify({ inbox, bridge, deliver, log }, 1, body));
+  registerBotConnectors(app, connectors, (body) => botNotify({ inbox, bridge, deliver, log }, 1, body), cards?.approvals?.mcp);
   // suslik-cards plugin: the bot's suslik_card tool, and taps on a card's Telegram copy.
   const agentChat = req => {
     const chat = cards.chatForSession(req.body?.sessionKey);

@@ -236,6 +236,13 @@ export class Connectors {
       .map((c) => ({ id: c.id, title: c.title, on: c.on === true, lastRun: c.lastRun ?? null }));
   }
 
+  /** What the server is signed in to already, for the assistant: names and what each is for. Never an account, a key or a place. */
+  async signedIn () {
+    const s = await this.client.call('GET', '/v1/state');
+    return (Array.isArray(s.serverAccounts) ? s.serverAccounts : []).slice(0, 20)
+      .map((a) => ({ title: text(a.title, 60), usedFor: text(a.usedFor, 120) }));
+  }
+
   async one (id) {
     const c = (await this.entries()).find((x) => x.id === id);
     if (!c) throw new ConnectError(404, 'unknown', 'No such connector');
@@ -366,7 +373,7 @@ export function registerConnectorCallback (app, connectors) {
  * The assistant's three routes on the bot-only listener (same bearer as /internal/notify). There is no approve, turn-on
  * or delete here, and nothing it can read holds a secret. `post` makes the Inbox item (server.js botNotify).
  */
-export function registerBotConnectors (app, connectors, post) {
+export function registerBotConnectors (app, connectors, post, mcp = null) {
   const gate = async (fn) => {
     if (!connectors?.enabled) throw new ConnectError(501, 'not_enabled', 'Connectors are not set up on this server');
     return fn();
@@ -392,6 +399,14 @@ export function registerBotConnectors (app, connectors, post) {
     return { id, state: addon ? 'checking' : 'waiting' };
   }));
   app.get('/internal/connectors/proposals/:id', (req) => gate(() => connectors.proposalState(req.params.id)));
+  // Asked before the assistant offers a new connection (openclaw/skills/mcp-oauth-connect): what is there, and whether a service lets Suslik in.
+  app.get('/internal/connections', () => gate(async () => ({ connectors: await connectors.brief(), signedIn: await connectors.signedIn() })));
+  app.post('/internal/connections/check', async (req) => {
+    const url = String(req.body?.url ?? '');
+    if (!/^https:\/\/[^\s]{1,500}$/.test(url)) throw new ConnectError(400, 'bad_request', 'url must be an https address');
+    const r = mcp ? await mcp.check(url) : null;
+    return { signIn: r === null ? 'unknown' : r.ok ? 'yes' : r.refused ? 'refused' : 'token', why: r?.why ?? null };
+  });
   app.get('/internal/connectors', (req) => gate(() => connectors.brief()));
   // "stop forwarding …": the assistant pauses one of his add-ons at his word (never turns one on: that is his signed tap)
   app.post('/internal/connectors/:id/pause', (req) => gate(() => connectors.pause(req.params.id)));

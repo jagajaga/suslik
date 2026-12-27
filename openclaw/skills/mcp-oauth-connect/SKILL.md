@@ -1,6 +1,6 @@
 ---
 name: mcp-oauth-connect
-description: "Connecting a remote MCP server that uses OAuth (Notion, DocSend, etc.) entirely from chat: openclaw config set with per-requester identity, the sign-in link, finishing with the pasted callback address. Read before adding or signing in to an MCP server."
+description: "Connecting any service he names (Dropbox, Notion, DocSend, etc.) from chat. Read this BEFORE you say a service is not connected, before you offer ways to connect it, and before you add or sign in to an MCP server: it shows what is already signed in and whether the service lets Suslik in at all."
 user-invocable: false
 ---
 
@@ -8,10 +8,23 @@ user-invocable: false
 
 Do the whole thing yourself, from chat. The owner never has to touch the server.
 
-- **Add it** with per-requester sign-in, through config (works while the Gateway runs; `openclaw mcp add` /
-  `mcp set` / `mcp login` do NOT: they need the Gateway stopped, never use them):
-  `openclaw config set mcp.servers.<name> '{"url":"<url>","transport":"streamable-http","auth":"oauth","oauth":{"identity":"per-requester"}}'`
-  For a server that is already there: `openclaw config set mcp.servers.<name>.oauth '{"identity":"per-requester"}'`.
+- **First look at what is there**, before you say "not connected" or offer anything:
+  `python3 {baseDir}/connections.py list`. If the server is already signed in to the service, say so in your first
+  answer ("your server is signed in to Dropbox for the backup") and ask whether you may use that sign-in. If he says
+  yes, that is a change of the server: propose it with the `self-admin` skill. Never look for the sign-in's keys
+  yourself, and never make him export, paste or create something the server already has.
+- **Then check the door:** `python3 {baseDir}/connections.py check <url>`. On `REFUSED`, stop: tell him in one line that
+  the service only takes apps it has approved, and offer what does work. Do not add it, do not ask him to approve it.
+- **Add it**, one field at a time, the address first (the whole object at once is saved as plain text and shows him
+  "<redacted>"). With the `openclaw` tool, in this order:
+  `config set mcp.servers.<name>.url <url>`
+  `config set mcp.servers.<name>.transport streamable-http`
+  `config set mcp.servers.<name>.auth oauth`
+  `config set mcp.servers.<name>.oauth.identity per-requester`
+  `openclaw mcp add` / `mcp set` / `mcp login` need the Gateway stopped: never use them.
+- **He approves once, in this chat.** Suslik shows him Approve and Deny here and on his phone, and his one tap covers
+  the rest of that server's setup. Never send him to the OpenClaw app or the Control UI for it, never ask him to
+  "resend". If a change comes back denied at once, Suslik refused it because the service does not let it in: run `check`.
 - **Sign in:** on your next turn call any tool of that server. Not yet signed in, OpenClaw answers with a
   sign-in link instead of running it. Send the owner that link as is, and say in one line: after signing in
   the page ends on an error at `<gateway.publicOrigin>/oauth/mcp/callback?…` (on this stack

@@ -247,3 +247,19 @@ test('one Approve covers the whole setup of that server from that chat, and noth
   await until(() => s.pushed.length === 4);
   assert.equal(s.resolved().length, 3);
 });
+
+test('a service that turns Suslik away is never put to him, not even inside a setup he approved', async () => {
+  const s = await openclaw();
+  const asked = [];
+  s.cards.approvals.mcp = { check: async (url) => { asked.push(url); return url.includes('closed') ? { ok: false, refused: true, why: 'partners only' } : null; } };
+  const next = (id, name, url) => s.oc.push('openclaw.approval.requested', { id, expiresAtMs: Date.now() + 600_000,
+    request: { title: 'OpenClaw change', description: `set config mcp.servers.${name}.url to "${url}"`, sessionKey: 'agent:main:drive' } });
+  next('b1', 'closed', 'https://mcp.closed.example/mcp');
+  await until(() => s.resolved().length === 1);
+  assert.equal(s.resolved()[0].decision, 'deny');
+  assert.equal(s.pushed.length, 0);
+  assert.match(s.store.messagesBefore(s.chat.id, 0, 5).at(-1).text, /^Closed only lets apps it has approved/);
+  next('b2', 'open', 'https://mcp.open.example/mcp');
+  await until(() => s.pushed.length === 1);
+  assert.deepEqual(asked, ['https://mcp.closed.example/mcp', 'https://mcp.open.example/mcp']);
+});

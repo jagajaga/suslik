@@ -1092,8 +1092,32 @@ class Connector:
             "tailnet": {"state": self.tailnet_state()},
             "unavailable": self.unavailable(settings),
             "more": more,
+            "serverAccounts": self.server_accounts(settings),
             **ext,
         }
+
+    def server_accounts(self, settings: dict) -> list[dict]:
+        """Storage services this server is signed in to for its own work: [{title, usedFor}], for the assistant to know
+        before it says there is no connection. The names only: no account, place or key."""
+        if not copies_page:
+            return []
+        backup_copies = copies_page.bc
+        used: dict[str, list[str]] = {}
+        for key, what in (("BACKUP_REMOTE", "the backup"), ("BACKUP_MIRROR", "a copy of the backup"),
+                          ("TELEGRAM_MEDIA_MIRROR_REMOTE", "a copy of the Telegram media")):
+            title = backup_copies.ADOPTED_TITLES.get((settings.get(key) or "").partition(":")[0].strip().lower())
+            if title:
+                used.setdefault(title, []).append(what)
+        try:
+            copies = backup_copies.load(settings.get("DATA_DIR") or "")["copies"] if settings.get("DATA_DIR") else []
+        except (OSError, ValueError, KeyError):
+            copies = []
+        for c in copies:
+            title = backup_copies.ADOPTED_TITLES.get(c.get("kind"))
+            if title and c.get("state") != "new" and "a copy of the backup" not in used.get(title, []):
+                used.setdefault(title, []).append("a copy of the backup")
+        used.pop(backup_copies.ADOPTED_TITLES["local"], None)  # a folder here is no account
+        return [{"title": t, "usedFor": ", ".join(w)} for t, w in sorted(used.items())]
 
     def extensions(self, rows: list[dict] | None = None) -> dict:
         """{extensions, accounts, destinations, backup} (scripts/extension_api.py), or nothing when the descriptions

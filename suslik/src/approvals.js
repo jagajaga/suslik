@@ -62,8 +62,8 @@ export function askTitle (p) {
 }
 
 export class Approvals {
-  constructor ({ secrets, inbox, cards, store, bridge, notify, deliver = async () => {}, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
-    Object.assign(this, { secrets, inbox, cards, store, bridge, notify, deliver, log, sleep });
+  constructor ({ secrets, inbox, cards, store, bridge, notify, deliver = async () => {}, mcp = null, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+    Object.assign(this, { secrets, inbox, cards, store, bridge, notify, deliver, mcp, log, sleep });
     this.waiting = new Map();           // request id → { item, digest, title, tap }
     this.decided = new Set();           // tapped, and the host may still list it as waiting
     this.asked = new Map();             // OpenClaw's approval id → { id, kind, item, title, same, late, chatId, timer }
@@ -98,6 +98,15 @@ export class Approvals {
     setInterval(sync, SYNC_MS).unref();
   }
 
+  /** This server's own line in the chat that asked, when that is one of his app chats. */
+  say (sessionKey, text) {
+    let chat;
+    try { chat = this.cards.chatForSession(sessionKey); } catch { return; }
+    if (chat.user_id !== 1 || chat.origin !== 'app') return;
+    this.bridge.emitMessage(this.store.addMessage(chat.id, { role: 'assistant', text }));
+    this.bridge.emitChat(this.store.chatById(chat.id));
+  }
+
   /** Until when he has allowed connecting this server from this chat (ms); 0 when he has not. */
   setupUntil (setup) {
     return this.db.prepare('SELECT until FROM setup_approvals WHERE setup = ?').get(setup)?.until ?? 0;
@@ -125,7 +134,7 @@ export class Approvals {
       const rows = await this.oc.request(`${prefix}.approval.list`, {});
       for (const p of Array.isArray(rows) ? rows : []) { now.add(p.id); await this.ask(kindOf(prefix), p); }
     }
-    for (const a of known) if (!now.has(a.id)) this.gone(a.id, a.expires > Date.now() ? undefined : null);
+    for (const a of known) if (a.item && !now.has(a.id)) this.gone(a.id, a.expires > Date.now() ? undefined : null);
     // Asked before this server started, and no longer waiting: its buttons would do nothing.
     const mine = new Set([...this.asked.values()].map((a) => a.item));
     for (const { id } of this.inbox.db.prepare(`SELECT id FROM inbox WHERE user_id = 1 AND dedupe_key LIKE '${KEY}oc:%' AND dismissed_at IS NULL`).all()) if (!mine.has(id)) this.retire(id);
@@ -142,6 +151,19 @@ export class Approvals {
     const setup = server?.plain && r.sessionKey ? `${r.sessionKey}:${server.name}` : null;
     const until = this.again.get(same);
     this.again.delete(same);
+    // Never ask him for what cannot work: a service that turns Suslik away at its own door.
+    const address = setup && /^set config mcp\.servers\.[\w-]+\.url to "(https:\/\/[^"\s]+)"/.exec(what)?.[1];
+    if (address && this.mcp) {
+      this.asked.set(p.id, { id: p.id, kind, same, late: false, expires: p.expiresAtMs });      // the next read must not start it again
+      const can = await this.mcp.check(address);
+      this.asked.delete(p.id);
+      if (can?.refused) {
+        this.log(`approvals: ${p.id} not asked, the service refuses Suslik`);
+        await this.oc.request('approval.resolve', { id: p.id, kind, decision: 'deny' });
+        this.say(r.sessionKey, `${upper(server.name)} only lets apps it has approved sign in this way, and Suslik is not one of them. So I did not ask you to approve it.`);
+        return;
+      }
+    }
     if (until > Date.now() || (setup && this.setupUntil(setup) > Date.now())) {
       this.log(`approvals: ${kind} ${p.id} allowed once, approved before`);
       await this.oc.request('approval.resolve', { id: p.id, kind, decision: 'allow-once' });

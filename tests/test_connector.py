@@ -192,6 +192,18 @@ def test_the_state_says_set_and_last_four_never_a_value(host, conn):
     assert google["pattern"] and "apps.googleusercontent.com" in google["hint"]
 
 
+def test_the_state_names_the_storage_the_server_is_signed_in_to_and_nothing_else(conn, tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    assert conn.server_accounts({}) == []
+    got = conn.server_accounts({"BACKUP_REMOTE": "dropbox:private/place", "TELEGRAM_MEDIA_MIRROR_REMOTE": "dropbox:other",
+                                "BACKUP_MIRROR": "mine:somewhere", "DATA_DIR": str(data)})
+    assert got == [{"title": "Dropbox", "usedFor": "the backup, a copy of the Telegram media"}]
+    assert "place" not in json.dumps(got)
+    assert conn.server_accounts({"BACKUP_REMOTE": "local:/srv/backup"}) == []
+    assert conn.state()["serverAccounts"] == conn.server_accounts(conn.host.settings())
+
+
 def test_retired_key_can_only_be_managed_on_existing_installs(host, conn):
     key = "DEEPSEEK_API_KEY"
     with pytest.raises(C.Refused):

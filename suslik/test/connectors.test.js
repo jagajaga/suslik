@@ -117,6 +117,8 @@ function fakeConnector () {
   return { fetchImpl, calls, proposals, installed };
 }
 
+const MCP_ANSWERS = { 'https://ok.example/mcp': { ok: true }, 'https://no.example/mcp': { ok: false, refused: true, why: 'trusted partners only' }, 'https://key.example/mcp': { ok: false, why: 'no way in' } };
+
 async function setup ({ url = 'http://suslik-connect:8001', callback = CALLBACK } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-connectors-'));
   const tokenFile = path.join(dir, 'connect.token');
@@ -140,7 +142,7 @@ async function setup ({ url = 'http://suslik-connect:8001', callback = CALLBACK 
   const app = buildServer({ config, auth, bridge, store, secrets, connect, connectors, requestLog: (line) => logs.push(line) });
   const inbox = new Inbox({ db });
   const delivered = [];
-  const bot = buildBotServer({ inbox, token: 'bot-secret', connectors, deliver: async (u, item) => { delivered.push(item.id); }, log: (l) => logs.push(l) });
+  const bot = buildBotServer({ inbox, token: 'bot-secret', connectors, cards: { approvals: { mcp: { check: async (u) => MCP_ANSWERS[u] ?? null } } }, deliver: async (u, item) => { delivered.push(item.id); }, log: (l) => logs.push(l) });
   const login = async (payload) => {
     const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload });
     assert.equal(r.statusCode, 200, r.body);
@@ -248,6 +250,25 @@ test('the assistant reads a proposal\'s state, and lists only ids, titles, on an
   const list = (await botCall('GET', '/internal/connectors')).json();
   assert.deepEqual(list, [{ id: 'my-weather', title: 'Weather', on: true, lastRun: { at: 5, ok: true, message: '1 request to api.open-meteo.com' } }]);
   assert.ok(!JSON.stringify(list).includes(PASTED));
+});
+
+test('the assistant sees what the server is signed in to (names only), and whether a service lets Suslik in', async () => {
+  const { botCall, connectors } = await setup();
+  const real = connectors.client.call.bind(connectors.client);
+  connectors.client.call = async (m, p, ...rest) => {
+    const r = await real(m, p, ...rest);
+    return p === '/v1/state' ? { ...r, serverAccounts: [{ title: 'Dropbox', usedFor: 'the backup', account: 'someone' }] } : r;
+  };
+  const r = (await botCall('GET', '/internal/connections')).json();
+  assert.deepEqual(r.signedIn, [{ title: 'Dropbox', usedFor: 'the backup' }]);
+  assert.ok(Array.isArray(r.connectors));
+  const check = async (url) => (await botCall('POST', '/internal/connections/check', { url })).json();
+  assert.deepEqual(await check('https://ok.example/mcp'), { signIn: 'yes', why: null });
+  assert.deepEqual(await check('https://no.example/mcp'), { signIn: 'refused', why: 'trusted partners only' });
+  assert.deepEqual(await check('https://key.example/mcp'), { signIn: 'token', why: 'no way in' });
+  assert.deepEqual(await check('https://other.example/mcp'), { signIn: 'unknown', why: null });
+  assert.equal((await botCall('POST', '/internal/connections/check', { url: 'http://ok.example' })).statusCode, 400);
+  assert.equal((await botCall('GET', '/internal/connections', undefined, {})).statusCode, 401);
 });
 
 test('approve is a signed change: an unsigned body is refused, a changed proposal is 409 stale, the secret is never logged or told', async () => {
