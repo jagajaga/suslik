@@ -50,7 +50,7 @@ and do not change with the manager. Every manager passes the same conformance su
 
 **How filling works.** The browser runs inside the gateway container and listens for the
 DevTools protocol on that container's loopback only. Compose starts a separate
-`browser-helper` with the selfadmin profile. It shares only the gateway's network namespace.
+`browser-helper` with the selfadmin profile. It shares only the gateway's network namespace, and is put back on it when the gateway was made again or restarted.
 Its only mount is the read-only script. It runs unprivileged with no capabilities or open
 listener. Each request starts a fresh process over stdin through the project's Docker proxy.
 The process exits after one reply. The standalone host still uses a temporary container.

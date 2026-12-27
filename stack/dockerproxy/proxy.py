@@ -9,7 +9,7 @@ proxy holds the socket instead and lets through only:
 
   * reads (GET/HEAD), except file export from containers and images;
   * create, for a container that carries this compose project's label, is not privileged,
-    shares no host namespace, adds no capability, and bind-mounts only paths under the
+    shares no host namespace (another container's network only when that is this project's), adds no capability, and bind-mounts only paths under the
     installation's own directories (PROXY_BIND_ROOTS) or this project's named volumes;
   * start/stop/kill/restart/wait/attach/resize/rename/remove/exec, for containers of this project;
   * image pull and tagging a digest in its own repository, or restoring the exact service tag
@@ -208,8 +208,13 @@ class Policy:
             self.front_door and name == self.front_door and self.own(labels)
             and SANDBOX_LABEL not in labels and EXTENSION_LABEL not in labels)
 
-    def create_ok(self, body) -> str:
-        """'' when this container may be created, else the reason."""
+    def _shares_ok(self, labels, other) -> bool:
+        """Whether a container may share the network of the one labelled `other`: both this project's (whoever asks may
+        already exec in that one), and neither a connector sandbox nor an extension's container."""
+        return all(self.own(x) and SANDBOX_LABEL not in x and EXTENSION_LABEL not in x for x in (labels, other))
+
+    def create_ok(self, body, labels_of=None) -> str:
+        """'' when this container may be created, else the reason. labels_of: see decide."""
         if not isinstance(body, dict):
             return "no JSON body"
         if not self.own(body.get("Labels")):
@@ -219,10 +224,13 @@ class Policy:
             return "privileged"
         for key in ("PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode", "NetworkMode"):
             value = str(hc.get(key) or "")
+            if key == "NetworkMode" and value.startswith("container:") and labels_of \
+                    and self._shares_ok(body["Labels"], labels_of("containers", value[len("container:"):])):
+                continue
             if value == "host" or value.startswith("container:"):
                 return f"{key}={value.split(':')[0]}"
         net = str(hc.get("NetworkMode") or "")
-        if net not in ("", "none") and not self._network_ok(net, body["Labels"]):
+        if net not in ("", "none") and not net.startswith("container:") and not self._network_ok(net, body["Labels"]):
             return "network outside this project"
         for name in ((body.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}):
             if not self._network_ok(name, body["Labels"]):
@@ -620,7 +628,7 @@ class Policy:
         own_container = lambda cid: self.own(labels_of("containers", cid))        # noqa: E731
         if method == "POST":
             if path == "/containers/create":
-                return self.create_ok(body)
+                return self.create_ok(body, labels_of)
             m = re.fullmatch(r"/containers/([^/]+)/([a-z]+)", path)
             if m and m.group(2) in CONTAINER_VERBS:
                 return "" if own_container(m.group(1)) else "not a container of this project"

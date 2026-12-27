@@ -109,6 +109,22 @@ def test_a_front_door_service_can_join_its_network_later():
     assert join("run") and join("theirs") and join("nobody") and join("gw", P)
 
 
+def test_a_container_may_share_the_network_of_this_projects_own_only():
+    """browser-helper sits on the gateway's network and is made again after the gateway is."""
+    known = {("containers", "gw"): OWN, ("containers", "theirs"): {"com.docker.compose.project": "other"},
+             ("containers", "box"): {**OWN, proxy.SANDBOX_LABEL: "x"}, ("containers", "ext"): {**OWN, proxy.EXTENSION_LABEL: "x"}}
+
+    def make(target, **more):
+        body = create(NetworkMode=f"container:{target}", Binds=[])
+        body["Labels"].update(more)
+        return P.decide("POST", "/containers/create", {}, body, lambda k, i: known.get((k, i)))
+    assert make("gw") == ""
+    for target in ("theirs", "box", "ext", "gone"):
+        assert make(target) == "NetworkMode=container", target
+    assert make("gw", **{proxy.SANDBOX_LABEL: "x"}) and make("gw", **{proxy.EXTENSION_LABEL: "x"})
+    assert P.decide("POST", "/containers/create", {}, create(PidMode="container:gw"), lambda k, i: known.get((k, i)))
+
+
 def test_create_needs_this_projects_label_and_networks():
     body = create()
     body["Labels"] = {"com.docker.compose.project": "other"}

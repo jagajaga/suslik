@@ -433,6 +433,51 @@ def test_proxied_payment_uses_a_fresh_process_in_the_project_helper(monkeypatch)
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("held, healed", [
+    ("container:new 2026-01-02T10:00:05.1Z true", None),            # on this gateway's network: the browser really is off
+    ("container:old 2026-01-01T10:00:00.1Z true", "up"),            # the gateway was made again
+    ("container:new 2026-01-01T10:00:00.1Z true", "restart"),       # the gateway was restarted
+    ("container:new 2026-01-02T10:00:05.1Z false", "restart"),      # the helper is down
+    (None, "up"),                                                   # no helper
+])
+def test_a_helper_left_on_an_earlier_gateway_is_put_right_and_the_command_sent_again(monkeypatch, held, healed):
+    from selfadmin import browser
+    monkeypatch.setenv("DOCKER_HOST", "tcp://docker-proxy:2375")
+    monkeypatch.setattr(browser.execute, "project", lambda: "demo")
+    did, sent = [], []
+
+    def launch(argv, **kwargs):
+        done = lambda rc=0, out="": browser.subprocess.CompletedProcess(argv, rc, stdout=out)      # noqa: E731
+        if argv[1] == "inspect":
+            if argv[-1] == "demo-openclaw-gateway-1":
+                return done(0, "new 2026-01-02T10:00:00.9Z\n")
+            return done(0, held + "\n") if held else done(1)
+        if argv[1] == "exec" and "/cdpfill.py" in argv:
+            sent.append(kwargs["input"])
+            return done(0, '{"ok":true}\n' if did else '{"ok":false,"why":"browser_not_running"}\n')
+        did.append(argv)
+        return done()
+
+    monkeypatch.setattr(browser.subprocess, "run", launch)
+    out = browser.run({"op": "pay_total"})
+    if healed is None:
+        assert out["why"] == "browser_not_running" and len(sent) == 1 and not did
+        return
+    assert out == {"ok": True} and len(sent) == 2 and len(did) == 1
+    assert did[0] == (["docker", "restart", "-t", "1", "demo-browser-helper-1"] if healed == "restart" else
+                      ["docker", "exec", "demo-scheduler-1", "scripts/stack", "up", "-d", "--no-build", "--no-deps",
+                       "--force-recreate", "browser-helper"])
+
+
+def test_a_command_that_reached_the_page_is_never_sent_twice(monkeypatch):
+    from selfadmin import browser
+    monkeypatch.setattr(browser, "reattach", lambda: pytest.fail("nothing to put right"))
+    for why in ("several_tabs_on_origin", "browser_timeout", "docker_unavailable"):
+        sent = []
+        monkeypatch.setattr(browser, "_send", lambda c, t, why=why: sent.append(c) or {"ok": False, "why": why})
+        assert browser.run({"op": "pay_fill"})["why"] == why and len(sent) == 1
+
+
 def test_the_filler_checks_the_page_in_the_same_call_that_types():
     from selfadmin import cdpfill
     step = cdpfill.STEP
