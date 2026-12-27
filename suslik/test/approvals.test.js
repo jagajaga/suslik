@@ -223,8 +223,27 @@ test('the same words with another value behind them are asked again', async () =
   assert.equal(s.resolved().length, 0);
 });
 
-test('a new MCP server is asked by its name, without the policy paragraph', () => {
+test('a new MCP server is asked by its name, without the policy paragraph or a hidden value', () => {
   assert.deepEqual(changeText('set config mcp.servers.dropbox to "<redacted>"\n\nAutomatic changes need tools.openclaw.autoApproveChanges.'),
-    ['Connect Dropbox?', 'set config mcp.servers.dropbox to "<redacted>"']);
+    ['Connect Dropbox?', 'One tap covers the whole setup.']);
+  assert.match(changeText('set config mcp.servers.dropbox.url to "https://mcp.example.com/mcp"')[1], /mcp\.example\.com/);
   assert.deepEqual(changeText('set config x to 1'), ['Let the assistant change its settings?', 'set config x to 1']);
+});
+
+test('one Approve covers the whole setup of that server from that chat, and nothing else', async () => {
+  const s = await openclaw();
+  const next = (id, description, sessionKey = 'agent:main:drive') => s.oc.push('openclaw.approval.requested', { id, expiresAtMs: Date.now() + 600_000, request: { title: 'OpenClaw change', description, sessionKey } });
+  next('a1', 'set config mcp.servers.dropbox to "<redacted>"');
+  await until(() => s.pushed.length === 1);
+  await s.tap('approve');
+  next('a2', 'set config mcp.servers.dropbox.url to "https://mcp.example.com/mcp"');
+  next('a3', 'set config mcp.servers.dropbox.transport to "streamable-http"');
+  await until(() => s.resolved().length === 3);
+  assert.ok(s.resolved().every((r) => r.decision === 'allow-once'));
+  assert.equal(s.pushed.length, 1, 'asked once');
+  next('a4', 'set config mcp.servers.other.url to "https://other.example.com"');
+  next('a5', 'set config mcp.servers.dropbox.command to "sh"');
+  next('a6', 'set config mcp.servers.dropbox.url to "https://mcp.example.com/mcp"', 'agent:main:elsewhere');
+  await until(() => s.pushed.length === 4);
+  assert.equal(s.resolved().length, 3);
 });

@@ -1944,7 +1944,8 @@ App side (signed in, per account):
 What the assistant needs his permission for (`kind: "approval"`: OpenClaw's own approvals and self-administration, `src/approvals.js`)
 has the actions `approve`, `deny` and sometimes `always`. A request that came from an app chat is a card with the same
 buttons in that chat, and the item opens it. OpenClaw waits only minutes; `approve` counts for a day: after its time limit
-the assistant is told to ask again, and exactly the same request then passes once.
+the assistant is told to ask again, and exactly the same request then passes once. One `approve` of a new MCP server
+covers the rest of its setup from that chat for half an hour, except what it would run on the server.
 
 `Item = { id, title, body, kind, priority, target, actions, createdAt, expiresAt, read, chatId, hasCard }`
 
