@@ -441,6 +441,8 @@ services:
       PROXY_BIND_ROOTS: ${PROJECT_ROOT}:${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:${VAULT_HOST_DIR}:${DATA_DIR}:${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d
       # the networks it may create (a module switched on from the apps may be the first to use one): the stack's own
       PROXY_SUBNETS: ${STACK_NET:-10.213.7}.0/24
+      # the host's front-door network, for the services stack/optional puts on it: they are restarted from the apps too
+      PROXY_FRONT_DOOR: ${SUSLIK_AUTH_NETWORK:-}
       # the connector sandbox (docs/SECURITY.md): a container on cx-sandbox may bind only its own connector's
       # directory under the first path and, read-only, the engine files named by the second
       PROXY_CONNECTORS_ROOT: ${DATA_DIR}/home/.local/state/suslik/connectors

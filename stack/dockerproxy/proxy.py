@@ -15,6 +15,8 @@ proxy holds the socket instead and lets through only:
   * image pull and tagging a digest in its own repository, or restoring the exact service tag
     of a release image pulled from its stable package (tag_ok)
   * attaching this project's containers to this project's networks and creating this project's plain local volumes
+  * the host's front-door network (PROXY_FRONT_DOOR, the installation's SUSLIK_AUTH_NETWORK), at create or later, where
+    stack/optional puts some of the stack's services; never a connector sandbox or an extension's container;
   * creating this project's networks: plain local bridges whose every address range lies inside the stack's
     own (PROXY_SUBNETS, the installation's STACK_NET), so a module switched on from the apps can bring the
     network it is the first to use, and no network can take an address the host routes elsewhere;
@@ -160,7 +162,7 @@ def registry_extensions(path: str):
 class Policy:
     def __init__(self, project: str, bind_roots: list[str], realpath=os.path.realpath, subnets: list[str] = (),
                  connectors_root: str = "", engine_paths: list[str] = (), extensions=None, puid: str = "",
-                 ext_secrets: str = "", kept_images=None):
+                 ext_secrets: str = "", kept_images=None, front_door: str = ""):
         if not project:
             raise ValueError("project name is required")
         self.project = project
@@ -179,6 +181,8 @@ class Policy:
         self.ext_secrets = self.realpath(os.path.normpath(ext_secrets)) if ext_secrets else ""
         # the images config/instance.env keeps (a reader; None: no image may be removed)
         self.kept_images = kept_images
+        # the host's front-door network (SUSLIK_AUTH_NETWORK), which stack/optional puts some of the stack's services on
+        self.front_door = front_door
 
     # -- pieces -------------------------------------------------------------------------
     def own(self, labels) -> bool:
@@ -196,6 +200,14 @@ class Policy:
         return any(real == r or real.startswith(r.rstrip("/") + "/") for r in self.roots) \
             and not real.endswith("docker.sock")
 
+    def _network_ok(self, name: str, labels) -> bool:
+        """Whether a container with these labels may be on the network `name`: this project's, or the host's front-door
+        network, where stack/optional puts some of its services (without it, an app's change to one could not restart
+        it); never a connector sandbox or an extension's container."""
+        return name.startswith(self.project + "_") or bool(
+            self.front_door and name == self.front_door and self.own(labels)
+            and SANDBOX_LABEL not in labels and EXTENSION_LABEL not in labels)
+
     def create_ok(self, body) -> str:
         """'' when this container may be created, else the reason."""
         if not isinstance(body, dict):
@@ -210,10 +222,10 @@ class Policy:
             if value == "host" or value.startswith("container:"):
                 return f"{key}={value.split(':')[0]}"
         net = str(hc.get("NetworkMode") or "")
-        if net not in ("", "none") and not net.startswith(self.project + "_"):
+        if net not in ("", "none") and not self._network_ok(net, body["Labels"]):
             return "network outside this project"
         for name in ((body.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}):
-            if not name.startswith(self.project + "_"):
+            if not self._network_ok(name, body["Labels"]):
                 return "network outside this project"
         if not set(hc.get("CapAdd") or []) <= ALLOWED_CAPS:
             return "adds capabilities"
@@ -516,9 +528,12 @@ class Policy:
         """'' when this project's container may join this project's network later. Nothing joins cx-sandbox later
         but an extension's container, a connector sandbox joins nothing later, and an extension's container joins
         only the networks its shape allows (told by the network's own name, not its labels)."""
+        clabels = labels_of("containers", container) if container else None
+        if self.front_door and self.front_door in (network, (labels_of(NETWORK_NAME, network) or {}).get("Name")) \
+                and self._network_ok(self.front_door, clabels):
+            return ""
         if not self.own(labels_of("networks", network)):
             return "not a network of this project"
-        clabels = labels_of("containers", container) if container else None
         if not self.own(clabels):
             return "not a container of this project"
         name = str((labels_of(NETWORK_NAME, network) or {}).get("Name") or "")
@@ -904,6 +919,7 @@ def main() -> int:
                             extensions=registry_extensions(registry) if registry else None,
                             puid=f"{os.getuid()}:{os.getgid()}",
                             ext_secrets=os.environ.get("PROXY_EXTENSION_SECRETS", ""),
+                            front_door=os.environ.get("PROXY_FRONT_DOOR", ""),
                             kept_images=kept_images(os.environ["PROXY_INSTANCE_ENV"])
                             if os.environ.get("PROXY_INSTANCE_ENV") else None)
     port = int(os.environ.get("PROXY_PORT", "2375"))
