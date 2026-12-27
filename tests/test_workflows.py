@@ -136,7 +136,7 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                                             "images": {"packages", "id-token", "attestations"}, "release": {"contents"}},
                        # contents: write to create the release (and its tag) and attach the assets;
                        # images: what images.yml's build job needs, which it calls for a full release
-                       "release-draft.yml": {"assets": {"contents"},
+                       "release-draft.yml": {"assets": {"contents", "packages"},     # an upstream build's images, made public
                                              "images": {"packages", "id-token", "attestations"}},
                        # contents: write only to publish and delete the run's `-e2e.` pre-release
                        "setup-e2e.yml": {"e2e": {"contents"}},
@@ -300,12 +300,13 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
     for name in NAMES:
         if name != "images.yml":
             text = _text(name)
-            assert ("login-action" in text) == (name == "promote.yml"), name
+            assert ("login-action" in text) == (name in ("promote.yml", "release-draft.yml")), name
             assert "docker push" not in text and "imagetools" not in text, name
-            # release-draft.yml grants it only to the job that calls images.yml; test.yml only to the job that
+            # release-draft.yml grants it to the job that calls images.yml and to the one that copies an upstream
+            # build's images to the public package; test.yml only to the job that
             # calls release-draft.yml (the upstream build of a green main)
             jobs = {j for j, spec in _load(name)["jobs"].items() if "packages" in spec.get("permissions", {})}
-            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"}, "full-ci.yml": {"full"},
+            assert jobs == {"release-draft.yml": {"images", "assets"}, "test.yml": {"upstream"}, "full-ci.yml": {"full"},
                             "experimental.yml": {"images"}, "promote.yml": {"promote"}}.get(name, set()), name
     assert _load("test.yml")["jobs"]["upstream"]["uses"] == "./.github/workflows/release-draft.yml"
     exp = _load("experimental.yml")["jobs"]["images"]
@@ -1759,6 +1760,17 @@ def test_labels_cannot_supersede_the_required_check_suite():
     for job_id in ("nightly-experimental", "nightly-alarm", "upstream"):
         assert "github.event_name == 'schedule'" in jobs[job_id]["if"]
     assert "inputs.nightly" not in jobs["upstream"]["if"]
+
+def test_an_upstream_build_is_published_only_once_its_images_pull_without_a_login():
+    steps = _load("release-draft.yml")["jobs"]["assets"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    copy = names.index("Publish the upstream build's images and verify anonymous pulls")
+    assert 'python3 scripts/promote_images.py "v$VERSION" "$latest" dist' in steps[copy]["run"]
+    assert names.index("The draft holds exactly what SHA256SUMS lists") < copy \
+        < names.index("Publish the upstream build (a pre-release, never latest)")
+    for step in steps[copy - 2:copy + 1]:
+        assert step["if"] == "env.UPSTREAM == 'true'", step       # a draft or a private pre-release makes nothing public
+
 
 def test_only_manual_main_promotions_publish_the_selected_release_before_latest():
     workflow = _load("promote.yml")

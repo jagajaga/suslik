@@ -13,7 +13,8 @@ Every release is on one of two channels, and the GitHub release kind says which:
 
 - **upstream**: main, once its nightly full run passed (`test.yml`'s `upstream` job runs
   `release-draft.yml` with `upstream=true`): the server's images by digest, `images.lock`, `setup.sh` and the setup
-  page, as for any release, published as a **pre-release** that never becomes "latest". Only what changed is built:
+  page, as for any release, published as a **pre-release** that never becomes "latest". Its images can be pulled
+  without a login, as the apps' upstream builds can be downloaded. Only what changed is built:
   an image, the Telegram tools or the setup page's gate whose inputs are those of an earlier build is reused
   (docs/DEVELOPMENT.md). The apps do the same for every build of their main branch.
 - **stable**: changes only when the owner says. **Promote to stable** (`promote.yml` in each repository, `gh
@@ -21,13 +22,14 @@ Every release is on one of two channels, and the GitHub release kind says which:
   build that is already published into a full release and "latest". Nothing is built again: the bytes that ran
   upstream are the stable ones. v1.0.0 is the first stable release.
 
-For the server, dispatch promotion on `main` with a version newer than stable. It checks the selected
-release's `images.lock` against `SHA256SUMS` and copies just those digests to
-`ghcr.io/jagajaga/suslik-stable:<service>-vX.Y.Z`. Only this package needs public visibility and
+Before an upstream build is published, `scripts/promote_images.py` checks its `images.lock` against `SHA256SUMS`
+and copies just those digests to `ghcr.io/jagajaga/suslik-stable:<service>-vX.Y.Z`, the public package of both
+channels. For the server, dispatch promotion on `main` with a version newer than stable: it does the same again, for
+a build published before that. Only this package needs public visibility and
 `jagajaga/suslik` needs Actions write access to it. The original build packages stay private. Each
-tag and digest must serve the locked manifest anonymously before the release can become latest.
+tag and digest must serve the locked manifest anonymously before the release is published or becomes latest.
 If a copy or check fails, the selected images already copied may be public. Fix the failure and
-rerun promotion with the same tag.
+rerun the same workflow.
 
 The public links follow stable: `releases/latest` and its downloads, `setup.sh`, the setup page, the landing page's
 download buttons and new installs. A server chooses with `UPDATE_CHANNEL` (`stable` by default): `./install set

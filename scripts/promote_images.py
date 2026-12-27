@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Copy a selected upstream release to the one public package before making it latest."""
+"""Copy a release's images to the one public package: an upstream build's before it is published (release-draft.yml),
+a selected one's before it becomes latest (promote.yml)."""
 import hashlib
 import json
 from pathlib import Path

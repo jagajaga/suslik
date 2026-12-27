@@ -301,6 +301,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write   # create the release and its tag, and attach the assets
+      packages: write   # an upstream build's images, copied to the public package
     env:
       VERSION: ${{ inputs.version }}
       PRERELEASE: ${{ inputs.prerelease }}
@@ -477,6 +478,27 @@ jobs:
           # the published tag must be the commit the assets were built from
           tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)"
           [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag v$VERSION is $tagged, not $GITHUB_SHA" >&2; exit 1; }
+      # upstream=true: anyone can take an upstream build, a server as the apps do. Its images go to the public package
+      # first, by the digests of its images.lock, and each must pull without a login, or nothing is published.
+      - name: A Docker login of this job's own
+        if: env.UPSTREAM == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/home/.docker"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/home/.docker" >> "$GITHUB_ENV"
+      - name: Log in to GHCR
+        if: env.UPSTREAM == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the upstream build's images and verify anonymous pulls
+        if: env.UPSTREAM == 'true'
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          python3 scripts/promote_images.py "v$VERSION" "$latest" dist
       # upstream=true: published now as a pre-release, never latest; promote.yml makes it stable later.
       - name: Publish the upstream build (a pre-release, never latest)
         if: env.UPSTREAM == 'true'
