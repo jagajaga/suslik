@@ -12,7 +12,7 @@
 // OpenClaw asks on its own too (openclaw.approval.*, exec.approval.*, plugin.approval.*): a change to its settings, such as
 // a new MCP server, a command, a plugin's action. Those come to the chat that asked, as a card with Approve and Deny, and as
 // the same Inbox item. OpenClaw waits only minutes, he may look hours later: his Approve then still counts. The assistant
-// is told to do it again, and the same request (kind, chat and every word he was shown) is allowed once without asking.
+// is told to do it again, and exactly the same request is allowed once without asking. What waits survives a restart.
 import crypto from 'node:crypto';
 import { LIMITS, normalizeCard } from './cards.js';
 
@@ -33,6 +33,17 @@ const LATE_S = 24 * 3600;               // how long an Approve still counts afte
 const AGAIN_MS = 15 * 60_000;           // how long the assistant has to ask the same again
 const SHOWN = 12_000;                   // longer than this is not shown whole, so it is never allowed later
 
+/**
+ * What a change to OpenClaw's settings is, in words he reads: [title, text]. A new MCP server says its name. OpenClaw's
+ * last paragraph is about its own policy settings, not about this change: left out.
+ */
+export function changeText (what) {
+  const parts = what.split('\n\n');
+  if (parts.length > 1 && parts.at(-1).includes('tools.openclaw.autoApproveChanges')) parts.pop();
+  const server = /^set config mcp\.servers\.([\w-]+) to /.exec(parts[0])?.[1];
+  return [server ? `Connect ${upper(server)}?` : 'Let the assistant change its settings?', parts.join('\n\n')];
+}
+
 /** "feat(garmin): store naps" → "Install: Store naps"; anything else: what the host says it does. */
 export function askTitle (p) {
   const title = p.verb === 'code.apply' && String(p.summary?.title || '').replace(/^[a-z]+(\([^)]*\))?!?:\s*/, '');
@@ -51,6 +62,13 @@ export class Approvals {
   /** Listen to OpenClaw's own requests; after a reconnect, take up what waits and drop what no longer does. */
   listen (oc) {
     this.oc = oc;
+    this.db = this.store.db;
+    this.db.exec('CREATE TABLE IF NOT EXISTS asked_approvals (id TEXT PRIMARY KEY, entry TEXT NOT NULL)');
+    for (const { entry } of this.db.prepare('SELECT entry FROM asked_approvals').all()) {
+      const a = JSON.parse(entry);
+      this.asked.set(a.id, a);
+      this.wait(a);
+    }
     const failed = (e) => this.log(`approvals: ${e.message}`);
     oc.on('event', (name, p) => {
       const [prefix, rest] = String(name).split(/\.(.*)/s);
@@ -61,13 +79,28 @@ export class Approvals {
     oc.on('ready', () => this.sync().catch(failed));
   }
 
+  /** Keep a request, with its next time limit: OpenClaw's, then ours. */
+  wait (a) {
+    clearTimeout(a.timer);
+    const { timer, ...entry } = a;
+    this.db.prepare('INSERT OR REPLACE INTO asked_approvals (id, entry) VALUES (?, ?)').run(a.id, JSON.stringify(entry));
+    a.timer = setTimeout(() => (a.late ? this.drop(a.id) : this.expire(a.id)), Math.max(0, (a.late ? a.until : a.expires) - Date.now()));
+    a.timer.unref?.();
+  }
+
+  forget (a) {
+    clearTimeout(a.timer);
+    this.asked.delete(a.id);
+    this.db.prepare('DELETE FROM asked_approvals WHERE id = ?').run(a.id);
+  }
+
   async sync () {
     const now = new Set();
     for (const prefix of ASKERS) {
       const rows = await this.oc.request(`${prefix}.approval.list`, {});
       for (const p of Array.isArray(rows) ? rows : []) { now.add(p.id); await this.ask(kindOf(prefix), p); }
     }
-    for (const [id, a] of this.asked) if (!a.late && !now.has(id)) this.gone(id);
+    for (const [id, a] of this.asked) if (!a.late && !now.has(id)) this.gone(id, a.expires > Date.now() ? undefined : null);
     // Asked before this server started, and no longer waiting: its buttons would do nothing.
     const mine = new Set([...this.asked.values()].map((a) => a.item));
     for (const { id } of this.inbox.db.prepare(`SELECT id FROM inbox WHERE user_id = 1 AND dedupe_key LIKE '${KEY}oc:%' AND dismissed_at IS NULL`).all()) if (!mine.has(id)) this.retire(id);
@@ -78,7 +111,8 @@ export class Approvals {
     if (this.asked.has(p.id) || !(p.expiresAtMs > Date.now())) return;
     const what = String((kind === 'exec' ? r.command : r.description) || r.title || '').trim();
     if (!what) return this.log(`approvals: ${kind} request without a text`);
-    const same = JSON.stringify([kind, r.sessionKey || '', r.title || '', what, r.detail || '', r.cwd || '', r.host || '']);
+    // The hash is of the change itself, with the values the text hides.
+    const same = r.proposalHash ? `${kind}:${r.sessionKey || ''}:${r.proposalHash}` : JSON.stringify([kind, r.sessionKey || '', r.title || '', what, r.detail || '', r.cwd || '', r.host || '']);
     const until = this.again.get(same);
     this.again.delete(same);
     if (until > Date.now()) {
@@ -89,9 +123,10 @@ export class Approvals {
     const entry = { id: p.id, kind, same, late: false, whole: what.length <= SHOWN };
     this.asked.set(p.id, entry);
     for (const [id, a] of this.asked) if (a.late && a.same === same) this.drop(id);      // asked again: one card is enough
+    const [change, text] = changeText(what);
     const title = kind === 'exec' ? 'Let the assistant run this command?' : kind === 'plugin' ? String(r.title || 'Allow this action?').slice(0, LIMITS.title)
-      : 'Let the assistant change its settings?';
-    const detail = [what, kind === 'plugin' && r.detail, kind === 'exec' && r.cwd && `In ${r.cwd}`].filter(Boolean).join('\n\n');
+      : change;
+    const detail = [kind === 'system-agent' ? text : what, kind === 'plugin' && r.detail, kind === 'exec' && r.cwd && `In ${r.cwd}`].filter(Boolean).join('\n\n');
     const always = (r.allowedDecisions || []).includes('allow-always');
     const buttons = [YES, ...(always ? [ALWAYS] : []), NO];
     const long = detail.length > LIMITS.text;
@@ -103,17 +138,16 @@ export class Approvals {
         expiresAt: Math.floor(Date.now() / 1000) + LATE_S, actions: buttons, card });
     } catch (e) { this.asked.delete(p.id); throw e; }
     const { item, created } = made;
-    Object.assign(entry, { item: item.id, title, until: Date.now() + LATE_S * 1000 });
-    entry.timer = setTimeout(() => this.expire(p.id), p.expiresAtMs - Date.now());
-    entry.timer.unref?.();
+    Object.assign(entry, { item: item.id, title, expires: p.expiresAtMs, until: Date.now() + LATE_S * 1000 });
+    this.wait(entry);
     if (!created) return;
     // In the chat that asked; from anywhere else (Telegram, a scheduled job) the item gets a chat of its own on his tap.
     let chat = null;
     try { chat = this.cards.chatForSession(r.sessionKey); } catch { /* not an app chat */ }
     if (chat?.user_id === 1 && chat.origin === 'app') {
       this.inbox.setChat(1, item.id, chat.id);
-      const text = long ? `${title}\n\n\`\`\`\n${shown.replaceAll('`', 'ˋ')}\n\`\`\`` : title;
-      const m = this.store.addMessage(chat.id, { role: 'assistant', text });
+      const words = long ? `${title}\n\n\`\`\`\n${shown.replaceAll('`', 'ˋ')}\n\`\`\`` : title;
+      const m = this.store.addMessage(chat.id, { role: 'assistant', text: words });
       this.cards.attachToMessage(chat, m.id, card, item.id);
       this.bridge.emitChat(this.store.chatById(chat.id));
     }
@@ -127,9 +161,7 @@ export class Approvals {
     if (!a || a.late) return;
     if (!a.whole || !this.cardOf(a.item)) return this.drop(id);
     a.late = true;
-    clearTimeout(a.timer);
-    a.timer = setTimeout(() => this.drop(id), a.until - Date.now());
-    a.timer.unref?.();
+    this.wait(a);
   }
 
   /** Decided (here or in another client) or cancelled: the buttons stop. Without a decision it is OpenClaw's time limit: not an answer. */
@@ -143,8 +175,7 @@ export class Approvals {
   drop (id) {
     const a = this.asked.get(id);
     if (!a) return;
-    clearTimeout(a.timer);
-    this.asked.delete(id);
+    this.forget(a);
     this.retire(a.item);
   }
 
@@ -206,8 +237,7 @@ export class Approvals {
   }
 
   async decideAsked (ask, option, device, chatId) {
-    this.asked.delete(ask.id);
-    clearTimeout(ask.timer);
+    this.forget(ask);
     try { this.inbox.dismiss(1, ask.item); } catch { /* gone already */ }
     this.log(`approvals: ${ask.kind} ${ask.id} ${option}${ask.late ? ' late' : ''} device=${device.id}`);
     if (ask.late) return;

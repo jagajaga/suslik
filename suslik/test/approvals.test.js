@@ -9,7 +9,7 @@ import { Bridge } from '../src/bridge.js';
 import { Cards, normalizeCard } from '../src/cards.js';
 import { Inbox } from '../src/inbox.js';
 import { Secrets } from '../src/secrets.js';
-import { Approvals, askTitle } from '../src/approvals.js';
+import { Approvals, askTitle, changeText } from '../src/approvals.js';
 import { buildServer, buildBotServer, botNotify } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -195,4 +195,36 @@ test('answered in another client, or a reconnect that no longer lists it: the bu
   await s.cards.approvals.sync();
   assert.equal(s.card().state, 'replaced');
   assert.equal((await s.tap('approve')).statusCode, 409);
+});
+
+test('a request that ran out survives a restart of this server, and still takes his Approve', async () => {
+  const s = await openclaw();
+  s.ask('system-agent:1');
+  await until(() => s.pushed.length === 1);
+  const old = s.cards.approvals;
+  s.oc.push('openclaw.approval.resolved', { id: 'system-agent:1', decision: null });
+  s.cards.approvals = new Approvals({ ...old, asked: undefined });
+  s.cards.approvals.listen(s.oc);
+  await s.cards.approvals.sync();
+  assert.equal(s.card().state, 'open');
+  assert.equal((await s.tap('approve')).statusCode, 200);
+  await until(() => sends(s.oc) === 1);
+});
+
+test('the same words with another value behind them are asked again', async () => {
+  const s = await openclaw({ proposalHash: 'a'.repeat(64) });
+  s.ask('system-agent:1');
+  await until(() => s.pushed.length === 1);
+  s.oc.push('openclaw.approval.resolved', { id: 'system-agent:1', decision: null });
+  await s.tap('approve');
+  s.oc.push('openclaw.approval.requested', { id: 'system-agent:2', expiresAtMs: Date.now() + 600_000, request: { title: 'OpenClaw change',
+    description: 'Set mcp.servers.dropbox to https://mcp.example.com/mcp', sessionKey: 'agent:main:drive', proposalHash: 'b'.repeat(64) } });
+  await until(() => s.pushed.length === 2);
+  assert.equal(s.resolved().length, 0);
+});
+
+test('a new MCP server is asked by its name, without the policy paragraph', () => {
+  assert.deepEqual(changeText('set config mcp.servers.dropbox to "<redacted>"\n\nAutomatic changes need tools.openclaw.autoApproveChanges.'),
+    ['Connect Dropbox?', 'set config mcp.servers.dropbox to "<redacted>"']);
+  assert.deepEqual(changeText('set config x to 1'), ['Let the assistant change its settings?', 'set config x to 1']);
 });
