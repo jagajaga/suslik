@@ -1105,13 +1105,28 @@ def clear_restore_dir() -> None:
     shutil.rmtree(RESTORE_DIR, ignore_errors=True)
 
 
+# Copies the watermarks to $1 one entry at a time; "left out <name>" for a hidden one that does not copy.
+FEEDER_COPY = '''cd /feeder-state && for f in .[!.]* *; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if cp -R "$f" "$1/"; then continue; fi
+  case "$f" in .*) rm -rf "$1/$f"; echo "left out $f" ;; *) exit 1 ;; esac
+done'''
+
+
 def stage_feeder_state(out_dir: str) -> None:
     """Feeder watermarks live in a root-owned docker volume; copy them out as uid 1000."""
     if os.path.isdir(out_dir):
         shutil.rmtree(out_dir)
     os.makedirs(out_dir)
     if HARDENED:        # the backup service mounts the volume read-only at /feeder-state
-        run(in_stack("backup", "cp", "-R", "/feeder-state/.", out_dir + "/"), timeout=300)
+        # A hidden entry is somebody's scratch, no watermark: one only root could read stopped every backup from
+        # 2026-12-24 to 12-27. It is left out with a line; a watermark that does not read still fails the run.
+        r = run(in_stack("backup", "sh", "-c", FEEDER_COPY, "sh", out_dir), capture=True, check=False, timeout=300)
+        if r.returncode != 0:
+            raise RuntimeError(f"the feeder state was not copied: {(r.stderr or '').strip()[-300:]}")
+        for line in (r.stdout or "").splitlines():
+            if line.startswith("left out "):
+                log(f"feeder state: {line}: it cannot be read")
         return
     run(["docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
          "-v", f"{FEEDER_STATE_VOLUME}:/s:ro", "-v", f"{out_dir}:/d", "alpine:3",

@@ -4,6 +4,8 @@ manifest verification, restore-sample checks. No restic, docker or network."""
 import json
 from pathlib import Path
 import os
+import subprocess
+import shutil
 import sqlite3
 import sys
 
@@ -186,15 +188,45 @@ def test_hardened_layout_backs_up_the_three_directories_and_writes_only_under_ba
 def test_hardened_tools_run_in_the_stacks_own_containers(tmp_path, monkeypatch):
     h, root, _vault, data = _hardened(tmp_path, monkeypatch)
     seen = []
-    monkeypatch.setattr(h, "run", lambda cmd, **kw: seen.append(cmd))
+    monkeypatch.setattr(h, "run", lambda cmd, **kw: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""))
     h.restic(["snapshots"])
     h.rclone(["mkdir", "x:y"])
     h.stage_feeder_state(str(tmp_path / "fs"))
     stack = f"{root}/scripts/stack"
     pre = [stack, "run", "--rm", "-T", "-e", f"RESTIC_REPOSITORY=rclone:{data}/backups/repo/restic", "backup"]
     assert seen == [[*pre, "restic", "snapshots"], [*pre, "rclone", "mkdir", "x:y"],
-                    [*pre, "cp", "-R", "/feeder-state/.", f"{tmp_path}/fs/"]]
+                    [*pre, "sh", "-c", h.FEEDER_COPY, "sh", f"{tmp_path}/fs"]]
     assert not any(part in ("docker", "systemctl") for cmd in seen for part in cmd)
+
+
+def test_scratch_that_cannot_be_read_never_stops_the_backup_and_a_watermark_does(tmp_path, monkeypatch, capsys):
+    """2026-12-24 to 12-27: one private folder left in the feeder state failed four nights' backups."""
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    state, bin_ = tmp_path / "state", tmp_path / "bin"
+    (state / ".scratch").mkdir(parents=True)
+    (state / ".kept").write_text("k")
+    (state / "feeder-state.json").write_text("{}")
+    bin_.mkdir()
+    real = shutil.which("cp")
+    # tests may run as root, whom no mode stops: a cp that refuses what $UNREADABLE names
+    (bin_ / "cp").write_text(f'#!/bin/sh\n[ "$2" != "$UNREADABLE" ] || {{ echo "cp: $2: Permission denied" >&2; exit 1; }}\nexec {real} "$@"\n')
+    (bin_ / "cp").chmod(0o755)
+    unreadable = [".scratch"]
+
+    def run(cmd, **kw):
+        i = cmd.index("sh")
+        script = cmd[i + 2].replace("/feeder-state", str(state))
+        return subprocess.run(["sh", "-c", script, *cmd[i + 3:]], capture_output=True, text=True,
+                              env={"PATH": f"{bin_}:{os.environ['PATH']}", "UNREADABLE": unreadable[0]})
+    monkeypatch.setattr(h, "run", run)
+    out = tmp_path / "out"
+    h.stage_feeder_state(str(out))
+    assert sorted(os.listdir(out)) == [".kept", "feeder-state.json"]
+    assert "left out .scratch" in capsys.readouterr().out
+    unreadable[0] = "feeder-state.json"
+    import pytest
+    with pytest.raises(RuntimeError, match="feeder state was not copied: .*Permission denied"):
+        h.stage_feeder_state(str(out))
 
 
 def test_hardened_graph_backup_is_the_online_memgraph_snapshot(tmp_path, monkeypatch):
