@@ -29,6 +29,7 @@ const DONE_WAIT_MS = 20 * 60_000;       // a change can rebuild an image
 
 const ASKERS = ['openclaw', 'exec', 'plugin'];                   // <asker>.approval.requested / .resolved / .list
 const kindOf = (asker) => (asker === 'openclaw' ? 'system-agent' : asker);      // what approval.resolve calls it
+const SYNC_MS = 5_000;                  // and what waits is read as well: a missed event must not cost him the request
 const LATE_S = 24 * 3600;               // how long an Approve still counts after OpenClaw stopped waiting
 const AGAIN_MS = 15 * 60_000;           // how long the assistant has to ask the same again
 const SHOWN = 12_000;                   // longer than this is not shown whole, so it is never allowed later
@@ -76,7 +77,14 @@ export class Approvals {
       if (rest === 'approval.requested') this.ask(kindOf(prefix), p).catch(failed);
       else if (rest === 'approval.resolved') this.gone(p.id, p.decision);
     });
-    oc.on('ready', () => this.sync().catch(failed));
+    let busy = false, last = '';
+    const sync = async () => {
+      if (busy || !oc.ready) return;
+      busy = true;
+      try { await this.sync(); last = ''; } catch (e) { if (e.message !== last) failed(e); last = e.message; } finally { busy = false; }
+    };
+    oc.on('ready', sync);
+    setInterval(sync, SYNC_MS).unref();
   }
 
   /** Keep a request, with its next time limit: OpenClaw's, then ours. */
@@ -95,12 +103,13 @@ export class Approvals {
   }
 
   async sync () {
+    const known = [...this.asked.values()].filter((a) => !a.late);        // asked while we read is not gone
     const now = new Set();
     for (const prefix of ASKERS) {
       const rows = await this.oc.request(`${prefix}.approval.list`, {});
       for (const p of Array.isArray(rows) ? rows : []) { now.add(p.id); await this.ask(kindOf(prefix), p); }
     }
-    for (const [id, a] of this.asked) if (!a.late && !now.has(id)) this.gone(id, a.expires > Date.now() ? undefined : null);
+    for (const a of known) if (!now.has(a.id)) this.gone(a.id, a.expires > Date.now() ? undefined : null);
     // Asked before this server started, and no longer waiting: its buttons would do nothing.
     const mine = new Set([...this.asked.values()].map((a) => a.item));
     for (const { id } of this.inbox.db.prepare(`SELECT id FROM inbox WHERE user_id = 1 AND dedupe_key LIKE '${KEY}oc:%' AND dismissed_at IS NULL`).all()) if (!mine.has(id)) this.retire(id);
