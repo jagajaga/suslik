@@ -68,6 +68,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/ai_control.py", "Control.request"): "accepted actions in an authenticated control session",
     ("suslik/assets/ai-control.js", "show"): "account page section ids",
     ("suslik/assets/ai-control.js", "editCircle"): "boolean fields in the saved account rotation rule",
+    ("suslik/src/approvals.js", "serverOf.plain"): "OpenClaw's config field names of an MCP server that runs a program",
     ("suslik/src/ai-control.js", "modes"): "global account mode ids shared with scripts/ai_switch.py",
     ("suslik/src/ai-control.js", "registerAiControl"): "public operations on the owner socket, excludes ticket issuance",
     ("suslik/assets/ai-control.js", "names"): "account mode ids mapped to labels on the owner page",

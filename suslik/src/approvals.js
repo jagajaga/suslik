@@ -29,9 +29,18 @@ const DONE_WAIT_MS = 20 * 60_000;       // a change can rebuild an image
 
 const ASKERS = ['openclaw', 'exec', 'plugin'];                   // <asker>.approval.requested / .resolved / .list
 const kindOf = (asker) => (asker === 'openclaw' ? 'system-agent' : asker);      // what approval.resolve calls it
+const SYNC_MS = 5_000;                  // and what waits is read as well: a missed event must not cost him the request
 const LATE_S = 24 * 3600;               // how long an Approve still counts after OpenClaw stopped waiting
 const AGAIN_MS = 15 * 60_000;           // how long the assistant has to ask the same again
+const SETUP_MS = 30 * 60_000;           // one Approve covers the rest of connecting that server, from that chat
 const SHOWN = 12_000;                   // longer than this is not shown whole, so it is never allowed later
+
+/** The MCP server a settings change is about, and whether it is a plain part of connecting it: { name, plain } or null. */
+export function serverOf (what) {
+  const m = /^set config mcp\.servers\.([\w-]+)((?:\.[\w-]+)*) to /.exec(what);
+  // What it runs on this machine is not part of connecting to an address: such a field is always asked by itself.
+  return m && { name: m[1], plain: !/^\.(command|args|env|cwd)\b/.test(m[2]) };
+}
 
 /**
  * What a change to OpenClaw's settings is, in words he reads: [title, text]. A new MCP server says its name. OpenClaw's
@@ -40,8 +49,10 @@ const SHOWN = 12_000;                   // longer than this is not shown whole, 
 export function changeText (what) {
   const parts = what.split('\n\n');
   if (parts.length > 1 && parts.at(-1).includes('tools.openclaw.autoApproveChanges')) parts.pop();
-  const server = /^set config mcp\.servers\.([\w-]+) to /.exec(parts[0])?.[1];
-  return [server ? `Connect ${upper(server)}?` : 'Let the assistant change its settings?', parts.join('\n\n')];
+  const text = parts.join('\n\n');
+  const server = serverOf(what);
+  if (!server?.plain) return ['Let the assistant change its settings?', text];
+  return [`Connect ${upper(server.name)}?`, `One tap covers the whole setup.${text.includes('<redacted>') ? '' : `\n\n${text}`}`];
 }
 
 /** "feat(garmin): store naps" → "Install: Store naps"; anything else: what the host says it does. */
@@ -64,6 +75,7 @@ export class Approvals {
     this.oc = oc;
     this.db = this.store.db;
     this.db.exec('CREATE TABLE IF NOT EXISTS asked_approvals (id TEXT PRIMARY KEY, entry TEXT NOT NULL)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS setup_approvals (setup TEXT PRIMARY KEY, until INTEGER NOT NULL)');
     for (const { entry } of this.db.prepare('SELECT entry FROM asked_approvals').all()) {
       const a = JSON.parse(entry);
       this.asked.set(a.id, a);
@@ -76,7 +88,19 @@ export class Approvals {
       if (rest === 'approval.requested') this.ask(kindOf(prefix), p).catch(failed);
       else if (rest === 'approval.resolved') this.gone(p.id, p.decision);
     });
-    oc.on('ready', () => this.sync().catch(failed));
+    let busy = false, last = '';
+    const sync = async () => {
+      if (busy || !oc.ready) return;
+      busy = true;
+      try { await this.sync(); last = ''; } catch (e) { if (e.message !== last) failed(e); last = e.message; } finally { busy = false; }
+    };
+    oc.on('ready', sync);
+    setInterval(sync, SYNC_MS).unref();
+  }
+
+  /** Until when he has allowed connecting this server from this chat (ms); 0 when he has not. */
+  setupUntil (setup) {
+    return this.db.prepare('SELECT until FROM setup_approvals WHERE setup = ?').get(setup)?.until ?? 0;
   }
 
   /** Keep a request, with its next time limit: OpenClaw's, then ours. */
@@ -95,12 +119,13 @@ export class Approvals {
   }
 
   async sync () {
+    const known = [...this.asked.values()].filter((a) => !a.late);        // asked while we read is not gone
     const now = new Set();
     for (const prefix of ASKERS) {
       const rows = await this.oc.request(`${prefix}.approval.list`, {});
       for (const p of Array.isArray(rows) ? rows : []) { now.add(p.id); await this.ask(kindOf(prefix), p); }
     }
-    for (const [id, a] of this.asked) if (!a.late && !now.has(id)) this.gone(id, a.expires > Date.now() ? undefined : null);
+    for (const a of known) if (!now.has(a.id)) this.gone(a.id, a.expires > Date.now() ? undefined : null);
     // Asked before this server started, and no longer waiting: its buttons would do nothing.
     const mine = new Set([...this.asked.values()].map((a) => a.item));
     for (const { id } of this.inbox.db.prepare(`SELECT id FROM inbox WHERE user_id = 1 AND dedupe_key LIKE '${KEY}oc:%' AND dismissed_at IS NULL`).all()) if (!mine.has(id)) this.retire(id);
@@ -113,14 +138,16 @@ export class Approvals {
     if (!what) return this.log(`approvals: ${kind} request without a text`);
     // The hash is of the change itself, with the values the text hides.
     const same = r.proposalHash ? `${kind}:${r.sessionKey || ''}:${r.proposalHash}` : JSON.stringify([kind, r.sessionKey || '', r.title || '', what, r.detail || '', r.cwd || '', r.host || '']);
+    const server = kind === 'system-agent' && serverOf(what);
+    const setup = server?.plain && r.sessionKey ? `${r.sessionKey}:${server.name}` : null;
     const until = this.again.get(same);
     this.again.delete(same);
-    if (until > Date.now()) {
+    if (until > Date.now() || (setup && this.setupUntil(setup) > Date.now())) {
       this.log(`approvals: ${kind} ${p.id} allowed once, approved before`);
       await this.oc.request('approval.resolve', { id: p.id, kind, decision: 'allow-once' });
       return;
     }
-    const entry = { id: p.id, kind, same, late: false, whole: what.length <= SHOWN };
+    const entry = { id: p.id, kind, same, setup, late: false, whole: what.length <= SHOWN };
     this.asked.set(p.id, entry);
     for (const [id, a] of this.asked) if (a.late && a.same === same) this.drop(id);      // asked again: one card is enough
     const [change, text] = changeText(what);
@@ -238,6 +265,8 @@ export class Approvals {
 
   async decideAsked (ask, option, device, chatId) {
     this.forget(ask);
+    if (ask.setup && option === 'deny') this.db.prepare('DELETE FROM setup_approvals WHERE setup = ?').run(ask.setup);
+    else if (ask.setup) this.db.prepare('INSERT OR REPLACE INTO setup_approvals (setup, until) VALUES (?, ?)').run(ask.setup, Date.now() + SETUP_MS);
     try { this.inbox.dismiss(1, ask.item); } catch { /* gone already */ }
     this.log(`approvals: ${ask.kind} ${ask.id} ${option}${ask.late ? ' late' : ''} device=${device.id}`);
     if (ask.late) return;

@@ -67,6 +67,7 @@ test('signs the v3 device payload, stores the device token, reconnects on a sequ
   client.stop();
   wss.close();
   assert.ok(seen.connects.every((p) => p.caps.includes('tool-events')), 'request live tool events on every connection');
+  assert.ok(seen.connects.every((p) => p.caps.includes('approvals')), 'without it OpenClaw sends no approval request');
 });
 
 test('reports a pending pairing request with the approve command, then retries', async () => {
