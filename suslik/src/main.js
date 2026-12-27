@@ -36,6 +36,7 @@ import { PanelClient, Secrets } from './secrets.js';
 import { Connect, ConnectClient, LocalPanel, googleCallback, oauthCallback, connectorOp } from './connect.js';
 import { Connectors } from './connectors.js';
 import { Approvals } from './approvals.js';
+import { McpCheck } from './mcp-check.js';
 import { buildServer, buildInternalServer, buildBotServer, botNotify } from './server.js';
 import { OwnerZone } from './owner-zone.js';
 import { ApnsSender, FcmSender, PushService, loadApnsKey, loadServiceAccount } from './push.js';
@@ -177,7 +178,8 @@ bridge.personalAgents = new PersonalAgents({ db, bridge, cards, zone: () => owne
 const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, ownerZone, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
-cards.approvals = new Approvals({ secrets, inbox, cards, store, bridge, notify, deliver: deliverInbox, log });
+const mcpCheck = new McpCheck();
+cards.approvals = new Approvals({ secrets, inbox, cards, store, bridge, notify, deliver: deliverInbox, mcp: mcpCheck, log });
 cards.approvals.listen(oc);
 if (secrets.enabled) {
   let failed = '';
