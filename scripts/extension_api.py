@@ -101,6 +101,8 @@ class Context:
     backup_destination: Callable[[str, str | None], None] | None = None
     # the copies of the backup (scripts/copies_page.py): {copies, canAddCopy, copyKinds}, {} where not offered
     copies_summary: Callable[[], dict] = dict
+    # an add-on that signs in through rclone (scripts/cloud_signin.py CloudSignin); None where not offered
+    cloud: object | None = None
 
 
 # why a scheduled run did not succeed, by the scheduler's word for it, in the owner's words (the log has the rest)
@@ -139,7 +141,9 @@ def own_switch(d: dict) -> bool:
 
 
 def auths(d: dict) -> list[dict]:
-    """Its ways in: its `auth`, or, without one, its keys (one keys way) when it declares any."""
+    """Its ways in: its `auth`, or, without one, rclone's own client or its keys (one way each) when it declares any."""
+    if d.get("rclone"):
+        return [{"kind": "oauth2", "client": "rclone", **d["rclone"]}]
     return d.get("auth") or ([{"kind": "keys"}] if d.get("keys") else [])
 
 
@@ -190,8 +194,8 @@ def way_of(d: dict, a: dict) -> dict:
     if a["kind"] == "keys":
         out["keys"] = list(d.get("keys", []))
     elif a["kind"] == "oauth2":
-        if a.get("client") == "owner":
-            out["client"] = "owner"
+        if a.get("client"):
+            out["client"] = a["client"]
         if (a.get("setup") or {}).get("checks"):
             out["checks"] = [{"name": c["name"], "label": c["label"]} for c in a["setup"]["checks"]]
     elif a["kind"] == "embedded-web":
@@ -338,6 +342,9 @@ class ExtensionApi:
             detail = EMPTY_DETAIL[state]
         if state in ("connected", "running") and on and missing and own_switch(d):
             state, detail = "needs_keys", "Needs: " + ", ".join(labels.get(k, "key") for k in missing)
+        cloud = None if blank else self._cloud(d)
+        if cloud:
+            on, state, detail, login, accounts = cloud["on"], cloud["state"], cloud["detail"], cloud["login"], cloud["accounts"]
         ways = [way_of(d, a) for a in auths(d)]
         runs = [self._run_view(d, run, jobs) for run in d.get("runs", [])]
         actions = []
@@ -350,6 +357,8 @@ class ExtensionApi:
             actions.append("on")
         if on:
             actions += [f"{x['role']}-now" for x in runs if x["role"] and x["role"] != "signin"]
+        if cloud:
+            actions = cloud["actions"]
         settings = self.ctx.settings()
         said = {"reads": d["reads"]} if d.get("reads") else {}         # only what its description says
         link = (row or {}).get("link") or d.get("link")                # a link the row builds (the account view of a
@@ -369,6 +378,9 @@ class ExtensionApi:
                           "value": "" if blank else str(settings.get(s["key"], s.get("default", "")))} for s in d.get("settings", [])],
             "actions": actions,
         }
+
+    def _cloud(self, d: dict) -> dict | None:
+        return self.ctx.cloud.view(d) if self.ctx.cloud is not None and self.ctx.cloud.handles(d) else None
 
     def _memory(self, d: dict, row: dict | None, blank: bool = False) -> dict | None:
         if blank:
@@ -553,7 +565,9 @@ class ExtensionApi:
         cid = d["id"]
         if not isinstance(on, bool):
             raise Refused(400, "bad_request", "on is true or false.")
-        if d["place"] == "custom":
+        if self.ctx.cloud is not None and self.ctx.cloud.handles(d):
+            self.ctx.cloud.switch(d, on)
+        elif d["place"] == "custom":
             if on:
                 raise Refused(400, "signed_required",
                               "Turning one of your own connectors on is a signed change: confirm it on this device (connector.on)")
@@ -610,7 +624,7 @@ class ExtensionApi:
             if way:
                 raise Refused(400, "bad_request", f"{d['title']} has no such way in.")
             return HANDLERS["none"](self, d, {"kind": "none"})
-        return HANDLERS[a["kind"]](self, d, a)
+        return (RcloneSignIn if a.get("client") == "rclone" else HANDLERS[a["kind"]])(self, d, a)
 
     def signin_start(self, cid: str, body) -> dict:
         b = body if isinstance(body, dict) else {}
@@ -639,7 +653,7 @@ class ExtensionApi:
         if not isinstance(values, dict) or not all(isinstance(v, str) and len(v) <= VALUE_MAX for v in values.values()):
             raise Refused(400, "bad_request", "Each answer is sent as text.")
         d = self._find(self.reg.catalogue(), cid)
-        handler = next((h for h in (self._handler(d, a["kind"]) for a in d.get("auth", [])) if h.waiting()), None)
+        handler = next((h for h in (self._handler(d, a["kind"]) for a in auths(d)) if h.waiting()), None)
         if handler is None:
             raise Refused(409, "wrong_state", "No sign-in is waiting for anything.")
         handler.input(values)
@@ -647,7 +661,7 @@ class ExtensionApi:
 
     def signin_cancel(self, cid: str) -> dict:
         d = self._find(self.reg.catalogue(), cid)
-        for a in d.get("auth", []):
+        for a in auths(d):
             self._handler(d, a["kind"]).cancel()
         return self.signin(cid)
 
@@ -823,6 +837,32 @@ class OAuth2SignIn(SignIn):
             self.more.disconnect(self.cid, label)
         else:
             self.api.reg.disconnect(self.cid)
+
+
+class RcloneSignIn(SignIn):
+    """rclone's own client: the app takes the provider's answer on his device and sends it as the sign-in's input."""
+    kind = "oauth2"
+
+    @property
+    def cloud(self):
+        if self.api.ctx.cloud is None:
+            raise NotYet("This sign-in")
+        return self.api.ctx.cloud
+
+    def start(self, values, label, body):
+        self.cloud.start(self.d)
+
+    def waiting(self):
+        return self.api.ctx.cloud is not None and self.cloud.waiting(self.cid)
+
+    def input(self, values):
+        self.cloud.input(self.d, values)
+
+    def cancel(self):
+        self.cloud.cancel(self.cid)
+
+    def remove(self, label):
+        self.cloud.remove(self.d)
 
 
 class DeviceLinkSignIn(SignIn):

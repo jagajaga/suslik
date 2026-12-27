@@ -53,6 +53,9 @@ def main(argv: list[str]) -> int:
     print("Connectors:")
     for c in r.get("connectors") or []:
         print(f"- {c['title']}: {'on' if c.get('on') else 'off'}")
+    print("Ready in Suslik (send him the link, he turns it on or signs in there):")
+    for o in r.get("offered") or []:
+        print(f"- {o['title']}: {'on' if o.get('on') else 'off'}. {o.get('detail') or o.get('blurb') or ''} [{o['title']}]({o['link']})")
     print("The server is signed in to (for its own work; you have no access yet):")
     for a in r.get("signedIn") or []:
         print(f"- {a['title']}, used for {a['usedFor']}")

@@ -801,8 +801,21 @@ def cmd_copy_signin(cid: str) -> int:
     if not kind or kind["signin"] != "rclone" or rec.get("state") != "new":
         log("no copy that is waiting for a sign-in")
         return 1
-    box = os.path.join(backup_copies.config_dir(DATA_DIR), backup_copies.CONF_DIR, f"{cid}.signin")
-    name = f"{PROJECT}-copy-signin-{cid}"
+    return start_signin(f"copy-signin-{cid}", os.path.join(backup_copies.config_dir(DATA_DIR), backup_copies.CONF_DIR, f"{cid}.signin"), kind)
+
+
+def cmd_cloud_signin(place: str, backend: str) -> int:
+    """The same for an add-on that reads a storage service (scripts/cloud_signin.py): no copy, only its sign-in."""
+    kind = backup_copies.KINDS.get(backend)
+    box = os.path.join(backup_copies.config_dir(DATA_DIR), backup_copies.CLOUD_DIR, place)
+    if not kind or kind["signin"] != "rclone" or "/" in place or not os.path.isdir(box):
+        log("no sign-in of that name is waiting")
+        return 1
+    return start_signin(f"cloud-signin-{place}", box, kind)
+
+
+def start_signin(name: str, box: str, kind: dict) -> int:
+    name = f"{PROJECT}-{name}"
     run(["docker", "rm", "-f", name], check=False, capture=True, timeout=60)
     script = backup_copies.signin_script(REPO_DIR)
     argv = in_stack("backup", "sh", script, box, kind["backend"], *kind["flags"], detach_as=name)
@@ -1603,6 +1616,8 @@ def main(argv: list[str]) -> int:
         return cmd_copy(argv[1])
     if cmd == "copy-signin" and len(argv) == 2:
         return cmd_copy_signin(argv[1])
+    if cmd == "cloud-signin" and len(argv) == 3:
+        return cmd_cloud_signin(argv[1], argv[2])
     if cmd == "copy-check" and len(argv) == 2:
         return cmd_copy_check(argv[1])
     if cmd == "restic":

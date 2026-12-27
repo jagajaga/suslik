@@ -243,6 +243,13 @@ export class Connectors {
       .map((a) => ({ title: text(a.title, 60), usedFor: text(a.usedFor, 120) }));
   }
 
+  /** The connections Suslik has ready for him, with what each says now and the link that opens it in the apps. */
+  async offered () {
+    const s = await this.client.call('GET', '/v1/state');
+    return (Array.isArray(s.extensions) ? s.extensions : []).filter((e) => e?.source === 'builtin' && /^[a-z][a-z0-9-]{1,23}$/.test(String(e.id)))
+      .slice(0, 40).map((e) => ({ title: text(e.title, 60), blurb: text(e.blurb, 200), on: e.on === true, detail: text(e.detail, 300), link: `suslik://settings/ext-${e.id}` }));
+  }
+
   async one (id) {
     const c = (await this.entries()).find((x) => x.id === id);
     if (!c) throw new ConnectError(404, 'unknown', 'No such connector');
@@ -400,7 +407,7 @@ export function registerBotConnectors (app, connectors, post, mcp = null) {
   }));
   app.get('/internal/connectors/proposals/:id', (req) => gate(() => connectors.proposalState(req.params.id)));
   // Asked before the assistant offers a new connection (openclaw/skills/mcp-oauth-connect): what is there, and whether a service lets Suslik in.
-  app.get('/internal/connections', () => gate(async () => ({ connectors: await connectors.brief(), signedIn: await connectors.signedIn() })));
+  app.get('/internal/connections', () => gate(async () => ({ connectors: await connectors.brief(), signedIn: await connectors.signedIn(), offered: await connectors.offered() })));
   app.post('/internal/connections/check', async (req) => {
     const url = String(req.body?.url ?? '');
     if (!/^https:\/\/[^\s]{1,500}$/.test(url)) throw new ConnectError(400, 'bad_request', 'url must be an https address');

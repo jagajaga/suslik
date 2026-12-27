@@ -59,6 +59,11 @@
         {"$ref": "#/$defs/authKeys"}, {"$ref": "#/$defs/authDeviceLink"}, {"$ref": "#/$defs/authEmbeddedWeb"}
       ]}
     },
+    "rclone": {"x-catalog": true,
+      "description": "Catalog only: signs in to a storage service with rclone's own client, instead of auth: the app takes the answer on the owner's device (scripts/cloud_signin.py). The module and the service in the stack have the add-on's id.",
+      "type": "object", "additionalProperties": false, "required": ["backend", "label"],
+      "properties": {"backend": {"description": "rclone's name of the service.", "$ref": "#/$defs/name"}, "label": {"$ref": "#/$defs/label"}, "steps": {"$ref": "#/$defs/steps"}}
+    },
     "fetch": {"x-engine": true, "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/fetch"}},
     "episodes": {"x-engine": true, "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/episode"}},
     "facts": {"x-engine": true, "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/fact"}},

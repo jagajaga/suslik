@@ -425,6 +425,12 @@ class Catalogue:
         return owner
 
 
+def _cloud_dir(catalog: str | os.PathLike | None) -> str | None:
+    """connectors/cloud, beside the catalog's folder; None when it is not there."""
+    path = os.path.join(os.path.dirname(str(catalog)), "cloud") if catalog else ""
+    return path if os.path.isdir(path) and path != str(catalog) else None
+
+
 def catalogue(roots: Roots) -> Catalogue:
     """The four directories, each read in its own place (definition.load's `place`). An id is one thing: one that
     is already taken (the platform's first, then the destinations', the catalog's and his own) is left out."""
@@ -439,6 +445,9 @@ def catalogue(roots: Roots) -> Catalogue:
     for place, found in (("platform", _load_dir(roots.platform, "platform", refused, refusals, paths)),
                          ("destination", _load_dir(roots.destinations, "destination", refused, refusals, paths)),
                          ("catalog", _load_dir(roots.catalog, "catalog", refused, refusals, paths)),
+                         # storage services signed in to through rclone: a folder of their own, because code from before
+                         # them stops at a description without auth and keys while an update is half done
+                         ("catalog", _load_dir(_cloud_dir(roots.catalog), "catalog", refused, refusals, paths)),
                          ("custom", custom)):
         for d in found:
             if d["id"] in seen:
@@ -471,6 +480,8 @@ def catalog_view(catalog_dir: str | os.PathLike) -> list[dict]:
     steps, facets, auth, keys?, link?}. Everything but kind keys is a form (it takes what the owner types)."""
     out = []
     for d in catalog_specs(catalog_dir):
+        if d.get("rclone"):
+            continue                    # scripts/cloud_signin.py signs it in: among the add-ons only
         steps = d.get("steps") or next((a["steps"] for a in d.get("auth", []) if a.get("steps")), [])
         c = {"id": d["id"], "title": d["title"], "kind": "keys" if d.get("kind") == "keys" else "form",
              "multiple": bool(d.get("multiple", False)), "blurb": d["blurb"], "reads": d.get("reads", ""), "steps": list(steps),

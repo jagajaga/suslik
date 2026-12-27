@@ -744,6 +744,11 @@ MODULES: dict[str, dict] = {
         "next": "Sign in from the Suslik app: Settings ▸ Connections ▸ Add a Connector ▸ Garmin "
                 "(docs/modules/garmin.md). The login stays with the sync job; the assistant reads only the data",
     },
+    "dropbox-files": {
+        "what": "your Dropbox for the assistant, read only",
+        "secrets": [], "requires": [],
+        "next": "Sign in from the Suslik app: Settings ▸ Connections ▸ Dropbox (docs/modules/dropbox-files.md)",
+    },
     "tailnet": {
         "what": "route the assistant's browser through a Tailscale exit node",
         "secrets": [], "requires": [],
@@ -819,6 +824,8 @@ STATES: dict[str, tuple[str, str]] = {
                                  "encrypted media and the vault are proven from a synthetic backup"),
     "gmail": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
     "calendar": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
+    "dropbox-files": ("experimental", "never run by the test: it needs a Dropbox account. The sign-in and the service are tested "
+                                      "with a stand-in for Dropbox"),
     "tailnet": ("experimental", "never run by the test: it needs a tailnet"),
     "garmin": ("experimental", "never run by the test: it needs a Garmin account. The sign-in and the job are tested "
                                "with a stand-in for Garmin"),

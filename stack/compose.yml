@@ -20,6 +20,7 @@
 #                        /setup/*), setup-status; scripts/stack adds it with `suslik` when
 #                        SUSLIK_PUBLIC_NAME is set
 #   tailnet              ts-openclaw (browser egress through a Tailscale exit node)
+#   dropbox-files        dropbox-files (the owner's Dropbox for the assistant, read only)
 #   google               google-actions (calendar events and mail drafts for the assistant);
 #                        scripts/stack adds it when `gmail` or `calendar` is in MODULES
 #   embedder             embedder (voyage-4-nano on the CPU, the graph's only embedder); scripts/stack
@@ -1001,7 +1002,45 @@ services:
       mcp:
         aliases:
           - slack-mcp-proxy
+      modules: {}             # dropbox-files, and the owner's own modules
       egress: {}
+
+  # ── dropbox: the owner's Dropbox for the assistant, read only ─────────────────────
+  # An MCP server with no tool that writes (stack/dropbox/server.py), in the backup's image for its rclone. The sign-in
+  # is a file the connector wrote (scripts/cloud_signin.py). The assistant reaches it through connectors-proxy, which adds
+  # its key: the owner's own modules are on `modules` too.
+  dropbox-files:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/backup:${IMAGE_TAG:-latest}
+    profiles: ["dropbox-files"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+    volumes:
+      - ./stack/dropbox:/app:ro
+      - ${DATA_DIR}/home/.local/state/suslik/cloud/dropbox-files:/run/cloud:ro
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 128
+    networks:
+      modules:
+        aliases:
+          - dropbox-files.modules
+      egress: {}
+    command: ["python3", "/app/server.py"]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8000"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────
   ts-openclaw:

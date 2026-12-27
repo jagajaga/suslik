@@ -1,0 +1,15 @@
+{
+  "id": "dropbox-files",
+  "version": 1,
+  "order": 15,
+  "title": "Dropbox",
+  "blurb": "The assistant finds and reads your Dropbox folders and files.",
+  "reads": "Reads the folders and files in your Dropbox; it has no way to change or delete anything there.",
+  "icon": {"sf": "shippingbox", "material": "folder_open"},
+  "tools": {"service": "dropbox-files", "kind": "mcp"},
+  "rclone": {
+    "backend": "dropbox",
+    "label": "Sign in to Dropbox",
+    "steps": ["Dropbox asks you to allow rclone, the tool Suslik reads files with. Allow it, and you are done."]
+  }
+}

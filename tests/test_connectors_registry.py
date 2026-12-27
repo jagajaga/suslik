@@ -89,8 +89,8 @@ def approve_scale(p, title="Scale", secret=TOKEN):
 
 
 # ── the catalog ──────────────────────────────────────────────────────────────────────────────────
-def test_the_catalog_lists_five_in_a_stable_order_from_definitions(parts):
-    assert [d["id"] for d in parts.reg.catalog()] == ["slack", "garmin", "fireflies", "flights", "oura"]
+def test_the_catalog_lists_them_in_a_stable_order_from_definitions(parts):
+    assert [d["id"] for d in parts.reg.catalog()] == ["slack", "dropbox-files", "garmin", "fireflies", "flights", "oura"]
     assert [d["id"] for d in parts.reg.catalog()] == [d["id"] for d in parts.reg.catalog()]
     assert [c["id"] for c in R.catalog_view(CATALOG)] == ["slack", "garmin", "fireflies", "flights", "oura"]
 

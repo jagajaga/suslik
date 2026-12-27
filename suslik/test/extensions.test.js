@@ -109,6 +109,11 @@ function fakeConnector ({ withExtensions = true } = {}) {
     const [, id, rest = ''] = m;
     if (id === 'nope') return json(404, { error: 'No such extension', code: 'unknown' });
     if (rest === '/signin' && body?.way === 'device-link') return json(501, { error: 'Linking as a device is not built yet', code: 'not_enabled' });
+    if (id === 'files' && opts.method === 'GET') return json(200, sample({ id, signin: { ways: [{ kind: 'oauth2', client: 'rclone', label: 'Sign in', steps: [], fields: [] }], login: null } }));
+    if (id === 'files' && rest === '/signin') {
+      return json(200, sample({ id, state: 'connecting', signin: { ways: [], login: { kind: 'oauth2', state: 'open_url', detail: 'Allow it', fields: [], url: 'https://www.dropbox.com/oauth2/authorize?state=x',
+        catch: ['http://localhost:53682/', 'https://evil.example/'], input: { name: 'redirect', label: 'The address', secret: true } } } }));
+    }
     if (rest === '/signin' && opts.method === 'GET' && id === 'linker') return json(200, { ways: [], login: { ...LOGINS.valid[2], secret: 'leak' } });
     if (rest === '/signin' && opts.method === 'GET') return json(200, { ways: sample().signin.ways, login: { kind: 'form', state: 'input', detail: 'Enter the code', fields: [], secret: 'leak' } });
     if (rest.startsWith('/run/')) return json(200, { ok: true, job: 'telegram-backup', path: '/home/example', ...QUEUED });
@@ -324,6 +329,17 @@ test('bad requests stop here; the connector\'s refusals come back as they are', 
   const none = await setup({ callback: '' });
   r = await none.call('POST', '/api/v1/connect/ext/oura/signin', { way: 'oauth2' });
   assert.equal(r.json().code, 'no_callback');
+});
+
+test("a sign-in with rclone's client needs no public address: the device takes the answer, only at rclone's own address", async () => {
+  const { call, fake } = await setup({ callback: '' });
+  const r = await call('POST', '/api/v1/connect/ext/files/signin', { way: 'oauth2' });
+  assert.equal(r.statusCode, 200, r.body);
+  assertShape(r.json());
+  assert.deepEqual(r.json().signin.login.catch, ['http://localhost:53682/']);
+  assert.deepEqual(r.json().signin.login.input, { name: 'redirect', label: 'The address', secret: true });
+  assert.deepEqual(fake.calls.at(-1).body, { way: 'oauth2' });
+  assert.equal((await call('GET', '/api/v1/connect/ext/files')).json().signin.ways[0].client, 'rclone');
 });
 
 test('nothing logged holds a value', async () => {

@@ -31,11 +31,14 @@ def gateway(tmp_path, monkeypatch):
 
 def test_list_names_connectors_and_the_servers_own_sign_ins(gateway, capsys):
     seen, reply = gateway
-    reply.update(connectors=[{"title": "Weather", "on": True}], signedIn=[{"title": "Dropbox", "usedFor": "the backup"}])
+    reply.update(connectors=[{"title": "Weather", "on": True}], signedIn=[{"title": "Dropbox", "usedFor": "the backup"}],
+                 offered=[{"title": "Dropbox", "on": False, "detail": "Signed in already.", "link": "suslik://settings/ext-dropbox-files"}])
     assert C.main(["list"]) == 0
     assert seen == [("GET", C.URL, f"Bearer {BEARER}", None)]
     out = capsys.readouterr().out
-    assert "- Weather: on" in out and "- Dropbox, used for the backup" in out and BEARER not in out
+    assert "- Weather: on" in out and "- Dropbox, used for the backup" in out
+    assert "- Dropbox: off. Signed in already. [Dropbox](suslik://settings/ext-dropbox-files)" in out
+    assert "Weather" in out and BEARER not in out
 
 
 @pytest.mark.parametrize("answer, said", [("yes", "yes: add it"), ("refused", "REFUSED: do not add it"),

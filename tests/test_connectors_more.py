@@ -979,7 +979,7 @@ def test_the_proxy_holds_the_keys_read_only_and_reaches_only_the_gateway_and_the
     svc = stack["services"]["connectors-proxy"]
     assert svc["profiles"] == ["suslik"] and "ports" not in svc and svc["read_only"] is True
     assert svc["user"] == "${PUID:-1000}:${PGID:-1000}" and svc["cap_drop"] == ["ALL"] and "cap_add" not in svc
-    assert set(svc["networks"]) == {"mcp", "egress"} and svc["networks"]["mcp"]["aliases"] == ["slack-mcp-proxy"]
+    assert set(svc["networks"]) == {"mcp", "modules", "egress"} and svc["networks"]["mcp"]["aliases"] == ["slack-mcp-proxy"]
     assert svc["image"] == stack["services"]["graphiti-proxy"]["image"]
     assert sorted(svc["volumes"]) == sorted([
         "./stack/connectors/proxy.Caddyfile:/etc/caddy/Caddyfile:ro",

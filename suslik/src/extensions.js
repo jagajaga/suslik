@@ -75,8 +75,11 @@ function shapeLogin (l) {
   const qr = l.state === 'qr' ? shapeQr(l.qr) : null;
   if (qr) out.qr = qr;
   if (l.state === 'qr' && typeof l.link === 'string' && LINK.test(l.link)) out.link = l.link;
+  // the answer comes to his own device (rclone's address): the app takes it there and sends it as this input
+  const caught = l.state === 'open_url' ? list(l.catch).filter((x) => COPY_CATCH.has(x)) : [];
+  if (caught.length) out.catch = caught;
   const i = l.input;
-  if (l.state === 'input' && i && typeof i === 'object' && INPUT.test(String(i.name)) && typeof i.secret === 'boolean') {
+  if ((l.state === 'input' || caught.length) && i && typeof i === 'object' && INPUT.test(String(i.name)) && typeof i.secret === 'boolean') {
     out.input = { name: String(i.name), label: text(i.label, 80), secret: i.secret };
   }
   return out;
@@ -90,7 +93,7 @@ function shapeWay (w) {
     out.url = w.url.slice(0, 2000);
     out.cookie = String(w.cookie);
   }
-  if (w.kind === 'oauth2' && w.client === 'owner') out.client = 'owner';
+  if (w.kind === 'oauth2' && ['owner', 'rclone'].includes(w.client)) out.client = w.client;
   if (w.kind === 'oauth2' && Array.isArray(w.checks)) out.checks = w.checks.filter((c) => c && CHECK.test(String(c.name)) && text(c.label, 80)).map((c) => ({ name: String(c.name), label: text(c.label, 80) }));
   return out;
 }
@@ -324,8 +327,10 @@ export class Extensions {
     const values = checkValues(b.values);
     const out = { way: b.way, ...(b.label ? { label: b.label } : {}), ...(values ? { values } : {}) };
     if (b.way === 'oauth2') {
-      if (!this.callback) throw new ConnectError(400, 'no_callback', 'This server has no public https address a sign-in could come back to');
-      Object.assign(out, { device: String(device), redirect: this.callback });
+      // with rclone's client the answer comes to his own device: the server needs no public address for it
+      const own = !this.callback && (await this.one(cid)).signin.ways.some((w) => w.client === 'rclone');
+      if (!this.callback && !own) throw new ConnectError(400, 'no_callback', 'This server has no public https address a sign-in could come back to');
+      if (!own) Object.assign(out, { device: String(device), redirect: this.callback });
     }
     this.log(`extensions: ${cid} sign-in (${b.way})`);
     return shapeExtension(await this.client.call('POST', `/v1/ext/${id(cid)}/signin`, out, { timeoutMs: SLOW_MS }));
