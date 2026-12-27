@@ -9,7 +9,7 @@ import { Bridge } from '../src/bridge.js';
 import { Cards, normalizeCard } from '../src/cards.js';
 import { Inbox } from '../src/inbox.js';
 import { Secrets } from '../src/secrets.js';
-import { Approvals, askTitle } from '../src/approvals.js';
+import { Approvals, askTitle, changeText } from '../src/approvals.js';
 import { buildServer, buildBotServer, botNotify } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -48,7 +48,7 @@ async function setup (pending = [request()], { ok = true, message = 'Approved an
   const pushed = [];
   const deliver = async (userId, item) => { pushed.push(item); };
   const notify = (userId, body) => botNotify({ inbox, bridge, deliver }, userId, body);
-  cards.approvals = new Approvals({ secrets, inbox, cards, store, bridge, notify, sleep: async () => {} });
+  cards.approvals = new Approvals({ secrets, inbox, cards, store, bridge, notify, deliver, sleep: async () => {} });
   const app = buildServer({ config, auth, bridge, store, secrets, inbox, cards });
   const bot = buildBotServer({ inbox, token: 'bot-secret', deliver, cards, bridge });
   const login = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(key, Math.floor(Date.now() / 30_000)), deviceName: 'Phone' } });
@@ -122,4 +122,109 @@ test('money is not a tap: its item opens the page that asks for the fingerprint'
   assert.deepEqual(s.pushed[0].actions, []);
   assert.equal(s.pushed[0].target, 'suslik://settings/secrets');
   assert.equal(askTitle({ verb: 'restart', sentence: 'restart the service x' }), 'Restart the service x');
+});
+
+/** OpenClaw's own request, as it sends it when the assistant adds an MCP server from a chat. */
+async function openclaw (over = {}) {
+  const s = await setup([]);
+  s.cards.approvals.listen(s.oc);
+  const made = await s.post('/api/v1/chats', { title: 'Drive' });
+  const chat = s.store.chatById(made.json().chat?.id ?? made.json().id);
+  s.store.updateChat(chat.id, { session_key: 'agent:main:drive' });
+  const ask = (id, more = {}) => {
+    s.oc.push('openclaw.approval.requested', { approvalKind: 'system-agent', id, createdAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, ...more,
+      request: { title: 'OpenClaw change', description: 'Set mcp.servers.dropbox to https://mcp.example.com/mcp', sessionKey: 'agent:main:drive', allowedDecisions: ['allow-once', 'deny'], ...over } });
+  };
+  const card = () => { const m = s.store.messagesBefore(chat.id, 0, 20).filter((x) => x.card); return m.length ? JSON.parse(m.at(-1).card) : null; };
+  const tap = (option) => s.post(`/api/v1/chats/${chat.id}/cards/${card().id}/answer`, { clientId: crypto.randomUUID(), action: 'option', option });
+  const resolved = () => s.oc.calls.filter((c) => c.method === 'approval.resolve').map((c) => c.params);
+  return { ...s, chat, ask, card, tap, resolved };
+}
+
+test('what OpenClaw asks comes to the chat that asked, and one tap there answers it', async () => {
+  const s = await openclaw();
+  s.ask('system-agent:1');
+  await until(() => s.pushed.length === 1);
+  assert.deepEqual(s.pushed[0].actions.map((a) => a.label), ['Approve', 'Deny']);
+  assert.equal((await s.post(`/api/v1/inbox/${s.pushed[0].id}/open`)).json().chatId, s.chat.id, 'the notification opens that chat');
+  assert.match(s.card().text, /mcp\.example\.com/);
+  assert.equal((await s.tap('approve')).statusCode, 200);
+  await until(() => s.resolved().length === 1);
+  assert.deepEqual(s.resolved()[0], { id: 'system-agent:1', kind: 'system-agent', decision: 'allow-once' });
+  assert.equal(sends(s.oc), 0, 'the run that asked goes on by itself');
+  assert.equal(s.inbox.list(1).items.length, 0);
+});
+
+test('the notification button answers it too, and Deny denies', async () => {
+  const s = await openclaw();
+  s.ask('system-agent:1');
+  await until(() => s.pushed.length === 1);
+  assert.equal((await s.post(`/api/v1/inbox/${s.pushed[0].id}/action`, { actionId: 'deny' })).statusCode, 200);
+  await until(() => s.resolved().length === 1);
+  assert.equal(s.resolved()[0].decision, 'deny');
+});
+
+test('approved after OpenClaw stopped waiting: the assistant does it again and only the same request passes', async () => {
+  const s = await openclaw();
+  s.ask('system-agent:1');
+  await until(() => s.pushed.length === 1);
+  s.oc.push('openclaw.approval.resolved', { id: 'system-agent:1', decision: null });
+  assert.equal(s.card().state, 'open');
+  assert.equal((await s.tap('approve')).statusCode, 200);
+  await until(() => sends(s.oc) === 1);
+  assert.equal(s.resolved().length, 0);
+  s.oc.push('openclaw.approval.requested', { id: 'system-agent:2', expiresAtMs: Date.now() + 600_000,
+    request: { title: 'OpenClaw change', description: 'Set something else', sessionKey: 'agent:main:drive' } });
+  await until(() => s.pushed.length === 2);
+  s.ask('system-agent:3');
+  await until(() => s.resolved().length === 1);
+  assert.deepEqual(s.resolved()[0], { id: 'system-agent:3', kind: 'system-agent', decision: 'allow-once' });
+  s.ask('system-agent:4');
+  await until(() => s.pushed.length === 3);
+  assert.equal(s.resolved().length, 1, 'once');
+});
+
+test('answered in another client, or a reconnect that no longer lists it: the buttons stop', async () => {
+  const s = await openclaw();
+  s.ask('system-agent:1');
+  await until(() => s.pushed.length === 1);
+  s.oc.push('openclaw.approval.resolved', { id: 'system-agent:1', decision: 'deny' });
+  assert.equal(s.card().state, 'replaced');
+  s.ask('system-agent:2');
+  await until(() => s.pushed.length === 2);
+  await s.cards.approvals.sync();
+  assert.equal(s.card().state, 'replaced');
+  assert.equal((await s.tap('approve')).statusCode, 409);
+});
+
+test('a request that ran out survives a restart of this server, and still takes his Approve', async () => {
+  const s = await openclaw();
+  s.ask('system-agent:1');
+  await until(() => s.pushed.length === 1);
+  const old = s.cards.approvals;
+  s.oc.push('openclaw.approval.resolved', { id: 'system-agent:1', decision: null });
+  s.cards.approvals = new Approvals({ ...old, asked: undefined });
+  s.cards.approvals.listen(s.oc);
+  await s.cards.approvals.sync();
+  assert.equal(s.card().state, 'open');
+  assert.equal((await s.tap('approve')).statusCode, 200);
+  await until(() => sends(s.oc) === 1);
+});
+
+test('the same words with another value behind them are asked again', async () => {
+  const s = await openclaw({ proposalHash: 'a'.repeat(64) });
+  s.ask('system-agent:1');
+  await until(() => s.pushed.length === 1);
+  s.oc.push('openclaw.approval.resolved', { id: 'system-agent:1', decision: null });
+  await s.tap('approve');
+  s.oc.push('openclaw.approval.requested', { id: 'system-agent:2', expiresAtMs: Date.now() + 600_000, request: { title: 'OpenClaw change',
+    description: 'Set mcp.servers.dropbox to https://mcp.example.com/mcp', sessionKey: 'agent:main:drive', proposalHash: 'b'.repeat(64) } });
+  await until(() => s.pushed.length === 2);
+  assert.equal(s.resolved().length, 0);
+});
+
+test('a new MCP server is asked by its name, without the policy paragraph', () => {
+  assert.deepEqual(changeText('set config mcp.servers.dropbox to "<redacted>"\n\nAutomatic changes need tools.openclaw.autoApproveChanges.'),
+    ['Connect Dropbox?', 'set config mcp.servers.dropbox to "<redacted>"']);
+  assert.deepEqual(changeText('set config x to 1'), ['Let the assistant change its settings?', 'set config x to 1']);
 });
