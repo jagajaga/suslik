@@ -175,6 +175,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/backup_copies.py", "KINDS"): "field, kind or command ids of this code's own data (a copy's kinds: rclone backend names, flags and the title shown)",
     ("scripts/backup_copies.py", "ADOPTED_TITLES"): "interface text shown to the user (the title shown for an adopted remote, keyed by rclone's own backend type ids)",
     ("scripts/copies_page.py", "ORDINALS"): "interface text shown to the user (\"Second copy\", \"Third copy\")",
+    ("scripts/cloud_signin.py", "CloudSignin.view.login"): "JSON-schema and field names (the sign-in's input, docs/API.md)",
+    ("stack/dropbox/server.py", "TOOLS"): "JSON schema of a model's structured output or a tool's parameters",
     ("scripts/copies_page.py", "Copies.view.login"): "JSON-schema and field names (CopyLogin.input, docs/API.md)",
     ("scripts/copies_page.py", "Copies._check"): "field, kind or command ids of this code's own data (the mirror guard's states, scripts/backup.py)",
     ("suslik/src/extensions.js", "COPY_STATES"): "field, kind or command ids of this code's own data (a copy's states, JSON enum)",

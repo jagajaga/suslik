@@ -114,6 +114,10 @@ try:
 except ImportError:        # a tree mixed with older files (an update half done): no copies until it is whole
     copies_page = None
 try:
+    import cloud_signin  # noqa: E402  (an add-on that signs in through rclone: Dropbox)
+except ImportError:        # a tree mixed with older files (an update half done): not offered until it is whole
+    cloud_signin = None
+try:
     import action_outcome  # noqa: E402  (the one shape of an action's queued/running/done/failed)
 except ImportError:        # a tree mixed with older files (an update half done) lists as before; actions wait for it
     action_outcome = None
@@ -224,6 +228,9 @@ MODULES = {"google": ("gmail", "calendar"), "whatsapp": ("whatsapp",), "telegram
 SIGNINS = ("google", "whatsapp", "telegram", "bot", "tailnet")
 TITLES = {"google": "Gmail and Calendar", "whatsapp": "the WhatsApp import", "telegram": "the Telegram backup",
           "meetings": "meeting notes", "tailnet": "Tailscale", "bot": "the Telegram bot"}
+# The storage services signed in to through rclone (connectors/cloud, scripts/cloud_signin.py): a module each, of its id.
+for _d in more_mod.registry.catalog_specs(os.path.join(ROOT, "connectors", "cloud")):
+    MODULES[_d["id"]], TITLES[_d["id"]] = (_d["id"],), _d["title"]
 GOOGLE_SCOPES = ("gmail", "calendar", "contacts")
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
@@ -842,6 +849,7 @@ class Connector:
         self.more = more_mod.More(self, base=more_dir)
         self.copies = copies_page.Copies(self.more.base, self.host.settings, self.exec_backup,
                                          lambda text: self.log(text), now=self.host.now) if copies_page else None
+        self.cloud = cloud_signin.CloudSignin(self) if cloud_signin else None
         self.ext = ext_mod.ExtensionApi(self.more.registry, ext_mod.Context(
             secrets=self.host.secrets, settings=self.host.settings, set_settings=self.host.set_settings, more=self.more,
             switching=self.switching, state_dir=self.more.base, run_job=self.run_job, key_labels=dict(KEY_LABELS),
@@ -849,7 +857,7 @@ class Connector:
             # an older extension_api (an update half done) has no job_run or manual_backup: as they were before
             **{k: v for k, v in {"job_run": self.job_run, "manual_backup": self.manual_backup,
                                  "manual_running": self.manual_running,
-                                 "backup_destination": self.backup_destination,
+                                 "backup_destination": self.backup_destination, "cloud": self.cloud,
                                  **({"copies_summary": self.copies.summary} if self.copies else {})}.items()
                if k in getattr(ext_mod.Context, "__dataclass_fields__", {})}))
 

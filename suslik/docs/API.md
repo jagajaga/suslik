@@ -1285,7 +1285,7 @@ unsigned route for them, and the assistant has none at all.
 | `POST /internal/connectors/proposals` | `{ definition, transform?, files?, note? }` | `{ id, state: "waiting" }` (an add-on: `"checking"`) and an Inbox item "Approve the <title> connector?" ("… add-on?") linking `suslik://connector-proposal/<id>` (the note is shown as the assistant's own words, not as the summary); `422 { reasons }` when the definition is not accepted |
 | `GET /internal/connectors/proposals/:id` | | `{ id, state: "checking" \| "failed" \| "waiting" \| "approved" \| "rejected" \| "expired", why?, tests?: { passed, failed } }`; `checking`/`failed` (with the first failure in `why`) are an add-on's tests and trial (a proposal expires after 7 days). `approved` is told from `expired` by this server: it remembers each proposal's connector and digest, and a proposal the connector has forgotten is `approved` when that connector is installed with that digest, `rejected` when the owner rejected it here, else `expired`. At most 10 proposals an hour (429 `rate_limited`) |
 | `GET /internal/connectors` | | `[{ id, title, on, lastRun }]`: never a secret, a summary or what a connector fetched |
-| `GET /internal/connections` | | `{ connectors, signedIn: [{ title, usedFor }] }`: the list above, and the storage services the server itself is signed in to (its backups). Names only: never an account, a place or a key |
+| `GET /internal/connections` | | `{ connectors, signedIn: [{ title, usedFor }], offered: [{ title, blurb, on, detail, link }] }`: the list above, the connections of Settings ▸ Connections with the link that opens each in the apps, and the storage services the server itself is signed in to (its backups). Names only: never an account, a place or a key |
 | `POST /internal/connections/check` | `{ url }` (https) | `{ signIn: "yes" \| "refused" \| "token" \| "unknown", why }`: whether this MCP server lets Suslik sign in, asked before the owner is. The same check runs before an approval to add one is shown; a `refused` one is denied with a line in the chat instead of a card |
 
 There is no approve, turn-on or delete route on that listener (it answers 404): the secret of a token connector is
@@ -1348,13 +1348,16 @@ Extension = {
   summary?: Summary }                           // GET …/ext/:id only (as for proposals)
 Way = { kind: authKind, label, steps: [text], fields: [Field],
   keys?: [KEY],                                 // keys only: the names of the keys it declares (never a value)
-  client?: "owner",                             // oauth2 only: the guided setup of the owner's own client, then a sign-in per account
+  client?: "owner" | "rclone",                  // oauth2 only. owner: the guided setup of the owner's own client, then a sign-in per
+                                                // account; rclone: the answer comes to this device (Login.catch)
   checks?: [{ name, label }],                   // oauth2 only: its setup checks, in order; draw `label`, POST …/signin/setup/:name
   url?: https-url, cookie?: name }              // embedded-web only: the page its web view opens and the cookie it waits for (a sign-in parameter, not where anything runs)
 Field = { name, label, secret, placeholder, pattern, hint }
 Login = { kind, state: "open_url" | "input" | "qr" | "done", detail, fields: [Field],
   url?,                                         // open_url: open it
   qr?: { size, rows: ["0101…"] },               // qr: the code's modules, row by row, "1" dark, size × size; no quiet zone (draw 4 white modules round it)
+  catch?: ["http://localhost:53682/", "http://127.0.0.1:53682/"], // open_url with client "rclone": listen there (loopback, both
+                                                // addresses) while it waits, as for a CopyLogin; send what came as `input`
   link?,                                        // qr: the code's own text (such as chat://login?token=…), to open on the device the service runs on
   input?: { name, label, secret } }             // input, device-link: the one thing it asks (send { values: { name: text } }); a form asks its fields
 Account = { id, title, state, accounts: [{ label }], extensions: [id] }      // a shared sign-in (kind account)

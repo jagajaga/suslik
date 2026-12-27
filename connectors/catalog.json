@@ -74,6 +74,49 @@
         "signin"
       ],
       "backup": null,
+      "blurb": "The assistant finds and reads your Dropbox folders and files.",
+      "detail": "",
+      "facets": [
+        "tools"
+      ],
+      "icon": {
+        "material": "folder_open",
+        "sf": "shippingbox"
+      },
+      "id": "dropbox-files",
+      "memory": null,
+      "needs": [],
+      "on": false,
+      "order": 15,
+      "reads": "Reads the folders and files in your Dropbox; it has no way to change or delete anything there.",
+      "runs": [],
+      "settings": [],
+      "signin": {
+        "login": null,
+        "ways": [
+          {
+            "client": "rclone",
+            "fields": [],
+            "kind": "oauth2",
+            "label": "Sign in to Dropbox",
+            "steps": [
+              "Dropbox asks you to allow rclone, the tool Suslik reads files with. Allow it, and you are done."
+            ]
+          }
+        ]
+      },
+      "source": "builtin",
+      "state": "off",
+      "stores": [],
+      "title": "Dropbox"
+    },
+    {
+      "account": null,
+      "accounts": [],
+      "actions": [
+        "signin"
+      ],
+      "backup": null,
       "blurb": "Your sleep, HRV, workouts and a daily health report.",
       "detail": "",
       "facets": [

@@ -835,6 +835,27 @@ STATES: dict[str, tuple[str, str]] = {
 }
 
 
+def cloud_modules(root: str = ROOT) -> dict[str, str]:
+    """{id: title} of the storage services signed in to through rclone (connectors/cloud/<id>/connector.json,
+    scripts/cloud_signin.py): each is a module of its id, described there and nowhere here."""
+    out = {}
+    folder = os.path.join(root, "connectors", "cloud")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        try:
+            with open(os.path.join(folder, name, "connector.json"), encoding="utf-8") as f:
+                out[name] = str(json.load(f)["title"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+for _id, _title in cloud_modules().items():
+    MODULES[_id] = {"what": f"your {_title} for the assistant, read only", "secrets": [], "requires": [],
+                    "next": f"Sign in from the Suslik app: Settings ▸ Connections ▸ {_title} (docs/modules/{_id}.md)"}
+    STATES[_id] = ("experimental", f"never run by the test: it needs a {_title} account. The sign-in and the service "
+                                   "are tested with a stand-in")
+
+
 def with_requirements(modules: list[str]) -> list[str]:
     """`modules` plus everything they need, each once, requirements first."""
     out: list[str] = []

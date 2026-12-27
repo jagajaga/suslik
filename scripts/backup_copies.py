@@ -30,6 +30,7 @@ VERSION = 1
 MAX_COPIES = 4
 RECORDS = "copies.json"
 CONF_DIR = "copies"
+CLOUD_DIR = "signin"            # the mailboxes of the add-ons' sign-ins (scripts/cloud_signin.py)
 STATES = ("new", "on", "paused")
 MADE_BY = ("assistant", "app", "adopted")
 # A folder inside the place: up to three names of letters, digits, spaces and _ . - (no "..", no leading dot).

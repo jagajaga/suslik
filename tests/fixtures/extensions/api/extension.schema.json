@@ -178,7 +178,8 @@
               "client": {
                 "type": "string",
                 "enum": [
-                  "owner"
+                  "owner",
+                  "rclone"
                 ]
               },
               "checks": {
@@ -651,6 +652,16 @@
                 "pattern": "^[01]+$"
               }
             }
+          }
+        },
+        "catch": {
+          "type": "array",
+          "description": "a way with client rclone: the device listens there (loopback) while the sheet waits and sends what arrives as input",
+          "items": {
+            "enum": [
+              "http://localhost:53682/",
+              "http://127.0.0.1:53682/"
+            ]
           }
         },
         "link": {

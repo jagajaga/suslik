@@ -257,10 +257,12 @@ test('the assistant sees what the server is signed in to (names only), and wheth
   const real = connectors.client.call.bind(connectors.client);
   connectors.client.call = async (m, p, ...rest) => {
     const r = await real(m, p, ...rest);
-    return p === '/v1/state' ? { ...r, serverAccounts: [{ title: 'Dropbox', usedFor: 'the backup', account: 'someone' }] } : r;
+    return p === '/v1/state' ? { ...r, serverAccounts: [{ title: 'Dropbox', usedFor: 'the backup', account: 'someone' }],
+      extensions: [{ id: 'dropbox-files', source: 'builtin', title: 'Dropbox', blurb: 'Reads it.', on: false, detail: 'Signed in already.', accounts: ['someone'] }, { id: 'my-x', source: 'custom', title: 'X' }] } : r;
   };
   const r = (await botCall('GET', '/internal/connections')).json();
   assert.deepEqual(r.signedIn, [{ title: 'Dropbox', usedFor: 'the backup' }]);
+  assert.deepEqual(r.offered, [{ title: 'Dropbox', blurb: 'Reads it.', on: false, detail: 'Signed in already.', link: 'suslik://settings/ext-dropbox-files' }]);
   assert.ok(Array.isArray(r.connectors));
   const check = async (url) => (await botCall('POST', '/internal/connections/check', { url })).json();
   assert.deepEqual(await check('https://ok.example/mcp'), { signIn: 'yes', why: null });

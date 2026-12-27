@@ -1001,6 +1001,7 @@ services:
       mcp:
         aliases:
           - slack-mcp-proxy
+      modules: {}             # the add-ons of connectors/cloud, and the owner's own modules
       egress: {}
 
   # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────

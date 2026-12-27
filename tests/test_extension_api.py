@@ -649,7 +649,8 @@ def test_the_state_gains_the_extensions_and_keeps_every_old_field(conn, host):
                 "bot", "tailnet", "more"):
         assert old in st
     assert_shape({k: st[k] for k in ("extensions", "accounts", "destinations", "backup")}, SHAPE["$defs"]["overview"])
-    assert [e["id"] for e in st["extensions"]] == [c["id"] for c in st["more"]["connectors"]]
+    # a storage service signed in to through rclone is an extension only: the older list has no such sign-in
+    assert [e["id"] for e in st["extensions"] if e["id"] != "dropbox-files"] == [c["id"] for c in st["more"]["connectors"]]
 
 
 def test_the_catalogs_on_and_state_come_from_their_sign_ins_and_keys(conn, host, http):

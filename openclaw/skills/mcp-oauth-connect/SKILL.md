@@ -9,7 +9,9 @@ user-invocable: false
 Do the whole thing yourself, from chat. The owner never has to touch the server.
 
 - **First look at what is there**, before you say "not connected" or offer anything:
-  `python3 {baseDir}/connections.py list`. If the server is already signed in to the service, say so in your first
+  `python3 {baseDir}/connections.py list`. If Suslik has that connection ready, answer in one line with its link from
+  the list, such as "Your server is signed in to Dropbox already: open [Dropbox](suslik://settings/ext-dropbox-files)
+  and tap Turn on". That is all he does; do not add an MCP server for it. If it is not ready there but the server is already signed in to the service, say so in your first
   answer ("your server is signed in to Dropbox for the backup") and ask whether you may use that sign-in. If he says
   yes, that is a change of the server: propose it with the `self-admin` skill. Never look for the sign-in's keys
   yourself, and never make him export, paste or create something the server already has.
