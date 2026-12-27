@@ -41,6 +41,12 @@ export class FakeOpenClaw extends EventEmitter {
     if (!this.ready && this.strict) throw Object.assign(new Error('OpenClaw is not connected'), { code: 'UNAVAILABLE' });
     this.calls.push({ method, params });
     switch (method) {
+      case 'openclaw.approval.list':
+      case 'exec.approval.list':
+      case 'plugin.approval.list':
+        return [];
+      case 'approval.resolve':
+        return { applied: true };
       case 'sessions.subscribe':
         return { subscribed: true };
       case 'sessions.messages.subscribe':

@@ -656,7 +656,9 @@ export class Cards {
     }
     if (ask) this.approvals.decide(ask, a.option, device, c.chat_id).catch((e) => this.log(`approvals: ${e.message}`));
     const handled = approval || ask || this.bridge.personalAgents?.answer(c.id, a);
-    const preparation = handled ? false : this.bridge.personalAgents?.preparation(c.id, c.chat_id, a);
+    // Approved after OpenClaw had stopped waiting: this answer is the assistant's turn to do it again.
+    const again = ask && this.approvals.prompt(ask, a.option);
+    const preparation = again || (handled ? false : this.bridge.personalAgents?.preparation(c.id, c.chat_id, a));
     if (preparation === false) {
       // The app expects an answer bubble even when no bot turn should follow.
       // Keep it out of the outbox so Start and Cancel cannot trigger another action.

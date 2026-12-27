@@ -177,7 +177,8 @@ bridge.personalAgents = new PersonalAgents({ db, bridge, cards, zone: () => owne
 const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, ownerZone, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
-cards.approvals = new Approvals({ secrets, inbox, cards, store, bridge, notify, log });
+cards.approvals = new Approvals({ secrets, inbox, cards, store, bridge, notify, deliver: deliverInbox, log });
+cards.approvals.listen(oc);
 if (secrets.enabled) {
   let failed = '';
   const poll = async () => {

@@ -8,17 +8,30 @@
 // module either: the `approval:` dedupe keys are refused there. The host does the rest: it takes a tap only for the
 // verbs in its own list (selfadmin/appops.py TAP) and only for the exact request that was shown (the digest); money
 // and the approval rules still need the phone's signature, so their item opens Settings ▸ Secrets instead.
+//
+// OpenClaw asks on its own too (openclaw.approval.*, exec.approval.*, plugin.approval.*): a change to its settings, such as
+// a new MCP server, a command, a plugin's action. Those come to the chat that asked, as a card with Approve and Deny, and as
+// the same Inbox item. OpenClaw waits only minutes, he may look hours later: his Approve then still counts. The assistant
+// is told to do it again, and the same request (kind, chat and every word he was shown) is allowed once without asking.
 import crypto from 'node:crypto';
+import { LIMITS, normalizeCard } from './cards.js';
 
 export const KEY = 'approval:';
 export const TAP = new Set(['code.apply', 'job.run', 'restart', 'module.set', 'skill.set', 'setting.set', 'undo', 'update.apply', 'module.update',
   'module.restart', 'module.recreate', 'module.switch', 'module.rollback']);
-const YES = { id: 'approve', label: 'Approve' };
-const NO = { id: 'deny', label: 'Deny' };
+const upper = (s) => s.slice(0, 1).toUpperCase() + s.slice(1);
+const button = (id) => ({ id, label: upper(id) });
+const YES = button('approve');
+const NO = button('deny');
+const ALWAYS = button('always');
 const POLL_MS = 1000;
 const DONE_WAIT_MS = 20 * 60_000;       // a change can rebuild an image
 
-const upper = (s) => s.slice(0, 1).toUpperCase() + s.slice(1);
+const ASKERS = ['openclaw', 'exec', 'plugin'];                   // <asker>.approval.requested / .resolved / .list
+const kindOf = (asker) => (asker === 'openclaw' ? 'system-agent' : asker);      // what approval.resolve calls it
+const LATE_S = 24 * 3600;               // how long an Approve still counts after OpenClaw stopped waiting
+const AGAIN_MS = 15 * 60_000;           // how long the assistant has to ask the same again
+const SHOWN = 12_000;                   // longer than this is not shown whole, so it is never allowed later
 
 /** "feat(garmin): store naps" → "Install: Store naps"; anything else: what the host says it does. */
 export function askTitle (p) {
@@ -27,10 +40,112 @@ export function askTitle (p) {
 }
 
 export class Approvals {
-  constructor ({ secrets, inbox, cards, store, bridge, notify, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
-    Object.assign(this, { secrets, inbox, cards, store, bridge, notify, log, sleep });
+  constructor ({ secrets, inbox, cards, store, bridge, notify, deliver = async () => {}, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+    Object.assign(this, { secrets, inbox, cards, store, bridge, notify, deliver, log, sleep });
     this.waiting = new Map();           // request id → { item, digest, title, tap }
     this.decided = new Set();           // tapped, and the host may still list it as waiting
+    this.asked = new Map();             // OpenClaw's approval id → { id, kind, item, title, same, late, chatId, timer }
+    this.again = new Map();             // `same` of a request he approved too late → until when it is allowed once (ms)
+  }
+
+  /** Listen to OpenClaw's own requests; after a reconnect, take up what waits and drop what no longer does. */
+  listen (oc) {
+    this.oc = oc;
+    const failed = (e) => this.log(`approvals: ${e.message}`);
+    oc.on('event', (name, p) => {
+      const [prefix, rest] = String(name).split(/\.(.*)/s);
+      if (!ASKERS.includes(prefix) || !p?.id) return;
+      if (rest === 'approval.requested') this.ask(kindOf(prefix), p).catch(failed);
+      else if (rest === 'approval.resolved') this.gone(p.id, p.decision);
+    });
+    oc.on('ready', () => this.sync().catch(failed));
+  }
+
+  async sync () {
+    const now = new Set();
+    for (const prefix of ASKERS) {
+      const rows = await this.oc.request(`${prefix}.approval.list`, {});
+      for (const p of Array.isArray(rows) ? rows : []) { now.add(p.id); await this.ask(kindOf(prefix), p); }
+    }
+    for (const [id, a] of this.asked) if (!a.late && !now.has(id)) this.gone(id);
+    // Asked before this server started, and no longer waiting: its buttons would do nothing.
+    const mine = new Set([...this.asked.values()].map((a) => a.item));
+    for (const { id } of this.inbox.db.prepare(`SELECT id FROM inbox WHERE user_id = 1 AND dedupe_key LIKE '${KEY}oc:%' AND dismissed_at IS NULL`).all()) if (!mine.has(id)) this.retire(id);
+  }
+
+  async ask (kind, p) {
+    const r = p.request || {};
+    if (this.asked.has(p.id) || !(p.expiresAtMs > Date.now())) return;
+    const what = String((kind === 'exec' ? r.command : r.description) || r.title || '').trim();
+    if (!what) return this.log(`approvals: ${kind} request without a text`);
+    const same = JSON.stringify([kind, r.sessionKey || '', r.title || '', what, r.detail || '', r.cwd || '', r.host || '']);
+    const until = this.again.get(same);
+    this.again.delete(same);
+    if (until > Date.now()) {
+      this.log(`approvals: ${kind} ${p.id} allowed once, approved before`);
+      await this.oc.request('approval.resolve', { id: p.id, kind, decision: 'allow-once' });
+      return;
+    }
+    const entry = { id: p.id, kind, same, late: false, whole: what.length <= SHOWN };
+    this.asked.set(p.id, entry);
+    for (const [id, a] of this.asked) if (a.late && a.same === same) this.drop(id);      // asked again: one card is enough
+    const title = kind === 'exec' ? 'Let the assistant run this command?' : kind === 'plugin' ? String(r.title || 'Allow this action?').slice(0, LIMITS.title)
+      : 'Let the assistant change its settings?';
+    const detail = [what, kind === 'plugin' && r.detail, kind === 'exec' && r.cwd && `In ${r.cwd}`].filter(Boolean).join('\n\n');
+    const always = (r.allowedDecisions || []).includes('allow-always');
+    const buttons = [YES, ...(always ? [ALWAYS] : []), NO];
+    const long = detail.length > LIMITS.text;
+    const shown = detail.length > SHOWN ? `${detail.slice(0, SHOWN)}\n… (${detail.length - SHOWN} more characters)` : detail;
+    const card = normalizeCard({ kind: 'buttons', title, ...(long ? {} : { text: detail }), options: buttons.map((b) => (b === YES ? { ...b, style: 'primary' } : b)) });
+    let made;
+    try {
+      made = this.inbox.create(1, { title, body: shown, kind: 'approval', priority: 'high', dedupeKey: `${KEY}oc:${p.id}`,
+        expiresAt: Math.floor(Date.now() / 1000) + LATE_S, actions: buttons, card });
+    } catch (e) { this.asked.delete(p.id); throw e; }
+    const { item, created } = made;
+    Object.assign(entry, { item: item.id, title, until: Date.now() + LATE_S * 1000 });
+    entry.timer = setTimeout(() => this.expire(p.id), p.expiresAtMs - Date.now());
+    entry.timer.unref?.();
+    if (!created) return;
+    // In the chat that asked; from anywhere else (Telegram, a scheduled job) the item gets a chat of its own on his tap.
+    let chat = null;
+    try { chat = this.cards.chatForSession(r.sessionKey); } catch { /* not an app chat */ }
+    if (chat?.user_id === 1 && chat.origin === 'app') {
+      this.inbox.setChat(1, item.id, chat.id);
+      const text = long ? `${title}\n\n\`\`\`\n${shown.replaceAll('`', 'ˋ')}\n\`\`\`` : title;
+      const m = this.store.addMessage(chat.id, { role: 'assistant', text });
+      this.cards.attachToMessage(chat, m.id, card, item.id);
+      this.bridge.emitChat(this.store.chatById(chat.id));
+    }
+    this.log(`approvals: ${kind} ${p.id} asked${chat ? ` in chat ${chat.id}` : ''}`);
+    await this.deliver(1, this.inbox.get(1, item.id));
+  }
+
+  /** OpenClaw stopped waiting. His Approve still counts for a day, when he was shown all of it in an app chat. */
+  expire (id) {
+    const a = this.asked.get(id);
+    if (!a || a.late) return;
+    if (!a.whole || !this.cardOf(a.item)) return this.drop(id);
+    a.late = true;
+    clearTimeout(a.timer);
+    a.timer = setTimeout(() => this.drop(id), a.until - Date.now());
+    a.timer.unref?.();
+  }
+
+  /** Decided (here or in another client) or cancelled: the buttons stop. Without a decision it is OpenClaw's time limit: not an answer. */
+  gone (id, decision = 'none') {
+    const a = this.asked.get(id);
+    if (!a || a.late) return;
+    if (decision) this.drop(id);
+    else this.expire(id);
+  }
+
+  drop (id) {
+    const a = this.asked.get(id);
+    if (!a) return;
+    clearTimeout(a.timer);
+    this.asked.delete(id);
+    this.retire(a.item);
   }
 
   /** Is this Inbox item one of ours (waiting or not)? */
@@ -78,11 +193,37 @@ export class Approvals {
   /** The waiting request behind an item, or null (decided, expired). */
   open (item) {
     for (const [id, w] of this.waiting) if (w.item === item && w.tap) return { id, ...w };
+    for (const a of this.asked.values()) if (a.item === item) return { ...a, oc: true };
     return null;
+  }
+
+  /** What the assistant is told when he approves after OpenClaw stopped waiting; null when no turn is needed. */
+  prompt (ask, option) {
+    if (!ask.late || option === 'deny') return null;
+    this.again.set(ask.same, Date.now() + AGAIN_MS);
+    return 'The owner approved the request that had run out of time. Make exactly the same change again now, with the same values: ' +
+      'it is allowed once without asking him. Then go on with what he wanted.';
+  }
+
+  async decideAsked (ask, option, device, chatId) {
+    this.asked.delete(ask.id);
+    clearTimeout(ask.timer);
+    try { this.inbox.dismiss(1, ask.item); } catch { /* gone already */ }
+    this.log(`approvals: ${ask.kind} ${ask.id} ${option}${ask.late ? ' late' : ''} device=${device.id}`);
+    if (ask.late) return;
+    const decision = option === 'deny' ? option : option === 'always' ? 'allow-always' : 'allow-once';
+    try {
+      await this.oc.request('approval.resolve', { id: ask.id, kind: ask.kind, decision });
+    } catch (e) {
+      this.log(`approvals: ${ask.id}: ${e.message}`);
+      this.bridge.emitMessage(this.store.addMessage(chatId, { role: 'assistant', text: '⚠️ Your answer did not get through, so nothing was changed. Ask me to try again.' }));
+      this.bridge.emitChat(this.store.chatById(chatId));
+    }
   }
 
   /** His tap, once: to the host, then the outcome into the item's chat and his Inbox. */
   async decide (ask, option, device, chatId) {
+    if (ask.oc) return this.decideAsked(ask, option, device, chatId);
     this.waiting.delete(ask.id);
     this.decided.add(ask.id);
     try { this.inbox.dismiss(1, ask.item); } catch { /* gone already */ }

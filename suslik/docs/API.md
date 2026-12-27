@@ -1941,6 +1941,11 @@ App side (signed in, per account):
 | `POST /api/v1/inbox/:id/reply` | `{ text }` → Message, sent in its chat |
 | `POST /api/v1/inbox/:id/action` | `{ actionId }` → Message (`[action: <label>]`) in its chat |
 
+What the assistant needs his permission for (`kind: "approval"`: OpenClaw's own approvals and self-administration, `src/approvals.js`)
+has the actions `approve`, `deny` and sometimes `always`. A request that came from an app chat is a card with the same
+buttons in that chat, and the item opens it. OpenClaw waits only minutes; `approve` counts for a day: after its time limit
+the assistant is told to ask again, and exactly the same request then passes once.
+
 `Item = { id, title, body, kind, priority, target, actions, createdAt, expiresAt, read, chatId, hasCard }`
 
 Live check without the owner's inbox: `POST /internal/test-users/:id/notify` on the internal admin listener
