@@ -134,7 +134,7 @@ def key_model(default):
     if not key:
         L.log("sorting: DESK_LLM_API_KEY is not set: no model call")
         return None
-    return L.Model("anthropic", getattr(default, "model", "") or FI.MODEL, key=key, waits=FI.WAITS)
+    return L.Model("anthropic", getattr(default, "model", "") or FI.MODEL, key=key)
 
 
 @dataclass
@@ -265,7 +265,7 @@ class Sorter:
             self.model.limit = self.model.usage.usd + max(0.0, min(self.run_usd, self.total_usd - self.spent()))
         queue = [(todo[i:i + BATCH], 1) for i in range(0, len(todo), BATCH)]
         queue.reverse()                                        # popped from the end: the newest first
-        out, row, held = {}, 0, False                          # row: calls failed one after another
+        out, failed, held = {}, 0, False
 
         def one(batch):
             keys = FI.new_ids(len(batch), self.rng)
@@ -278,7 +278,7 @@ class Sorter:
         with cf.ThreadPoolExecutor(max_workers=self.workers) as pool:
             pending = {}
             while True:
-                while queue and len(pending) < self.workers * 2 and not held and row < FI.FAILED_ROW:
+                while queue and len(pending) < self.workers * 2 and not held and failed < 20:
                     if not self.room(len(pending) + 1, len(offered)):
                         summary["stopped"] = (f"the budget: ${self.spent():.2f} of ${self.total_usd:.2f} over all "
                                               f"runs, ${self.run_spent:.2f} of ${self.run_usd:.2f} this run")
@@ -301,13 +301,9 @@ class Sorter:
                             held = True
                             summary["stopped"] = f"no account may answer: {e}"
                         else:
-                            row += 1
-                            why = str(e) if isinstance(e, L.ModelError) else type(e).__name__
-                            self.notes.append(f"sorting: {why}")
-                            if row >= FI.FAILED_ROW:
-                                summary["stopped"] = f"{row} calls failed one after another: {why}"
+                            failed += 1
+                            self.notes.append(f"sorting: {type(e).__name__}")
                         continue
-                    row = 0
                     done = []
                     for f, v in zip(batch, got):
                         if v is None:

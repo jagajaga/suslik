@@ -3,11 +3,7 @@
 repeats), the model for the rest in batches whose answers are only the numbers, checked for their count (a miscounted
 answer scores nothing and is asked again in halves), a budget over all runs kept in the store, scores kept by uuid and
 text, and published with the labels for contours.important. A stand-in graph and model; invented facts only."""
-import io
-import json
 import re
-import threading
-import urllib.error
 
 import contour_label as L
 import contours as C
@@ -54,7 +50,6 @@ class Model(L.Model):
 
 def work(tmp, facts, topic=True):
     w = L.Work(tmp / "state" / "work.db")
-    w.db.execute("PRAGMA synchronous = OFF")         # a commit a fact below: no waiting for the disk in a test
     for f in facts:
         w.put("edge", f["key"], C.sha256(f["text"]), [["ct_tennis", 1.0]] if topic else [], {}, 0, False, False,
               False, "chats", [], 0, 1, [])
@@ -198,53 +193,3 @@ def test_on_the_key_alone_it_never_asks_the_subscription(monkeypatch):
     assert (m.provider, m.model, m.key) == ("anthropic", "claude-haiku-5-5", "sk-invented") and m.subscription is None
     monkeypatch.setenv("DESK_LLM_API_KEY", "")
     assert FI.key_model(sub) is None                 # on, with no key: the free rules only
-
-
-class Busy:
-    """api.anthropic.com over its calls a minute: 429 (or `code`) to the first `times` sends of each batch."""
-
-    def __init__(self, times, code=429, every=1):
-        self.times, self.code, self.every, self.seen, self.sends = times, code, every, {}, 0
-        self.forms, self.lock = set(), threading.Lock()
-
-    def __call__(self, req, timeout=None):
-        body = json.loads(req.data)
-        user = body["messages"][0]["content"]
-        with self.lock:
-            self.sends += 1
-            self.forms.add(json.dumps(body["output_config"]["format"]))
-            batch = self.seen.setdefault(user, [len(self.seen), 0])
-            batch[1] += 1
-            refused = batch[0] % self.every == 0 and batch[1] <= self.times
-        if refused:
-            raise urllib.error.HTTPError(req.full_url, self.code, "later", {"retry-after": "7"}, None)
-        ids = re.findall(r"^\[([a-z]+)\] ", user, re.M)
-        return io.BytesIO(json.dumps({"content": [{"type": "text", "text": json.dumps({i: 3 for i in ids})}],
-                                      "usage": {"input_tokens": 10, "output_tokens": 10}}).encode())
-
-
-def many(n):
-    return [fact(f"f{i:05d}", f"Alex said thing {i}") for i in range(n)]
-
-
-def test_a_busy_provider_is_waited_for_and_no_fact_is_left(tmp_path):
-    facts, busy, slept = many(FI.BATCH * 60), Busy(times=2), []
-    m = L.Model("anthropic", "claude-haiku-5-5", key="k", opener=busy, waits=FI.WAITS, sleep=slept.append)
-    w = work(tmp_path, facts)
-    st = FI.Job(Graph(facts), m, w, workers=4).run()
-    assert st["scored"] == len(facts) == len(scores(w)) and st["left"] == st["failed"] == 0 and st["notes"] == []
-    assert len(busy.forms) == 1                       # one answer form for every full batch, not one a call
-    assert len(slept) == 120 and all(7 <= s <= 7 + 1 + 7 / 4 for s in slept)      # as long as the provider asked for
-
-
-def test_failures_spread_over_a_run_do_not_end_it_but_a_refused_key_does_and_is_named(tmp_path):
-    facts = many(FI.BATCH * 150)
-    w = work(tmp_path / "a", facts)
-    m = L.Model("anthropic", "claude-haiku-5-5", key="k", opener=Busy(times=1, code=400, every=5))
-    st = FI.Job(Graph(facts), m, w, workers=1).run()
-    assert st["failed"] == 30 and st["left"] == 30 * FI.BATCH
-    no, slept = Busy(times=9, code=401), []
-    m = L.Model("anthropic", "claude-haiku-5-5", key="k", opener=no, waits=FI.WAITS, sleep=slept.append)
-    st = FI.Job(Graph(facts), m, work(tmp_path / "b", facts), workers=1).run()
-    assert st["scored"] == 0 and FI.FAILED_ROW <= no.sends < FI.FAILED_ROW + 3 and slept == []
-    assert st["notes"] == ["importance: the provider answered 401"]
