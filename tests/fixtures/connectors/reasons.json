@@ -67,5 +67,8 @@
     "addon.inputs[0].files.list must hold at least 1 item.",
     "addon.inputs[0].files.again must be at least 1.",
     "addon.notes must be at most 240 characters long."
+  ],
+  "addon-look-without-list.json": [
+    "addon.inputs files.look needs list: it looks at photos and videos the add-on gets the names of."
   ]
 }

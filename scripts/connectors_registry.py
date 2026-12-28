@@ -1330,7 +1330,13 @@ class Registry:
         old_code = None
         if old is not None:
             old_code = addons.read_files(self.base(defn["id"])).get("addon.py")
-        return {**addons.card(defn), "changes": addons.changes(old, defn, self.base(defn["id"])), "proof": proof,
+        card, warning = addons.card(defn), ""
+        if any((e.get("files") or {}).get("look") for e in defn["addon"].get("inputs", [])):
+            with contextlib.suppress(Exception):
+                if why := self.env.get_model().unable():
+                    warning = f"It cannot look at any photo or video for now: {why}."
+                    card["reads"].append(warning)
+        return {**card, **({"warning": warning} if warning else {}), "changes": addons.changes(old, defn, self.base(defn["id"])), "proof": proof,
                 "code": files.get("addon.py"), "tests": files.get("addon_test.py"), "previousCode": old_code,
                 "samples": {k[len("samples/"):]: v for k, v in files.items() if k.startswith("samples/")}}
 

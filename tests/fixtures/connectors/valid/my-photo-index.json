@@ -20,6 +20,9 @@
             "**/*.jpg",
             "**/*.mp4"
           ],
+          "look": [
+            "**/*.jpg"
+          ],
           "existing": true,
           "again": 2
         }

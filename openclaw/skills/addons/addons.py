@@ -131,6 +131,8 @@ def main(argv):
                 line += f" (tests: {t.get('passed', 0)} passed, {t.get('failed', 0)} failed)"
             if out.get("why"):
                 line += f": {out['why']}"
+            if out.get("warning"):
+                line += f"\n⚠️ {out['warning']}"
             if line == "approved":
                 line += f"; it {_ran(out.get('lastRun'))}"
             print(line)

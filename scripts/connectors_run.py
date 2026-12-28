@@ -559,6 +559,13 @@ class Env:
     gmail: object = None                        # add-ons' Gmail (scripts/addons.py Gmail); None: the google-actions service
     pip: object = None                          # installs add-ons' libraries (scripts/addon_packages.py pip); None: from PyPI
     files: object = None                        # add-ons' storage folders (scripts/addons.py Files); None: the same service
+    model: object = None                        # looks at their photos and videos (scripts/addon_look.py Claude); None: Claude
+
+    def get_model(self):
+        if self.model is None:
+            import addon_look
+            self.model = addon_look.Claude(self.paths)
+        return self.model
 
     def exchange(self, url: str, form: dict) -> tuple[int, dict]:
         if self.post_form is not None:
@@ -984,7 +991,7 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
             os.unlink(os.path.join(base, "out", "addon.json"))
         note = addons.build_inputs(cid, defn, base, vault=paths.setting("VAULT_HOST_DIR"),
                                    slack_dir=os.path.join(os.path.dirname(paths.root), "slack"), slack=env.slack,
-                                   gmail=env.gmail, files=env.files,
+                                   gmail=env.gmail, files=env.files, model=env.get_model(),
                                    now=dt.datetime.fromtimestamp(started, dt.timezone.utc))
         if not os.path.isfile(os.path.join(base, "addon.py")):
             raise addons.Refused("The add-on's code is missing.")

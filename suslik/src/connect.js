@@ -506,7 +506,7 @@ export function shapeScheduleParts (p) {
 export function shapeAddon (a) {
   if (!a || typeof a !== 'object') return null;
   const run = a.lastRun && typeof a.lastRun === 'object'
-    ? { at: num(a.lastRun.at), ok: a.lastRun.ok === true, did: text(a.lastRun.did, 300), why: text(a.lastRun.why, 300),
+    ? { at: num(a.lastRun.at), ok: a.lastRun.ok === true, did: text(a.lastRun.did, 500), why: text(a.lastRun.why, 300),
       ...(a.lastRun.error ? { error: text(a.lastRun.error, 400) } : {}),
       ...(DIGEST64.test(String(a.lastRun.digest)) ? { digest: String(a.lastRun.digest) } : {}) } : null;
   return {

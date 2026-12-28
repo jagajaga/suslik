@@ -661,6 +661,7 @@ function addonRules (d, out) {
   if (new Set(names).size !== names.length) out.push('addon.packages names a library twice.');
   const folders = (a.inputs || []).filter((e) => has(e, 'files')).map((e) => `${e.files.account}/${e.files.folder}`);
   if (new Set(folders).size !== folders.length) out.push('addon.inputs reads the same files folder twice: name each folder once.');
+  if ((a.inputs || []).some((e) => has(e, 'files') && has(e.files, 'look') && !has(e.files, 'list'))) out.push('addon.inputs files.look needs list: it looks at photos and videos the add-on gets the names of.');
   for (const e of a.outputs || []) {
     if (has(e, 'mailForward') && !mail.has(e.mailForward.account)) out.push('addon.outputs mailForward forwards mail of an account its gmail input does not read: it may forward only the emails Suslik read for it.');
     if (has(e, 'mailForward') && new Set(e.mailForward.to.map((t) => t.toLowerCase())).size !== e.mailForward.to.length) out.push('addon.outputs mailForward names an address twice.');
