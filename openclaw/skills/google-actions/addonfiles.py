@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,6 +29,8 @@ FILES_MAX = 20_000              # files one folder may list
 FOLDERS_MAX = 5_000
 DEPTH_MAX = 20
 FOLDERS_A_QUERY = 40
+KNOWN_SECONDS = 900             # how long a listing's folders are taken as still inside the folder
+_known: dict[tuple[str, str], tuple[float, set[str]]] = {}     # (account, folder): when it was listed, the folders in it
 FOLDER = "application/vnd.google-apps.folder"
 GOOGLE = "application/vnd.google-apps."
 # What a Google-made document is read as: (the export's type, the ending its path gets).
@@ -127,12 +130,17 @@ def list_files(payload, *, get=None, token=None) -> dict:
         if not below:
             break
         level = below
+    _known[(p["account"], p["folder"])] = (time.monotonic(), seen)
     return {"files": files}
 
 
-def _inside(meta: dict, folder: str, tok: str, get) -> bool:
-    """Whether the file is in `folder`, at any depth: up its parents, one at a time."""
+def _inside(meta: dict, account: str, folder: str, tok: str, get) -> bool:
+    """Whether the file is in `folder`, at any depth: in a folder its last listing found there, else up its parents, one
+    at a time."""
     at = list(meta.get("parents") or [])
+    when, folders = _known.get((account, folder), (0.0, set()))
+    if folders & set(at) and time.monotonic() - when < KNOWN_SECONDS:
+        return True
     for _ in range(DEPTH_MAX):
         if folder in at:
             return True
@@ -160,7 +168,7 @@ def get_file(payload, *, get=None, token=None, open_url=None) -> Download:
     open_url = open_url or _open
     tok = (token or gactions.drive_token)(p["account"])
     meta = _meta(p["id"], tok, get)
-    if meta.get("trashed") or not _inside(meta, p["folder"], tok, get):
+    if meta.get("trashed") or not _inside(meta, p["account"], p["folder"], tok, get):
         gactions.fail("refused: that file is not in the folder the add-on reads")
     mime = str(meta.get("mimeType") or "")
     if mime in EXPORTS:
