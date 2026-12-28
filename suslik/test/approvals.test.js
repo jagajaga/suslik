@@ -120,7 +120,7 @@ test('decided elsewhere or expired: the item leaves and its buttons stop; a fail
 test('money is not a tap: its item opens the page that asks for the fingerprint', async () => {
   const s = await setup([request({ verb: 'purchase.confirm', sentence: 'press Pay', summary: null })]);
   assert.deepEqual(s.pushed[0].actions, []);
-  assert.equal(s.pushed[0].target, 'suslik://settings/secrets');
+  assert.equal(s.pushed[0].target, 'suslik://settings/secrets-selfadmin');
   assert.equal(askTitle({ verb: 'restart', sentence: 'restart the service x' }), 'Restart the service x');
 });
 
