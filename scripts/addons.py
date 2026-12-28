@@ -712,7 +712,7 @@ class Files:
                     raise Refused("The server's disk is too full to copy the files.")
                 name = f"files/{len(got)}"
                 total += self.fetch(f, x["id"], os.path.join(d, name), most)
-                got.append({**{k: x.get(k) for k in ("id", "path", "name", "mimeType", "modified")},
+                got.append({**{k: v for k, v in x.items() if k != "stamp"},
                             "size": os.path.getsize(os.path.join(d, name)), "account": f["account"], "file": name})
                 seen[x["id"]] = x.get("stamp")
         note = f"{left} more files are waiting; they come in the next runs." if left else ""

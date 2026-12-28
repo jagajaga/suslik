@@ -33,6 +33,7 @@ import traceback
 from pathlib import Path, PurePosixPath
 
 from connectors.engine import out
+from connectors.engine.definition import ADDON_INPUTS as INPUTS
 from connectors.engine.fetch import Client, Failed, NeedsSignin, proxy_hostport  # noqa: F401  (NeedsSignin re-exported)
 
 MAX_FILES = 2000                  # notes a run may write
@@ -49,7 +50,6 @@ MAX_PATH = 300
 MAX_TESTS = 50
 MAX_REQUESTS = 2000
 SUFFIXES = (".md", ".txt")
-INPUTS = ("slack", "vault", "gmail", "files")
 _PART = re.compile(r"[^\x00-\x1f/\\:*?\"<>|]+")
 _COUNT = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
