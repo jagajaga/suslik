@@ -130,6 +130,8 @@ const secure = new SecureOps({ dir: config.secureDir });
 // Settings ▸ Connections through the stack's connector (connect.js); without the web panel, Settings → Secrets uses it too.
 const connectClient = new ConnectClient({ url: config.connect.url, tokenFile: config.connect.tokenFile });
 if (connectClient.enabled) widgets.media = new WidgetMedia({ widgets, client: connectClient, dir: path.join(config.dataDir, 'widget-media'), log });
+// Widgets that show an add-on's data files: new data, same widget (widgets.js refresh).
+setInterval(() => widgets.refresh().catch((e) => log(`widgets: refresh failed: ${e.message}`)), 30_000).unref();
 // where Google sends "Link account"'s answer ('' when this server has no public https name Google takes)
 const googleCallbackUrl = googleCallback(config.publicOrigin, config.basePath);
 const connect = new Connect({ client: connectClient, log, notify: (userId, body) => notify(userId, body), callback: googleCallbackUrl });

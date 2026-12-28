@@ -126,6 +126,7 @@ const WIDGET_PARAMETERS = {
     title: { type: 'string', description: 'Short name shown on the card, ≤ 80 chars, in the language of the chat.' },
     media: { ...PARAMETERS.properties.media, description: 'Optional native gallery beside the widget: photos and videos he opens full size and plays. For a file in his Google Drive the url is drive:<account>/<file id>; don\'t download it and give no preview, the server does both at once.' },
     html: { type: 'string', description: 'One complete self-contained HTML document, ≤ 500 KB: all CSS and JS inline, images as data: URLs. A photo or video still from his Google Drive: write drive:<account>/<file id> where the image URL goes; the server puts the picture in.' },
+    data: { type: 'object', additionalProperties: { type: 'string' }, maxProperties: 5, description: 'Optional: what the widget shows comes from an add-on. Up to 5 names, each with a .json file the add-on wrote, as its path in the vault: {"stories": "Add-ons/<folder>/top.json"} (≤ 500 KB together). The page reads JSON.parse(document.getElementById("suslik-data").textContent).stories. When the add-on writes the file again, this same widget shows the new data.' },
     height: { type: 'integer', description: 'Preferred height in the chat, in dp (120-1200; the app may show less). It scrolls inside. A sudoku is about 520.' },
   },
   required: ['title', 'html'],
@@ -133,7 +134,7 @@ const WIDGET_PARAMETERS = {
 
 const WIDGET_DESCRIPTION = `Build a real interactive mini-app that runs right in the owner's Suslik chat, under your reply: a game, calculator, chart, form that computes, simulator, sortable table. Use it instead of ASCII art or plain text whenever he asks for something interactive or visual. Call it once with the whole document, then write one short line as usual; the widget shows under it. Only for chats the Suslik app shows; elsewhere it fails and you answer in text.
 
-It runs in a sandbox with NO network: no fetch, no external scripts, fonts or images; put all data in the document. No localStorage of its own beyond what the app gives; no alert/confirm/prompt, no popups.
+It runs in a sandbox with NO network: no fetch, no external scripts, fonts or images; put all data in the document, or name an add-on's file in data. No localStorage of its own beyond what the app gives; no alert/confirm/prompt, no popups.
 
 Make it good on a phone: fluid width (360 dp and narrower, no fixed widths or horizontal scroll), touch targets ≥ 44 px, no hover-only controls, on-screen controls instead of a keyboard. Dark and light follow the app through CSS variables on :root, so use them for every colour and keep the page background transparent: --bg --surface --card --text --muted --border --accent --accent-fg --ok --warn --danger, and <html class="suslik-dark"> in dark themes; the font is already set.
 
