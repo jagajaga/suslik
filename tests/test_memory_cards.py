@@ -108,6 +108,14 @@ def test_search_reads_every_chat_once_and_nothing_a_machine_wrote(vault):
     assert "summary" not in found and "You still have" not in found
 
 
+@pytest.mark.parametrize("name", ["Bo\x85Fictional", "Bo\nFictional"])
+def test_a_chat_whose_name_holds_a_line_break_is_searched_like_any_other(vault, name):
+    chat = vault.root / "Instagram" / name / f"{name}.md"
+    chat.parent.mkdir(parents=True)
+    chat.write_text("**2024-02-03 10:00 · Bo**  \nthe zeppelin is booked\n", "utf-8")
+    assert "the zeppelin is booked" in vault.search("zeppelin")
+
+
 def test_search_narrows_by_sender_and_day(vault):
     assert vault.search("volvo|badger", who="bo ex").startswith("1 messages match")
     assert vault.search("badger", since="2022-01-01").startswith("1 messages match")

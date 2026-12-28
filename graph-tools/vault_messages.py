@@ -83,13 +83,13 @@ class Vault:
         base = (self.root / folder).resolve()
         if base != self.root and self.root not in base.parents or not base.is_dir():
             raise ValueError(f"no such folder: {folder}")
-        run = subprocess.run(["grep", "-rliE", "--include=*.md", *(f"--exclude-dir={d}" for d in self.skip),
+        run = subprocess.run(["grep", "-rliEZ", "--include=*.md", *(f"--exclude-dir={d}" for d in self.skip),
                               "-e", pattern, str(base)], capture_output=True, text=True, timeout=120,
                              env={**os.environ, "LC_ALL": "C.UTF-8"})
         if run.returncode > 1:
             raise ValueError(run.stderr.strip()[:300])
         own = [ANSWERS] if self.answers and not folder else []       # few, so always looked through
-        return own + [str(Path(f).relative_to(self.root)) for f in run.stdout.splitlines()]
+        return own + [str(Path(f).relative_to(self.root)) for f in run.stdout.split("\0") if f]     # a name can break lines
 
     def search(self, pattern: str, folder: str = "", who: str = "", since: str = "", until: str = "",
                order: str = "newest", limit: int = 40, **_) -> str:
