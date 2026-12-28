@@ -4,7 +4,7 @@
 request: this runs that skill's client (`../self-admin/selfadmin.py`) with the same arguments.
 
     logins.py logins.sites
-    logins.py login https://www.example.com --reason "..."
+    logins.py login https://www.example.com [--account 'j***e'] --reason "..."
     logins.py purchase.confirm --origin ... --selector ... --button-text ... --what ... --amount ... --currency ... --reason "..."
     logins.py site.logout https://www.example.com
     logins.py result <id>

@@ -76,7 +76,7 @@ site. Refused before anything else: anything but https on port 443, user info in
 (`https://rec.us@evil.com`), IP addresses, single-label hosts, a public suffix itself, and any
 internationalised name (non-ASCII characters or an `xn--` label), which is how look-alikes
 such as `rес.us` with Cyrillic letters arrive. A vault item for a site whose real name is
-internationalised therefore cannot be used. Two vault items for one site are refused (keep one).
+internationalised therefore cannot be used. When a site has several accounts, the request names one (`--account`, the masked user name of the site list) and the approval shows it.
 
 **Approval points.**
 

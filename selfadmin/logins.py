@@ -198,7 +198,7 @@ def under_limit(args: dict, evidence: dict) -> bool:
 def precheck_login(args: dict) -> None:
     _gate()
     origin, site = origin_site(args["origin"])
-    _vault(passvault.item_for, site)
+    _vault(passvault.item_for, site, args.get("account", ""))
     tabs = browser.run({"op": "tabs"}, timeout=60)
     if not tabs.get("ok"):
         raise Refused(_why(tabs))
@@ -285,14 +285,14 @@ def v_sites(ops, args):
     grants = {g["kind"] for g in approval.grants()}
     return "", {"vault": passvault.vault_name(), "provider": passvault.provider().title,
                 "sites": [{"sites": i["sites"], "user": i["user_masked"], "has_one_time_code": i["totp"],
-                           "always_allowed": any(f"login:{s}" in grants for s in i["sites"])} for i in items],
+                           "always_allowed": any({f"login:{s}", f"login:{s}:{i['user_masked']}"} & grants for s in i["sites"])} for i in items],
                 "note": "login <https://page-origin> logs in on the open tab; you never see the password"}, None
 
 
 def v_login(ops, args):
     _gate()
     origin, site = origin_site(args["origin"])
-    entry = _vault(passvault.item_for, site)
+    entry = _vault(passvault.item_for, site, args.get("account", ""))
     secret = _vault(passvault.secrets_for, entry)
     ops.redactor.literals = sorted(set(ops.redactor.literals) | secret.literals(), key=len, reverse=True)
     try:

@@ -41,6 +41,8 @@ python3 {baseDir}/logins.py result <id>
    - `pending` → the owner approves the first login per site with a code on their phone.
      Tell them in one line ("asked you to approve logging in to rec.us") and stop; check with
      `result <id>` when they say so or in your next turn. Never ask for the code.
+   - several accounts for the site → repeat with `--account '<user>'`, the masked name exactly as `logins.sites` shows
+     it (`p***r`). Pick the one the owner's words or the page point to; ask him only when they don't.
    - `failed` → read the reason; tell the owner briefly. Do **not** retry in a loop, and never
      try to type credentials yourself.
 4. Not listed → ask the owner once: "I don't have a login for rec.us - add one to the Bot vault,

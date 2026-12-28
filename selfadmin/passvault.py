@@ -49,10 +49,17 @@ def build_index() -> list[dict]:
     vault = p.vault()
     psl = domains.suffixes()
     index = []
-    for it in p.list_sites(vault):
+    old = store.load_json(_index_path(), {})
+    kept = ({i["item"]: i for i in old.get("items", []) if i.get("changed")}
+            if old.get("vault") == vault and old.get("provider") == p.name else {})
+    rows = p.list_sites(vault, {k: i["changed"] for k, i in kept.items()}) if p.remembers else p.list_sites(vault)
+    for it in rows:
+        if it.get("same"):
+            index.append(kept[str(it["item_id"])])
+            continue
         index.append({"item": str(it["item_id"]), "sites": sorted(domains.vault_sites(it.get("urls") or [], psl)),
                       "user_masked": str(it.get("username_masked") or "(no user name)"),
-                      "totp": bool(it.get("has_totp"))})
+                      "totp": bool(it.get("has_totp")), "changed": str(it.get("changed") or "")})
     store.save_json(_index_path(), {"at": int(time.time()), "provider": p.name, "vault": vault, "items": index})
     return index
 
@@ -65,16 +72,23 @@ def index(fresh: bool = False) -> list[dict]:
     return build_index()
 
 
-def item_for(site: str) -> dict:
-    """The one login item of the vault for exactly this site; VaultError when none or several."""
+def item_for(site: str, account: str = "") -> dict:
+    """The one login item of the vault for exactly this site; VaultError when none or several. `account` is the masked
+    user name the site list shows; of two entries for the same user, the one changed last."""
     hits = [i for i in index() if site in i.get("sites", [])]
     if not hits:
         hits = [i for i in index(fresh=True) if site in i.get("sites", [])]
     if not hits:
         raise vaults.ItemNotFound(f"there is no login for {site} in the \"{vault_name()}\" vault")
-    if len(hits) > 1:
-        raise VaultError(f"the \"{vault_name()}\" vault has {len(hits)} logins for {site}; the owner must keep one")
-    return hits[0]
+    users = sorted({i["user_masked"] for i in hits})
+    if account:
+        hits = [i for i in hits if i["user_masked"] == account]
+        if not hits:
+            raise VaultError(f"no login for {site} is {account}; there are: {', '.join(users)}")
+    elif len(users) > 1:
+        raise VaultError(f"there are {len(users)} accounts for {site}: {', '.join(users)}. Say which one with --account; "
+                         "ask the owner when his words don't tell")
+    return max(hits, key=lambda i: i.get("changed") or "")
 
 
 def secrets_for(entry: dict) -> Credentials:
