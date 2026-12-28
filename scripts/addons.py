@@ -82,6 +82,12 @@ SLACK_METHODS = ("auth.test", "conversations.list", "conversations.history", "co
 SLACK_API = "https://slack.com/api/"
 SLACK_MAX_MESSAGES = 5000            # per run; the rest next run
 SLACK_SECONDS = 300                  # per run
+# Files of a storage folder (Google Drive, through the google-actions service: addonfiles.py), copied for one run.
+FILES_A_RUN = 2000                   # the rest next run
+FILES_BYTES_A_RUN = 2 * 1024 * 1024 * 1024
+FILES_SECONDS = 600
+FILE_MB = 500                        # a larger file is left out unless the description says (maxFileMB)
+FILES_KEEP_FREE = 3 * 1024 * 1024 * 1024   # the server's disk always keeps this much
 SLACK_FIRST_DAYS = 30
 VAULT_MAX_FILES = 2000
 VAULT_MAX_FILE = 1024 * 1024
@@ -249,6 +255,13 @@ def card(defn: dict) -> dict:
                      else "each new email from now on")
             reads.append(f"Your Gmail account {g['account']}: {since} {who}, read only. The add-on never gets your "
                          "Google sign-in.")
+        if "files" in e:
+            f = e["files"]
+            since = "the files already there and each new or changed one" if f.get("existing") else \
+                "each new or changed file from now on"
+            only = f" matching {_join(f['match'])}" if f.get("match") else ""
+            reads.append(f"One folder of the Google Drive {f['account']} (drive.google.com/drive/folders/{f['folder']}): "
+                         f"{since}{only}, read only. The add-on never gets your Google sign-in.")
     for o in a["outputs"]:
         if "vault" in o:
             writes.append(f"Notes in your vault folder {ADDONS_FOLDER}/{o['vault']['folder']}/. Nothing you edited is "
@@ -344,6 +357,9 @@ def check_files(defn: dict, files) -> dict[str, str]:
         if kind == "gmail" and not (isinstance(v, list) and all(isinstance(m, dict) and isinstance(m.get("id"), str)
                                                                 for m in v)):
             raise Refused(f"{n} is a list of emails, each with its id, as the Gmail reader gives them.")
+        if kind == "files" and not (isinstance(v, list) and all(
+                isinstance(f, dict) and isinstance(f.get("path"), str) and isinstance(f.get("text"), str) for f in v)):
+            raise Refused(f"{n} is a list of files, each with its path and its text.")
     for kind in inputs:
         if f"samples/{kind}.json" not in files:
             raise Refused(f"An add-on that reads {kind} comes with samples/{kind}.json: invented data its tests and "
@@ -608,12 +624,114 @@ class Gmail:
         return self._call("/addon/mail/forward", {"account": account, "id": mid, "to": list(to), "from": list(senders)})
 
 
+class Files:
+    """The files of one storage folder through the google-actions service (addonfiles.py), which holds the Google
+    credentials and hands over nothing outside that folder. `call(path, payload)` answers an open response (tests give a
+    fake)."""
+
+    def __init__(self, call=None, clock=time.monotonic, free=lambda d: shutil.disk_usage(d).free):
+        self._call = call or self._http
+        self.clock, self.free = clock, free
+
+    @staticmethod
+    def _http(path: str, payload: dict):
+        url = (os.environ.get("ADDON_MAIL_URL") or MAIL_URL).rstrip("/") + path
+        req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            return urllib.request.urlopen(req, timeout=600)
+        except urllib.error.HTTPError as e:
+            try:
+                why = str(json.loads(e.read(64 * 1024)).get("error") or "")
+            except (ValueError, AttributeError, OSError):
+                why = ""
+            e.close()
+            raise Refused(f"Google Drive through Suslik said: {why or f'HTTP {e.code}'}"[:300]) from None
+        except (urllib.error.URLError, OSError):
+            raise Refused("Suslik's Google service could not be reached (is Google on in Connections?).") from None
+
+    def list(self, f: dict) -> list[dict]:
+        try:
+            with self._call("/addon/files/list", {"account": f["account"], "folder": f["folder"],
+                                                  "match": list(f.get("match") or [])}) as r:
+                got = json.loads(r.read(64 * 1024 * 1024))
+        except (OSError, ValueError):
+            raise Refused("Suslik's Google service gave an answer that is not a list of files.") from None
+        if not isinstance(got, dict) or not isinstance(got.get("files"), list):
+            raise Refused("Suslik's Google service gave an answer that is not a list of files.")
+        return [x for x in got["files"] if isinstance(x, dict) and isinstance(x.get("id"), str)]
+
+    def fetch(self, f: dict, fid: str, dest: str, most: int) -> int:
+        """That file's bytes at `dest` (new, never through a link); how many. Refused when it is cut short or grew past
+        `most`."""
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        size = 0
+        try:
+            with os.fdopen(fd, "wb") as w, self._call("/addon/files/get", {"account": f["account"], "folder": f["folder"],
+                                                                           "id": fid}) as r:
+                want = int(r.headers.get("Content-Length") or 0)
+                while chunk := r.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > most:
+                        raise Refused("A file is larger than the add-on may read.")
+                    w.write(chunk)
+        except (OSError, ValueError):
+            raise Refused("A file could not be copied from Google Drive.") from None
+        if size != want:
+            raise Refused("A file came incomplete from Google Drive.")
+        return size
+
+    def read(self, inputs: list[dict], d: str, cursors: dict) -> tuple[list[dict], str]:
+        """(the new and changed files, a note on what is left): each copied to <d>/files/<n>. `cursors`
+        ({account/folder: {file id: stamp}}) is updated in place with what was handed over."""
+        started = self.clock()
+        os.makedirs(os.path.join(d, "files"), mode=0o755)
+        os.chmod(os.path.join(d, "files"), 0o755)
+        got, total, left, large = [], 0, 0, 0
+        for f in inputs:
+            key = f"{f['account']}/{f['folder']}"
+            there = self.list(f)
+            if key not in cursors and not f.get("existing"):
+                cursors[key] = {x["id"]: x.get("stamp") for x in there}     # it starts now: only what comes later
+                continue
+            seen = {x["id"]: cursors.get(key, {}).get(x["id"]) for x in there if x["id"] in cursors.get(key, {})}
+            cursors[key] = seen
+            most = int(f.get("maxFileMB") or FILE_MB) * 1024 * 1024
+            new = sorted((x for x in there if seen.get(x["id"]) != x.get("stamp") or x["id"] not in seen),
+                         key=lambda x: (str(x.get("modified")), str(x.get("path"))))
+            for n, x in enumerate(new):
+                size = int(x.get("size") or 0)
+                if size > most:
+                    large += 1
+                    continue
+                if len(got) >= FILES_A_RUN or (got and total + size > FILES_BYTES_A_RUN) or \
+                        self.clock() - started > FILES_SECONDS:
+                    left += len(new) - n
+                    break
+                if self.free(d) - size < FILES_KEEP_FREE:
+                    raise Refused("The server's disk is too full to copy the files.")
+                name = f"files/{len(got)}"
+                total += self.fetch(f, x["id"], os.path.join(d, name), most)
+                got.append({**{k: v for k, v in x.items() if k != "stamp"},
+                            "size": os.path.getsize(os.path.join(d, name)), "account": f["account"], "file": name})
+                seen[x["id"]] = x.get("stamp")
+        note = f"{left} more files are waiting; they come in the next runs." if left else ""
+        if large:
+            note = f"{note} {large} larger than the add-on may read {'was' if large == 1 else 'were'} left out.".strip()
+        return got, note
+
+
+def drop_files(base: str) -> None:
+    """The copies a run read, gone once it ended: they are read again from where they are, never kept here."""
+    shutil.rmtree(os.path.join(base, "in", "files"), ignore_errors=True)
+
+
 def forwards_a_day(f: dict) -> int:
     return int(f.get("perDay") or FORWARDS_A_DAY)
 
 
 def build_inputs(cid: str, defn: dict, base: str, *, vault: str | None, slack_dir: str, slack: Slack | None = None,
-                 now: dt.datetime | None = None, gmail: Gmail | None = None) -> str:
+                 now: dt.datetime | None = None, gmail: Gmail | None = None, files: Files | None = None) -> str:
     """connectors/<id>/in/, written fresh for this run from the description's inputs. Returns a note for the run's
     result when something was left for the next run ('' when all of it was read)."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -666,6 +784,17 @@ def build_inputs(cid: str, defn: dict, base: str, *, vault: str | None, slack_di
         put_json(d, "gmail.json", emails)
         from connectors.engine import out as engine_out  # noqa: PLC0415
         engine_out.write_json(Path(base) / "trusted" / "gmail-cursors.next.json", cursors)
+    folders = [e["files"] for e in defn["addon"].get("inputs", []) if "files" in e]
+    if folders:
+        try:
+            cursors = json.loads(Path(base, "trusted", "files-cursors.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cursors = {}
+        got, said = (files or Files()).read(folders, d, cursors)
+        put_json(d, "files.json", got)
+        note = f"{note} {said}".strip()
+        from connectors.engine import out as engine_out  # noqa: PLC0415
+        engine_out.write_json(Path(base) / "trusted" / "files-cursors.next.json", cursors)
     return note
 
 
@@ -676,7 +805,7 @@ def pending_cursors(base: str, cursors: dict) -> None:
     engine_out.write_json(Path(base) / "trusted" / "slack-cursors.next.json", cursors)
 
 
-CURSORS = ("slack-cursors", "gmail-cursors")
+CURSORS = ("slack-cursors", "gmail-cursors", "files-cursors")
 
 
 def commit_cursors(base: str) -> None:

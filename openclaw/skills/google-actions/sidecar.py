@@ -49,6 +49,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -56,6 +57,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gactions  # noqa: E402
 import contacts  # noqa: E402
+import addonfiles  # noqa: E402
 import addonmail  # noqa: E402
 
 # The gmail skill's module does the API calls and owns the refusals (no send, no permanent
@@ -190,19 +192,20 @@ def addon_caller(address: str) -> bool:
 
 def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False, from_addons: bool = False) -> tuple[int, object]:
     """(status, JSON-able answer) for one request. Everything unknown is 404. A caller from the contacts network
-    gets the contacts operations only, one from the add-ons' network the add-on mail operations only; everyone else
+    gets the contacts operations only, one from the add-ons' network the add-on mail and files operations only; everyone else
     gets everything but those."""
     try:
         if method == "GET" and path == "/healthz":
             return 200, {"ok": True}
         if from_addons:
-            if method == "POST" and path in addonmail.OPERATIONS:
+            operations = {**addonmail.OPERATIONS, **addonfiles.OPERATIONS}
+            if method == "POST" and path in operations:
                 try:
                     payload = json.loads(raw or b"{}")
                 except ValueError:
                     return 400, {"error": "the request body is not JSON"}
-                return 200, addonmail.OPERATIONS[path](payload)
-            return 404, {"error": "no such operation here; there are only " + ", ".join(addonmail.OPERATIONS)}
+                return 200, operations[path](payload)
+            return 404, {"error": "no such operation here; there are only " + ", ".join(operations)}
         if from_contacts:
             if method == "POST" and path in contacts.OPERATIONS:
                 try:
@@ -262,6 +265,14 @@ class Handler(BaseHTTPRequestHandler):
             status, out = handle(self.command, self.path.split("?")[0], self.rfile.read(length) if length else b"",
                                  from_contacts=contacts_caller(self.client_address[0]),
                                  from_addons=addon_caller(self.client_address[0]))
+        if isinstance(out, addonfiles.Download):
+            with out.stream as r:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(out.size))
+                self.end_headers()
+                shutil.copyfileobj(r, self.wfile, 1024 * 1024)   # a short copy fails the reader's size check
+            return
         body = json.dumps(out, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

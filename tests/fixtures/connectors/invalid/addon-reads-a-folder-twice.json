@@ -1,0 +1,42 @@
+{
+  "id": "my-export-likes",
+  "version": 1,
+  "title": "Liked posts log",
+  "blurb": "The posts you liked, from the export a social network saves to your Google Drive, one note per day.",
+  "addon": {
+    "schedule": {
+      "at": "06:00"
+    },
+    "inputs": [
+      {
+        "files": {
+          "from": "google-drive",
+          "account": "personal",
+          "folder": "EXAMPLE_folder_id_0001",
+          "match": [
+            "*/likes/*.json"
+          ],
+          "existing": true
+        }
+      },
+      {
+        "files": {
+          "from": "google-drive",
+          "account": "personal",
+          "folder": "EXAMPLE_folder_id_0001",
+          "match": [
+            "*/likes/*.json"
+          ],
+          "existing": true
+        }
+      }
+    ],
+    "outputs": [
+      {
+        "vault": {
+          "folder": "Likes"
+        }
+      }
+    ]
+  }
+}

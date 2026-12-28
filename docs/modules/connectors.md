@@ -99,7 +99,11 @@ Three parts, and only one of them is the add-on's own code:
   account, `from` the senders it names or anyone) hands over the emails that came since the last run (the first run
   starts at your approval; with `existing`, also the newest 200 already there), at most 50 a run, through the
   `google-actions` service, which answers these operations only to the scheduler and the connector on their own
-  `addonmail` network. **The add-on never gets your Google sign-in.**
+  `addonmail` network. **The add-on never gets your Google sign-in.** `files` (one folder of a linked Google Drive the
+  assistant may read, with the folders in it; `match` names the paths) hands over the files that are new or changed
+  since the last run (with `existing`, also those already there) through the same service, which refuses any file outside
+  that folder. At most 2,000 files, 2 GB and 10 minutes a run, the rest next run; a file over `maxFileMB` (500) is left
+  out and the run says so; the server's disk always keeps 3 GB free. The copies are deleted when the run ends.
 - **The step** is its `addon.py`, one function `run` of standard library Python of at most 32 KB, run by the engine
   (`connectors/engine/addon.py`) in the same sandbox as connectors: no capabilities, 256 MB, 64 processes, read-only
   root, ten minutes. It has **no network** unless its description names hosts (`domains`), and an add-on that reads
@@ -142,7 +146,8 @@ may hold. Such an add-on names a reviewed recipe of the checkout instead of code
 proposed, shown, approved, listed, paused and removed like every other add-on; its sign-in and its signed turn-on stay
 its own step after approval, because they bind an account the approval cannot know.
 
-Complete examples, with their tests and samples: `connectors/examples/addons/slack-backup/` and
+Complete examples, with their tests and samples: `connectors/examples/addons/slack-backup/`,
+`connectors/examples/addons/export-likes/` (a folder of Google Drive) and
 `connectors/examples/addons/bank-mail/`, which keeps every email from your bank that the Gmail import put in
 your vault.
 

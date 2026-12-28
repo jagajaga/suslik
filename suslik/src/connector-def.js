@@ -657,6 +657,8 @@ function addonRules (d, out) {
   const mailInputs = (a.inputs || []).filter((e) => has(e, 'gmail'));
   const mail = new Set(mailInputs.map((e) => e.gmail.account));
   if (mail.size !== mailInputs.length) out.push('addon.inputs reads the same gmail account twice: name each account once.');
+  const folders = (a.inputs || []).filter((e) => has(e, 'files')).map((e) => `${e.files.account}/${e.files.folder}`);
+  if (new Set(folders).size !== folders.length) out.push('addon.inputs reads the same files folder twice: name each folder once.');
   for (const e of a.outputs || []) {
     if (has(e, 'mailForward') && !mail.has(e.mailForward.account)) out.push('addon.outputs mailForward forwards mail of an account its gmail input does not read: it may forward only the emails Suslik read for it.');
     if (has(e, 'mailForward') && new Set(e.mailForward.to.map((t) => t.toLowerCase())).size !== e.mailForward.to.length) out.push('addon.outputs mailForward names an address twice.');
