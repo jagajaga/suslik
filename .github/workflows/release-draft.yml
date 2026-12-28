@@ -507,9 +507,6 @@ jobs:
           gh release edit "v$VERSION" --draft=false --prerelease --latest=false
           tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)"
           [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag v$VERSION is $tagged, not $GITHUB_SHA" >&2; exit 1; }
-          # the branch `upstream` is what the upstream channel runs
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/upstream" -f sha="$GITHUB_SHA" -F force=true --silent \
-            || gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/heads/upstream -f sha="$GITHUB_SHA" --silent
           echo "Upstream build v$VERSION published as a pre-release (promote.yml makes it stable)." >> "$GITHUB_STEP_SUMMARY"
       # A run that fails after it made its draft leaves no half release behind (the version check of the
       # next run would refuse it). Only this run's draft: never a release that existed before (the

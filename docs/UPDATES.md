@@ -22,8 +22,8 @@ Every release is on one of two channels, and the GitHub release kind says which:
   build that is already published into a full release and "latest". Nothing is built again: the bytes that ran
   upstream are the stable ones. v1.0.0 is the first stable release.
 
-The branches `upstream` and `stable` of `jagajaga/suslik` are the commits the two channels run. The workflows move
-them once a build is published or promoted; nobody commits to them.
+In `jagajaga/suslik` the branch `main` is upstream and the branch `stable` is stable. Promotion moves `stable` to the
+build it makes stable; nobody commits to it.
 
 Before an upstream build is published, `scripts/promote_images.py` checks its `images.lock` against `SHA256SUMS`
 and copies just those digests to `ghcr.io/jagajaga/suslik/images:<service>-vX.Y.Z`, the one public package of both
