@@ -25,8 +25,6 @@ from core_release import ReleaseStore
 from fdhttp import HttpError
 from frontdesk_kit import Owner
 
-os.environ.setdefault("EMBEDDER_URL", "http://127.0.0.1:9/")      # no embedder in the tests: refused at once
-
 HOST = "ask.example.test"
 COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
 NOW = 1_800_000_000_000                       # 2027-01-15, an invented now
@@ -45,10 +43,9 @@ def _write_key(d, component, priv):
     CH.write_atomic(os.path.join(d, "keys", component, "key"), scalar.encode(), mode=0o600)
 
 
-def facts_answer(q: str, kw: dict, texts: dict, expired=(), days=None) -> list:
+def facts_answer(q: str, kw: dict, texts: dict, expired=()) -> list:
     """What the graph answers desk-export's fact queries from `texts` (uuid -> fact): by uuid (graph_facts), by words
-    (graph_candidates: Memgraph's toLower folds Latin letters only, as here), and their count (graph_total). `days`:
-    uuid -> (valid_at, invalid_at) as the graph writes them."""
+    (graph_candidates: Memgraph's toLower folds Latin letters only, as here), and their count (graph_total)."""
     low = {k: "".join(c.lower() if c.isascii() else c for c in t) for k, t in texts.items()}
     if "UNWIND $ts" in q:
         return [{"t": x, "n": sum(1 for v in low.values() if x in v)} for x in kw["ts"]]
@@ -56,8 +53,7 @@ def facts_answer(q: str, kw: dict, texts: dict, expired=(), days=None) -> list:
         return [{"n": len(texts)}]
     if "ts" in kw:
         live = "expired_at IS NULL" in q                # `expired`: facts a newer one replaced (expired_at set)
-        since = {k: dict(zip(("since", "ended"), (days or {}).get(k, (None, None)))) for k in texts}
-        return [{"uuid": k, "fact": texts[k], **since[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])
+        return [{"uuid": k, "fact": texts[k]} for k in sorted(texts) if any(x in low[k] for x in kw["ts"])
                 and not (live and k in expired)]
     return [{"uuid": k, "fact": texts[k], "envelope": None} for k in kw.get("keys", []) if k in texts]
 
