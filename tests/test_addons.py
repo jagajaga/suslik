@@ -608,6 +608,12 @@ def test_the_docker_proxy_accepts_an_add_ons_run_and_refuses_a_writable_in(parts
     assert policy.sandbox_ok(body, body["HostConfig"]) == ""
     proof = orch.spec("proof-p0123456789abcdef", d, 1, parts.paths, proof=True)
     assert policy.sandbox_ok(proof, proof["HostConfig"]) == ""
+    d["addon"]["packages"] = ["more-itertools==11.2.1"]
+    libs = orch.spec("my-slack-backup", d, 1, parts.paths)
+    assert any(b.endswith("/lib:/packages:ro") for b in libs["HostConfig"]["Binds"])
+    assert policy.sandbox_ok(libs, libs["HostConfig"]) == ""
+    libs["HostConfig"]["Binds"] = [b.replace(":/packages:ro", ":/packages:rw") for b in libs["HostConfig"]["Binds"]]
+    assert policy.sandbox_ok(libs, libs["HostConfig"])
     loose = copy.deepcopy(body)
     loose["HostConfig"]["Binds"] = [b.replace(":/in:ro", ":/in:rw") for b in loose["HostConfig"]["Binds"]]
     assert policy.sandbox_ok(loose, loose["HostConfig"])

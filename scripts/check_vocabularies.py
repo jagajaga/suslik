@@ -369,6 +369,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("setup/src/wire.js", "OPS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("stack/dockerproxy/proxy.py", "DENY_READS"): "HTTP, Gmail, Docker or OpenClaw protocol names",
     ("stack/dockerproxy/proxy.py", "CONTAINER_VERBS"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("stack/dockerproxy/proxy.py", "SANDBOX_OWN_BINDS"): "directory names on disk and where the sandbox mounts each (scripts/connectors_run.py makes them)",
     ("stack/setup/status.py", "STEP_IDS"): "service, module, package or step ids",
     ("suslik/meetings/server/app/fireflies.py", "Importer._poll.out"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/meetings/server/app/looks.py", "SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",

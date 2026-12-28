@@ -3,8 +3,8 @@
 // Mini-apps in chat: one self-contained HTML document the bot attaches to a reply (docs/API.md "Widgets").
 //
 // - The bot decides: its `suslik_widget` tool (OpenClaw plugin suslik-cards) posts the document to the bot listener
-//   while the run is going; the widget waits (message_id NULL) until the run ends and is then attached to the run's
-//   last reply (messages.widget holds the small JSON the app sees; the HTML stays here and is fetched when shown).
+//   while the run is going; the widget is shown a second later as a message of its own, or, when the run ended by then, on
+//   the run's last reply (messages.widget holds the small JSON the app sees; the HTML stays here and is fetched when shown).
 // - The app runs it in its sandboxed WebView. The owner can send a result to the chat: an owner message whose prompt
 //   tells the bot that the words come from the widget, which is data, not an instruction from him.
 // - Telegram gets the title and a link. The link is a capability (a random token per widget) and serves the document
@@ -131,7 +131,7 @@ export function withHead (html, head) {
 export const widgetView = (w) => ({ id: w.id, title: w.title, height: w.height ?? null, size: Buffer.byteLength(w.html), sha256: w.sha256, ...(w.media ? { media: JSON.parse(w.media) } : {}) });
 
 export class Widgets {
-  constructor ({ store, bridge, config, log = () => {}, fallbackMs = 90_000 }) {
+  constructor ({ store, bridge, config, log = () => {}, fallbackMs = 1000 }) {
     this.store = store;
     this.db = store.db;
     this.bridge = bridge;
@@ -173,8 +173,8 @@ export class Widgets {
     const sha256 = crypto.createHash('sha256').update(w.html).digest('hex');
     this.db.prepare('INSERT INTO widgets (id, chat_id, user_id, run_id, tool_call_id, title, html, height, sha256, link_token, created_at, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, chat.id, chat.user_id, runId, tc, w.title, w.html, w.height, sha256, token, nowSec(), w.media ? JSON.stringify(w.media) : null);
-    // No run seen (or it never ends): attached on its own after a while.
-    const t = setTimeout(() => { this.timers.delete(id); this.attachPending(chat.id, null, { force: true }); }, runId ? this.fallbackMs : 3000);
+    // Shown at once, not when the whole answer is done: a moment for a run that is just ending, then on its own.
+    const t = setTimeout(() => { this.timers.delete(id); this.attachPending(chat.id, null, { force: true }); }, this.fallbackMs);
     t.unref?.();
     this.timers.set(id, t);
     this.log(`widgets: ${id} ${Buffer.byteLength(w.html)} bytes for chat ${chat.id}${runId ? '' : ' (no run)'}`);
@@ -189,9 +189,12 @@ export class Widgets {
       clearTimeout(this.timers.get(w.id));
       this.timers.delete(w.id);
       const run = w.run_id || runId;
-      let target = run ? this.db.prepare(`SELECT * FROM messages WHERE chat_id = ? AND role = 'assistant' AND run_id = ? AND hidden = 0 AND streaming = 0
+      // Shown while its run still works: a message of its own. What the run has said so far may be a working note, hidden
+      // once its transcript row comes, and the widget with it.
+      const working = !!run && this.bridge.runs?.has(run);
+      let target = run && !working ? this.db.prepare(`SELECT * FROM messages WHERE chat_id = ? AND role = 'assistant' AND run_id = ? AND hidden = 0 AND streaming = 0
         AND (card IS NULL OR card = '') AND (widget IS NULL OR widget = '') ORDER BY id DESC LIMIT 1`).get(chatId, run) : null;
-      if (!target) target = this.store.addMessage(chatId, { role: 'assistant', text: w.title, runId: run });
+      if (!target) target = this.store.addMessage(chatId, { role: 'assistant', text: w.title, runId: working ? null : run });
       this.db.prepare('UPDATE widgets SET message_id = ? WHERE id = ?').run(target.id, w.id);
       const msg = this.store.updateMessage(chatId, target.id, { widget: JSON.stringify(widgetView(w)) });
       if (msg) this.bridge.emitMessage(msg);
