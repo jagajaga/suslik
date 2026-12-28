@@ -7,7 +7,7 @@
 // Telegram copy of a card, and neither reaches decide(). It cannot make an item that looks like one of these to this
 // module either: the `approval:` dedupe keys are refused there. The host does the rest: it takes a tap only for the
 // verbs in its own list (selfadmin/appops.py TAP) and only for the exact request that was shown (the digest); money
-// and the approval rules still need the phone's signature, so their item opens Settings ▸ Secrets instead.
+// and the approval rules still need the phone's signature, so their item opens Settings ▸ Secrets ▸ Self-administration, where it waits.
 //
 // OpenClaw asks on its own too (openclaw.approval.*, exec.approval.*, plugin.approval.*): a change to its settings, such as
 // a new MCP server, a command, a plugin's action. Those come to the chat that asked, as a card with Approve and Deny, and as
@@ -258,7 +258,7 @@ export class Approvals {
       const r = await this.notify(1, {
         title, body, kind: 'approval', priority: 'high', dedupeKey: KEY + p.id, expiresAt: p.expires,
         ...(tap ? { actions: [YES, NO], card: { kind: 'buttons', title, text: change ? upper(change) : undefined, options: [{ ...YES, style: 'primary' }, NO] } }
-          : { target: 'suslik://settings/secrets' }),
+          : { target: 'suslik://settings/secrets-selfadmin' }),
       });
       this.waiting.set(p.id, { item: r.id, digest: p.digest, title, tap });
     }
