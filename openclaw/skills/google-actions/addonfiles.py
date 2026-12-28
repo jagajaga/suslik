@@ -3,10 +3,11 @@
 """One Google Drive folder for the owner's add-ons (docs/modules/connectors.md "Add-ons"): what the google-actions
 service does for Suslik's trusted add-on side, and for nobody else (sidecar.py, like addonmail.py). Read-only. Stdlib only.
 
-    POST /addon/files/list  {account, folder, match: [globs]}
+    POST /addon/files/list  {account, folder, match: [globs], list?: [globs]}
                             every file in the folder and the folders in it whose path matches (all of them without
                             `match`): {files: [{id, path, name, mimeType, size, modified, stamp}]}. `stamp` changes when
-                            the file's content does.
+                            the file's content does. A file whose path one of `list` matches is there too, with
+                            `listed: true`: the add-on gets its name only, and its bytes are never asked for.
     POST /addon/files/get   {account, folder, id}
                             that file's bytes, only when it is inside the folder. A Google Doc comes as text, a Sheet
                             (its first tab) as CSV.
@@ -81,10 +82,12 @@ def _meta(fid: str, tok: str, get) -> dict:
 
 
 def list_files(payload, *, get=None, token=None) -> dict:
-    p = _fields(payload, ("account", "folder", "match"))
-    match = p.get("match") or []
-    if not isinstance(match, list) or len(match) > 20 or not all(isinstance(m, str) and 0 < len(m) <= 200 for m in match):
-        gactions.fail("match is a list of up to 20 paths such as **/*.json")
+    p = _fields(payload, ("account", "folder", "match", "list"))
+    match, only = p.get("match") or [], p.get("list") or []
+    for globs in (match, only):
+        if not isinstance(globs, list) or len(globs) > 20 or not all(isinstance(m, str) and 0 < len(m) <= 200 for m in globs):
+            gactions.fail("match and list are lists of up to 20 paths such as **/*.json")
+    wanted = [*match, *only] if match else []       # without match, every file there
     get = get or gactions.api_get
     tok = (token or gactions.drive_token)(p["account"])
     top = _meta(p["folder"], tok, get)
@@ -113,7 +116,7 @@ def list_files(payload, *, get=None, token=None) -> dict:
                     name = re.sub(r"[\x00-\x1f/\\]", "_", str(f.get("name") or "")) or fid
                     path = level[parent] + name
                     if mime == FOLDER:
-                        if fid not in seen and matches(path, match, inside=True):
+                        if fid not in seen and matches(path, wanted, inside=True):
                             seen.add(fid)
                             below[fid] = path + "/"
                         continue
@@ -121,10 +124,12 @@ def list_files(payload, *, get=None, token=None) -> dict:
                         path += EXPORTS[mime][1]
                     elif mime.startswith(GOOGLE):
                         continue                    # a shortcut, a form, a map: no bytes to hand over
-                    if matches(path, match):
+                    listed = bool(only) and matches(path, only)
+                    if listed or matches(path, match):
                         files.append({"id": fid, "path": path, "name": path.rsplit("/", 1)[-1], "mimeType": mime,
                                       "size": int(f.get("size") or 0), "modified": str(f.get("modifiedTime") or ""),
-                                      "stamp": str(f.get("md5Checksum") or f.get("modifiedTime") or "")})
+                                      "stamp": str(f.get("md5Checksum") or f.get("modifiedTime") or ""),
+                                      **({"listed": True} if listed else {})})
                 if len(files) > FILES_MAX or len(seen) > FOLDERS_MAX:
                     gactions.fail("this folder has too many files for an add-on: name fewer of them (match)")
                 page = got.get("nextPageToken") or ""

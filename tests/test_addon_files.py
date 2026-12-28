@@ -190,6 +190,105 @@ def test_a_full_disk_stops_the_copy(tmp_path, drive):
             [{"account": "personal", "folder": TOP, "existing": True}], str(tmp_path), {})
 
 
+# ── read again, and names without content ────────────────────────────────────────────────────────
+def update(parts, change):
+    """The export-likes add-on proposed again, with its files input (or its whole addon) changed; its sheet and proposal."""
+    text, files = T.example("export-likes")
+    d = json.loads(text)
+    d["version"] += 1
+    change(d["addon"]["inputs"][0]["files"])
+    got = parts.reg.propose(json.dumps(d), None, "assistant", files)
+    assert parts.reg.prove(got["id"])["state"] == "passed"
+    return got, parts.reg.proposal(got["id"])["addon"]
+
+
+ONCE = "Reads all the files in the folder again from the start, once."
+
+
+def test_raising_again_reads_everything_once_and_a_failed_run_does_not_lose_it(parts, drive):
+    cid = install(parts, lambda f: f.pop("existing"))
+    run(parts, cid)                                            # starts now: the two likes there are not read
+    drive.put("liked_day_two", "more.json", "likes_day_one", likes(9))
+    assert run(parts, cid)["did"].startswith("Saved 1 liked post ")
+
+    got, sheet = update(parts, lambda f: (f.pop("existing"), f.update(again=2)))
+    assert ONCE in sheet["changes"]
+    parts.reg.approve(got["id"], got["digest"])
+    drive.cut = True
+    assert not run(parts, cid)["ok"]
+    drive.cut = False
+    assert run(parts, cid)["did"].startswith("Saved 2 liked posts")         # everything came, also what was there before it began
+    assert addons.files_cursors(str(parts.root / cid))["again"] == {f"personal/{TOP}": 2}
+    copied = []
+    parts.env.files = addons.Files(call=lambda p, b: copied.append(p) or drive(p, b), free=lambda p: 1 << 50)
+    run(parts, cid)
+    assert "/addon/files/get" not in copied                                 # once: the next run copies nothing
+
+    _, sheet = update(parts, lambda f: (f.pop("existing"), f.update(again=2, maxFileMB=9)))
+    assert ONCE not in sheet["changes"]                                     # the same number: said only when it happens
+    _, sheet = update(parts, lambda f: f.pop("existing"))
+    assert ONCE not in sheet["changes"]                                     # taken out again: nothing is read twice
+
+
+def test_a_whole_read_longer_than_a_run_goes_on_in_the_next(tmp_path, drive, monkeypatch):
+    f = {"account": "personal", "folder": TOP, "again": 5}
+    key = f"personal/{TOP}"
+    cursors = {key: {x["id"]: x["stamp"] for x in addonfiles.list_files({"account": "personal", "folder": TOP}, get=drive.get, token=lambda a: "t")["files"]},
+               "again": {key: 4}}
+    monkeypatch.setattr(addons, "FILES_A_RUN", 1)
+    reader, got = addons.Files(call=drive, free=lambda p: 1 << 50, sleep=lambda n: None), []
+    for name in "abc":
+        (tmp_path / name).mkdir()
+        got.append([x["id"] for x in reader.read([f], str(tmp_path / name), cursors)[0]])
+    assert sorted(got[0] + got[1]) == ["liked_day_one", "photo_day_one"] and got[2] == []
+
+
+def test_listed_files_come_every_run_by_name_and_are_never_copied(parts, drive):
+    asked = []
+    parts.env.files = addons.Files(call=lambda p, b: asked.append((p, b.get("id"))) or drive(p, b), free=lambda p: 1 << 50)
+    text, files = T.example("export-likes")
+    d = json.loads(text)
+    d["addon"]["inputs"][0]["files"].update(list=["**/*.jpg"], match=["**/*"])       # list wins over match
+    files["addon.py"] = """def run(ctx):
+    for f in ctx.inputs["list"]:
+        ctx.write("photo.md", f"![{f['path']}](drive:{f['account']}/{f['id']}) {f['size']} {f['mimeType']} {f['modified']}")
+    ctx.did(f"{len(ctx.inputs['files'])} files, {len(ctx.inputs['list'])} names.")
+"""
+    files["addon_test.py"] = """import addon
+def test_names(ctx):
+    addon.run(ctx)
+    assert ctx.said == "1 files, 1 names." and "drive:personal/" in ctx.written["photo.md"]
+"""
+    files["samples/files.json"] = json.dumps([{"path": "e/likes/a.json", "text": "{}"}, {"path": "e/media/b.jpg", "size": 9}])
+    got = parts.reg.propose(json.dumps(d), None, "assistant", files)
+    proof = parts.reg.prove(got["id"])
+    assert proof["state"] == "passed", proof
+    sheet = parts.reg.proposal(got["id"])["addon"]
+    assert "The names, sizes and dates of the files matching **/*.jpg in that folder, never what is in them." in sheet["reads"]
+    parts.reg.approve(got["id"], got["digest"])
+    assert run(parts, d["id"])["did"] == "1 files, 1 names."
+    assert run(parts, d["id"])["did"] == "0 files, 1 names."               # names every time, content only when new
+    assert ("/addon/files/get", "liked_day_one") in asked and ("/addon/files/get", "photo_day_one") not in asked
+    note = (parts.vault / "Add-ons" / d["addon"]["outputs"][0]["vault"]["folder"] / "photo.md").read_text()
+    assert note == "![export-1/media/a.jpg](drive:personal/photo_day_one) 3 image/jpeg 2026-12-01T00:00:00Z"
+    assert "photo_day_one" not in json.dumps(addons.files_cursors(str(parts.root / d["id"])))
+
+
+def test_a_sample_without_text_needs_a_list(parts):
+    text, files = T.example("export-likes")
+    files["samples/files.json"] = json.dumps([{"path": "e/media/b.jpg"}])
+    with pytest.raises(T.R.Refused) as e:
+        parts.reg.propose(text, None, "assistant", files)
+    assert "without text only" in str(e.value.extra)
+
+
+def test_the_folders_of_listed_files_are_opened_too(drive):
+    got = ask(addonfiles.list_files, drive, match=["*/likes/*"], list=["*/media/*.jpg"])["files"]
+    assert [(f["id"], f.get("listed")) for f in got] == [("liked_day_one", None), ("photo_day_one", True)]
+    with pytest.raises(gactions.ActionError):
+        ask(addonfiles.list_files, drive, list="*.jpg")
+
+
 # ── the service: only that folder ────────────────────────────────────────────────────────────────
 def ask(op, drive, **kw):
     extra = {"open_url": drive.open_url} if op is addonfiles.get_file else {}

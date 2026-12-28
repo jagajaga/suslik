@@ -104,6 +104,18 @@ class Refused(Exception):
         self.sentence = sentence
 
 
+# Of a failure's own message: an absolute path outside the sandbox's five, and a run of characters long enough to be a key.
+_PATH = re.compile(r"(?<![\w:/.])/(?!(?:in|out|state|def|packages)\b)[\w.@+-][^\s'\"<>,;()]*")
+_OPAQUE = re.compile(r"[A-Za-z0-9+/=_-]{32,}")
+
+
+def reason(e: BaseException) -> str:
+    """Why something failed, for the assistant and the log: the exception's class and message in one line, without the
+    server's paths or anything that could be a key."""
+    said = _OPAQUE.sub("…", _PATH.sub("(a path)", " ".join(str(e).split())))[:300]
+    return f"{type(e).__name__}: {said}" if said else type(e).__name__
+
+
 def is_addon(defn: dict | None) -> bool:
     return isinstance(defn, dict) and isinstance(defn.get("addon"), dict)
 
@@ -268,10 +280,13 @@ def card(defn: dict) -> dict:
             only = f" matching {_join(f['match'])}" if f.get("match") else ""
             reads.append(f"One folder of the Google Drive {f['account']} (drive.google.com/drive/folders/{f['folder']}): "
                          f"{since}{only}, read only. The add-on never gets your Google sign-in.")
+            if f.get("list"):
+                reads.append(f"The names, sizes and dates of the files matching {_join(f['list'])} in that folder, "
+                             "never what is in them.")
     for o in a["outputs"]:
         if "vault" in o:
-            writes.append(f"Notes in your vault folder {ADDONS_FOLDER}/{o['vault']['folder']}/. Nothing you edited is "
-                          "replaced and nothing is deleted.")
+            writes.append(f"Notes in your vault folder {ADDONS_FOLDER}/{o['vault']['folder']}/, and data files there "
+                          "for a widget. Nothing you edited is replaced and nothing is deleted.")
         if "message" in o:
             writes.append("Short messages to you, in your Inbox (at most 3 a run).")
         if "backupCopy" in o:
@@ -302,12 +317,14 @@ def card(defn: dict) -> dict:
             "params": params, "recipe": recipe_of(defn) or None}
 
 
-def changes(old: dict | None, new: dict) -> list[str]:
-    """What an update adds to what the installed version may do, first on the sheet."""
+def changes(old: dict | None, new: dict, base: str = "") -> list[str]:
+    """What an update adds to what the installed version (its directory: `base`) may do, first on the sheet."""
     if not is_addon(old):
         return []
     o, n = card(old), card(new)
     out = []
+    if base and read_again([e["files"] for e in new["addon"].get("inputs", []) if "files" in e], files_cursors(base)):
+        out.append("Reads all the files in the folder again from the start, once.")
     out += [f"Now also reads: {x}" for x in n["reads"] if x not in o["reads"]]
     out += [f"Now also writes: {x}" for x in n["writes"] if x not in o["writes"]]
     if n["reach"] != o["reach"]:
@@ -368,9 +385,13 @@ def check_files(defn: dict, files) -> dict[str, str]:
         if kind == "gmail" and not (isinstance(v, list) and all(isinstance(m, dict) and isinstance(m.get("id"), str)
                                                                 for m in v)):
             raise Refused(f"{n} is a list of emails, each with its id, as the Gmail reader gives them.")
-        if kind == "files" and not (isinstance(v, list) and all(
-                isinstance(f, dict) and isinstance(f.get("path"), str) and isinstance(f.get("text"), str) for f in v)):
-            raise Refused(f"{n} is a list of files, each with its path and its text.")
+        if kind == "files":
+            if not (isinstance(v, list) and all(isinstance(f, dict) and isinstance(f.get("path"), str) for f in v)):
+                raise Refused(f"{n} is a list of files, each with its path and its text.")
+            named = any((e.get("files") or {}).get("list") for e in defn["addon"]["inputs"])
+            if not all(isinstance(f.get("text"), str) or (named and "text" not in f) for f in v):
+                raise Refused(f"{n} is a list of files, each with its path and its text (without text only a file the "
+                              "add-on gets the name of: list).")
     for kind in inputs:
         if f"samples/{kind}.json" not in files:
             raise Refused(f"An add-on that reads {kind} comes with samples/{kind}.json: invented data its tests and "
@@ -663,9 +684,9 @@ class Files:
             raise Refused("Suslik's Google service could not be reached (is Google on in Connections?).") from None
 
     def list(self, f: dict) -> list[dict]:
+        ask = {k: [*f[k]] for k in ("match", "list") if f.get(k)}
         try:
-            with self._call("/addon/files/list", {"account": f["account"], "folder": f["folder"],
-                                                  "match": list(f.get("match") or [])}) as r:
+            with self._call("/addon/files/list", {"account": f["account"], "folder": f["folder"], "match": [], **ask}) as r:
                 got = json.loads(r.read(64 * 1024 * 1024))
         except (OSError, ValueError):
             raise Refused("Suslik's Google service gave an answer that is not a list of files.") from None
@@ -705,15 +726,23 @@ class Files:
         return size
 
     def read(self, inputs: list[dict], d: str, cursors: dict) -> tuple[list[dict], str]:
-        """(the new and changed files, a note on what is left): each copied to <d>/files/<n>. `cursors`
-        ({account/folder: {file id: stamp}}) is updated in place with what was handed over."""
+        """(the new and changed files, a note on what is left): each copied to <d>/files/<n>; the files the
+        description lists (`list`) are there every time, without a copy. `cursors` ({account/folder: {file id: stamp},
+        "again": {account/folder: n}}) is updated in place with what was handed over."""
         started = self.clock()
         os.makedirs(os.path.join(d, "files"), mode=0o755)
         os.chmod(os.path.join(d, "files"), 0o755)
-        got, total, left, large = [], 0, 0, 0
+        got, listed, total, left, large = [], [], 0, 0, 0
+        for key in read_again(inputs, cursors):
+            cursors[key] = {}
         for f in inputs:
             key = f"{f['account']}/{f['folder']}"
-            there = self.list(f)
+            if f.get("again"):
+                cursors.setdefault(AGAIN, {})[key] = f["again"]
+            all_ = self.list(f)
+            there = [x for x in all_ if not x.get("listed")]
+            listed += [{**{k: v for k, v in x.items() if k not in ("stamp", "listed")}, "account": f["account"]}
+                       for x in all_ if x.get("listed")]
             if key not in cursors and not f.get("existing"):
                 cursors[key] = {x["id"]: x.get("stamp") for x in there}     # it starts now: only what comes later
                 continue
@@ -748,7 +777,26 @@ class Files:
         note = f"{left} more files are waiting; they come in the next runs." if left else ""
         if large:
             note = f"{note} {large} larger than the add-on may read {'was' if large == 1 else 'were'} left out.".strip()
-        return got, note
+        return got + listed, note
+
+
+AGAIN = "again"                      # in the files cursors: the description's `again` each folder was last read with
+
+
+def files_cursors(base: str) -> dict:
+    """What the last good run had read of its folders (Files.read's `cursors`); {} when there is none."""
+    try:
+        v = json.loads(Path(base, "trusted", "files-cursors.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
+def read_again(inputs: list[dict], cursors: dict) -> list[str]:
+    """The folders the next run reads from the start: read before, with another `again` than the description's now."""
+    marks = cursors.get(AGAIN) or {}
+    keys = {f"{f['account']}/{f['folder']}": f.get("again") for f in inputs}
+    return [k for k, again in keys.items() if again and k in cursors and marks.get(k) != again]
 
 
 def drop_files(base: str) -> None:
@@ -816,10 +864,7 @@ def build_inputs(cid: str, defn: dict, base: str, *, vault: str | None, slack_di
         engine_out.write_json(Path(base) / "trusted" / "gmail-cursors.next.json", cursors)
     folders = [e["files"] for e in defn["addon"].get("inputs", []) if "files" in e]
     if folders:
-        try:
-            cursors = json.loads(Path(base, "trusted", "files-cursors.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            cursors = {}
+        cursors = files_cursors(base)
         got, said = (files or Files()).read(folders, d, cursors)
         put_json(d, "files.json", got)
         note = f"{note} {said}".strip()
@@ -936,9 +981,13 @@ def _kept_bytes(target: str, owned: dict, notes: dict[str, bytes]) -> int:
 def write_notes(cid: str, defn: dict, base: str, vault: str, notes: dict[str, bytes]) -> dict:
     """The run's notes into <vault>/Add-ons/<folder>/ through owned_notes: {wrote, kept, unchanged}."""
     import owned_notes  # noqa: PLC0415
+    from connectors.engine.addon import broken_json  # noqa: PLC0415
     folder = vault_folder(defn)
     if not folder or not notes:
         return {"wrote": 0, "kept": 0, "unchanged": 0}
+    for rel, data in notes.items():
+        if broken_json(rel, data.decode("utf-8", "replace")):
+            raise Refused(f"{rel} is not JSON, so nothing was written.")
     addons = os.path.join(vault, ADDONS_FOLDER)
     for p in (addons, os.path.join(addons, folder)):
         if os.path.islink(p) or (os.path.exists(p) and not os.path.isdir(p)):
@@ -955,7 +1004,9 @@ def write_notes(cid: str, defn: dict, base: str, vault: str, notes: dict[str, by
         if not notes_.makedirs(os.path.dirname(full)):
             kept += 1
             continue
-        r = notes_.write(full, defuse(data.decode("utf-8", "replace")).encode("utf-8"))
+        # a .json file is data a widget reads, never a note Obsidian shows: as it is, so that it stays JSON
+        r = notes_.write(full, data if rel.lower().endswith(".json") else
+                         defuse(data.decode("utf-8", "replace")).encode("utf-8"))
         wrote += r == "written"
         kept += r == "kept"
         same += r == "same"
@@ -1158,7 +1209,8 @@ def view(defn: dict, base: str, *, on: bool, now: dt.datetime | None = None) -> 
         "schedule": c["when"], "scheduleParts": schedule_parts(defn, now), "reads": c["reads"], "writes": c["writes"], "reach": c["reach"], "gets": c["gets"],
         "recipe": c["recipe"],
         "lastRun": ({"at": int(last.get("at") or 0), "ok": bool(last.get("ok")), "did": str(last.get("did") or ""),
-                     "why": str(last.get("why") or "")} if last else None),
+                     "why": str(last.get("why") or ""), **({"error": str(last["error"])} if last.get("error") else {})}
+                    if last else None),
         "lastOk": next((int(r.get("at") or 0) for r in history if r.get("ok")), None),
         "nextRun": int(nxt.timestamp()) if nxt else None,
         "previous": {"digest": prev} if prev else None,
@@ -1195,18 +1247,18 @@ def keep_previous(base: str) -> None:
         shutil.copytree(os.path.join(base, "samples"), os.path.join(p, "samples"), symlinks=False)
 
 
-def previous_digest(base: str) -> str | None:
+def digest_in(directory: str) -> str | None:
+    """The digest of the version whose files are in `directory` (what he approved it by); None when there is none."""
     from connectors.engine import definition  # noqa: PLC0415
-    p = os.path.join(base, PREVIOUS)
     try:
-        text = Path(p, "definition.json").read_text(encoding="utf-8")
-    except OSError:
+        text = Path(directory, "definition.json").read_text(encoding="utf-8")
+        return definition.digest(text, None, read_files(directory) or None)
+    except (OSError, ValueError):
         return None
-    files = read_files(p)
-    try:
-        return definition.digest(text, None, files or None)
-    except ValueError:
-        return None
+
+
+def previous_digest(base: str) -> str | None:
+    return digest_in(os.path.join(base, PREVIOUS))
 
 
 def roll_back(base: str) -> dict:

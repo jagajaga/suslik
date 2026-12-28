@@ -79,6 +79,7 @@ MAX_CUSTOM = 20
 DEFINITION_MAX = 64 * 1024
 TRANSFORM_MAX = 16 * 1024
 SECRET_MAX = 4096
+PROOF_MAX_S = 45 * 60                            # a proof waits for a run, installs libraries and runs: past this it is not running
 RUN_WAIT_S = 30                                  # how long a delete waits for a run that is under way
 ORDER_LAST = 1_000_000                          # a catalog connector without an `order`
 PROPOSAL_RE = re.compile(r"^p[a-f0-9]{16}$")
@@ -1238,10 +1239,11 @@ class Registry:
         defn = definition.load(p["definition"], custom=True)
         try:
             got = orch.proof(pid, defn, p.get("files") or {}, env=self.env)
-        except Exception as e:                                      # noqa: BLE001 - the class only
-            print(f"connectors: proof of {pid} stopped on {e.__class__.__name__}", file=sys.stderr)
+        except (Exception, SystemExit) as e:                        # noqa: BLE001 - said below, whatever it was
+            why = addons.reason(e)
+            print(f"connectors: proof of {pid} stopped on {why}", file=sys.stderr)
             got = {"state": "failed", "tests": {"passed": 0, "failed": 0, "names": [],
-                                                "failure": "The tests could not be run here just now."},
+                                                "failure": f"The tests could not be run here just now: {why}"[:400]},
                    "dryRun": {"ok": False, "why": ""}, "at": int(self.clock())}
         got["digest"] = p["digest"]
         with self.lock:
@@ -1302,10 +1304,13 @@ class Registry:
         proof = p.get("proof") or None
         if proof and proof.get("digest") != p["digest"]:
             proof = {"state": "checking"}
+        elif proof and proof.get("state") == "checking" and self.clock() - int(proof.get("at") or 0) > PROOF_MAX_S:
+            proof = {**proof, "state": "failed", "tests": {"passed": 0, "failed": 0, "names": [], "failure":
+                     "The tests were cut off (the service restarted while they ran): propose it again."}}
         old_code = None
         if old is not None:
             old_code = addons.read_files(self.base(defn["id"])).get("addon.py")
-        return {**addons.card(defn), "changes": addons.changes(old, defn), "proof": proof,
+        return {**addons.card(defn), "changes": addons.changes(old, defn, self.base(defn["id"])), "proof": proof,
                 "code": files.get("addon.py"), "tests": files.get("addon_test.py"), "previousCode": old_code,
                 "samples": {k[len("samples/"):]: v for k, v in files.items() if k.startswith("samples/")}}
 
@@ -1456,8 +1461,8 @@ class Registry:
                 out = (action_outcome.done(count, "item", since=since, at=self.clock())
                        if state == "ok" else
                        action_outcome.failed(self.RUN_FAILED.get(state, self.RUN_FAILED["failed"]), since=since, at=self.clock()))
-            except Exception as e:                                  # noqa: BLE001 - the class only
-                print(f"connectors: {cid}: first run failed with {e.__class__.__name__}", file=sys.stderr)
+            except Exception as e:                                  # noqa: BLE001
+                print(f"connectors: {cid}: first run failed with {addons.reason(e)}", file=sys.stderr)
                 out = action_outcome.failed(self.RUN_FAILED["error"], since=since, at=self.clock())
             with self.lock:
                 self.started[cid] = out

@@ -579,7 +579,7 @@
                        "every": {"type": "string", "x-form": "an interval such as 30s, 30m, 6h or 1d", "pattern": "^[0-9]{1,4}[smhd]$"},
                        "after": {"type": "string", "enum": ["backup"]}
                      }},
-        "inputs": {"description": "What Suslik reads for it, each by a reader of the checkout: slack (the messages of the linked workspaces it names, by label; the add-on never gets a Slack sign-in), vault (a copy of one top-level folder of the vault, read-only), gmail (the emails that came to one linked Google account since the last run, from the senders it names or from anyone, read-only), files (the new and changed files of one folder of a storage account, read-only; Google Drive today).",
+        "inputs": {"description": "What Suslik reads for it, each by a reader of the checkout: slack (the messages of the linked workspaces it names, by label; the add-on never gets a Slack sign-in), vault (a copy of one top-level folder of the vault, read-only), gmail (the emails that came to one linked Google account since the last run, from the senders it names or from anyone, read-only), files (the new and changed files of one folder of a storage account, read-only; Google Drive today; list: files it gets only the id, path, name, type, size and time of, all of them every run, never their content; again: another number than the last run's reads the whole folder from the start once).",
                    "type": "array", "maxItems": 4,
                    "items": {"type": "object", "additionalProperties": false, "maxProperties": 1,
                              "properties": {
@@ -605,11 +605,14 @@
                                            "folder": {"type": "string", "x-form": "a Google Drive folder's id: the part after /folders/ in its link", "pattern": "^[A-Za-z0-9_-]{10,128}$"},
                                            "match": {"type": "array", "minItems": 1, "maxItems": 20, "x-identifiers": true,
                                                      "items": {"type": "string", "maxLength": 200, "x-form": "a path in the folder such as **/*.json", "pattern": "^[^/\\\\][^\\\\]*$"}},
+                                           "list": {"type": "array", "minItems": 1, "maxItems": 20, "x-identifiers": true,
+                                                    "items": {"type": "string", "maxLength": 200, "x-form": "a path in the folder such as **/*.jpg", "pattern": "^[^/\\\\][^\\\\]*$"}},
                                            "maxFileMB": {"type": "integer", "minimum": 1, "maximum": 2000},
-                                           "existing": {"type": "boolean"}
+                                           "existing": {"type": "boolean"},
+                                           "again": {"type": "integer", "minimum": 1, "maximum": 1000}
                                          }}
                              }}},
-        "outputs": {"description": "Where Suslik writes what it made, each by a writer of the checkout: vault (notes in its own folder under Add-ons/ in the vault; nothing the owner edited is replaced, nothing deleted), message (up to 3 short messages a run to the owner), backupCopy (the backup-copy recipe only), mailForward (forwards, from the account its gmail input reads, emails that input handed it, whole with their attachments, only to the addresses named here, each email once, at most perDay a day).",
+        "outputs": {"description": "Where Suslik writes what it made, each by a writer of the checkout: vault (notes, and .json files with data for a widget, in its own folder under Add-ons/ in the vault; nothing the owner edited is replaced, nothing deleted), message (up to 3 short messages a run to the owner), backupCopy (the backup-copy recipe only), mailForward (forwards, from the account its gmail input reads, emails that input handed it, whole with their attachments, only to the addresses named here, each email once, at most perDay a day).",
                     "type": "array", "minItems": 1, "maxItems": 3,
                     "items": {"type": "object", "additionalProperties": false, "maxProperties": 1,
                               "properties": {
@@ -625,6 +628,8 @@
                                                   "perDay": {"type": "integer", "minimum": 1, "maximum": 200}
                                                 }}
                               }}},
+        "notes": {"description": "What it keeps and which questions that answers, for the assistant: Suslik gives it this text in every chat while the add-on is on. Shown on the approval sheet as the assistant's words.",
+                  "type": "string", "minLength": 1, "maxLength": 240},
         "params": {"description": "Values its code reads (ctx.params), shown on the approval sheet.",
                    "type": "object", "maxProperties": 12, "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
                    "additionalProperties": {"oneOf": [{"type": "string", "maxLength": 200}, {"type": "integer"}]}},

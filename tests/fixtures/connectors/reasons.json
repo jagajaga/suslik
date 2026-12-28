@@ -62,5 +62,10 @@
   ],
   "addon-names-a-library-twice.json": [
     "addon.packages names a library twice."
+  ],
+  "addon-again-list-notes.json": [
+    "addon.inputs[0].files.list must hold at least 1 item.",
+    "addon.inputs[0].files.again must be at least 1.",
+    "addon.notes must be at most 240 characters long."
   ]
 }
