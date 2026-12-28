@@ -67,7 +67,10 @@ export class WidgetMedia {
     const jobs = [...[...inline.values()].map((item) => ({ item, px: PX.inline })), ...items.filter(Boolean).map((item) => ({ item, px: PX.preview }))];
     try {
       await each(jobs, 24, async ({ item, px }) => {
-        const r = await this.read(item, px, 10_000);
+        const r = await this.read(item, px, 10_000).catch((e) => {
+          this.log(`widget media: ${e.message}`);
+          throw bad(`The server could not read drive:${item.account}/${item.id}. It must be a photo or video in that account's Google Drive.`);
+        });
         const data = Buffer.from(await r.arrayBuffer());
         const [mime = '', bytes = '0'] = String(r.headers.get('x-original') || '').split(' ');
         item.type = r.headers.get('content-type');
@@ -81,7 +84,9 @@ export class WidgetMedia {
       });
     } catch (e) {
       this.drop(token);
-      throw e instanceof WidgetError ? e : bad(`A Drive file could not be read: ${e.message}`);
+      if (e instanceof WidgetError) throw e;
+      this.log(`widget media: ${e.message}`);
+      throw bad('The Drive files could not be read just now. Call the tool again.');
     }
     const media = widget.media?.map((m, n) => {
       const item = items[n];

@@ -2859,7 +2859,7 @@ def make_handler(conn: Connector, token: callable):
                     why = str(json.loads(e.read(64 * 1024)).get("error") or "")
                 except (ValueError, AttributeError, OSError):
                     why = ""
-                raise Refused(400, "bad_media", (why or f"Google Drive answered HTTP {e.code}")[:300]) from None
+                raise Refused(400, "bad_media", (why or "Google Drive could not give that file")[:300]) from None
             except (urllib.error.URLError, OSError):
                 raise Refused(409, "unavailable", "Google is not connected on this server") from None
             with r:

@@ -81,7 +81,7 @@ test('what the phone could not open is refused while the bot can still fix it, a
   const { widgets, make } = setup(t);
   await assert.rejects(make({ media: [{ type: 'video', url: 'drive:home/large-0000001' }] }), /media 1 is 65 MB/);
   await assert.rejects(make({ media: [{ type: 'video', url: 'drive:home/other-0000001' }] }), /video\/webm/);
-  await assert.rejects(make({ html: '<img src="drive:home/gone-00000001">' }), /could not be read: no such file/);
+  await assert.rejects(make({ html: '<img src="drive:home/gone-00000001">' }), /could not read drive:home\/gone-00000001/);
   await assert.rejects(make({ title: '', media: [{ type: 'image', url: PHOTO }] }), /title is required/);
   assert.equal(widgets.db.prepare('SELECT count(*) AS n FROM widget_media').get().n, 0);
   assert.deepEqual(fs.existsSync(widgets.media.dir) ? fs.readdirSync(widgets.media.dir) : [], []);
