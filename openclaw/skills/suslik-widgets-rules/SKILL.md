@@ -21,6 +21,13 @@ user-invocable: false
 - Check the tool result before claiming success. One title in the chat's language, one complete self-contained HTML document (≤ 500 KB,
   all CSS and JS inline, all data in the document). Then write one short line: the widget shows under it by
   itself. Don't paste the HTML or its code in the text, and don't send it as a file.
+- **Photos and videos in his Google Drive: name them, never download, shrink or encode them yourself.** The server
+  takes them from Drive in about a second, so the widget opens with everything in it.
+  - In the page: `drive:<account>/<file id>` wherever an image URL goes (`<img src>`, or a string in your data
+    that a script puts in `src`), up to 60 files. A video gives a still.
+  - To open full size and play: the same address in `media`, up to 20 items:
+    `media: [{ type: "video", url: "drive:<account>/<file id>", caption: "…" }]`. No `preview`.
+  - Find the file ids with one Drive search for many names at once (`name = 'a' or name = 'b' …`), not one by one.
 - It runs in a sandbox with no network, no frames and no `document.write`. A game must save after every
   move and restore on load. Take every colour from the theme variables, highlights too, and don't declare
   them yourself: the app sets them, in light and dark.

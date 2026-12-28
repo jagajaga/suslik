@@ -276,3 +276,31 @@ def test_a_broken_file_is_an_error_not_half_a_list():
     with pytest.raises(ValueError):
         list(engine.File({"path": "f"}, None, '[{"a": 1}, {"a"').records())
     assert Path(ROOT, "connectors", "schema.json").read_text() == Path(ROOT, "suslik", "connectors", "schema.json").read_text()
+
+
+def test_a_widget_gets_google_s_own_picture_of_a_photo_and_a_video_whole():
+    meta = {"id": "f" * 12, "mimeType": "video/mp4", "size": "7", "thumbnailLink": "https://lh3.googleusercontent.com/abc=s220"}
+    opened = []
+
+    def open_url(url, tok):
+        opened.append(url)
+        return io.BytesIO(b"\xff\xd8jpeg" if "googleusercontent" in url else b"a video")
+
+    def media(**kw):
+        return addonfiles.get_media({"account": "home", "id": "f" * 12, "size": 480, **kw}, get=lambda url, tok: meta,
+                                    token=lambda account: "t", open_url=open_url)
+
+    still = media()
+    assert (still.mime, still.original, still.size) == ("image/jpeg", "video/mp4 7", 6)
+    assert opened == ["https://lh3.googleusercontent.com/abc=s480"]
+    assert media(size=0).stream.read() == b"a video"
+    for bad in ({"size": 9000}, {"size": "480"}, {"size": True}, {"id": "../x"}):
+        with pytest.raises(gactions.ActionError):
+            media(**bad)
+    for change in ({"mimeType": "application/pdf"}, {"trashed": True}, {"thumbnailLink": "https://example.com/a=s1"}, {"thumbnailLink": ""}):
+        kept = dict(meta)
+        meta.update(change)
+        with pytest.raises(gactions.ActionError):
+            media()
+        meta.clear()
+        meta.update(kept)

@@ -423,7 +423,7 @@ features:
     android: done
     mac: done
     ios: done
-    gateway: "GET /api/v1/chats/:id/widgets/:widgetId, POST /api/v1/chats/:id/widgets/:widgetId/result, GET /widget/:id/:token"
+    gateway: "GET /api/v1/chats/:id/widgets/:widgetId, POST /api/v1/chats/:id/widgets/:widgetId/result, GET /widget/:id/:token, GET /widget-media/:token/:name"
     ios_notes: "the shared widget block under the reply; open large in a full-screen sheet"
   - id: chat.reply
     title: "Reply to a message with a quote; reply with a quote of a selection"

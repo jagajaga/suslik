@@ -33,6 +33,7 @@ import { Graphs } from './graphs.js';
 import { CircleNames } from './circle-names.js';
 import { SecureOps } from './secure.js';
 import { PanelClient, Secrets } from './secrets.js';
+import { WidgetMedia } from './widget-media.js';
 import { Connect, ConnectClient, LocalPanel, googleCallback, oauthCallback, connectorOp } from './connect.js';
 import { Connectors } from './connectors.js';
 import { Approvals } from './approvals.js';
@@ -128,6 +129,7 @@ const secure = new SecureOps({ dir: config.secureDir });
 // Settings → Secrets through the web panel (secrets.js); its tripwire notifications use `notify` below.
 // Settings ▸ Connections through the stack's connector (connect.js); without the web panel, Settings → Secrets uses it too.
 const connectClient = new ConnectClient({ url: config.connect.url, tokenFile: config.connect.tokenFile });
+if (connectClient.enabled) widgets.media = new WidgetMedia({ widgets, client: connectClient, dir: path.join(config.dataDir, 'widget-media'), log });
 // where Google sends "Link account"'s answer ('' when this server has no public https name Google takes)
 const googleCallbackUrl = googleCallback(config.publicOrigin, config.basePath);
 const connect = new Connect({ client: connectClient, log, notify: (userId, body) => notify(userId, body), callback: googleCallbackUrl });

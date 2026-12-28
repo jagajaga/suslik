@@ -124,8 +124,8 @@ const WIDGET_PARAMETERS = {
   additionalProperties: false,
   properties: {
     title: { type: 'string', description: 'Short name shown on the card, ≤ 80 chars, in the language of the chat.' },
-    media: { ...PARAMETERS.properties.media, description: 'Optional native gallery beside the widget. Photos and videos stay outside the HTML sandbox.' },
-    html: { type: 'string', description: 'One complete self-contained HTML document, ≤ 500 KB: all CSS and JS inline, images as data: URLs.' },
+    media: { ...PARAMETERS.properties.media, description: 'Optional native gallery beside the widget: photos and videos he opens full size and plays. For a file in his Google Drive the url is drive:<account>/<file id>; don\'t download it and give no preview, the server does both at once.' },
+    html: { type: 'string', description: 'One complete self-contained HTML document, ≤ 500 KB: all CSS and JS inline, images as data: URLs. A photo or video still from his Google Drive: write drive:<account>/<file id> where the image URL goes; the server puts the picture in.' },
     height: { type: 'integer', description: 'Preferred height in the chat, in dp (120-1200; the app may show less). It scrolls inside. A sudoku is about 520.' },
   },
   required: ['title', 'html'],

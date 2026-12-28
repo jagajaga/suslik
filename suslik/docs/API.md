@@ -2173,6 +2173,13 @@ The optional `media` array uses the same gallery as interactive cards. It travel
 metadata for the native app. The HTML document and the read-only Telegram page stay isolated
 from the gallery. The document cannot read the media links or load resources from the network.
 
+A photo or video in the owner's Google Drive is `drive:<account>/<file id>`, as a `media` url or anywhere in the document
+(at most 60 files there). Before the widget is made, the gateway takes Google's own JPEG of each file (through the
+connector, `POST /v1/media/drive`): in the document it becomes a `data:` image, and in `media` a link of this server,
+`GET /widget-media/<token>/<name>`, with a preview. The link needs no session, as the apps' gallery sends none; the token is random,
+and it answers 404 once the widget's message or chat is deleted. Full pictures (2048 px) and videos (up to 64 MB, MP4 or QuickTime) are
+fetched right after, kept in the data folder up to 1 GB, and fetched again when needed.
+
 The bot can attach a mini-app to a reply: one self-contained HTML document that the app runs under the bubble (a game,
 calculator, chart, form that computes). It decides that itself, with the `suslik_widget` tool of the `suslik-cards`
 OpenClaw plugin, which posts it to the bot listener (`POST /internal/widgets`, title ≤ 80 chars, HTML ≤ 500 KB, height
