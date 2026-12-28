@@ -249,6 +249,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   if (heartbeat) heartbeat.unref();
   bridge.on('chat', (chat, userId) => broadcast({ type: 'chat', chat }, userId));
   bridge.on('message', (message, userId) => broadcast({ type: 'message', message }, userId));
+  // A widget's new data (widgets.js `tell`): the message again for the apps, news for nothing else.
+  bridge.on('widget', (message, userId) => broadcast({ type: 'message', message }, userId));
   bridge.on('typing', (t, userId) => broadcast({ type: 'typing', ...t }, userId));
   // Thinking steps: live sockets only (no push, no Telegram copy, nothing stored).
   bridge.on('activity', (activity, userId) => broadcast({ type: 'activity', activity }, userId));

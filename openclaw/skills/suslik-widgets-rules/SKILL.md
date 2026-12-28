@@ -19,7 +19,7 @@ user-invocable: false
   - With `catalog.search`, use `const [w] = await catalog.search("suslik_widget");`
     and inspect `await w.describe()` before `return await w({ title, html, height });`.
 - Check the tool result before claiming success. One title in the chat's language, one complete self-contained HTML document (≤ 500 KB,
-  all CSS and JS inline, all data in the document). Then write one short line: the widget shows under it by
+  all CSS and JS inline, all data in the document or named in `data`). Then write one short line: the widget shows under it by
   itself. Don't paste the HTML or its code in the text, and don't send it as a file.
 - **Photos and videos in his Google Drive: name them, never download, shrink or encode them yourself.** The server
   takes them from Drive in about a second, so the widget opens with everything in it.
@@ -28,6 +28,13 @@ user-invocable: false
   - To open full size and play: the same address in `media`, up to 20 items:
     `media: [{ type: "video", url: "drive:<account>/<file id>", caption: "…" }]`. No `preview`.
   - Find the file ids with one Drive search for many names at once (`name = 'a' or name = 'b' …`), not one by one.
+- **Data an add-on keeps: name its file, don't copy it in.** The widget then stays up to date by itself: when the
+  add-on writes the file again, the same widget shows the new data within a minute.
+  - `data: { stories: "Add-ons/<folder>/top.json" }`: up to 5 `.json` files, by their path in the vault, 500 KB
+    together. `drive:` addresses in them become pictures too.
+  - In the page: `const { stories } = JSON.parse(document.getElementById("suslik-data").textContent);`. It is text of
+    others: show it with `textContent`, not `innerHTML`. Keep the page right for more, fewer or no entries.
+  - Save what he chose by the entry's id, never the data itself. `media` does not change with the data: leave it out.
 - It runs in a sandbox with no network, no frames and no `document.write`. A game must save after every
   move and restore on load. Take every colour from the theme variables, highlights too, and don't declare
   them yourself: the app sets them, in light and dark.

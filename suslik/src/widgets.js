@@ -10,10 +10,15 @@
 // - Telegram gets the title and a link. The link is a capability (a random token per widget) and serves the document
 //   read-only under a CSP `sandbox`: an opaque origin, so the page has no cookies, no storage and no way to reach
 //   anything else on the gateway's host, and no network.
+// - A widget may name data files of an add-on (widget-data.js). When one changes, the same widget is made again from its
+//   page and the new data (`refresh`); its id stays, so what he saved in it does too.
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { mediaError } from './interactive-media.js';
+import { OWNER_ID } from './auth.js';
 import { BridgeError } from './bridge.js';
+import { messageJson } from './db.js';
+import { dataElement, dataFiles, dataStamp } from './widget-data.js';
 
 export class WidgetError extends BridgeError {}
 
@@ -28,6 +33,8 @@ CREATE TABLE IF NOT EXISTS widgets (
   title TEXT NOT NULL,
   html TEXT NOT NULL,
   media TEXT,
+  page TEXT,                               -- the bot's own document, when html is that with data files in it
+  data TEXT,                               -- those files: {files: {name: path}, stamp, made: sha256 before pictures}
   height INTEGER,                          -- preferred inline height in dp (NULL: the app's default)
   sha256 TEXT NOT NULL,
   link_token TEXT NOT NULL,
@@ -43,7 +50,12 @@ export const LIMITS = { title: 80, htmlBytes: 500 * 1024, minHeight: 120, maxHei
 /** A document with the Drive pictures the server put in it (the bot's own part keeps the limit above). */
 const FILLED_BYTES = 3 * 1024 * 1024;
 
+const FRESH_WIDGETS = 20;                      // the newest widgets with data files are kept fresh, older ones stay as they are
+const FRESH_MESSAGES = 20;                     // what both apps read again when a chat is opened
+const RETRY_SEC = 600;
+
 const bad = (msg) => new WidgetError(400, msg);
+const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 /** External things that can never load in the sandbox: refused early, so the bot inlines them instead. */
@@ -144,9 +156,9 @@ export class Widgets {
     this.fallbackMs = fallbackMs;
     this.timers = new Map();
     this.db.exec(WIDGETS_SCHEMA);
-    if (!this.db.prepare('PRAGMA table_info(widgets)').all().some(c => c.name === 'media')) {
-      this.db.exec('ALTER TABLE widgets ADD COLUMN media TEXT');
-    }
+    this.failed = new Map();                  // widget id -> {stamp, until}: new data whose Drive pictures did not come
+    const columns = this.db.prepare('PRAGMA table_info(widgets)').all().map(c => c.name);
+    for (const c of ['media', 'page', 'data']) if (!columns.includes(c)) this.db.exec(`ALTER TABLE widgets ADD COLUMN ${c} TEXT`);
     bridge.widgets = this;
     if (bridge.mirror) bridge.mirror.widgets = this;
   }
@@ -160,8 +172,28 @@ export class Widgets {
     return `${this.config.publicOrigin}${this.config.basePath}/widget/${w.id}/${w.link_token}`;
   }
 
-  /** The bot's tool call, its Drive photos and videos made ready first: the widget comes on screen with them in it. */
-  async createWithMedia (input) {
+  /** The chat of the session that made the tool call. */
+  chatOf (sessionKey) {
+    const key = String(sessionKey || '');
+    const chat = this.store.chatByKey(key) || this.db.prepare('SELECT * FROM chats WHERE lower(session_key) = lower(?) AND deleted = 0').get(key);
+    if (!chat || chat.deleted) throw new WidgetError(404, 'Widgets only work in chats the Suslik app shows; answer in plain text here.');
+    return chat;
+  }
+
+  /** The call with its data files in the page, and what `refresh` needs to do that again. */
+  withData (input) {
+    const files = dataFiles(input.widget?.data);
+    if (!files) return input;
+    if (!this.config.vaultDir || this.chatOf(input.sessionKey).user_id !== OWNER_ID) throw new WidgetError(403, 'data does not work in this chat; put the data in the document.');
+    const page = normalizeWidget(input.widget).html;
+    const stamp = dataStamp(this.config.vaultDir, files);   // before reading: a change meanwhile is seen the next time
+    const html = withHead(page, dataElement(this.config.vaultDir, files));
+    return { ...input, widget: { ...input.widget, html }, filled: true, page, data: { files, stamp, made: sha256(html) } };
+  }
+
+  /** The bot's tool call, its data and its Drive photos and videos made ready first: the widget comes on screen with them in it. */
+  async createWithMedia (call) {
+    const input = this.withData(call);
     if (!this.media?.wants(input.widget)) return this.create(input);
     const { widget, token } = await this.media.prepare(input.widget);
     try {
@@ -176,10 +208,8 @@ export class Widgets {
   }
 
   /** The bot's tool call: a widget for the run going on in that session's chat. */
-  create ({ sessionKey, toolCallId = null, widget: input, filled = false }) {
-    const key = String(sessionKey || '');
-    const chat = this.store.chatByKey(key) || this.db.prepare('SELECT * FROM chats WHERE lower(session_key) = lower(?) AND deleted = 0').get(key);
-    if (!chat || chat.deleted) throw new WidgetError(404, 'Widgets only work in chats the Suslik app shows; answer in plain text here.');
+  create ({ sessionKey, toolCallId = null, widget: input, filled = false, page = null, data = null }) {
+    const chat = this.chatOf(sessionKey);
     const w = normalizeWidget(input, filled ? FILLED_BYTES : LIMITS.htmlBytes);
     const tc = toolCallId ? String(toolCallId).slice(0, 128) : null;
     if (tc) {
@@ -189,9 +219,8 @@ export class Widgets {
     const runId = this.bridge.activeRun(chat.id);
     const id = `w_${crypto.randomBytes(8).toString('hex').slice(0, 12)}`;
     const token = crypto.randomBytes(24).toString('base64url');
-    const sha256 = crypto.createHash('sha256').update(w.html).digest('hex');
-    this.db.prepare('INSERT INTO widgets (id, chat_id, user_id, run_id, tool_call_id, title, html, height, sha256, link_token, created_at, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, chat.id, chat.user_id, runId, tc, w.title, w.html, w.height, sha256, token, nowSec(), w.media ? JSON.stringify(w.media) : null);
+    this.db.prepare('INSERT INTO widgets (id, chat_id, user_id, run_id, tool_call_id, title, html, height, sha256, link_token, created_at, media, page, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, chat.id, chat.user_id, runId, tc, w.title, w.html, w.height, sha256(w.html), token, nowSec(), w.media ? JSON.stringify(w.media) : null, page, data && JSON.stringify(data));
     // Shown at once, not when the whole answer is done: a moment for a run that is just ending, then on its own.
     const t = setTimeout(() => { this.timers.delete(id); this.attachPending(chat.id, null, { force: true }); }, this.fallbackMs);
     t.unref?.();
@@ -219,6 +248,71 @@ export class Widgets {
       if (msg) this.bridge.emitMessage(msg);
       this.bridge.mirror?.widgetAttached?.(chatId, w.id);
     }
+  }
+
+  /** Every half minute (main.js): the widgets whose data files changed since are made again. Unchanged ones cost a stat. */
+  async refresh () {
+    if (this.refreshing || !this.config.vaultDir) return;
+    this.refreshing = true;
+    try {
+      const shown = this.db.prepare(`SELECT w.id, w.chat_id, w.data FROM widgets w JOIN chats c ON c.id = w.chat_id AND c.deleted = 0
+        JOIN messages m ON m.chat_id = w.chat_id AND m.id = w.message_id AND m.hidden = 0
+        WHERE w.data IS NOT NULL ORDER BY w.rowid DESC LIMIT ?`).all(FRESH_WIDGETS);
+      for (const { id, chat_id: chatId, data } of shown) {
+        const was = JSON.parse(data);
+        const stamp = dataStamp(this.config.vaultDir, was.files);
+        const failed = this.failed.get(id);
+        if (stamp === was.stamp || (failed?.stamp === stamp && nowSec() < failed.until)) continue;
+        if (this.bridge.activeRun(chatId)) continue;        // he is getting an answer there: the next time
+        try {
+          await this.remake(id, { ...was, stamp });
+          this.failed.delete(id);
+        } catch (e) {
+          this.failed.set(id, { stamp, until: nowSec() + RETRY_SEC });
+          this.log(`widgets: ${id} keeps its old data for now: ${e.message}`);
+        }
+      }
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  /** One widget with the data its files hold now. Data that can't be used leaves it as it is, until the files change again. */
+  async remake (id, data) {
+    const { page, data: before } = this.row(id);
+    let html = null;
+    try {
+      html = withHead(page, dataElement(this.config.vaultDir, data.files));
+    } catch (e) {
+      this.log(`widgets: ${id} keeps its old data: ${e.message}`);
+    }
+    const made = html && sha256(html);
+    if (html && made !== data.made) {
+      if (this.media?.wants({ html })) {
+        const { token, widget } = await this.media.prepare({ html });
+        this.media.drop(token);                             // the pictures are in the page
+        html = widget.html;
+      }
+      if (Buffer.byteLength(html) > FILLED_BYTES) throw bad('the page with its pictures is too large');
+      data = { ...data, made };
+      this.db.prepare('UPDATE widgets SET html = ?, sha256 = ? WHERE id = ?').run(html, sha256(html), id);
+      this.tell(this.row(id));
+    }
+    if (JSON.stringify(data) !== before) this.db.prepare('UPDATE widgets SET data = ? WHERE id = ?').run(JSON.stringify(data), id);
+  }
+
+  /**
+   * The message with its new widget, to the open apps only: an event of its own, so nothing takes it for a new message (no
+   * push, no chat back from the archive). The Mac announces an unread message it is told again, and Android puts one it
+   * does not hold at the chat's end: so only in a chat he has read, and with the messages after it, newest first. Any
+   * other chat shows it when he opens it.
+   */
+  tell (w) {
+    this.store.updateMessage(w.chat_id, w.message_id, { widget: JSON.stringify(widgetView(w)) });
+    const chat = this.store.chatById(w.chat_id);
+    const from = this.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND id >= ? AND hidden = 0 ORDER BY id DESC LIMIT ?').all(w.chat_id, w.message_id, FRESH_MESSAGES);
+    if (!chat || from.at(-1)?.id !== w.message_id || from[0].id > chat.last_read_id || from.some((m) => m.streaming)) return;
+    for (const m of from) this.bridge.emit('widget', messageJson(m), w.user_id);
   }
 
   /** Whether a widget is still on a message he can see, or about to be: its media links live as long. */

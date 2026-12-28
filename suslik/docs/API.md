@@ -2180,6 +2180,17 @@ connector, `POST /v1/media/drive`): in the document it becomes a `data:` image, 
 and it answers 404 once the widget's message or chat is deleted. Full pictures (2048 px) and videos (up to 64 MB, MP4 or QuickTime) are
 fetched right after, kept in the data folder up to 1 GB, and fetched again when needed.
 
+**Data files.** `data: { "stories": "Add-ons/<folder>/top.json" }` in the tool's call names up to 5 JSON files (500 KB
+together) that an add-on keeps in the owner's vault. Only `.json` files under `Add-ons/` are read, none through a link, and
+only for the owner's chats. The gateway puts them in the document as `<script type="application/json" id="suslik-data">`,
+an object with the given names, before anything of the bot's; `drive:` addresses in them become pictures as above. Every
+30 seconds it compares the files' size and time, and when one changed it makes the document again from the bot's page and
+the new data: same message, same widget id (so what the page saved stays), new `size` and `sha256`. Data that is missing,
+too large or not JSON changes nothing. Pictures that do not come leave the old document too, and are tried again after ten
+minutes. Open apps get the message again as `{type:"message"}` when the chat is read and the widget is among its newest 20
+messages; there is no push, and any other chat shows it when it is opened. The newest 20 widgets with data files are kept
+fresh, none of a deleted message or chat, and not while the bot is answering in that chat. `media` stays as it was given.
+
 The bot can attach a mini-app to a reply: one self-contained HTML document that the app runs under the bubble (a game,
 calculator, chart, form that computes). It decides that itself, with the `suslik_widget` tool of the `suslik-cards`
 OpenClaw plugin, which posts it to the bot listener (`POST /internal/widgets`, title ≤ 80 chars, HTML ≤ 500 KB, height
