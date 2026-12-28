@@ -276,6 +276,9 @@ def spec(cid: str, defn: dict, run_no: int, paths: Paths, *, token: str = "", pr
             binds.append(f"{base}/addon_test.py:/def/addon_test.py:ro")
             cmd += ["--proof", "/def/addon_test.py"]
         binds.append(f"{base}/in:/in:ro")
+        if defn["addon"].get("packages"):
+            binds.append(f"{base}/lib:/packages:ro")     # its libraries (scripts/addon_packages.py)
+            cmd += ["--packages", "/packages"]
     if defn.get("adapter"):
         # the catalog connector's own modules (load_definition copied them beside the definition): the adapter
         # and what it imports, each read-only under /def/; the engine imports the adapter from there
@@ -554,6 +557,7 @@ class Env:
     clock: object = dataclasses.field(default=time.time)
     slack: object = None                        # add-ons' Slack reader (scripts/addons.py Slack); None: Slack over HTTPS
     gmail: object = None                        # add-ons' Gmail (scripts/addons.py Gmail); None: the google-actions service
+    pip: object = None                          # installs add-ons' libraries (scripts/addon_packages.py pip); None: from PyPI
     files: object = None                        # add-ons' storage folders (scripts/addons.py Files); None: the same service
 
     def exchange(self, url: str, form: dict) -> tuple[int, dict]:
@@ -950,6 +954,15 @@ def _run_locked(cid: str, reason: str, env: Env) -> RunResult:
     return result
 
 
+def _packages(base: str, defn: dict, env: Env) -> None:
+    import addon_packages
+    import addons
+    try:
+        addon_packages.ensure(base, defn["addon"].get("packages", []), **({"install": env.pip} if env.pip else {}))
+    except addon_packages.Refused as e:
+        raise addons.Refused(e.sentence) from None
+
+
 def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
     """One run of an add-on (scripts/addons.py): its inputs read here, its step in the sandbox with nothing but those
     (and, only when it names hosts, a grant and its key), then, if it is still on, its notes and messages written here
@@ -972,6 +985,7 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
                                    now=dt.datetime.fromtimestamp(started, dt.timezone.utc))
         if not os.path.isfile(os.path.join(base, "addon.py")):
             raise addons.Refused("The add-on's code is missing.")
+        _packages(base, defn, env)
         line = secret_line(cid, defn, env) if defn.get("domains") else b"\n"
         timed_out, code, requests, state_info, created = _sandbox_run(cid, defn, env, line, status_path)
         line = b""
@@ -1045,6 +1059,11 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
                 if name.startswith("samples/"):
                     out.write_text(Path(base) / "in" / os.path.basename(name), text)
             os.chmod(os.path.join(base, "in"), 0o755)
+            try:
+                _packages(base, defn, env)
+            except addons.Refused as e:
+                result["tests"]["failure"] = e.sentence
+                return result
             body_defn = dict(defn, domains=[])            # a proof reaches nothing
             status_path = os.path.join(base, "out", "status.json")
             docker, control = env.get_docker(), env.get_control()

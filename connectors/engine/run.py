@@ -455,6 +455,7 @@ def parse_args(argv):
     ap.add_argument("--addon", help="an add-on's addon.py, for a definition with an addon block")
     ap.add_argument("--proof", help="the add-on's addon_test.py: run its tests and a dry run on the samples instead")
     ap.add_argument("--in", dest="inputs", default="/in", help="the add-on's inputs (or, with --proof, its samples)")
+    ap.add_argument("--packages", help="the libraries an add-on lists, unpacked, for one that lists any")
     return ap.parse_args(argv)
 
 

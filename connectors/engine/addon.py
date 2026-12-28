@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import traceback
 from pathlib import Path, PurePosixPath
 
@@ -94,6 +95,20 @@ class Context:
         self._bytes = 0
 
     # -- what it may read
+    def folder(self) -> Path:
+        """ctx.inputs["files"] as a folder, each file at its path: for a library that reads an export from disk."""
+        top = Path(tempfile.mkdtemp())
+        for f in self.inputs.get("files") or []:
+            p = top.joinpath(*("_" if x in ("", ".", "..") else x for x in f["path"].split("/")))
+            while p.exists() or p.is_symlink():                  # Drive lets two files share a name
+                p = p.with_name("_" + p.name)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if f._place is None:
+                p.write_text(f._sample, encoding="utf-8")
+            else:
+                p.symlink_to(f._place.resolve())
+        return top
+
     def secret(self) -> str:
         """The one key the owner pasted for it (auth token), or a failed run when it has none."""
         if not self._token or not self._secret.get("token"):
@@ -466,6 +481,8 @@ def clear(outdir: Path) -> None:
 def main(args, defn: dict, counts) -> tuple[int, str]:
     """run.py's add-on branch: (exit code, result)."""
     clear(Path(args.out))
+    if args.packages:
+        sys.path.append(args.packages)         # last: a library never stands in for Python's own or the engine's
     if args.proof:
         out.write_json(Path(args.out) / "proof.json", proof(args, defn))
         return 0, "ok"

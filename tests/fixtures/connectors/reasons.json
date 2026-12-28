@@ -59,5 +59,8 @@
   "word-list-template.json": [
     "episodes[0].tags is not a field a connector definition has.",
     "episodes[0].tags is a list of words (sunny, cloudy, rainy, windy); a connector says what it fetches, it does not classify by lists of words (docs/NO_VOCABULARIES.md)."
+  ],
+  "addon-names-a-library-twice.json": [
+    "addon.packages names a library twice."
   ]
 }

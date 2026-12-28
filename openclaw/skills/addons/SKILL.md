@@ -82,10 +82,22 @@ to every 30 seconds). An add-on that reads his data reaches **nothing** on the i
   as an open file: `zipfile.ZipFile(f.open())` works), `f.text()`, and `f.records("key")`: the items of a JSON file's
   list (at `key`, or the file's own list without one), one at a time. A run has 256 MB of memory: use `records` or
   `open` for anything that can grow. A Google Doc comes as text, a Sheet's first tab as CSV.
-- Only the standard library is there. A package he names (HPI, pandas) cannot be imported: read its source for how it
-  parses the export and write that part in `addon.py`, and tell him so.
+- `ctx.folder()` gives the same files as a real folder on disk, each at its path, for a library that reads an export
+  itself (see Libraries).
 - `samples/files.json`: `[{"path": "...", "name": "...", "mimeType": "...", "text": "<the file's content>"}]`, invented.
 - Example: `connectors/examples/addons/export-likes/` (keeps what it saw in `ctx.state`, so repeats add nothing).
+
+### Libraries (`packages`)
+
+When a library does the work better than your own code (HPI, pandas, more-itertools), or he names one, use it:
+`"addon": {"packages": ["more-itertools==10.8.0"], …}`, beside `inputs`. Each is a PyPI name in lower case with its exact
+version, and **everything it needs is listed too**. You need not work that out: list the one you want and propose; when
+some are missing, the proof fails with the complete list to paste. Only ready-made packages (wheels) for Linux and
+Python 3.12 install, at most 300 MB together; a run has 256 MB of memory. Suslik installs them; the code still has no
+internet. He sees every library on the approval sheet. Check in its source that a library does what he needs before
+you choose it. HPI (`hpi`, for Instagram also `kloggy`) reads the **messages** of an Instagram export
+(`my.instagram.gdpr`), not its likes or posts; its `export_path` is the folder that **holds** the export folders (`ctx.folder()`), in a `my.config` module the code can make
+with `types.ModuleType` and put in `sys.modules` before importing it.
 
 ## 2. Write it
 
@@ -109,7 +121,7 @@ A folder with four files. Copy the shapes from the two complete examples in the 
 `id` starts with `my-` (2 to 24 letters, digits, hyphens). The notes go to `Add-ons/<folder>/` of his vault.
 `params` (optional): values the code reads, shown to him (`{"from": "@examplebank.test"}`).
 
-`addon.py`: one function, standard library only, at most 32 KB:
+`addon.py`: one function, Python's own library and the `packages` it lists, at most 32 KB:
 
 ```python
 def run(ctx):

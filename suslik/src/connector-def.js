@@ -644,7 +644,7 @@ function addonRules (d, out) {
   }
   if (a.recipe) {
     if (!kinds.includes('backupCopy') || kinds.length !== 1) out.push('addon.recipe backup-copy writes one backupCopy and nothing else.');
-    for (const key of ['inputs', 'params']) {
+    for (const key of ['inputs', 'params', 'packages']) {
       const v = a[key];
       if (v && (Array.isArray(v) ? v.length : Object.keys(v).length)) out.push(`addon.${key} has no place beside a recipe, which reads what it is made for.`);
     }
@@ -657,6 +657,8 @@ function addonRules (d, out) {
   const mailInputs = (a.inputs || []).filter((e) => has(e, 'gmail'));
   const mail = new Set(mailInputs.map((e) => e.gmail.account));
   if (mail.size !== mailInputs.length) out.push('addon.inputs reads the same gmail account twice: name each account once.');
+  const names = (a.packages || []).map((p) => p.split('==')[0]);
+  if (new Set(names).size !== names.length) out.push('addon.packages names a library twice.');
   const folders = (a.inputs || []).filter((e) => has(e, 'files')).map((e) => `${e.files.account}/${e.files.folder}`);
   if (new Set(folders).size !== folders.length) out.push('addon.inputs reads the same files folder twice: name each folder once.');
   for (const e of a.outputs || []) {
