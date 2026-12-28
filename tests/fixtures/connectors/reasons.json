@@ -11,6 +11,9 @@
   "addon-output-two-places.json": [
     "addon.outputs[0] may hold at most 1 entries."
   ],
+  "addon-reads-a-folder-twice.json": [
+    "addon.inputs reads the same files folder twice: name each folder once."
+  ],
   "addon-two-schedules.json": [
     "addon.schedule says exactly one of at, every or after."
   ],

@@ -554,6 +554,7 @@ class Env:
     clock: object = dataclasses.field(default=time.time)
     slack: object = None                        # add-ons' Slack reader (scripts/addons.py Slack); None: Slack over HTTPS
     gmail: object = None                        # add-ons' Gmail (scripts/addons.py Gmail); None: the google-actions service
+    files: object = None                        # add-ons' storage folders (scripts/addons.py Files); None: the same service
 
     def exchange(self, url: str, form: dict) -> tuple[int, dict]:
         if self.post_form is not None:
@@ -967,7 +968,8 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
             os.unlink(os.path.join(base, "out", "addon.json"))
         note = addons.build_inputs(cid, defn, base, vault=paths.setting("VAULT_HOST_DIR"),
                                    slack_dir=os.path.join(os.path.dirname(paths.root), "slack"), slack=env.slack,
-                                   gmail=env.gmail, now=dt.datetime.fromtimestamp(started, dt.timezone.utc))
+                                   gmail=env.gmail, files=env.files,
+                                   now=dt.datetime.fromtimestamp(started, dt.timezone.utc))
         if not os.path.isfile(os.path.join(base, "addon.py")):
             raise addons.Refused("The add-on's code is missing.")
         line = secret_line(cid, defn, env) if defn.get("domains") else b"\n"
@@ -1013,6 +1015,8 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
         addons.drop_cursors(base)
         rec["why"] = f"The run stopped on an unexpected {e.__class__.__name__}."
         result = RunResult("failed")
+    finally:
+        addons.drop_files(base)
     rec["seconds"] = int(env.clock() - started)
     addons.record_run(base, rec)
     write_status(base, "ok" if rec["ok"] else f"failed: {rec['why'].rstrip('.')}", result.requests,

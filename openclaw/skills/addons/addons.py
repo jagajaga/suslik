@@ -8,7 +8,7 @@ Usage:
   addons.py list
   addons.py pause <add-on id>     only when he asks to stop it ("stop forwarding …"): it stops at once
 
-FOLDER holds definition.json, addon.py, addon_test.py and samples/<input>.json (slack.json, vault.json, gmail.json): the
+FOLDER holds definition.json, addon.py, addon_test.py and samples/<input>.json (slack.json, vault.json, gmail.json, files.json): the
 invented data its tests and trial use. A recipe add-on (definition with addon.recipe) has only definition.json.
 
 A proposal changes nothing by itself: Suslik runs the add-on's tests and a trial on the samples in a sealed sandbox,
@@ -31,7 +31,8 @@ BASE = os.environ.get("SUSLIK_CONNECTORS_URL", "http://suslik-gateway:8002/inter
 TOKEN_FILE = os.environ.get("SUSLIK_NOTIFY_TOKEN_FILE", os.path.expanduser("~/.openclaw/credentials/suslik-notify.token"))
 ID_RE = re.compile(r"^p[a-f0-9]{16}$")
 ADDON_RE = re.compile(r"^my-[a-z0-9-]{2,21}$")
-FILES = ("addon.py", "addon_test.py", "samples/slack.json", "samples/vault.json", "samples/gmail.json")
+FILES = ("addon.py", "addon_test.py", "samples/slack.json", "samples/vault.json", "samples/gmail.json",
+         "samples/files.json")
 
 
 def _read(path):

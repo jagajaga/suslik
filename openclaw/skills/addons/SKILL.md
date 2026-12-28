@@ -48,8 +48,9 @@ What an add-on can do (v1):
 | a second copy of his backups in Dropbox / Google Drive | recipe, no code (§5) | `{"backupCopy": {}}` | `{"after": "backup"}` |
 | forward new mail from someone to an address | `{"gmail": {"account": "<label>", "from": ["news@x.example", "@y.example"]}}` | `{"mailForward": {"account": "<label>", "to": ["<address he gave>"], "perDay": 50}}` | `{"every": "30s"}` |
 | a note or Inbox message about certain new mail | the `gmail` input above | `vault` or `message` | `{"every": "5m"}` |
+| anything from files in his Google Drive (an app's daily export, a folder of CSVs, Docs, Sheets) | `{"files": {"from": "google-drive", "account": "<label>", "folder": "<folder id>", "match": ["**/*.json"], "existing": true}}` | `vault` or `message` | `{"at": "06:00"}` |
 
-Not possible, say so plainly: sending his data to another service from code (only the reviewed backup-copy recipe
+Not possible, say so plainly: reading other storage (Dropbox is not an add-on input yet), sending his data to another service from code (only the reviewed backup-copy recipe
 sends data out, and `mailForward` sends whole emails only to the addresses it names), posting to Slack, composing
 new email, feeding memory. Only an add-on that reads nothing but mail may run more often than every 30 minutes (down
 to every 30 seconds). An add-on that reads his data reaches **nothing** on the internet.
@@ -67,6 +68,24 @@ to every 30 seconds). An add-on that reads his data reaches **nothing** on the i
   run and its sender is one `from` names. Match by structure (`email["sender"]`), never by words in the subject.
 - `samples/gmail.json`: two or three invented emails in that shape (`example.com` addresses).
 - Example: `connectors/examples/addons/mail-forward/`.
+
+### Files (`files` in)
+
+- `account` is a label from `gactions.py accounts` with Drive allowed; `folder` the id after `/folders/` in the
+  folder's link (find it yourself with `drive-find`; never the whole Drive). The add-on sees that folder and the
+  folders in it, read-only.
+- `match`: paths inside the folder (`**` any folders, `*` within a name). Always name what you need: an export's photos
+  and videos are copied too when nothing leaves them out. `maxFileMB` (default 500): larger files are left out.
+- Each run gets the files that are **new or changed since the last run**; the first run starts at his approval, and
+  `"existing": true` also hands over what is already there. At most 2,000 files and 2 GB a run, the rest next run.
+- `ctx.inputs["files"]` is a list of `{path, name, mimeType, size, modified, id, account}`, each with `f.open()` (bytes,
+  as an open file: `zipfile.ZipFile(f.open())` works), `f.text()`, and `f.records("key")`: the items of a JSON file's
+  list (at `key`, or the file's own list without one), one at a time. A run has 256 MB of memory: use `records` or
+  `open` for anything that can grow. A Google Doc comes as text, a Sheet's first tab as CSV.
+- Only the standard library is there. A package he names (HPI, pandas) cannot be imported: read its source for how it
+  parses the export and write that part in `addon.py`, and tell him so.
+- `samples/files.json`: `[{"path": "...", "name": "...", "mimeType": "...", "text": "<the file's content>"}]`, invented.
+- Example: `connectors/examples/addons/export-likes/` (keeps what it saw in `ctx.state`, so repeats add nothing).
 
 ## 2. Write it
 

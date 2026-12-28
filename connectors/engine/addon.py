@@ -49,7 +49,7 @@ MAX_PATH = 300
 MAX_TESTS = 50
 MAX_REQUESTS = 2000
 SUFFIXES = (".md", ".txt")
-INPUTS = ("slack", "vault", "gmail")
+INPUTS = ("slack", "vault", "gmail", "files")
 _PART = re.compile(r"[^\x00-\x1f/\\:*?\"<>|]+")
 _COUNT = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
@@ -174,9 +174,105 @@ class Context:
 
 
 # ── inputs ───────────────────────────────────────────────────────────────────────────────────────
+class File(dict):
+    """One file of ctx.inputs["files"]: {path, name, mimeType, size, modified, id, account}, and its content. A file may
+    be larger than the memory a run has: read it with open() or records(), not text()."""
+
+    def __init__(self, about: dict, place: Path | None, sample: str | None = None):
+        super().__init__(about)
+        self._place, self._sample = place, sample
+
+    def open(self):
+        """Its bytes, as a file opened for reading (zipfile and csv take it too)."""
+        return io.BytesIO(self._sample.encode("utf-8")) if self._place is None else self._place.open("rb")
+
+    def text(self) -> str:
+        with self.open() as f:
+            return f.read().decode("utf-8", "replace")
+
+    def records(self, key: str | None = None):
+        """Each item of a JSON file's list, one at a time without holding the file in memory: the file's own list, or the
+        list at `key` when the file is an object. An object read without a key is one record."""
+        with self.open() as f:
+            yield from _records(io.TextIOWrapper(f, encoding="utf-8-sig"), key)
+
+
+def _records(f, key: str | None):
+    decoder, buf, at, ended = json.JSONDecoder(), "", 0, False
+
+    def more() -> None:
+        nonlocal buf, at, ended
+        chunk = f.read(max(1024 * 1024, len(buf) - at))      # doubling: one long record is not parsed over and over
+        ended = not chunk
+        buf, at = buf[at:] + chunk, 0
+
+    def peek() -> str:
+        nonlocal at
+        while True:
+            while at < len(buf) and buf[at] in " \t\r\n":
+                at += 1
+            if at < len(buf) or ended:
+                return buf[at:at + 1]
+            more()
+
+    def value():
+        nonlocal at
+        peek()
+        while True:
+            try:
+                got, end = decoder.raw_decode(buf, at)
+                if end < len(buf) or ended:                  # a number at the very end may go on in the next chunk
+                    at = end
+                    return got
+            except ValueError:
+                if ended:
+                    raise
+            more()
+
+    def take(ch: str) -> None:
+        nonlocal at
+        if peek() != ch:
+            raise ValueError("not the JSON this file was read as")
+        at += 1
+
+    if peek() == "{":
+        if key is None:
+            yield value()
+            return
+        take("{")
+        while peek() != "}":
+            name = value()
+            take(":")
+            if name == key:
+                break
+            value()
+            if peek() == ",":
+                take(",")
+        else:
+            return
+    take("[")
+    while peek() != "]":
+        yield value()
+        if peek() != "]":
+            take(",")
+
+
+def _files(items, directory: Path, defn: dict) -> list[File]:
+    if not isinstance(items, list) or not all(isinstance(x, dict) and isinstance(x.get("path"), str) for x in items):
+        raise Failed("the files input is not a list of files.")
+    account = next(e["files"]["account"] for e in defn["addon"]["inputs"] if "files" in e)
+    got = []
+    for n, x in enumerate(items):
+        sample = x.get("text") if isinstance(x.get("text"), str) else None
+        about = {"id": str(n), "name": x["path"].rsplit("/", 1)[-1], "mimeType": "", "modified": "", "account": account,
+                 "size": len((sample or "").encode("utf-8")), **{k: v for k, v in x.items() if k not in ("file", "text")}}
+        got.append(File(about, None if sample is not None else directory / str(x.get("file")), sample))
+    return got
+
+
 def load_inputs(directory: Path, defn: dict) -> dict:
     """The inputs as `run(ctx)` reads them: ctx.inputs["slack"] a list of channels, ["vault"] {path: text},
-    ["gmail"] a list of emails ({id, from, sender, to, cc, subject, date, at, text, attachments, account}). Each is /in/<name>.json (written by Suslik's reader, or a proof's sample); only the
+    ["files"] a list of File, ["gmail"] a list of emails ({id, from, sender, to, cc, subject, date, at, text, attachments, account}). Each is /in/<name>.json (written by Suslik's reader, or a proof's sample); only the
     inputs the description names are read."""
     names = [k for e in defn["addon"].get("inputs", []) for k in e]
     got = {}
@@ -192,6 +288,8 @@ def load_inputs(directory: Path, defn: dict) -> dict:
             raise Failed(f"the {name} input could not be read.") from None
         if name == "gmail" and not (isinstance(got[name], list) and all(isinstance(m, dict) for m in got[name])):
             raise Failed("the gmail input is not a list of emails.")
+        if name == "files":
+            got[name] = _files(got[name], directory, defn)
     return got
 
 

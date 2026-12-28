@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Add-ons that read a Google Drive folder (docs/modules/connectors.md "Add-ons"; scripts/addons.py Files,
+connectors/engine/addon.py File, openclaw/skills/google-actions/addonfiles.py): only that folder, only what is new or
+changed, whole or not at all, and no copy left behind. Over a fake Drive that answers the API's own questions."""
+import io
+import json
+import os
+import re
+import sys
+import threading
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "openclaw", "skills", "google-actions"))
+
+import test_addons as T  # noqa: E402
+from test_addons import addons, definition, orch  # noqa: E402
+
+import addonfiles  # noqa: E402
+import gactions  # noqa: E402
+import sidecar  # noqa: E402
+from connectors.engine import addon as engine  # noqa: E402
+
+parts = T.parts
+TOP = "EXAMPLE_folder_id_0001"
+FOLDER = addonfiles.FOLDER
+
+
+
+
+class Drive:
+    """Files by id: {name, mimeType, parents, data}."""
+
+    def __init__(self):
+        self.files = {"ROOT_of_the_drive": dict(name="My Drive", mimeType=FOLDER, parents=[]),
+                      TOP: dict(name="Exports", mimeType=FOLDER, parents=["ROOT_of_the_drive"])}
+        self.cut = False
+
+    def folder(self, fid, name, parent=TOP):
+        self.files[fid] = dict(name=name, mimeType=FOLDER, parents=[parent])
+
+    def put(self, fid, name, parent, data=b"{}", mime="application/json", at="2026-12-01T00:00:00Z"):
+        self.files[fid] = dict(name=name, mimeType=mime, parents=[parent], data=data, modifiedTime=at,
+                               md5Checksum=str(hash(data)), size=str(len(data)))
+
+    def get(self, url, tok):
+        u = urllib.parse.urlsplit(url)
+        q = urllib.parse.parse_qs(u.query)
+        if u.path.endswith("/files"):
+            parents = re.findall(r"'([^']+)' in parents", q["q"][0])
+            return {"files": [{"id": i, **{k: v for k, v in f.items() if k != "data"}} for i, f in self.files.items()
+                              if set(f["parents"]) & set(parents)]}
+        fid = u.path.rsplit("/", 1)[-1]
+        fid = "ROOT_of_the_drive" if fid == "root" else fid
+        if fid not in self.files:
+            raise gactions.NotVisible()
+        return {"id": fid, **{k: v for k, v in self.files[fid].items() if k != "data"}}
+
+    def open_url(self, url, tok):
+        fid = re.search(r"/files/([^/?]+)", url).group(1)
+        return io.BytesIO(self.files[fid]["data"][:-1] if self.cut else self.files[fid]["data"])
+
+    def __call__(self, path, payload):
+        try:
+            if path == "/addon/files/list":
+                return Answer(json.dumps(addonfiles.list_files(payload, get=self.get, token=lambda a: "tok")).encode())
+            got = addonfiles.get_file(payload, get=self.get, token=lambda a: "tok", open_url=self.open_url)
+        except gactions.ActionError as e:
+            raise addons.Refused(e.message) from None
+        return Answer(got.stream.read(), got.size)
+
+
+class Answer(io.BytesIO):
+    def __init__(self, data, size=None):
+        super().__init__(data)
+        self.headers = {"Content-Length": str(len(data) if size is None else size)}
+
+
+def likes(*items):
+    return json.dumps({"likes": [{"title": f"t{i}", "href": f"https://social.example.com/p/{i}", "timestamp": 1796083200 + i}
+                                 for i in items]}).encode()
+
+
+@pytest.fixture
+def drive(parts):
+    d = Drive()
+    d.folder("export_day_one", "export-1")
+    d.folder("likes_day_one", "likes", "export_day_one")
+    d.put("liked_day_one", "liked_posts.json", "likes_day_one", likes(1, 2))
+    d.folder("media_day_one", "media", "export_day_one")
+    d.put("photo_day_one", "a.jpg", "media_day_one", b"jpg", "image/jpeg")
+    parts.env.files = addons.Files(call=d, free=lambda p: 1 << 50)
+    return d
+
+
+def install(parts, change=None):
+    text, files = T.example("export-likes")
+    d = json.loads(text)
+    if change:
+        change(d["addon"]["inputs"][0]["files"])
+    got = parts.reg.propose(json.dumps(d), None, "assistant", files)
+    proof = parts.reg.prove(got["id"])
+    assert proof["state"] == "passed", proof
+    parts.reg.approve(got["id"], got["digest"])
+    return d["id"]
+
+
+def run(parts, cid):
+    orch.run(cid, reason="test", env=parts.env)
+    return addons.runs(str(parts.root / cid))[0]
+
+
+def test_the_sheet_names_the_folder_and_says_read_only():
+    c = addons.card(definition.load(T.example("export-likes")[0], custom=True))
+    assert c["reads"] == [f"One folder of the Google Drive personal (drive.google.com/drive/folders/{TOP}): the files "
+                          "already there and each new or changed one matching */likes/*.json, read only. The add-on never "
+                          "gets your Google sign-in."]
+    assert c["reach"] == ["Nothing on the internet."]
+
+
+def test_new_and_changed_files_once_and_no_copy_left(parts, drive):
+    cid = install(parts)
+    assert run(parts, cid)["did"].startswith("Saved 2 liked posts")
+    assert run(parts, cid)["did"].startswith("No new liked posts")
+    drive.put("liked_day_one", "liked_posts.json", "likes_day_one", likes(1, 2, 3))       # changed
+    drive.folder("export_day_1b", "export-1-b")                                           # the day's second folder
+    drive.folder("likes_day_1b", "likes", "export_day_1b")
+    drive.put("liked_day_1b", "liked_posts.json", "likes_day_1b", likes(4))
+    assert run(parts, cid)["did"].startswith("Saved 2 liked posts")
+    assert not (parts.root / cid / "in" / "files").exists()
+
+
+def test_without_existing_it_starts_now(parts, drive):
+    cid = install(parts, lambda f: f.pop("existing"))
+    assert run(parts, cid)["did"].startswith("No new liked posts")
+    drive.put("liked_day_two", "more.json", "likes_day_one", likes(9))
+    assert run(parts, cid)["did"].startswith("Saved 1 liked post ")
+
+
+def test_a_file_cut_short_fails_the_run_and_comes_again(parts, drive):
+    cid = install(parts)
+    drive.cut = True
+    rec = run(parts, cid)
+    assert not rec["ok"] and "incomplete" in rec["why"]
+    assert not (parts.root / cid / "in" / "files").exists()
+    drive.cut = False
+    assert run(parts, cid)["did"].startswith("Saved 2 liked posts")
+
+
+def test_what_is_over_a_limit_waits_or_is_named(tmp_path, drive, monkeypatch):
+    f = {"account": "personal", "folder": TOP, "existing": True}
+    monkeypatch.setattr(addons, "FILES_A_RUN", 1)
+    reader, cursors = addons.Files(call=drive, free=lambda p: 1 << 50), {}
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    one, note = reader.read([f], str(tmp_path / "a"), cursors)
+    assert len(one) == 1 and "1 more files are waiting" in note
+    two, note = reader.read([f], str(tmp_path / "b"), cursors)
+    assert len(two) == 1 and two[0]["id"] != one[0]["id"] and note == ""
+    drive.put("huge_file_0001", "huge.json", TOP, b"x")
+    drive.files["huge_file_0001"]["size"] = str(600 * 1024 * 1024)
+    (tmp_path / "c").mkdir()
+    got, note = reader.read([f], str(tmp_path / "c"), cursors)
+    assert got == [] and "1 larger than" in note
+
+
+def test_a_full_disk_stops_the_copy(tmp_path, drive):
+    with pytest.raises(addons.Refused, match="disk is too full"):
+        addons.Files(call=drive, free=lambda p: addons.FILES_KEEP_FREE).read(
+            [{"account": "personal", "folder": TOP, "existing": True}], str(tmp_path), {})
+
+
+# ── the service: only that folder ────────────────────────────────────────────────────────────────
+def ask(op, drive, **kw):
+    extra = {"open_url": drive.open_url} if op is addonfiles.get_file else {}
+    return op({"account": "personal", "folder": TOP, **kw}, get=drive.get, token=lambda a: "tok", **extra)
+
+
+def test_a_file_outside_the_folder_is_refused(drive):
+    drive.put("secret_elsewhere", "secret.json", "ROOT_of_the_drive", b"no")
+    assert ask(addonfiles.get_file, drive, id="liked_day_one").stream.read() == likes(1, 2)
+    with pytest.raises(gactions.ActionError) as e:
+        ask(addonfiles.get_file, drive, id="secret_elsewhere")
+    assert "not in the folder" in e.value.message
+    for folder in ("ROOT_of_the_drive", "liked_day_one"):
+        with pytest.raises(gactions.ActionError):
+            addonfiles.list_files({"account": "personal", "folder": folder}, get=drive.get, token=lambda a: "tok")
+
+
+def test_drive_has_to_be_allowed_for_the_account(monkeypatch):
+    monkeypatch.setattr(gactions, "linked_accounts", lambda: {"personal": {}})
+    monkeypatch.setattr(gactions, "drive_allowed", lambda label: False)
+    with pytest.raises(gactions.ActionError) as e:
+        addonfiles.list_files({"account": "personal", "folder": TOP})
+    assert "not allowed" in e.value.message
+
+
+def test_google_documents_come_as_text_and_names_stay_one_part(drive):
+    drive.put("a_google_doc_1", "Plan a/b", TOP, b"words", "application/vnd.google-apps.document")
+    drive.put("a_shortcut_01", "link", TOP, b"", "application/vnd.google-apps.shortcut")
+    paths = {f["id"]: f["path"] for f in ask(addonfiles.list_files, drive)["files"]}
+    assert paths["a_google_doc_1"] == "Plan a_b.txt" and "a_shortcut_01" not in paths
+    assert ask(addonfiles.get_file, drive, id="a_google_doc_1").size == 5
+
+
+@pytest.mark.parametrize("pattern, path, yes", [
+    ("**/*.json", "a.json", True), ("**/*.json", "x/y/a.json", True), ("*.json", "x/a.json", False),
+    ("*/likes/**", "e/likes/a/b.json", True), ("*/likes/**", "e/media/b.json", False), ("**", "x/y", True),
+])
+def test_match(pattern, path, yes):
+    assert addonfiles.matches(path, [pattern]) is yes
+
+
+def test_a_folder_nothing_can_match_in_is_not_opened(drive):
+    asked = []
+    get = lambda url, tok: asked.append(urllib.parse.unquote(url)) or drive.get(url, tok)  # noqa: E731
+    addonfiles.list_files({"account": "personal", "folder": TOP, "match": ["*/likes/*"]}, get=get, token=lambda a: "t")
+    assert not any("media_day_one" in u for u in asked) and any("likes_day_one" in u for u in asked)
+
+
+def test_only_the_add_ons_side_gets_files_and_a_file_goes_out_as_bytes(monkeypatch):
+    assert sidecar.handle("POST", "/addon/files/list", b"{}")[0] == 404
+    assert sidecar.handle("POST", "/addon/files/get", b"{}", from_contacts=True)[0] == 404
+    data = b"\x00\xff" * 700_000
+    monkeypatch.setitem(addonfiles.OPERATIONS, "/addon/files/get",
+                        lambda payload: addonfiles.Download(io.BytesIO(data), len(data)))
+    monkeypatch.setattr(sidecar, "addon_caller", lambda a: True)
+    server = sidecar.ThreadingHTTPServer(("127.0.0.1", 0), sidecar.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("ADDON_MAIL_URL", f"http://127.0.0.1:{server.server_port}")
+    try:
+        with addons.Files._http("/addon/files/get", {}) as r:
+            assert r.headers["Content-Length"] == str(len(data)) and r.read() == data
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ── what the code gets ───────────────────────────────────────────────────────────────────────────
+def test_records_reads_a_list_piece_by_piece(tmp_path):
+    big = {"about": {"n": [1, 2]}, "items": [{"i": i, "text": "é" * 2000} for i in range(3000)], "after": 1}
+    p = tmp_path / "f"
+    p.write_text(json.dumps(big, ensure_ascii=False), encoding="utf-8")
+    assert p.stat().st_size > 10_000_000
+    f = engine.File({"path": "f"}, p)
+    assert [x["i"] for x in f.records("items")] == list(range(3000))
+    assert list(f.records("missing")) == [] and list(f.records()) == [big]
+
+
+@pytest.mark.parametrize("text, want", [("[]", []), (" [1, 22, 333] ", [1, 22, 333]), ('\ufeff[{"a": 1}]', [{"a": 1}])])
+def test_records_of_a_plain_list(text, want):
+    assert list(engine.File({"path": "f"}, None, text).records()) == want
+
+
+def test_a_broken_file_is_an_error_not_half_a_list():
+    with pytest.raises(ValueError):
+        list(engine.File({"path": "f"}, None, '[{"a": 1}, {"a"').records())
+    assert Path(ROOT, "connectors", "schema.json").read_text() == Path(ROOT, "suslik", "connectors", "schema.json").read_text()

@@ -1,0 +1,14 @@
+[
+  {
+    "path": "export-2026-12-01/likes/liked_posts.json",
+    "name": "liked_posts.json",
+    "mimeType": "application/json",
+    "text": "{\"likes\": [{\"title\": \"example_account_1\", \"href\": \"https://social.example.com/p/1\", \"timestamp\": 1796086800}, {\"title\": \"example_account_2\", \"href\": \"https://social.example.com/p/2\", \"timestamp\": 1796090400}]}"
+  },
+  {
+    "path": "export-2026-12-02/likes/liked_posts.json",
+    "name": "liked_posts.json",
+    "mimeType": "application/json",
+    "text": "{\"likes\": [{\"title\": \"example_account_2\", \"href\": \"https://social.example.com/p/2\", \"timestamp\": 1796090400}, {\"title\": \"example_account_3\", \"href\": \"https://social.example.com/p/3\", \"timestamp\": 1796173200}]}"
+  }
+]
