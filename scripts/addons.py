@@ -44,6 +44,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -86,6 +87,7 @@ SLACK_SECONDS = 300                  # per run
 FILES_A_RUN = 2000                   # the rest next run
 FILES_BYTES_A_RUN = 2 * 1024 * 1024 * 1024
 FILES_SECONDS = 600
+FILES_AT_ONCE = 8                    # an export is thousands of small files: one at a time takes longer than a run
 FILE_MB = 500                        # a larger file is left out unless the description says (maxFileMB)
 FILES_KEEP_FREE = 3 * 1024 * 1024 * 1024   # the server's disk always keeps this much
 SLACK_FIRST_DAYS = 30
@@ -639,9 +641,10 @@ class Files:
     credentials and hands over nothing outside that folder. `call(path, payload)` answers an open response (tests give a
     fake)."""
 
-    def __init__(self, call=None, clock=time.monotonic, free=lambda d: shutil.disk_usage(d).free):
+    def __init__(self, call=None, clock=time.monotonic, free=lambda d: shutil.disk_usage(d).free,
+                 sleep=time.sleep):
         self._call = call or self._http
-        self.clock, self.free = clock, free
+        self.clock, self.free, self.sleep = clock, free, sleep
 
     @staticmethod
     def _http(path: str, payload: dict):
@@ -672,6 +675,17 @@ class Files:
         return [x for x in got["files"] if isinstance(x, dict) and isinstance(x.get("id"), str)]
 
     def fetch(self, f: dict, fid: str, dest: str, most: int) -> int:
+        """_fetch, tried again twice: among thousands of files, one hiccup of Google's must not lose the run."""
+        for wait in (1, 5):
+            try:
+                return self._fetch(f, fid, dest, most)
+            except Refused:
+                with contextlib.suppress(OSError):
+                    os.unlink(dest)
+                self.sleep(wait)
+        return self._fetch(f, fid, dest, most)
+
+    def _fetch(self, f: dict, fid: str, dest: str, most: int) -> int:
         """That file's bytes at `dest` (new, never through a link); how many. Refused when it is cut short or grew past
         `most`."""
         fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
@@ -709,22 +723,29 @@ class Files:
             most = int(f.get("maxFileMB") or FILE_MB) * 1024 * 1024
             new = sorted((x for x in there if seen.get(x["id"]) != x.get("stamp") or x["id"] not in seen),
                          key=lambda x: (str(x.get("modified")), str(x.get("path"))))
-            for n, x in enumerate(new):
-                size = int(x.get("size") or 0)
-                if size > most:
-                    large += 1
-                    continue
-                if len(got) >= FILES_A_RUN or (got and total + size > FILES_BYTES_A_RUN) or \
-                        self.clock() - started > FILES_SECONDS:
-                    left += len(new) - n
+            large += sum(int(x.get("size") or 0) > most for x in new)
+            new = [x for x in new if int(x.get("size") or 0) <= most]
+            while new:
+                some: list[dict] = []
+                for x in new[:FILES_AT_ONCE]:
+                    size = int(x.get("size") or 0)
+                    if len(got) + len(some) >= FILES_A_RUN or ((got or some) and total + size > FILES_BYTES_A_RUN):
+                        break
+                    total += size
+                    some.append(x)
+                if not some or self.clock() - started > FILES_SECONDS:
+                    left += len(new)
                     break
-                if self.free(d) - size < FILES_KEEP_FREE:
+                if self.free(d) - sum(int(x.get("size") or 0) for x in some) < FILES_KEEP_FREE:
                     raise Refused("The server's disk is too full to copy the files.")
-                name = f"files/{len(got)}"
-                total += self.fetch(f, x["id"], os.path.join(d, name), most)
-                got.append({**{k: v for k, v in x.items() if k != "stamp"},
-                            "size": os.path.getsize(os.path.join(d, name)), "account": f["account"], "file": name})
-                seen[x["id"]] = x.get("stamp")
+                names = [f"files/{len(got) + i}" for i in range(len(some))]
+                with ThreadPoolExecutor(FILES_AT_ONCE) as pool:
+                    sizes = list(pool.map(lambda x, name: self.fetch(f, x["id"], os.path.join(d, name), most), some, names))
+                for x, name, size in zip(some, names, sizes):
+                    got.append({**{k: v for k, v in x.items() if k != "stamp"}, "size": size,
+                                "account": f["account"], "file": name})
+                    seen[x["id"]] = x.get("stamp")
+                new = new[len(some):]
         note = f"{left} more files are waiting; they come in the next runs." if left else ""
         if large:
             note = f"{note} {large} larger than the add-on may read {'was' if large == 1 else 'were'} left out.".strip()

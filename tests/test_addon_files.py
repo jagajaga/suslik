@@ -93,7 +93,7 @@ def drive(parts):
     d.put("liked_day_one", "liked_posts.json", "likes_day_one", likes(1, 2))
     d.folder("media_day_one", "media", "export_day_one")
     d.put("photo_day_one", "a.jpg", "media_day_one", b"jpg", "image/jpeg")
-    parts.env.files = addons.Files(call=d, free=lambda p: 1 << 50)
+    parts.env.files = addons.Files(call=d, free=lambda p: 1 << 50, sleep=lambda n: None)
     return d
 
 
@@ -154,7 +154,7 @@ def test_a_file_cut_short_fails_the_run_and_comes_again(parts, drive):
 def test_what_is_over_a_limit_waits_or_is_named(tmp_path, drive, monkeypatch):
     f = {"account": "personal", "folder": TOP, "existing": True}
     monkeypatch.setattr(addons, "FILES_A_RUN", 1)
-    reader, cursors = addons.Files(call=drive, free=lambda p: 1 << 50), {}
+    reader, cursors = addons.Files(call=drive, free=lambda p: 1 << 50, sleep=lambda n: None), {}
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     one, note = reader.read([f], str(tmp_path / "a"), cursors)
@@ -166,6 +166,22 @@ def test_what_is_over_a_limit_waits_or_is_named(tmp_path, drive, monkeypatch):
     (tmp_path / "c").mkdir()
     got, note = reader.read([f], str(tmp_path / "c"), cursors)
     assert got == [] and "1 larger than" in note
+
+
+def test_one_hiccup_does_not_lose_the_run_and_files_keep_their_own_content(tmp_path, drive):
+    for i in range(30):
+        drive.put(f"many_file_{i:04}", f"{i}.txt", TOP, str(i).encode())
+    failed = []
+
+    def call(path, payload):
+        if path == "/addon/files/get" and payload["id"] == "many_file_0007" and not failed:
+            failed.append(1)
+            raise addons.Refused("Google Drive answered HTTP 503")
+        return drive(path, payload)
+    got, _ = addons.Files(call=call, free=lambda p: 1 << 50, sleep=lambda n: None).read(
+        [{"account": "personal", "folder": TOP, "existing": True, "match": ["*.txt"]}], str(tmp_path), {})
+    assert failed and len(got) == 30
+    assert all((tmp_path / g["file"]).read_text() + ".txt" == g["name"] for g in got)
 
 
 def test_a_full_disk_stops_the_copy(tmp_path, drive):
