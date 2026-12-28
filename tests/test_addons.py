@@ -523,8 +523,8 @@ def test_vault_search_and_the_vault_input_take_no_json(tmp_path):
 def test_a_reason_names_what_failed_without_paths_or_keys():
     assert addons.reason(PermissionError(13, "Permission denied", "/srv/box/state/x")) == \
         "PermissionError: [Errno 13] Permission denied: '(a path)'"
-    assert addons.reason(RuntimeError(f"/in/files.json with {'k9' * 20}\nat https://api.example.com/v1/x")) == \
-        "RuntimeError: /in/files.json with … at https://api.example.com/v1/x"
+    assert addons.reason(RuntimeError(f"HTTP 500 with {'k9' * 20}\nat https://api.example.com/v1/x")) == \
+        "RuntimeError: HTTP 500 with … at https://api.example.com/v1/x"
     assert addons.reason(KeyError()) == "KeyError"
 
 
@@ -542,6 +542,7 @@ def test_a_proof_that_could_not_run_says_why_and_logs_it(parts, capsys):
     ((True, None), {}, "took longer than ten minutes and was stopped."),
     ((False, 137), {"OOMKilled": True}, "more memory than it is allowed and was stopped (exit code 137)."),
     ((False, 2), {}, "stopped unexpectedly (exit code 2)."),
+    ((False, None), {}, "the run stopped unexpectedly."),
 ])
 def test_tests_that_did_not_finish_say_what_stopped_them(parts, capsys, ended, state, why):
     parts.docker.run_to_end = lambda *a: ended

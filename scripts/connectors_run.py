@@ -1070,6 +1070,7 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
                 _packages(base, defn, env)
             except addons.Refused as e:
                 result["tests"]["failure"] = e.sentence
+                print(f"connectors: proof of {pid}: {e.sentence}", file=sys.stderr)
                 return result
             body_defn = dict(defn, domains=[])            # a proof reaches nothing
             status_path = os.path.join(base, "out", "status.json")
@@ -1090,7 +1091,7 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
                 said = str((read_status(status_path) or {}).get("result") or "")
                 why = said if code == 1 and said.startswith("failed:") else _stopped_result(timed_out, True, state_info)
                 result["tests"]["failure"] = (f"The tests did not finish: {why.split(':', 1)[1].strip()}"
-                                              f"{'' if timed_out else f' (exit code {code})'}.")
+                                              f"{'' if code is None else f' (exit code {code})'}.")
                 print(f"connectors: proof of {pid}: {result['tests']['failure']}", file=sys.stderr)
             else:
                 t, d = got.get("tests") or {}, got.get("dryRun") or {}

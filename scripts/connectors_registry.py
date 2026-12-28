@@ -109,6 +109,11 @@ class Refused(Exception):
         self.status, self.code, self.extra = status, code, extra
 
 
+def no_proof(why: str, at: int) -> dict:
+    """The proof of a proposal whose tests did not run to an end (connectors_run.proof gives the others)."""
+    return dict(state="failed", tests=dict(passed=0, failed=0, names=[], failure=why), dryRun=dict(ok=False, why=""), at=at)
+
+
 class Stale(Refused):
     """The proposal changed after the owner read it (or is no longer the one he approved)."""
 
@@ -1260,9 +1265,7 @@ class Registry:
         except (Exception, SystemExit) as e:                        # noqa: BLE001 - said below, whatever it was
             why = addons.reason(e)
             print(f"connectors: proof of {pid} stopped on {why}", file=sys.stderr)
-            got = {"state": "failed", "tests": {"passed": 0, "failed": 0, "names": [],
-                                                "failure": f"The tests could not be run here just now: {why}"[:400]},
-                   "dryRun": {"ok": False, "why": ""}, "at": int(self.clock())}
+            got = no_proof(f"The tests could not be run here just now: {why}"[:400], int(self.clock()))
         got["digest"] = p["digest"]
         with self.lock:
             try:
@@ -1323,8 +1326,7 @@ class Registry:
         if proof and proof.get("digest") != p["digest"]:
             proof = {"state": "checking"}
         elif proof and proof.get("state") == "checking" and self.clock() - int(proof.get("at") or 0) > PROOF_MAX_S:
-            proof = {**proof, "state": "failed", "tests": {"passed": 0, "failed": 0, "names": [], "failure":
-                     "The tests were cut off (the service restarted while they ran): propose it again."}}
+            proof = no_proof("The tests were cut off (the service restarted while they ran): propose it again.", proof["at"])
         old_code = None
         if old is not None:
             old_code = addons.read_files(self.base(defn["id"])).get("addon.py")
@@ -1439,7 +1441,7 @@ class Registry:
             if addons.is_addon(d) and not addons.recipe_of(d) and (last := addons.runs(base)[:1]):
                 got.append({"id": d["id"], "title": d["title"], "on": self.is_on(d["id"]), "digest": addons.digest_in(base),
                             "folder": addons.view(d, base, on=False)["folder"],
-                            "run": {k: last[0].get(k) for k in ("at", "ok", "did", "why", "error", "digest")}})
+                            "run": last[0]})
         return got
 
     def addon_messages(self) -> list[dict]:

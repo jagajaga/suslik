@@ -108,8 +108,8 @@ class Refused(Exception):
         self.sentence = sentence
 
 
-# Of a failure's own message: an absolute path outside the sandbox's five, and a run of characters long enough to be a key.
-_PATH = re.compile(r"(?<![\w:/.])/(?!(?:in|out|state|def|packages)\b)[\w.@+-][^\s'\"<>,;()]*")
+# Of a failure's own message: an absolute path, and a run of characters long enough to be a key.
+_PATH = re.compile(r"(?<![\w:/.])/[\w.@+-][^\s'\"<>,;()]*")
 _OPAQUE = re.compile(r"[A-Za-z0-9+/=_-]{32,}")
 
 
