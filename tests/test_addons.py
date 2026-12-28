@@ -357,6 +357,19 @@ def test_a_note_he_edited_is_kept(parts):
     assert "you changed were left as you made them" in addons.runs(str(parts.root / cid))[0]["did"]
 
 
+def test_the_size_limit_counts_each_note_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(addons, "TOTAL_MAX", 100)
+    defn = {"id": "my-notes", "addon": {"outputs": [{"vault": {"folder": "Notes"}}]}}
+
+    def write(notes):
+        return addons.write_notes("my-notes", defn, str(tmp_path / "base"), str(tmp_path / "vault"), notes)
+    for day in range(5):                                      # the same note, new every day: 60 bytes, not 300
+        assert write({"a.md": bytes([65 + day]) * 60})["wrote"] == 1
+    assert write({"b.md": b"b" * 40})["wrote"] == 1
+    with pytest.raises(addons.Refused, match="would pass"):
+        write({"c.md": b"c"})
+
+
 def test_bank_mail_copies_only_the_banks_notes(parts):
     gmail = parts.vault / "Gmail"
     for rel, text in json.loads(example("bank-mail")[1]["samples/vault.json"]).items():

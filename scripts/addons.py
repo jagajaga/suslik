@@ -58,7 +58,6 @@ DAYS = tuple(calendar.day_abbr[i].lower() for i in range(7))
 DAY_WORDS = tuple(calendar.day_name[i] + "s" for i in range(7))
 RUN_FILE = "addon-run.json"          # trusted: the last runs, what they did ({at, ok, did, why, counts, wrote})
 OUTBOX = "outbox"                    # trusted: messages waiting for the gateway
-LEDGER = "trusted/size.json"         # trusted: how many bytes of notes it keeps (owned_notes' ledger: trusted/owned.json)
 PREVIOUS = "previous"
 PROOF_PREFIX = "proof-"
 HISTORY = 10
@@ -903,11 +902,14 @@ def link_free(text: str, domains: list[str]) -> str:
     return _URL.sub(one, text)
 
 
-def _ledger_total(ledger_path: str) -> int:
-    try:
-        return int(json.loads(Path(ledger_path).read_text(encoding="utf-8")).get("bytes", 0))
-    except (OSError, ValueError, AttributeError):
-        return 0
+def _kept_bytes(target: str, owned: dict, notes: dict[str, bytes]) -> int:
+    """The bytes its notes take once `notes` are written: each note once, however often it was written before."""
+    size = sum(len(b) for b in notes.values())
+    for rel in owned:
+        if rel not in notes:
+            with contextlib.suppress(OSError):
+                size += os.lstat(os.path.join(target, rel)).st_size
+    return size
 
 
 def write_notes(cid: str, defn: dict, base: str, vault: str, notes: dict[str, bytes]) -> dict:
@@ -922,12 +924,10 @@ def write_notes(cid: str, defn: dict, base: str, vault: str, notes: dict[str, by
             raise Refused(f"{os.path.relpath(p, vault)} in your vault is not a plain folder, so nothing was written.")
     os.makedirs(os.path.join(addons, folder), exist_ok=True)
     target = os.path.join(addons, folder)
-    ledger_path = os.path.join(base, LEDGER)
-    os.makedirs(os.path.dirname(ledger_path), mode=0o700, exist_ok=True)
-    size = _ledger_total(ledger_path) + sum(len(b) for b in notes.values())
-    if size > TOTAL_MAX:
-        raise Refused(f"The add-on's notes would pass {TOTAL_MAX // (1024 * 1024)} MB, so nothing was written.")
+    os.makedirs(os.path.join(base, "trusted"), mode=0o700, exist_ok=True)
     notes_ = owned_notes.OwnedNotes(target, os.path.join(base, "trusted", "owned.json"))
+    if _kept_bytes(target, notes_.notes, notes) > TOTAL_MAX:
+        raise Refused(f"The add-on's notes would pass {TOTAL_MAX // (1024 * 1024)} MB, so nothing was written.")
     wrote = kept = same = 0
     for rel, data in sorted(notes.items()):
         full = os.path.join(target, rel)
@@ -939,8 +939,6 @@ def write_notes(cid: str, defn: dict, base: str, vault: str, notes: dict[str, by
         kept += r == "kept"
         same += r == "same"
     notes_.save()
-    with contextlib.suppress(OSError):
-        Path(ledger_path).write_text(json.dumps({"bytes": size}), encoding="utf-8")
     return {"wrote": wrote, "kept": kept, "unchanged": same}
 
 
