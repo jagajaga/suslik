@@ -36,7 +36,7 @@ def test_only_the_lock_is_copied_and_checked_by_tag_and_digest(registry, tmp_pat
     publish.promote("v1.0.10", "v1.0.9", tmp_path)
     assert run.call_args_list == [
         call(["docker", "buildx", "imagetools", "create", "--prefer-index=false", "--tag",
-              f"ghcr.io/jagajaga/suslik-stable:{name}-v1.0.10",
+              f"ghcr.io/jagajaga/suslik/images:{name}-v1.0.10",
               f"ghcr.io/jagajaga/suslik/{name}@{digest}"], check=True)
         for name, digest in DIGESTS.items()]
     assert inspect.call_args_list == [call(ref) for name, d in DIGESTS.items() for ref in (f"{name}-v1.0.10", d)]
@@ -95,6 +95,6 @@ def test_public_check_hashes_the_index_without_runner_credentials(monkeypatch):
     monkeypatch.setattr(publish.urllib.request, "urlopen", get)
     assert publish.anonymous_digest("db-v1.0.10") == "sha256:" + hashlib.sha256(index).hexdigest()
     token, manifest = get.call_args_list
-    assert token.args[0] == "https://ghcr.io/token?service=ghcr.io&scope=repository:jagajaga/suslik-stable:pull"
-    assert manifest.args[0].full_url == "https://ghcr.io/v2/jagajaga/suslik-stable/manifests/db-v1.0.10"
+    assert token.args[0] == "https://ghcr.io/token?service=ghcr.io&scope=repository:jagajaga/suslik/images:pull"
+    assert manifest.args[0].full_url == "https://ghcr.io/v2/jagajaga/suslik/images/manifests/db-v1.0.10"
     assert manifest.args[0].get_header("Authorization") == "Bearer public"

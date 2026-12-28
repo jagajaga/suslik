@@ -679,7 +679,7 @@ def stable_tag(root: str, source: str, repo: str, tag: str) -> bool:
     """The first bind root is the checkout. Read its release pins as data on each request
     so an update or rollback immediately changes which digest can take a service's name."""
     service = re.fullmatch(r"ghcr\.io/jagajaga/suslik/([a-z0-9][a-z0-9._-]*)", repo)
-    if not root or not service or not source.startswith("ghcr.io/jagajaga/suslik-stable@"):
+    if not root or not service or not source.startswith("ghcr.io/jagajaga/suslik/images@"):
         return False
     try:
         with open(os.path.join(root, "VERSION"), encoding="utf-8") as f:

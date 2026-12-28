@@ -22,14 +22,17 @@ Every release is on one of two channels, and the GitHub release kind says which:
   build that is already published into a full release and "latest". Nothing is built again: the bytes that ran
   upstream are the stable ones. v1.0.0 is the first stable release.
 
+The branches `upstream` and `stable` of `jagajaga/suslik` are the commits the two channels run. The workflows move
+them once a build is published or promoted; nobody commits to them.
+
 Before an upstream build is published, `scripts/promote_images.py` checks its `images.lock` against `SHA256SUMS`
-and copies just those digests to `ghcr.io/jagajaga/suslik-stable:<service>-vX.Y.Z`, the public package of both
-channels. For the server, dispatch promotion on `main` with a version newer than stable: it does the same again, for
-a build published before that. Only this package needs public visibility and
-`jagajaga/suslik` needs Actions write access to it. The original build packages stay private. Each
-tag and digest must serve the locked manifest anonymously before the release is published or becomes latest.
-If a copy or check fails, the selected images already copied may be public. Fix the failure and
-rerun the same workflow.
+and copies just those digests to `ghcr.io/jagajaga/suslik/images:<service>-vX.Y.Z`, the one public package of both
+channels. It belongs to this repository, whose workflow made it, so it is public and writable without any setting.
+Promotion does the same again, for a build published before that; dispatch it on `main` with a version newer than
+stable. The original build packages stay private. Each tag and digest must serve the locked manifest anonymously before
+the release is published or becomes latest. If a copy or check fails, the selected images already copied may be public.
+Fix the failure and rerun the same workflow. Releases up to v1.0.1563 have their images in the older
+`ghcr.io/jagajaga/suslik-stable`, which stays for them and gets nothing new.
 
 The public links follow stable: `releases/latest` and its downloads, `setup.sh`, the setup page, the landing page's
 download buttons and new installs. A server chooses with `UPDATE_CHANNEL` (`stable` by default): `./install set

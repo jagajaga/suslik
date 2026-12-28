@@ -116,7 +116,7 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
   first-pairing marker; not the setup state around it) or this project's volumes;
 - start, stop, restart, exec, remove for containers of this project;
 - image pulls and tagging a digest within its repository. For a service enabled in the apps,
-  a digest from `ghcr.io/jagajaga/suslik-stable` can also take that service's official image
+  a digest from `ghcr.io/jagajaga/suslik/images` can also take that service's official image
   name when the digest and destination match the checkout's `images.lock` and `VERSION`.
 - this project's plain volumes
 - the host's front-door network (`SUSLIK_AUTH_NETWORK`), where `stack/optional` puts
