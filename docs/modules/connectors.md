@@ -103,7 +103,11 @@ Three parts, and only one of them is the add-on's own code:
   assistant may read, with the folders in it; `match` names the paths) hands over the files that are new or changed
   since the last run (with `existing`, also those already there) through the same service, which refuses any file outside
   that folder. At most 2,000 files, 2 GB and 10 minutes a run, the rest next run; a file over `maxFileMB` (500) is left
-  out and the run says so; the server's disk always keeps 3 GB free. The copies are deleted when the run ends.
+  out and the run says so; the server's disk always keeps 3 GB free. The copies are deleted when the run ends. `list`
+  names files it gets only the id, path, name, type, size and time of (photos, say): all of them in every run, never a
+  copy, so a note can show one as `drive:<account>/<id>`. `again` is a whole number the assistant raises when a new
+  version needs what was read already: when it differs from the one of the last good run, the whole folder is read from
+  the start once (a failed run does not use it up), and the Update sheet says so.
 - **The step** is its `addon.py`, one function `run` of Python of at most 32 KB, run by the engine
   (`connectors/engine/addon.py`) in the same sandbox as connectors: no capabilities, 256 MB, 64 processes, read-only
   root, ten minutes. It has **no network** unless its description names hosts (`domains`), and an add-on that reads
@@ -115,7 +119,8 @@ Three parts, and only one of them is the add-on's own code:
 - **Outputs** are written by Suslik: `vault` notes go under `Add-ons/<folder>/` of your vault through `owned_notes`
   (a note you edited is never replaced, nothing is ever deleted; what Obsidian would run is defused: a fenced block's
   language, `=`/`$=` inline queries, Templater tags), read from what the run left without following any link; at most
-  512 MB an add-on. `message` puts up to 3 messages a run (12 a day) in your Inbox as "From your add-on <title>",
+  512 MB an add-on. A `.json` file is data for a widget: same folder, limits and proof of ownership, written as it is, and
+  refused when it is not JSON. Vault search reads only `.md`. `message` puts up to 3 messages a run (12 a day) in your Inbox as "From your add-on <title>",
   links to other hosts removed. The notes feeder never feeds `Add-ons/` (memory stays off). `mailForward` forwards,
   whole with their text and attachments, the emails the run asks for with `ctx.forward`: only emails its `gmail` input
   handed it this run, from a sender that input names (google-actions checks the sender again), only to the one to
@@ -126,8 +131,8 @@ Three parts, and only one of them is the add-on's own code:
 
 **Before you approve.** The proposal brings `addon_test.py` and invented `samples/`. Suslik runs the tests and a trial
 of `run(ctx)` on the samples in a sandbox of its own (`connectors/proof-<proposal>/`, no network, no key, under the
-same one-at-a-time lock), and lists the trial's notes itself. The sheet shows, built from the description and never
-from the assistant's words: what it reads, what it writes where, when, what it can reach, what it holds, that it runs
+same one-at-a-time lock), and lists the trial's notes itself. The sheet shows, built from the description (the
+assistant's own words are only the title and, marked as such, `notes`): what it reads, what it writes where, when, what it can reach, what it holds, that it runs
 sealed off, the assistant's own tests and the trial ("A trial on sample data would save 3 notes: …"), the code in
 full, the samples, and for an update what it may now do that it could not before, then the code's diff. Approve is the
 signed `connector.approve` for the digest of the definition, the code, the tests and the samples; it is refused until
@@ -141,6 +146,23 @@ again is yours). Settings ▸ Connections ▸ Your add-ons shows each one: what 
 (signed `addon.rollback`: the version before its last update, kept in `previous/`) and Remove (signed
 `connector.delete`; the notes it wrote stay). A pause during a run writes nothing of that run. The health monitor
 warns on `addon:<id>` (docs/HEALTH.md).
+
+**What the assistant knows of it.** `addon.notes` says in at most 240 characters what the add-on keeps and which questions
+that answers. The assistant gets that text, with the folder, in the prompt of **every turn** while the add-on is on, so
+it opens the notes by itself: the connector service writes `addon-notes.md` in the assistant's home whenever an add-on is
+approved, paused or removed (and at every tick), and the `addon-notes` hook (openclaw/hooks) puts it into the context.
+Group chats do not get it. An add-on without `notes` is told by its title, blurb and folder.
+
+**The assistant checks its own work.** After the first good run of a version you approved, the chat the add-on was
+proposed in gets the line "Suslik: the add-on "…" has run. Check what it made.", and the assistant compares the notes with the source, answers one real
+question from them, proposes a fix when something is wrong and tells you in a line or two. A run that failed is asked
+about at once and then at most once a day. Nothing else starts a check, and only your approval makes a new version, so it
+cannot go round in circles. If that chat is gone, a new one named after the add-on is used.
+
+**Why something failed.** A proof that could not run, and a run that could not start, keep the error itself (its class and
+message, without the server's paths or anything that could be a key): the assistant reads it in `addons.py status` and
+`addons.py list`, and the service's log has it. What the add-on's own code raised in a run is named only by its class and
+line, since its message could hold what it read.
 
 **Recipes.** A copy of your backups in Dropbox needs trusted machinery (rclone, your Dropbox sign-in) that no sandbox
 may hold. Such an add-on names a reviewed recipe of the checkout instead of code: `"recipe": "backup-copy"`, with

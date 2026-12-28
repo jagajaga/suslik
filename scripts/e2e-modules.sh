@@ -299,7 +299,7 @@ modules_addons() {
     bad "no proposal came from the chat message"
     calls | python3 -c 'import json,sys; [print("        llm:", c["params"]) for c in json.load(sys.stdin) if c["kind"] == "llm"][-3:]' || true
     # go on with the same skill run by hand, so the rest of the path is still checked
-    sh_in "docker exec mybot-openclaw-gateway-1 python3 /home/node/.openclaw/skills/addons/addons.py propose --dir /tmp/e2e-addon-slack" || true
+    sh_in "docker exec mybot-openclaw-gateway-1 python3 /home/node/.openclaw/skills/addons/addons.py propose --dir /tmp/e2e-addon-slack --chat agent:main:main" || true
     pid="$(cx GET /v1/connectors | python3 -c 'import json,sys; print(next((p["id"] for p in json.load(sys.stdin).get("proposals", []) if p.get("kind") == "addon"), ""))')"
   fi
   check "the owner's Inbox got the approval item (the server's log names a new security item)" \

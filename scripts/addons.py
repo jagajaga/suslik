@@ -8,15 +8,18 @@ module is everything around it, and never runs the add-on's code itself:
 
   schedule   when it is due and when it runs next (at HH:MM, on weekdays, every N; in the owner's TZ)
   card       what the approval sheet and the apps say it reads, writes, when, and what it can reach, from the
-             description's structure only (the title is the only text of the assistant's that is shown as its own)
+             description's structure only (the title and `notes`, what it keeps, are the assistant's own words, and
+             the sheet says so of the notes)
   inputs     the readers: Slack (read methods only, the workspaces it names; the token never enters the sandbox), a
-             vault folder (a copy: regular files only, no links, capped) and Gmail (the emails that came to one linked
+             vault folder (a copy: regular files only, no links, capped), a Google Drive folder (what is new or
+             changed; all of it once more when the description's `again` was raised; names only for `list`) and Gmail (the emails that came to one linked
              account since the last run, from the senders it names, through the google-actions service: no Google
              credential here or in the sandbox). They write connectors/<id>/in/ fresh for every run; the sandbox sees it
              read-only at /in.
   outputs    the writers: the notes the run left under out/addon/ (walked here without following any link, regular
              files only, hashes computed here) go into the vault under Add-ons/<folder>/ through owned_notes (nothing
-             the owner edited is replaced, nothing is deleted), defused of what Obsidian would run; messages are
+             the owner edited is replaced, nothing is deleted), defused of what Obsidian would run (a .json file, data
+             for a widget, as it is); messages are
              queued for the gateway, which shows them as Inbox items "From your add-on <title>"; emails the run asks
              to forward (mailForward) go only to the addresses its description names, only emails its gmail input
              handed it this run, each once (a ledger of ids), at most perDay a day: past that the add-on is paused and
@@ -24,6 +27,7 @@ module is everything around it, and never runs the add-on's code itself:
   proof      before approval: the proposal's tests and a dry run on its samples, in a sandbox of its own
              (connectors/proof-<proposal>/), with no network and no key.
   rollback   the version before the last approved update is kept in previous/ and can be put back.
+  knowing    what each add-on that is on keeps, for the prompt of every turn (what_they_keep).
 
 Stdlib only. Nothing here logs message text, note text, names or a token."""
 from __future__ import annotations
@@ -311,7 +315,7 @@ def card(defn: dict) -> dict:
     if a.get("packages"):
         gets.append(libraries(a["packages"]))
     if a.get("notes"):
-        writes.append(f"The assistant will know, in every chat: \u201c{a['notes']}\u201d")
+        writes.append(f"What it keeps, in the assistant's words (it is told this in every chat): \u201c{a['notes']}\u201d")
     params = [f"{k}: {v}" for k, v in (a.get("params") or {}).items()]
     return {"when": schedule_words(defn), "whenParts": schedule_parts(defn), "reads": reads, "writes": writes, "reach": reach, "gets": gets,
             "cant": ("It runs sealed off: it can't see your other data, your other add-ons and connections, the "

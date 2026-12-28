@@ -131,7 +131,7 @@ def addon_turn(params: dict):
     name = next((n for n in tools if n == "exec"), None) or next((n for n in tools if n and "exec" in n), None)
     if not name:
         return None
-    cmd = (f"python3 /home/node/.openclaw/skills/addons/addons.py propose --dir {ADDON_DIR} "
+    cmd = (f"python3 /home/node/.openclaw/skills/addons/addons.py propose --dir {ADDON_DIR} --chat agent:main:main "
            "--note 'You asked me to back up the text of your Slack every day.'")
     return {"id": "call_e2e_addon", "type": "function", "function": {"name": name, "arguments": json.dumps({"command": cmd})}}, None
 

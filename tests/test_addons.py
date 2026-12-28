@@ -767,7 +767,7 @@ def test_the_assistant_is_told_what_each_add_on_keeps_while_it_is_on(parts, home
     got = parts.reg.propose(json.dumps(d), None, "assistant", files)
     parts.reg.prove(got["id"])
     sheet = parts.reg.proposal(got["id"])["addon"]
-    assert "The assistant will know, in every chat: \u201cOne note per channel per day. Answers: who said what in Slack, and when.\u201d" in sheet["writes"]
+    assert "What it keeps, in the assistant's words (it is told this in every chat): \u201cOne note per channel per day. Answers: who said what in Slack, and when.\u201d" in sheet["writes"]
     assert max(map(len, sheet["writes"])) < 300 and not home.exists()                      # nothing before his approval
     parts.reg.approve(got["id"], got["digest"])
     row = "- Slack text backup (my-slack-backup), folder Add-ons/Slack/ of the vault: One note per channel per day."

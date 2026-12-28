@@ -38,7 +38,7 @@ suslik/docs/API.md "Connections".
     POST   /v1/connectors/<id>/approve {id: proposal, digest, secret?}   409 stale when the proposal changed since he read it;
                                         409 not_proven for an add-on whose tests and trial have not passed
     POST   /v1/connectors/<id>/rollback {digest}   an add-on back to the version before its last update (signed addon.rollback)
-    POST   /v1/connectors/addon-messages   the add-ons' queued messages, handed over once (the gateway's Inbox items)
+    POST   /v1/connectors/addon-messages   the add-ons' queued messages, handed over once (the gateway's Inbox items), and their last runs
     PUT    /v1/connectors/<id> {on, digest?} | {memory}   off (unsigned) / on (with the installed digest) / memory switch
     DELETE /v1/connectors/<id> ?data=keep|forget   delete one of his own connectors
     GET    /v1/liveness                 the services the liveness job gave up on (scripts/liveness.py), for the Inbox
