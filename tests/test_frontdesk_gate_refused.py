@@ -90,7 +90,7 @@ def test_the_gates_own_refusals_are_reported_by_the_gate_as_slugs(tmp_path):
     w = World(tmp_path)
     sess, ask_id, ask = _asked(w)
     w.core.items.append(w.answer(ask_id, ask, body_text="Free all week."))     # not the body the owner signed
-    w.core.items.append({"type": "answer", "ask": ask_id})                     # no decision at all
+    w.core.items.append({"type": "auto", "ask": ask_id})                       # no switch, rows or moment
     w.gate.poll_outbound(wait_s=0)
     w.gate.push_inbound()
     got = [i for i in w.core.got if i.get("type") == "refused"]

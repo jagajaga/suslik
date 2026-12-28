@@ -72,8 +72,10 @@ MUTANTS = [
      '{**SET3_BASE, "seq": seq, "blocks": TK.blocks(op, b), "parts": {c: 1 for c in b.get("parts") or {}}}', OLD),
     ("the readers fold no set3", "sender.py", '            elif op == "policy.set3":', '            elif False:', FOLD),
     ("a Save cannot name the parts it ticks", "core_routes.py",
-     '"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set", "contour.name"}))',
-     '"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set"}))', SAVE),
+     '"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set", "auto_switch.set",\n'
+     '         "contour.name"}))',
+     '"circle.name", "policy.set", "policy.set2", "policy.set3", "circle.members", "budgets.set", "auto_switch.set",\n'
+     '         }))', SAVE),
     ("no ticked fact still goes to the model", "core_desk.py",
      '        if not any(x["obj"].get("k") == "part" and x["obj"].get("id") in ctx["checked"] for x in ctx["rows"]):',
      '        if False:', NOTHING),
@@ -81,6 +83,11 @@ MUTANTS = [
      '                none = obj["kind"] == "holding"', "                none = False", HOLDING),
     ("the card shows no quotes under a draft", "core_desk.py",
      '            out["quotes"] = sug["quotes"]', "            pass", RAFA),
+    ("a question about someone else is refused", "core_desk.py",
+     '        # (suggest), or the card comes with no draft\n        return no("other")',
+     '        # (suggest), or the card comes with no draft\n'
+     '        if (parse or {}).get("about") != "owner":\n            return no("about_other")\n'
+     '        return no("other")', RAFA),
     ("a daily question limit comes back", "core_desk.py",
      "        if self._probe(person, now, times):",
      '        if len(times) >= 5:\n            return "over_budget"\n        if self._probe(person, now, times):',

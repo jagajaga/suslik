@@ -22,6 +22,32 @@ def kit(tmp_path):
     return Kit(tmp_path)
 
 
+def auto_on(kit, intent="availability", ready=True):
+    """The circle answers `intent` by itself; with `ready`, Suslik's draft of every open ask is written now
+    (kit.auto_ready): what goes at the release moment is that draft."""
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", kit.signed([
+        ("release", "auto_switch.set", f"auto:{kit.circle}:{intent}",
+         {"circle": kit.circle, "intent": intent, "on": True})]))
+    assert s == 200, out
+    for x in kit.desk.db.q("SELECT id FROM asks WHERE state='open'") if ready else []:
+        kit.auto_ready(x["id"])
+
+
+def first_then_another(kit, day_range=None):
+    """A first answer (for the 20th to the 22nd), then a ready card about another range (the 22nd alone, or
+    day_range: the same range again after the repeat window)."""
+    first = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(first))
+    assert out["results"][0]["state"] == "queued", out
+    if day_range is None:
+        return first, another_day(kit)
+    kit.budget(kit.person, repeat_days=0)
+    kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": day_range[0], "to": day_range[1]})])
+    a, s, out = kit.ask(text="And those days again?")
+    kit.desk.process_pending()
+    return first, a
+
+
 # ------------------------------------------------------------------------------------------------ budgets (§7.6)
 
 # ------------------------------------------------------------------------------------------------ holds (§7.1 step 5)
@@ -97,6 +123,51 @@ def test_the_backup_exclude_is_desk_cores_own_open_directory(kit):
         excl = [x["glob"] for x in json.load(f)["backup"]["exclude"] if x["store"] == "circles"]
     assert OPEN_DIR in excl and OPEN_DIR == "desk-open"
     assert os.path.dirname(kit.desk.open_dir) == kit.dir and os.path.basename(kit.desk.open_dir) == OPEN_DIR
+
+
+# ------------------------------------------------------------------------------------------------ §12: the bind
+
+def _auto_waiting(kit):
+    """An automatic answer handed to the day signer: (ask, the check-in/auto file desk-core wrote)."""
+    import os
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [a]
+    with open(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"), encoding="utf-8") as f:
+        return a, json.load(f)
+
+
+@pytest.mark.parametrize("lang, says", [("en", "aren't available yet"), ("ru", "пока недоступны")])
+def test_while_unavailable_automatic_answers_cannot_be_switched_on(kit, lang, says):
+    """Without AUTO_ANSWERS: no row may be switched on or is recommended, `on: true` is refused with its own code and
+    the owner's line, `on: false` is still taken, and both screens say why in place of the explainer."""
+    ready_ask(kit)
+    kit.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": lang})
+    path = f"/v1/trust-circles/{kit.circle}/auto"
+
+    def put(on, intent="availability"):
+        return kit.call("PUT", path, kit.signed([("release", "auto_switch.set", f"auto:{kit.circle}:{intent}",
+                                                  {"circle": kit.circle, "intent": intent, "on": on})]))
+    auto_on(kit)                                              # signed while it was available
+    for n in range(S.RECOMMENDED_UNEDITED):
+        kit.desk.db.x("INSERT INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, unedited) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?)", f"ak_{n}", "e", "{}", "sent", NOW, NOW + n, "send", kit.person,
+                      '["availability"]', 1)
+    _s, before = kit.call("GET", path)
+    row = {x["intent"]: x for x in before["rows"]}["availability"]
+    assert row["allowed"] is row["recommended"] is True and says not in before["explainer"]
+    kit.desk.auto_answers = False
+    s, got = kit.call("GET", path)
+    assert s == 200 and got["rows"] and not any(x["allowed"] or x["recommended"] for x in got["rows"]), got["rows"]
+    _s, st = kit.call("GET", "/v1/circles-settings")
+    assert says in got["explainer"] and st["auto_explainer"]["text"] == got["explainer"]
+    seq = len(kit.owner.state().records["release"])
+    s, out = put(True, "plans")
+    assert (s, out["code"], out["error"]) == (409, "auto_unavailable", got["explainer"]), out
+    assert len(kit.owner.state().records["release"]) == seq
+    s, out = put(False)
+    assert s == 200, out
+    assert not kit.desk.view().auto.get((kit.circle, "availability"))
 
 
 def _poll(kit, after):
@@ -525,6 +596,7 @@ def test_a_hold_lifted_while_a_new_ask_is_held_releases_that_ask_too(kit):
     import threading
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
     kit.desk._alert(kit.person, "sweep")
     first = kit.ask()[0]
     kit.desk.process_pending()
@@ -1084,8 +1156,7 @@ def test_every_ready_reason_has_one_digest_group():
                            for n in ast.walk(fn)), ast.unparse(node)              # no other computed reason
     assert returned and returned == set(vec["reasons"]), returned ^ set(vec["reasons"])
     assert set(vec["reasons"].values()) <= set(vec["groups"])
-    # no card is ready as it stands: an answer is his own words or the polite no, Suslik's draft a suggestion
-    assert not {r for r, g in vec["reasons"].items() if g == "ready"}
+    assert {r for r, g in vec["reasons"].items() if g == "ready"} == {"ready"}
 
 
 def test_the_card_and_digest_words_read_as_agreed():
@@ -1107,15 +1178,32 @@ def test_the_card_and_digest_words_read_as_agreed():
                                                              "peer.refused.stopped")] == [
         "Questions", "Pause all answers", "Resume answers", "all answers are paused",
         "Вопросы", "Приостановить все ответы", "Возобновить ответы", "все ответы приостановлены"]
-    assert {k: v for k, v in core["en"].items() if k.startswith("lines.review#")} == {
+    assert {k: v for k, v in core["en"].items() if k.startswith(("summary.fell_back#", "lines.review#"))} == {
+        "summary.fell_back#one": "{n} question came back to you instead:",
+        "summary.fell_back#other": "{n} questions came back to you instead:",
         "lines.review#one": "{n} to review", "lines.review#other": "{n} to review"}
-    assert {k: v for k, v in core["ru"].items() if k.startswith("lines.review#")} == {
-        f"lines.review#{f}": "Проверить: {n}" for f in ("one", "few", "many", "other")}
+    assert {k: v for k, v in core["ru"].items() if k.startswith(("summary.fell_back#", "lines.review#"))} == {
+        "summary.fell_back#one": "{n} вопрос вернулся к вам:", "summary.fell_back#few": "{n} вопроса вернулись к вам:",
+        "summary.fell_back#many": "{n} вопросов вернулись к вам:",
+        "summary.fell_back#other": "{n} вопроса вернулись к вам:",
+        **{f"lines.review#{f}": "Проверить: {n}" for f in ("one", "few", "many", "other")}}
+    assert {k: v for k, v in core["en"].items() if k.startswith("summary.line#")} == {
+        "summary.line#one": "{n} answer went automatically", "summary.line#other": "{n} answers went automatically"}
+    assert {k: v for k, v in core["ru"].items() if k.startswith("summary.line#")} == {
+        "summary.line#one": "Автоматически ушёл {n} ответ", "summary.line#few": "Автоматически ушло {n} ответа",
+        "summary.line#many": "Автоматически ушло {n} ответов", "summary.line#other": "Автоматически ушло {n} ответа"}
     assert [apps[lang][k] for lang in ("en", "ru") for k in ("widen.intent", "widen.contour", "widen.once")] == [
         "Share more: {intent} as “{precision}” instead of “{was}”", "Share more: also things from “{contour}”",
         "Only this once: {intent} as “{precision}”",
         "Делиться подробнее: {intent} — «{precision}» вместо «{was}»", "Делиться подробнее: ещё и из «{contour}»",
         "Только в этот раз: {intent} — «{precision}»"]
+    assert [apps[lang]["ready.first_ask"] for lang in ("en", "ru")] == [
+        "First question: check it before it goes", "Первый вопрос: проверьте перед отправкой"]
+    # a fell-back line's reason says why: the senders sign an automatic answer only for days after his today
+    # (sender.py, manifest["from"] < date), so one about today always comes back to him
+    assert [apps[lang]["reason.today"] for lang in ("en", "ru")] == [
+        "It's about today: automatic answers only cover the days after today.",
+        "Это про сегодня: автоматические ответы бывают только про дни после сегодняшнего."]
     # the 422 `clock` refusal: {minutes} is rounded, at least 1; "мин." needs no plural forms
     assert [apps[lang][k] for lang in ("en", "ru") for k in ("clock.ahead", "clock.behind")] == [
         "This device's clock is {minutes} min ahead of the server's. Set the time automatically, then sign again.",
@@ -1327,10 +1415,12 @@ def test_the_apps_pending_words_read_as_agreed():
     assert pin(core, "confirm.line.none") == [
         "Confirm that the phone that opened {person}'s invite is {person}'s.",
         "{person}: подтвердите, что приглашение открыто с телефона этого человека."]
-    # the Questions tab's intro: nothing goes without Send
+    # the Questions tab's intro: nothing goes without Send, but a circle set to answer automatically sends by itself
     assert pin(core, "asks.intro") == [
-        "Suslik wrote an answer to each question. Nothing goes out until you tap Send.",
-        "Суслик написал ответ на каждый вопрос. Ничего не уйдёт, пока вы не нажмёте «Отправить»."]
+        "Suslik wrote an answer to each question. Nothing goes out until you tap Send, except in circles you set to "
+        "answer automatically: there it goes at the time shown unless you answer first.",
+        "Суслик написал ответ на каждый вопрос. Ничего не уйдёт, пока вы не нажмёте «Отправить», кроме кругов с "
+        "автоответами: там ответ уйдёт в указанное время, если вы не ответите раньше."]
     # nor "их" or a plural verb for one person whose gender it doesn't know
     for k in ("confirm.foot", "confirm.removed.note", "confirm.line.none"):
         assert not re.search(r"(?i)\b(их|могли)\b", core["ru"][k]), f"ru {k}: {core['ru'][k]}"
@@ -1522,6 +1612,20 @@ def test_every_standing_stop_is_lifted_in_one_envelope_and_desk_gate_hears_only_
              for d, h in enumerate(standing)]
     s, out = kit.call("POST", "/v1/circles/changes", kit.owner.sign("lift.stop", lifts, ts=kit.clock()))
     assert s == 200 and not kit.desk.view().stopped and len(_relayed(kit)) == sent, out
+
+
+@pytest.mark.parametrize("order, off", [((False, True), False), ((True, False), True)], ids=["off_on", "on_off"])
+def test_desk_gate_hears_of_a_switch_only_as_the_envelope_leaves_it(kit, order, off):
+    kit.setup_person()
+    kit.desk.auto_answers = True
+    obj = f"auto:{kit.circle}:availability"
+    leaves = [kit.owner.change("release", "auto_switch.set", obj,
+                               {"circle": kit.circle, "intent": "availability", "on": on}, base_version=d)
+              for d, on in enumerate(order)]
+    signed, sent = kit.owner.sign("auto_switch.set", leaves, ts=kit.clock()), len(_relayed(kit))
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", signed)
+    assert s == 200, out
+    assert [i["signed"]["leaves"] for i in _relayed(kit)[sent:]] == ([signed["leaves"][1:]] if off else [])
 
 
 def test_a_second_approvers_change_of_one_object_in_an_envelope_is_refused(kit):
@@ -1717,11 +1821,12 @@ def _blocked_circle(kit) -> None:
 
 
 def test_the_owner_s_lists_say_who_a_list_that_shares_nothing_blocks(kit):
-    """The review of #265, round 3 (what could confuse the owner, 4): she is in Friends and on Blocked's list.
-    Friends' screen and his people list say she is blocked by Blocked and gets nothing
+    """The review of #265, round 3 (what could confuse the owner, 4): she is in Friends, under its Automatic switch,
+    and on Blocked's list. Friends' screen and his people list say she is blocked by Blocked and gets nothing
     (`blocked`, its line circle.member.blocked with {circle}), not only `several`; Blocked's own screen does not say it
     of itself. Off Blocked's list, nothing is said."""
     kit.setup_person()
+    auto_on(kit, ready=False)
     _blocked_circle(kit)
     kit.owner.commit("release", "circle.members", f"members:{BLOCKED}", {"circle": BLOCKED, "people": [kit.person]})
 
@@ -1782,7 +1887,7 @@ def test_a_circles_save_takes_its_name_policy_and_members_and_no_other_circles(k
     assert (c["members"], c["urgent"], c["policy"]["trip_lead_days"]) == (["pe_CCCCCCCC"], True, 5)
 
 
-@pytest.mark.parametrize("what", ["Stop all", "a suspension"])
+@pytest.mark.parametrize("what", ["an automatic switch", "Stop all", "a suspension"])
 @pytest.mark.parametrize("first", ["the narrowing", "the widening"])
 def test_the_second_of_two_changes_signed_at_one_version_is_stale(kit, what, first):
     """The owner signs a widening that gets stuck, then the narrowing that takes it back, both at the version his log
@@ -1796,16 +1901,21 @@ def test_the_second_of_two_changes_signed_at_one_version_is_stale(kit, what, fir
         stop = out["applied"]["heads"]["release"]
 
     def leaf(on):                                   # on: the widening
-        return {"Stop all": ("release", "lift.stop" if on else "stop.all", "stop",
+        return {"an automatic switch": ("release", "auto_switch.set", f"auto:{kit.circle}:availability",
+                                        {"circle": kit.circle, "intent": "availability", "on": on}),
+                "Stop all": ("release", "lift.stop" if on else "stop.all", "stop",
                              {"stop": stop} if on else {"on": True}),
                 "a suspension": ("askers", "asker.suspend", kit.asker, {"asker": kit.asker, "on": not on})}[what]
 
     def post(signed):
+        if what == "an automatic switch":
+            return kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", signed)
         return kit.call("POST", "/v1/circles/changes", signed)
 
     def narrowed():
         v = kit.desk.view()
-        return {"Stop all": bool(v.stopped), "a suspension": v.askers[kit.asker].suspended}[what]
+        return {"an automatic switch": not v.auto.get((kit.circle, "availability")), "Stop all": bool(v.stopped),
+                "a suspension": v.askers[kit.asker].suspended}[what]
     widening = kit.signed([leaf(True)])
     narrowing = kit.signed([leaf(False)])
     order = [narrowing, widening] if first == "the narrowing" else [widening, narrowing]
@@ -1835,3 +1945,79 @@ def test_an_answer_desk_gate_took_before_it_drew_a_time_keeps_its_copy_for_the_r
     assert os.listdir(os.path.join(fk.desk.open_dir, "out"))
     s, out = fk.notice("refused", a, code="older_than_head")
     assert s == 200 and out["state"] == "reissued", out
+
+
+# ------------------------------------------------------------------------------------- the day signer's co-signature
+
+@pytest.mark.parametrize("cosig", ["day-signer", "another object", "another key", None])
+def test_an_automatic_answer_goes_only_with_the_day_signers_cosignature(fk, monkeypatch, cosig):
+    """The automatic path as it stands (no card passes its template rules now, so _auto_blocker and load_approval are
+    stood in for): desk-core's bind waits in check-in/auto/, and the item goes to desk-gate only with the day signer's
+    co-signature over that very bind, by the day signer's key. Anything else, and it does not go."""
+    import compkey
+    import sender as SND
+    a = asked(fk)
+    fk.owner.commit("release", "auto_switch.set", f"auto:{fk.circle}:availability",
+                    {"circle": fk.circle, "intent": "availability", "on": True})
+    monkeypatch.setattr(S, "_auto_blocker", lambda card, v, circle: None)
+    monkeypatch.setattr(D, "load_approval", lambda desk, person: {"C": "00" * 32})
+    monkeypatch.setattr(SND, "auto_draft", lambda *args: None)
+    r, o, card = fk.desk.db.one("SELECT * FROM asks WHERE id=?", a), fk.desk.read_open(a), fk.card(a)[0]
+    why, item = S.auto_item(fk.desk, r, card, o)
+    assert why is None, why
+    slot = fk.clock() + 60_000
+    bind = S.sign_bind(fk.desk, r, card, item["draft"]["obj"]["text"], slot)
+    os.makedirs(os.path.dirname(S._cosign_in(fk.desk, a)), exist_ok=True)
+    with open(S._cosign_in(fk.desk, a), "w", encoding="utf-8") as f:
+        json.dump({"item": {**item, "slot_at": slot}, "bind": bind}, f)
+    fk.desk.db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", fk.clock(), a)
+    fk.desk.db.x("INSERT INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, unedited) "
+                 "VALUES(?,?,?,?,?,?,?,?,?,?)", a, "auto", json.dumps({"cursor": None}), "cosign", slot, fk.clock(),
+                 "auto", fk.person, json.dumps(["availability"]), 0)
+    if cosig is not None:
+        obj = dict(bind["obj"], body_sha256=D.body_sha256("Something else.")) if cosig == "another object" \
+            else bind["obj"]
+        key = P.new_key() if cosig == "another key" else fk.owner.comp_keys["day-signer"]
+        os.makedirs(os.path.dirname(S._cosign_out(fk.desk, a)), exist_ok=True)
+        with open(S._cosign_out(fk.desk, a), "w", encoding="utf-8") as f:
+            json.dump(compkey.sign_obj(key, "day-signer", "bind", obj), f)
+    S.collect_cosigns(fk.desk, fk.clock())
+    s, ob = fk.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=fk.gate)
+    went = [i["item"] for i in ob["items"] if i["item"]["type"] == "auto"]
+    state = fk.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"]
+    if cosig == "day-signer":
+        assert state == "queued" and [x["bind"] for x in went] == [bind] and went[0]["cosig"]["by"] == "day-signer"
+        s, out = fk.call("POST", "/v1/inbound", {"type": "sent", "ask": a, "C": P.item_commitment(went[0])},
+                         router=fk.gate)             # desk-gate names it by the item's commitment
+        assert s == 200 and out["state"] == "sent", out
+    else:
+        assert state == "cosign" and went == []
+
+
+# ----------------------------------------------------------------------------- a decision's own change leaves
+
+def test_a_template_decision_is_drafted_with_its_own_substitute_reading(kit, monkeypatch):
+    """His own reading of a question no model read (parse.substitute) rides with his decision and counts for it: the
+    card is drafted again with it, and what the body is rendered from is read with it. No template body renders now,
+    so the renderer is stood in for by one that renders a fixed text from what it is given."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    a, s, _ = kit.ask(owner_only=True)
+    kit.desk.process_pending()
+    assert kit.card(a)[0]["parts"] == [] and kit.llm_calls == []
+    sub = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-22"}, "slot": None,
+                     "topic": None}], "about": "owner", "lang": "en"}
+    leaf = kit.owner.change("release", "parse.substitute", f"parse:{a}",
+                            {"ask": a, "ask_sha256": kit.card(a)[0]["question"]["ask_sha256"], "parse": sub})
+    seen = []
+
+    def render(parse, *rest):
+        seen.append(parse)
+        return {"kind": "template", "text": "Busy then.", "lang": "en", "preview": "Busy then.", "preview_lang": "en"}
+    monkeypatch.setattr(kit.desk, "render_body", render)
+    leaves = kit.decision_leaves(a, body_text="Busy then.", preview_text="Busy then.")
+    (s, out), _ = kit.decide(leaves + [leaf], op=P.DECIDE_ONE)
+    assert out["results"][0]["state"] == "queued", out
+    assert seen and all(p == sub for p in seen)
+    d = kit.desk.db.one("SELECT intents FROM decisions WHERE ask=?", a)
+    assert json.loads(d["intents"]) == ["availability"]           # the parts of the card drafted with his reading
