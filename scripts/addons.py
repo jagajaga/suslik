@@ -310,6 +310,8 @@ def card(defn: dict) -> dict:
         gets.append("No keys or passwords.")
     if a.get("packages"):
         gets.append(libraries(a["packages"]))
+    if a.get("notes"):
+        writes.append(f"The assistant will know, in every chat: \u201c{a['notes']}\u201d")
     params = [f"{k}: {v}" for k, v in (a.get("params") or {}).items()]
     return {"when": schedule_words(defn), "whenParts": schedule_parts(defn), "reads": reads, "writes": writes, "reach": reach, "gets": gets,
             "cant": ("It runs sealed off: it can't see your other data, your other add-ons and connections, the "
@@ -1209,7 +1211,8 @@ def view(defn: dict, base: str, *, on: bool, now: dt.datetime | None = None) -> 
         "schedule": c["when"], "scheduleParts": schedule_parts(defn, now), "reads": c["reads"], "writes": c["writes"], "reach": c["reach"], "gets": c["gets"],
         "recipe": c["recipe"],
         "lastRun": ({"at": int(last.get("at") or 0), "ok": bool(last.get("ok")), "did": str(last.get("did") or ""),
-                     "why": str(last.get("why") or ""), **({"error": str(last["error"])} if last.get("error") else {})}
+                     "why": str(last.get("why") or ""), **({"error": str(last["error"])} if last.get("error") else {}),
+                     **({"digest": last["digest"]} if last.get("digest") else {})}
                     if last else None),
         "lastOk": next((int(r.get("at") or 0) for r in history if r.get("ok")), None),
         "nextRun": int(nxt.timestamp()) if nxt else None,
@@ -1229,6 +1232,32 @@ def state_of(defn: dict, base: str, on: bool) -> tuple[str, str]:
     if r[0].get("ok"):
         return "connected", str(r[0].get("did") or "Ran.")
     return "failed", str(r[0].get("why") or "The last run failed.")
+
+
+# ── what the assistant knows of them ─────────────────────────────────────────────────────────────
+NOTES_FILE = "addon-notes.md"        # in the assistant's home; openclaw/hooks/addon-notes gives it to every turn
+NOTES_MAX = 8000                     # characters: it is in every prompt
+
+
+def what_they_keep(defns: list[dict]) -> str:
+    """What the assistant is told of the add-ons that are on and keep notes: for each its folder and its own text
+    (`addon.notes`; its blurb when it has none). '' when there is none."""
+    rows = []
+    for d in defns:
+        folder = vault_folder(d)
+        if folder:
+            rows.append(f"- {d['title']} ({d['id']}), folder {ADDONS_FOLDER}/{folder}/ of the vault: "
+                        f"{' '.join((d['addon'].get('notes') or d['blurb']).split())}\n")
+    if not rows:
+        return ""
+    text = ("# What his add-ons keep\n\nThese add-ons of the owner are on. Each keeps its notes in the vault up to date by "
+            "itself. When a question is about what one of them keeps, open its notes and answer from them, before you "
+            "look anywhere else or say you do not know.\n\n")
+    for i, row in enumerate(rows):
+        if len(text) + len(row) > NOTES_MAX:
+            return text + f"- and {len(rows) - i} more: `addons.py list` (skill addons) names them and their folders\n"
+        text += row
+    return text
 
 
 # ── rollback ─────────────────────────────────────────────────────────────────────────────────────

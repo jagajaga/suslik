@@ -2911,7 +2911,7 @@ def make_handler(conn: Connector, token: callable):
                     reg.reject(rest[1])
                     return {"ok": True}
             elif rest == ["addon-messages"] and method == "POST":
-                return {"messages": reg.addon_messages()}          # handed over once: POST, not GET
+                return {"messages": reg.addon_messages(), "runs": reg.addon_runs()}          # messages are handed over once: POST, not GET
             elif len(rest) == 2 and method == "POST" and rest[1] == "rollback":
                 b = self._body()
                 if not isinstance(b.get("digest"), str):

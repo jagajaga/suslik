@@ -280,5 +280,14 @@
         }
       ]
     }
+  },
+  "hooks": {
+    "internal": {
+      "entries": {
+        "addon-notes": {
+          "enabled": true
+        }
+      }
+    }
   }
 }

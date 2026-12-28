@@ -752,6 +752,53 @@ def test_concurrent_proofs_take_the_run_lock(parts):
     assert [g["state"] for g in got] == ["passed", "passed"]
 
 
+# ── what the assistant knows, and what it is asked to check ──────────────────────────────────────
+@pytest.fixture
+def home(parts, tmp_path):
+    parts.paths.setting_dirs["OPENCLAW_CONFIG_DIR"] = str(tmp_path / "assistant")
+    (tmp_path / "assistant").mkdir()
+    return tmp_path / "assistant" / addons.NOTES_FILE
+
+
+def test_the_assistant_is_told_what_each_add_on_keeps_while_it_is_on(parts, home):
+    text, files = example("slack-backup")
+    d = json.loads(text)
+    d["addon"]["notes"] = "One note per channel per day. Answers: who said what in Slack, and when."
+    got = parts.reg.propose(json.dumps(d), None, "assistant", files)
+    parts.reg.prove(got["id"])
+    sheet = parts.reg.proposal(got["id"])["addon"]
+    assert "The assistant will know, in every chat: \u201cOne note per channel per day. Answers: who said what in Slack, and when.\u201d" in sheet["writes"]
+    assert max(map(len, sheet["writes"])) < 300 and not home.exists()                      # nothing before his approval
+    parts.reg.approve(got["id"], got["digest"])
+    row = "- Slack text backup (my-slack-backup), folder Add-ons/Slack/ of the vault: One note per channel per day."
+    assert row in home.read_text() and home.stat().st_mode & 0o044 == 0o044
+    old = install(parts, "bank-mail")                                                      # one without the text: its blurb
+    assert f"({old}), folder Add-ons/Bank/ of the vault: {json.loads(example('bank-mail')[0])['blurb']}" in home.read_text()
+    parts.reg.set_on(d["id"], False)
+    assert "Slack" not in home.read_text()
+    parts.reg.delete(old, "keep")
+    assert not home.exists()
+
+
+def test_what_the_assistant_is_told_has_a_limit():
+    many = [{"id": f"my-{i}", "title": f"T{i}", "blurb": "b" * 200, "addon": {"outputs": [{"vault": {"folder": f"F{i}"}}]}} for i in range(90)]
+    text = addons.what_they_keep(many)
+    assert len(text) < addons.NOTES_MAX + 120 and "more: `addons.py list`" in text
+    assert addons.what_they_keep([{"id": "my-m", "title": "M", "blurb": "b", "addon": {"outputs": [{"message": {}}]}}]) == ""
+
+
+def test_the_last_run_is_told_with_the_version_that_ran(parts):
+    cid = install(parts)
+    assert parts.reg.addon_runs() == []
+    orch.run(cid, reason="test", env=parts.env)
+    got = parts.reg.addon_runs()[0]
+    assert got["run"]["digest"] == got["digest"] == parts.reg.digest_of(cid)
+    assert (got["id"], got["on"], got["folder"], got["run"]["ok"]) == (cid, True, "Add-ons/Slack", True)
+    (parts.root / cid / "addon.py").write_text("def run(ctx):\n    pass\n")
+    got = parts.reg.addon_runs()[0]
+    assert got["run"]["digest"] != got["digest"]                                           # another version, not run yet
+
+
 # ── the health monitor ───────────────────────────────────────────────────────────────────────────
 def test_the_health_monitor_names_a_failed_or_late_add_on(monkeypatch):
     import healthcheck
@@ -781,10 +828,11 @@ def test_the_health_monitor_reads_the_add_ons_that_are_on(parts, monkeypatch):
 
 
 # ── the assistant's skill ────────────────────────────────────────────────────────────────────────
-def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkeypatch):
+def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkeypatch, capsys):
     import http.server
     import importlib.util
-    seen = []
+    seen, listed = [], []
+    answer = {"id": "p0123456789abcdef", "state": "failed", "why": "test_x failed", "tests": {"passed": 2, "failed": 1}}
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
@@ -792,7 +840,7 @@ def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkey
             self._send({"id": "p0123456789abcdef", "state": "checking"})
 
         def do_GET(self):
-            self._send({"id": "p0123456789abcdef", "state": "failed", "why": "test_x failed", "tests": {"passed": 2, "failed": 1}})
+            self._send(listed if self.path == "/internal/connectors" else answer)
 
         def _send(self, body):
             data = json.dumps(body).encode()
@@ -815,11 +863,26 @@ def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkey
     skill = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(skill)
     try:
-        assert skill.main(["propose", "--dir", str(EXAMPLES / "slack-backup"), "--note", "daily Slack backup"]) == 0
+        assert skill.main(["propose", "--dir", str(EXAMPLES / "slack-backup"), "--chat", "agent:main:x", "--note", "daily Slack backup"]) == 0
         path, body, auth = seen[0]
         assert path == "/internal/connectors/proposals" and auth == "Bearer bearer-x"
         assert sorted(body["files"]) == ["addon.py", "addon_test.py", "samples/slack.json"] and body["note"] == "daily Slack backup"
+        assert body["session"] == "agent:main:x"
+        with pytest.raises(SystemExit):
+            skill.main(["propose", "--dir", str(EXAMPLES / "slack-backup")])           # never without the chat it is checked in
         assert skill.main(["status", "p0123456789abcdef"]) == 0
+        capsys.readouterr()
+        answer.clear()
+        answer.update(id="p0123456789abcdef", state="approved",
+                      lastRun={"at": 1796083200, "ok": False, "why": "The run could not be started.", "error": "OSError: no"})
+        assert skill.main(["status", "p0123456789abcdef"]) == 0
+        assert capsys.readouterr().out == "approved; it failed 2026-12-01 00:00 UTC: The run could not be started. [OSError: no]\n"
+        listed.append({"id": "my-photos", "on": True, "title": "Photos", "addon": {
+            "folder": "Add-ons/Photos", "lastRun": {"at": 1796083200, "ok": True, "did": "Saved 3 albums."}}})
+        listed.append({"id": "oura", "on": False, "title": "Oura"})
+        assert skill.main(["list"]) == 0
+        assert capsys.readouterr().out == ("my-photos\ton\tPhotos\tAdd-ons/Photos\tran 2026-12-01 00:00 UTC: Saved 3 albums.\n"
+                                           "oura\toff\tOura\n")
         assert skill.main(["status", "nope"]) == 2
     finally:
         srv.shutdown()

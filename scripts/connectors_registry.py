@@ -1066,6 +1066,7 @@ class Registry:
         os.chmod(pub, 0o755)
         engine_out.write_json(pub / REGISTRY, doc)
         engine_out.write_json(pub / BRIEF, self.brief_lines(doc["connectors"]))
+        self.write_addon_notes()
         if self.fragments_file:
             on = {e["id"] for e in doc["extensions"] if e["on"]}
             try:
@@ -1074,6 +1075,23 @@ class Registry:
                 # Its own message: registry.json above was written, and the fragment list is what stayed stale.
                 print(f"connectors: {Path(self.fragments_file).name} was not written "
                       f"({e.__class__.__name__}: {e.strerror or e})", file=sys.stderr)
+
+    def write_addon_notes(self) -> None:
+        """<the assistant's home>/addon-notes.md: what each add-on that is on keeps (addons.what_they_keep), in the
+        prompt of every turn (openclaw/hooks/addon-notes). Written only when it changes; gone when there is none."""
+        home = self.env.paths.setting("OPENCLAW_CONFIG_DIR")
+        if not home or not os.path.isdir(home):
+            return
+        path = Path(home) / addons.NOTES_FILE
+        text = addons.what_they_keep([d for d in self.custom() if addons.is_addon(d) and self.is_on(d["id"])])
+        try:
+            have = path.read_text(encoding="utf-8") if path.exists() else ""
+            if text and text != have:
+                engine_out.write_text(path, text)
+            elif have and not text:
+                path.unlink()
+        except (OSError, ValueError) as e:
+            print(f"connectors: {addons.NOTES_FILE} was not written ({e.__class__.__name__})", file=sys.stderr)
 
     def _write_fragments(self, paths: list[str]) -> None:
         """state/extensions.compose.yml, rewritten only when it changes (atomically: scripts/stack may read it now)."""
@@ -1411,6 +1429,18 @@ class Registry:
                 with contextlib.suppress(Exception):
                     self.env.get_vault().forget(cid, "token")
             self.refresh()
+
+    def addon_runs(self) -> list[dict]:
+        """The last run of each of his add-ons with code of its own, with the digest of the version that ran, for the
+        gateway: it asks the assistant to check a new version's first run, and a failed one."""
+        got = []
+        for d in self.custom():
+            base = self.base(d["id"])
+            if addons.is_addon(d) and not addons.recipe_of(d) and (last := addons.runs(base)[:1]):
+                got.append({"id": d["id"], "title": d["title"], "on": self.is_on(d["id"]), "digest": addons.digest_in(base),
+                            "folder": addons.view(d, base, on=False)["folder"],
+                            "run": {k: last[0].get(k) for k in ("at", "ok", "did", "why", "error", "digest")}})
+        return got
 
     def addon_messages(self) -> list[dict]:
         """The add-ons' queued messages, handed over once (the gateway shows them as Inbox items)."""

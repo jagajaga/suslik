@@ -287,6 +287,15 @@
             }
           ]
         }
+      },
+      "hooks": {
+        "internal": {
+          "entries": {
+            "addon-notes": {
+              "enabled": true
+            }
+          }
+        }
       }
     },
     "update": [
@@ -592,6 +601,15 @@
               ]
             }
           ]
+        }
+      },
+      "hooks": {
+        "internal": {
+          "entries": {
+            "addon-notes": {
+              "enabled": true
+            }
+          }
         }
       }
     },
@@ -929,6 +947,15 @@
                 "maxTokens": 8192
               }
             ]
+          }
+        }
+      },
+      "hooks": {
+        "internal": {
+          "entries": {
+            "addon-notes": {
+              "enabled": true
+            }
           }
         }
       }

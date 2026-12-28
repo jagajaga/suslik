@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Connectors, checkProposal } from '../src/connectors.js';
-import { connectorInstruction, connectorOp, shapeAddon, shapeAddonSheet, shapeConnector } from '../src/connect.js';
+import { ConnectError, connectorInstruction, connectorOp, shapeAddon, shapeAddonSheet, shapeConnector } from '../src/connect.js';
 import { loadDefinition, InvalidDefinition } from '../src/connector-def.js';
 
 const EX = new URL('../../connectors/examples/addons/', import.meta.url);
@@ -68,6 +68,23 @@ test('the assistant\'s proposal sends the files, and its state says how the add-
   assert.equal((await cx.proposalState('p0123456789abcdef')).state, 'waiting');
   proof.state = 'checking';
   assert.equal((await cx.proposalState('p0123456789abcdef')).state, 'checking');
+});
+
+test('the assistant sees an add-on\'s folder, last run and the real error, and only the run of the version it asks about', async () => {
+  const lastRun = { at: 5, ok: false, did: '', why: 'The run could not be started.', error: 'RuntimeError: no space', digest: DIGEST };
+  const row = { id: 'my-slack-backup', kind: 'form', title: 'Slack text backup', state: 'failed', source: 'custom', on: true, digest: DIGEST,
+    addon: { schedule: 'Every day at 03:00', folder: 'Add-ons/Slack', lastRun } };
+  const c = client({
+    'POST /v1/connectors/proposals': { id: 'p0123456789abcdef', digest: DIGEST },
+    'GET /v1/connectors/proposals/p0123456789abcdef': () => { throw new ConnectError(404, 'unknown', 'gone'); },
+    'GET /v1/state': { more: { connectors: [row] } },
+  });
+  const cx = new Connectors({ client: c });
+  await cx.propose({ definition: SLACK, files: FILES }, 'assistant');
+  assert.deepEqual((await cx.brief())[0].addon, { folder: 'Add-ons/Slack', lastRun });
+  assert.deepEqual(await cx.proposalState('p0123456789abcdef'), { id: 'p0123456789abcdef', state: 'approved', lastRun });
+  row.addon.lastRun = { ...lastRun, digest: 'b'.repeat(64) };
+  assert.deepEqual(await cx.proposalState('p0123456789abcdef'), { id: 'p0123456789abcdef', state: 'approved' });
 });
 
 test('the approval sheet keeps its fields and cuts what is too long', () => {

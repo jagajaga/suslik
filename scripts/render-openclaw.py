@@ -319,6 +319,9 @@ def update(existing: dict, rendered: dict, get_list=settings.get_list, ext: dict
     paths += [f"skills.entries.{n}" for n in get_list("BOT_SKILLS") + get_list("BOT_SKILLS_OFF")]
     paths += [f"plugins.entries.{p}" for p in rendered["plugins"]["entries"]
               if p not in existing.get("plugins", {}).get("entries", {})]
+    # Suslik's own hooks (openclaw/hooks) are switched on once; one the owner switched off stays off
+    paths += [p for p in (f"hooks.internal.entries.{h}" for h in rendered["hooks"]["internal"]["entries"])
+              if _dig(existing, p) is _MISSING]
     changed = []
     for path in paths:
         old = _dig(existing, path)
