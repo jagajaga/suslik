@@ -19,12 +19,12 @@ const allowed = (file) => typeof file === 'string' && file.length <= 500 && file
 /** The call's `data`, checked: {name: path in the vault}, or null when it has none. */
 export function dataFiles (data) {
   if (data == null) return null;
-  if (typeof data !== 'object' || Array.isArray(data)) throw bad(`data must be an object like {"stories": "${ROOT}/<folder>/top.json"}`);
+  if (typeof data !== 'object' || Array.isArray(data)) throw bad(`data must be an object: a name for each file, and its path in the vault, under ${ROOT}/`);
   const files = Object.entries(data);
   if (files.length > DATA_LIMITS.files) throw bad(`data names ${files.length} files; the limit is ${DATA_LIMITS.files}`);
   for (const [name, file] of files) {
     if (!/^[A-Za-z]\w{0,39}$/.test(name)) throw bad('A name in data is letters, digits and _, starting with a letter');
-    if (!allowed(file)) throw bad(`data.${name} must be a .json file an add-on wrote, as its path in the vault: ${ROOT}/<folder>/top.json`);
+    if (!allowed(file)) throw bad(`data.${name} must be a JSON file an add-on wrote, as its path in the vault, which starts with ${ROOT}/ and ends in .json`);
   }
   return files.length ? Object.fromEntries(files) : null;
 }

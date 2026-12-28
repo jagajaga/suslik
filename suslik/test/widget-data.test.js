@@ -156,7 +156,7 @@ test('only an add-on\'s .json files can be named', async (t) => {
   const { dir, vault, make, write } = setup(t);
   for (const file of ['Notes/a.json', 'add-ons/News/top.json', '/vault/Add-ons/News/top.json', 'Add-ons/../secret.json', 'Add-ons/News/../../secret.json', 'Add-ons//top.json',
     'Add-ons/./top.json', 'Add-ons/.hidden/top.json', 'Add-ons/News/.top.json', 'Add-ons\\..\\secret.json', 'Add-ons/News/top.md', 'Add-ons/News/top.json\0', 'Add-ons-2/top.json', 'Add-ons', '', 7, null]) {
-    assert.throws(() => dataFiles({ stories: file }), /must be a \.json file an add-on wrote/, String(file));
+    assert.throws(() => dataFiles({ stories: file }), /must be a JSON file an add-on wrote/, String(file));
   }
   assert.throws(() => dataFiles(FILE), /must be an object/);
   assert.throws(() => dataFiles({ 'a"b': FILE }), /A name in data/);

@@ -432,6 +432,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/chat-merge.js", "L_CONTINUE"): "interface text shown to the user (i18n output)",
     ("suslik/src/tidy.js", "VERIFY_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/tidy.js", "HINT_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/openclaw-plugin/suslik-cards/index.js", "WIDGET_PARAMETERS.properties.data"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "NEW_CHAT_PARAMETERS"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "CLOSE_PARAMETERS"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/cards.js", "DEFAULT_SUBMIT"): "interface text shown to the user (i18n output)",

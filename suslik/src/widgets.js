@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS widgets (
   html TEXT NOT NULL,
   media TEXT,
   page TEXT,                               -- the bot's own document, when html is that with data files in it
-  data TEXT,                               -- those files: {files: {name: path}, stamp, made: sha256 before pictures}
+  data TEXT,                               -- JSON: those files (name -> path), their stamp, and made, the sha256 before pictures
   height INTEGER,                          -- preferred inline height in dp (NULL: the app's default)
   sha256 TEXT NOT NULL,
   link_token TEXT NOT NULL,
