@@ -3,7 +3,7 @@
 """Logins and payments go through the host's self-administration service, like every other
 request: this runs that skill's client (`../self-admin/selfadmin.py`) with the same arguments.
 
-    logins.py logins.sites
+    logins.py logins.sites [--site example.com]
     logins.py login https://www.example.com [--account 'j***e'] --reason "..."
     logins.py purchase.confirm --origin ... --selector ... --button-text ... --what ... --amount ... --currency ... --reason "..."
     logins.py site.logout https://www.example.com

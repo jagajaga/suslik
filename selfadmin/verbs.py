@@ -173,7 +173,7 @@ VERBS: dict[str, Verb] = {
     "policy.set": Verb("high", {"key": Arg(choices="policy_keys"), "value": Arg(max_len=20)},
                        say="change the self-administration policy {key} to \"{value}\""),
     # -- logins and payments (docs/modules/logins.md); switched on by LOGINS=on
-    "logins.sites": Verb("read", say="list the sites I have a login for (no secrets)"),
+    "logins.sites": Verb("read", {"site": Arg(r"^[A-Za-z0-9.-]{3,253}$", required=False)}, say="list the sites I have a login for (no secrets)"),
     "site.logout": Verb("safe", {"origin": Arg(ORIGIN)}, say="log out of {origin} and clear its cookies"),
     "login": Verb("low", {"origin": Arg(ORIGIN), "account": Arg(r"^[^<>\"\n]{1,80}$", required=False)}, say="log in to {origin} with your saved login"),
     "purchase.confirm": Verb("high", {"origin": Arg(ORIGIN), "selector": Arg(kind="text", max_len=300),

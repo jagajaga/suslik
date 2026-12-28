@@ -314,7 +314,7 @@ def test_item_counts_and_login_state(monkeypatch):
     monkeypatch.setattr(provider, "vault_choices", lambda env, scoped: [("mine", "Personal")])
     monkeypatch.setattr(provider, "cli", cli)
     assert provider.item_counts() == (2, 1, 1)
-    assert provider._list("selected") == [("mine", "0", "Private")]
+    assert provider._list("selected") == [("mine", "0", "Private", "")]
     rows[-1]["share_id"] = "elsewhere"
     with pytest.raises(vaults.ProviderError):
         provider.item_counts()

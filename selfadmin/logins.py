@@ -279,9 +279,20 @@ def open_warning(site: str) -> str:
 
 # ----------------------------------------------------------------------------- verbs
 
+SITES_LISTED = 60
+
 def v_sites(ops, args):
     _gate()
     items = _vault(passvault.index, True)
+    if args.get("site"):
+        try:
+            site = domains.site_of(args["site"])
+        except domains.Refused as e:
+            raise Refused(str(e)) from None
+        items = [i for i in items if site in i["sites"]]
+    elif len(items) > SITES_LISTED:           # more than an answer holds
+        return (f"There are {len(items)} logins: ask about one site, logins.sites --site example.com",
+                {"vault": passvault.vault_name(), "provider": passvault.provider().title, "logins": len(items)}, None)
     grants = {g["kind"] for g in approval.grants()}
     return "", {"vault": passvault.vault_name(), "provider": passvault.provider().title,
                 "sites": [{"sites": i["sites"], "user": i["user_masked"], "has_one_time_code": i["totp"],

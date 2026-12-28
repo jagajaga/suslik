@@ -315,6 +315,15 @@ def test_only_entries_that_changed_are_opened_again(lenv):
     assert "i1" not in {i["item"].split(":")[1] for i in passvault.index(True)}
 
 
+def test_a_long_list_is_asked_about_one_site(lenv):
+    vault(lenv, lambda items: items.extend({**items[1], "id": f"n{n}", "urls": [f"s{n}.example"]} for n in range(70)))
+    _, r = send(lenv, "logins.sites", {})
+    assert r["ok"] and r["data"]["logins"] == 72 and "--site" in r["message"]
+    _, r = send(lenv, "logins.sites", {"site": "www.rec.us"})
+    assert [s["sites"] for s in r["data"]["sites"]] == [["rec.us"]]
+    assert send(lenv, "logins.sites", {"site": "nothing.example"})[1]["data"]["sites"] == []
+
+
 def test_a_failed_fill_says_why_and_reveals_nothing(lenv):
     lenv.fb.login_answer = {"ok": False, "why": "form_posts_elsewhere"}
     rid, _ = send(lenv, "login", {"origin": "https://www.rec.us"})

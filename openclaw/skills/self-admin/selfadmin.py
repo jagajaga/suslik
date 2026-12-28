@@ -35,7 +35,7 @@ VERBS = {
     "module.switch": ["name", "state"], "module.rollback": ["name"],
     "module.settings": ["name", "container", "field", "value"], "module.build": ["name"], "module.update": ["candidate"],
 }
-OPTIONS = {"logs": ["since", "lines"], "login": ["account"], "code.propose": ["title", "summary", "patch-file", "file"],
+OPTIONS = {"logs": ["since", "lines"], "login": ["account"], "logins.sites": ["site"], "code.propose": ["title", "summary", "patch-file", "file"],
            "purchase.confirm": ["origin", "selector", "button-text", "what", "when", "amount", "currency"],
            "pay.summary": ["origin", "merchant", "items", "delivery", "amount", "currency", "button-text"],
            "pay.settings": ["per-payment", "monthly", "enabled"],
