@@ -532,6 +532,21 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
       .type('text/html; charset=utf-8').send(page.html);
   });
 
+  // A widget's photo or video from the owner's Drive, for the app's gallery (which sends no session): the same kind of
+  // link, gone with its message. Never a redirect: the apps don't follow one.
+  app.get('/widget-media/:token/:name', async (req, reply) => {
+    reply.header('cache-control', 'private, max-age=86400').header('referrer-policy', 'no-referrer').header('x-content-type-options', 'nosniff')
+      .header('x-robots-tag', 'noindex').header('content-security-policy', "default-src 'none'; sandbox").header('accept-ranges', 'bytes');
+    const f = await bridge.widgets?.media?.file(req.params.token, req.params.name);
+    if (!f) return reply.header('cache-control', 'no-store').code(404).type('text/plain; charset=utf-8').send('This file is gone.');
+    const range = parseRange(req.headers.range, f.size);
+    if (range === 'unsatisfiable') return reply.code(416).header('content-range', `bytes */${f.size}`).send();
+    reply.type(f.mime);
+    if (!range) return reply.header('content-length', f.size).send(fs.createReadStream(f.path));
+    return reply.code(206).header('content-range', `bytes ${range.start}-${range.end}/${f.size}`).header('content-length', range.end - range.start + 1)
+      .send(fs.createReadStream(f.path, range));
+  });
+
   app.get('/', async (req, reply) => {
     let v = null;
     try { v = JSON.parse(fs.readFileSync(appFile('version.json'), 'utf8')); } catch { /* none yet */ }
@@ -1263,7 +1278,7 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
   app.post('/internal/widgets', { bodyLimit: 700 * 1024 }, async (req) => {
     if (!widgets) throw new BridgeError(501, 'Widgets are not enabled');
     const b = req.body || {};
-    return { ok: true, ...widgets.create({ sessionKey: b.sessionKey, toolCallId: b.toolCallId, widget: b.widget }) };
+    return { ok: true, ...await widgets.createWithMedia({ sessionKey: b.sessionKey, toolCallId: b.toolCallId, widget: b.widget }) };
   });
   // suslik-cards plugin: the bot's suslik_new_chat tool ("make it a new thread", src/new-thread.js). The chat is the one
   // whose session made the tool call (OpenClaw's, not the model's, key), for that chat's account.

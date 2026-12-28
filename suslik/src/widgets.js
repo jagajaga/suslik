@@ -40,6 +40,9 @@ CREATE INDEX IF NOT EXISTS widgets_chat ON widgets(chat_id, message_id);
 
 export const LIMITS = { title: 80, htmlBytes: 500 * 1024, minHeight: 120, maxHeight: 1200, result: 1000 };
 
+/** A document with the Drive pictures the server put in it (the bot's own part keeps the limit above). */
+const FILLED_BYTES = 3 * 1024 * 1024;
+
 const bad = (msg) => new WidgetError(400, msg);
 const nowSec = () => Math.floor(Date.now() / 1000);
 
@@ -68,7 +71,7 @@ function checkScripts (html) {
 }
 
 /** The bot's widget, checked. Errors are written for the bot to fix its call. */
-export function normalizeWidget (input) {
+export function normalizeWidget (input, most = LIMITS.htmlBytes) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw bad('widget must be an object');
   const title = typeof input.title === 'string' ? input.title.replace(/\s+/g, ' ').trim() : '';
   if (!title) throw bad('title is required');
@@ -76,7 +79,7 @@ export function normalizeWidget (input) {
   const html = input.html;
   if (typeof html !== 'string' || !html.trim()) throw bad('html is required: one self-contained HTML document');
   const bytes = Buffer.byteLength(html);
-  if (bytes > LIMITS.htmlBytes) throw bad(`html is ${Math.ceil(bytes / 1024)} KB; the limit is ${LIMITS.htmlBytes / 1024} KB`);
+  if (bytes > most) throw bad(`html is ${Math.ceil(bytes / 1024)} KB; the limit is ${most / 1024} KB`);
   for (const [re, what] of EXTERNAL) {
     if (re.test(html)) throw bad(`html has ${what}. The widget has no network: inline all CSS, JS and images (data: URLs) in the document.`);
   }
@@ -131,7 +134,8 @@ export function withHead (html, head) {
 export const widgetView = (w) => ({ id: w.id, title: w.title, height: w.height ?? null, size: Buffer.byteLength(w.html), sha256: w.sha256, ...(w.media ? { media: JSON.parse(w.media) } : {}) });
 
 export class Widgets {
-  constructor ({ store, bridge, config, log = () => {}, fallbackMs = 1000 }) {
+  constructor ({ store, bridge, config, log = () => {}, fallbackMs = 1000, media = null }) {
+    this.media = media;                       // photos and videos of the owner's Drive (widget-media.js)
     this.store = store;
     this.db = store.db;
     this.bridge = bridge;
@@ -156,12 +160,27 @@ export class Widgets {
     return `${this.config.publicOrigin}${this.config.basePath}/widget/${w.id}/${w.link_token}`;
   }
 
+  /** The bot's tool call, its Drive photos and videos made ready first: the widget comes on screen with them in it. */
+  async createWithMedia (input) {
+    if (!this.media?.wants(input.widget)) return this.create(input);
+    const { widget, token } = await this.media.prepare(input.widget);
+    try {
+      const made = this.create({ ...input, widget, filled: true });
+      if (made.created) this.media.keep(token, made.id);
+      else this.media.drop(token);
+      return made;
+    } catch (e) {
+      this.media.drop(token);
+      throw e;
+    }
+  }
+
   /** The bot's tool call: a widget for the run going on in that session's chat. */
-  create ({ sessionKey, toolCallId = null, widget: input }) {
+  create ({ sessionKey, toolCallId = null, widget: input, filled = false }) {
     const key = String(sessionKey || '');
     const chat = this.store.chatByKey(key) || this.db.prepare('SELECT * FROM chats WHERE lower(session_key) = lower(?) AND deleted = 0').get(key);
     if (!chat || chat.deleted) throw new WidgetError(404, 'Widgets only work in chats the Suslik app shows; answer in plain text here.');
-    const w = normalizeWidget(input);
+    const w = normalizeWidget(input, filled ? FILLED_BYTES : LIMITS.htmlBytes);
     const tc = toolCallId ? String(toolCallId).slice(0, 128) : null;
     if (tc) {
       const same = this.db.prepare('SELECT * FROM widgets WHERE chat_id = ? AND tool_call_id = ?').get(chat.id, tc);
@@ -200,6 +219,15 @@ export class Widgets {
       if (msg) this.bridge.emitMessage(msg);
       this.bridge.mirror?.widgetAttached?.(chatId, w.id);
     }
+  }
+
+  /** Whether a widget is still on a message he can see, or about to be: its media links live as long. */
+  live (id) {
+    const w = this.row(id);
+    if (!w || !this.store.chatById(w.chat_id) || this.store.chatById(w.chat_id).deleted) return false;
+    if (w.message_id == null) return true;
+    const m = this.store.message(w.chat_id, w.message_id);
+    return !!m && !m.hidden;
   }
 
   /** A widget of a chat this account can see, still attached to a message that is not deleted. */

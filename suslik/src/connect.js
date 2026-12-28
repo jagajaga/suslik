@@ -105,6 +105,22 @@ export class ConnectClient {
     try { return fs.readFileSync(this.tokenFile, 'utf8').trim(); } catch { return ''; }
   }
 
+  /** The answer as it comes (a photo or video of the owner's Drive for a widget); a refusal as ConnectError. */
+  async stream (p, body, { timeoutMs = this.timeoutMs } = {}) {
+    let r;
+    try {
+      r = await this.fetch(`${this.url}${p}`, {
+        method: 'POST', signal: AbortSignal.timeout(timeoutMs), body: JSON.stringify(body),
+        headers: { authorization: `Bearer ${this.token()}`, 'content-type': 'application/json' },
+      });
+    } catch {
+      throw new ConnectError(503, 'connector_unreachable', 'The server could not reach its connector; try again in a minute');
+    }
+    if (r.ok) return r;
+    const json = await r.json().catch(() => null);
+    throw new ConnectError(r.status < 500 && r.status !== 401 ? 400 : 502, 'connector_error', String(json?.error || 'The connector gave no usable answer').slice(0, 300));
+  }
+
   /** The JSON answer; a refusal as ConnectError with the connector's own sentence and code. */
   async call (method, p, body = undefined, { timeoutMs = this.timeoutMs } = {}) {
     let r;

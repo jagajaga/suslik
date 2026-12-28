@@ -78,6 +78,7 @@ import pty
 import re
 import secrets as pysecrets
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -2846,6 +2847,30 @@ def make_handler(conn: Connector, token: callable):
             self.end_headers()
             self.wfile.write(data)
 
+        def _drive_media(self, b: dict) -> None:
+            """A photo or video of the owner's Drive for a widget, passed through from the google-actions service."""
+            url = (os.environ.get("ADDON_MAIL_URL") or "http://google-actions.addonmail:8000").rstrip("/") + "/media"
+            req = urllib.request.Request(url, data=json.dumps({k: b.get(k) for k in ("account", "id", "size")}).encode(),
+                                         method="POST", headers={"Content-Type": "application/json"})
+            try:
+                r = urllib.request.urlopen(req, timeout=60)
+            except urllib.error.HTTPError as e:
+                try:
+                    why = str(json.loads(e.read(64 * 1024)).get("error") or "")
+                except (ValueError, AttributeError, OSError):
+                    why = ""
+                raise Refused(400, "bad_media", (why or f"Google Drive answered HTTP {e.code}")[:300]) from None
+            except (urllib.error.URLError, OSError):
+                raise Refused(409, "unavailable", "Google is not connected on this server") from None
+            with r:
+                self.send_response(200)
+                for name in ("Content-Type", "Content-Length", "X-Original"):
+                    if r.headers.get(name):
+                        self.send_header(name, r.headers[name])
+                self.send_header("cache-control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(r, self.wfile, 256 * 1024)      # a short copy fails the reader's size check
+
         def _body(self) -> dict:
             n = int(self.headers.get("content-length") or 0)
             if n > 64 * 1024:
@@ -2994,6 +3019,8 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, {"channel": want})
                 if parts[:3] == ["v1", "updates", "local"] and len(parts) == 4 and method == "POST" and patches_mod:
                     return self._send(*local_change(parts[3], str(self._body().get("action") or "")))
+                if method == "POST" and parts == ["v1", "media", "drive"]:
+                    return self._drive_media(self._body())
                 if parts[:2] == ["v1", "keys"]:
                     if method == "PUT" and len(parts) == 2:
                         b = self._body()

@@ -268,7 +268,9 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(out, addonfiles.Download):
             with out.stream as r:
                 self.send_response(status)
-                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Type", out.mime)
+                if out.original:
+                    self.send_header("X-Original", out.original)
                 self.send_header("Content-Length", str(out.size))
                 self.end_headers()
                 shutil.copyfileobj(r, self.wfile, 1024 * 1024)   # a short copy fails the reader's size check

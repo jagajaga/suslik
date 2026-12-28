@@ -10,6 +10,9 @@ service does for Suslik's trusted add-on side, and for nobody else (sidecar.py, 
     POST /addon/files/get   {account, folder, id}
                             that file's bytes, only when it is inside the folder. A Google Doc comes as text, a Sheet
                             (its first tab) as CSV.
+    POST /media             {account, id, size}
+                            a photo or video of the Drive for a widget the assistant made (suslik/src/widget-media.js):
+                            Google's own JPEG of it at `size` pixels, or with size 0 a video's bytes.
 
 Drive must be allowed for the account (gactions.drive_token), as for the assistant."""
 from __future__ import annotations
@@ -41,8 +44,8 @@ EXPORTS = {"application/vnd.google-apps.document": ("text/plain", ".txt"),
 class Download:
     """An answer that is a file: sidecar.py sends its bytes as they come."""
 
-    def __init__(self, stream, size: int):
-        self.stream, self.size = stream, size
+    def __init__(self, stream, size: int, mime: str = "application/octet-stream", original: str = ""):
+        self.stream, self.size, self.mime, self.original = stream, size, mime, original
 
 
 def _match(pattern: list[str], parts: list[str], inside: bool) -> bool:
@@ -182,4 +185,40 @@ def get_file(payload, *, get=None, token=None, open_url=None) -> Download:
                     int(meta.get("size") or 0))
 
 
-OPERATIONS = {"/addon/files/list": list_files, "/addon/files/get": get_file}
+THUMB_MAX = 12 * 1024 * 1024
+THUMB_PX = 2048
+
+
+def get_media(payload, *, get=None, token=None, open_url=None) -> Download:
+    """One photo or video as a phone shows it at once. `original` tells what the file itself is: "<type> <bytes>"."""
+    import io
+    p = _fields(payload, ("account", "id", "size"))
+    size = p.get("size")
+    if type(size) is not int or not 0 <= size <= THUMB_PX:
+        gactions.fail(f"size is 0 to {THUMB_PX}")
+    get = get or gactions.api_get
+    open_url = open_url or _open
+    tok = (token or gactions.drive_token)(p["account"])
+    meta = get(f"{gactions.DRIVE_API}/files/{p['id']}?fields=id,mimeType,size,trashed,thumbnailLink&supportsAllDrives=true", tok)
+    mime, total = str(meta.get("mimeType") or ""), int(meta.get("size") or 0)
+    if meta.get("trashed") or mime.split("/")[0] not in ("image", "video"):
+        gactions.fail("refused: that file is not a photo or a video")
+    if not size:
+        if not mime.startswith("video/"):
+            gactions.fail("refused: a photo is given as a picture of some size")
+        return Download(open_url(f"{gactions.DRIVE_API}/files/{p['id']}?alt=media&supportsAllDrives=true", tok), total, mime)
+    link = str(meta.get("thumbnailLink") or "")
+    at = urllib.parse.urlsplit(link)
+    if at.scheme != "https" or not (at.hostname or "").endswith(".googleusercontent.com"):
+        gactions.fail("Google Drive has no picture of that file yet")
+    with open_url(f"{link.rsplit('=', 1)[0]}=s{size}", tok) as r:
+        data = r.read(THUMB_MAX + 1)
+    if len(data) > THUMB_MAX or not data.startswith(b"\xff\xd8"):
+        # a transparent picture comes as PNG: the apps take that too
+        if len(data) > THUMB_MAX or not data.startswith(b"\x89PNG"):
+            gactions.fail("Google Drive gave no usable picture of that file")
+        return Download(io.BytesIO(data), len(data), "image/png", f"{mime} {total}")
+    return Download(io.BytesIO(data), len(data), "image/jpeg", f"{mime} {total}")
+
+
+OPERATIONS = {"/addon/files/list": list_files, "/addon/files/get": get_file, "/media": get_media}
