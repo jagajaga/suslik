@@ -309,7 +309,7 @@ def _files(items, directory: Path, defn: dict) -> tuple[list[File], list[dict]]:
 
 def load_inputs(directory: Path, defn: dict) -> dict:
     """The inputs as `run(ctx)` reads them: ctx.inputs["slack"] a list of channels, ["vault"] {path: text},
-    ["files"] a list of File, ["list"] the files it gets only {id, path, name, mimeType, size, modified, account} of, ["gmail"] a list of emails ({id, from, sender, to, cc, subject, date, at, text, attachments, account}). Each is /in/<name>.json (written by Suslik's reader, or a proof's sample); only the
+    ["files"] a list of File, ["list"] the files it gets only {id, path, name, mimeType, size, modified, account} of, and `seen`, what is to be seen in it, once Suslik has looked, ["gmail"] a list of emails ({id, from, sender, to, cc, subject, date, at, text, attachments, account}). Each is /in/<name>.json (written by Suslik's reader, or a proof's sample); only the
     inputs the description names are read."""
     names = [k for e in defn["addon"].get("inputs", []) for k in e]
     got = {}

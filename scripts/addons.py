@@ -12,7 +12,8 @@ module is everything around it, and never runs the add-on's code itself:
              the sheet says so of the notes)
   inputs     the readers: Slack (read methods only, the workspaces it names; the token never enters the sandbox), a
              vault folder (a copy: regular files only, no links, capped), a Google Drive folder (what is new or
-             changed; all of it once more when the description's `again` was raised; names only for `list`) and Gmail (the emails that came to one linked
+             changed; all of it once more when the description's `again` was raised; names only for `list`, with what is to
+             be seen in the photos and videos `look` names: addon_look.py) and Gmail (the emails that came to one linked
              account since the last run, from the senders it names, through the google-actions service: no Google
              credential here or in the sandbox). They write connectors/<id>/in/ fresh for every run; the sandbox sees it
              read-only at /in.
@@ -92,6 +93,7 @@ FILES_BYTES_A_RUN = 2 * 1024 * 1024 * 1024
 FILES_SECONDS = 600
 FILES_AT_ONCE = 8                    # an export is thousands of small files: one at a time takes longer than a run
 FILE_MB = 500                        # a larger file is left out unless the description says (maxFileMB)
+PICTURE_MAX = 4 * 1024 * 1024       # a picture for addon_look.py: Google's own, 1024 pixels
 FILES_KEEP_FREE = 3 * 1024 * 1024 * 1024   # the server's disk always keeps this much
 SLACK_FIRST_DAYS = 30
 VAULT_MAX_FILES = 2000
@@ -286,7 +288,11 @@ def card(defn: dict) -> dict:
                          f"{since}{only}, read only. The add-on never gets your Google sign-in.")
             if f.get("list"):
                 reads.append(f"The names, sizes and dates of the files matching {_join(f['list'])} in that folder, "
-                             "never what is in them.")
+                             "never the files themselves.")
+            if f.get("look"):
+                reads.append("What can be seen in photos and videos there: Suslik sends a small picture of each (one "
+                             "moment of a video) once to Claude (Anthropic), on your subscription, and gives the add-on only "
+                             f"the description in words. The files matching {_join(f['look'])}.")
     for o in a["outputs"]:
         if "vault" in o:
             writes.append(f"Notes in your vault folder {ADDONS_FOLDER}/{o['vault']['folder']}/, and data files there "
@@ -395,6 +401,10 @@ def check_files(defn: dict, files) -> dict[str, str]:
             if not (isinstance(v, list) and all(isinstance(f, dict) and isinstance(f.get("path"), str) for f in v)):
                 raise Refused(f"{n} is a list of files, each with its path and its text.")
             named = any((e.get("files") or {}).get("list") for e in defn["addon"]["inputs"])
+            looks = any((e.get("files") or {}).get("look") for e in defn["addon"]["inputs"])
+            if not all("seen" not in f or (looks and "text" not in f and isinstance(f["seen"], str)) for f in v):
+                raise Refused(f"{n}: seen is the description of a photo or video the add-on names in look, beside its "
+                              "path and without text.")
             if not all(isinstance(f.get("text"), str) or (named and "text" not in f) for f in v):
                 raise Refused(f"{n} is a list of files, each with its path and its text (without text only a file the "
                               "add-on gets the name of: list).")
@@ -690,7 +700,7 @@ class Files:
             raise Refused("Suslik's Google service could not be reached (is Google on in Connections?).") from None
 
     def list(self, f: dict) -> list[dict]:
-        ask = {k: [*f[k]] for k in ("match", "list") if f.get(k)}
+        ask = {k: [*f[k]] for k in ("match", "list", "look") if f.get(k)}
         try:
             with self._call("/addon/files/list", {"account": f["account"], "folder": f["folder"], "match": [], **ask}) as r:
                 got = json.loads(r.read(64 * 1024 * 1024))
@@ -699,6 +709,18 @@ class Files:
         if not isinstance(got, dict) or not isinstance(got.get("files"), list):
             raise Refused("Suslik's Google service gave an answer that is not a list of files.")
         return [x for x in got["files"] if isinstance(x, dict) and isinstance(x.get("id"), str)]
+
+    def picture(self, account: str, folder: str, fid: str) -> tuple[bytes, str]:
+        """(a small picture of that photo or video, its type)."""
+        try:
+            with self._call("/addon/files/picture", {"account": account, "folder": folder, "id": fid}) as r:
+                data, mime = r.read(PICTURE_MAX + 1), str(r.headers.get("Content-Type") or "")
+                want = int(r.headers.get("Content-Length") or 0)
+        except (OSError, ValueError):
+            raise Refused("A picture could not be read from Google Drive.") from None
+        if len(data) != want or mime not in ("image/jpeg", "image/png"):
+            raise Refused("A picture came incomplete from Google Drive.")
+        return data, mime
 
     def fetch(self, f: dict, fid: str, dest: str, most: int) -> int:
         """_fetch, tried again twice: among thousands of files, one hiccup of Google's must not lose the run."""
@@ -733,7 +755,8 @@ class Files:
 
     def read(self, inputs: list[dict], d: str, cursors: dict) -> tuple[list[dict], str]:
         """(the new and changed files, a note on what is left): each copied to <d>/files/<n>; the files the
-        description lists (`list`) are there every time, without a copy. `cursors` ({account/folder: {file id: stamp},
+        description lists (`list`) are there every time, without a copy; those to look at also hold `look` (their folder)
+        and `stamp`, which addon_look.look takes out. `cursors` ({account/folder: {file id: stamp},
         "again": {account/folder: n}}) is updated in place with what was handed over."""
         started = self.clock()
         os.makedirs(os.path.join(d, "files"), mode=0o755)
@@ -747,7 +770,8 @@ class Files:
                 cursors.setdefault(AGAIN, {})[key] = f["again"]
             all_ = self.list(f)
             there = [x for x in all_ if not x.get("listed")]
-            listed += [{**{k: v for k, v in x.items() if k not in ("stamp", "listed")}, "account": f["account"]}
+            listed += [{**{k: v for k, v in x.items() if k not in ("stamp", "listed")}, "account": f["account"],
+                        **({"look": f["folder"], "stamp": str(x.get("stamp") or "")} if x.get("look") else {})}
                        for x in all_ if x.get("listed")]
             if key not in cursors and not f.get("existing"):
                 cursors[key] = {x["id"]: x.get("stamp") for x in there}     # it starts now: only what comes later
@@ -815,9 +839,11 @@ def forwards_a_day(f: dict) -> int:
 
 
 def build_inputs(cid: str, defn: dict, base: str, *, vault: str | None, slack_dir: str, slack: Slack | None = None,
-                 now: dt.datetime | None = None, gmail: Gmail | None = None, files: Files | None = None) -> str:
+                 now: dt.datetime | None = None, gmail: Gmail | None = None, files: Files | None = None,
+                 model=None) -> str:
     """connectors/<id>/in/, written fresh for this run from the description's inputs. Returns a note for the run's
-    result when something was left for the next run ('' when all of it was read)."""
+    result when something was left for the next run ('' when all of it was read). `model` looks at photos and videos
+    (addon_look.Claude)."""
     now = now or dt.datetime.now(dt.timezone.utc)
     d = os.path.join(base, "in")
     fresh_dir(d)
@@ -871,9 +897,12 @@ def build_inputs(cid: str, defn: dict, base: str, *, vault: str | None, slack_di
     folders = [e["files"] for e in defn["addon"].get("inputs", []) if "files" in e]
     if folders:
         cursors = files_cursors(base)
-        got, said = (files or Files()).read(folders, d, cursors)
+        reader = files or Files()
+        got, said = reader.read(folders, d, cursors)
+        import addon_look  # noqa: PLC0415
+        saw = addon_look.look(base, got, files=reader, model=model, on=lambda: os.path.isfile(os.path.join(base, "on")))
         put_json(d, "files.json", got)
-        note = f"{note} {said}".strip()
+        note = " ".join(filter(None, (note, said, saw)))
         from connectors.engine import out as engine_out  # noqa: PLC0415
         engine_out.write_json(Path(base) / "trusted" / "files-cursors.next.json", cursors)
     return note

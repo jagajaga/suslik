@@ -3,14 +3,18 @@
 """One Google Drive folder for the owner's add-ons (docs/modules/connectors.md "Add-ons"): what the google-actions
 service does for Suslik's trusted add-on side, and for nobody else (sidecar.py, like addonmail.py). Read-only. Stdlib only.
 
-    POST /addon/files/list  {account, folder, match: [globs], list?: [globs]}
+    POST /addon/files/list  {account, folder, match: [globs], list?: [globs], look?: [globs]}
                             every file in the folder and the folders in it whose path matches (all of them without
                             `match`): {files: [{id, path, name, mimeType, size, modified, stamp}]}. `stamp` changes when
                             the file's content does. A file whose path one of `list` matches is there too, with
-                            `listed: true`: the add-on gets its name only, and its bytes are never asked for.
+                            `listed: true`: the add-on gets its name only, and its bytes are never asked for. A listed
+                            photo or video one of `look` matches has `look: true` as well (scripts/addon_look.py).
     POST /addon/files/get   {account, folder, id}
                             that file's bytes, only when it is inside the folder. A Google Doc comes as text, a Sheet
                             (its first tab) as CSV.
+    POST /addon/files/picture {account, folder, id}
+                            a small picture of that photo or video (one moment of a video), Google's own, only when it
+                            is inside the folder.
     POST /media             {account, id, size}
                             a photo or video of the Drive for a widget the assistant made (suslik/src/widget-media.js):
                             Google's own JPEG of it at `size` pixels, or with size 0 a video's bytes.
@@ -82,11 +86,11 @@ def _meta(fid: str, tok: str, get) -> dict:
 
 
 def list_files(payload, *, get=None, token=None) -> dict:
-    p = _fields(payload, ("account", "folder", "match", "list"))
-    match, only = p.get("match") or [], p.get("list") or []
-    for globs in (match, only):
+    p = _fields(payload, ("account", "folder", "match", "list", "look"))
+    match, only, look = p.get("match") or [], p.get("list") or [], p.get("look") or []
+    for globs in (match, only, look):
         if not isinstance(globs, list) or len(globs) > 20 or not all(isinstance(m, str) and 0 < len(m) <= 200 for m in globs):
-            gactions.fail("match and list are lists of up to 20 paths such as **/*.json")
+            gactions.fail("match, list and look are lists of up to 20 paths such as **/*.json")
     wanted = [*match, *only] if match else []       # without match, every file there
     get = get or gactions.api_get
     tok = (token or gactions.drive_token)(p["account"])
@@ -129,7 +133,9 @@ def list_files(payload, *, get=None, token=None) -> dict:
                         files.append({"id": fid, "path": path, "name": path.rsplit("/", 1)[-1], "mimeType": mime,
                                       "size": int(f.get("size") or 0), "modified": str(f.get("modifiedTime") or ""),
                                       "stamp": str(f.get("md5Checksum") or f.get("modifiedTime") or ""),
-                                      **({"listed": True} if listed else {})})
+                                      **({"listed": True} if listed else {}),
+                                      **({"look": True} if listed and look and seen_by_eye(mime) and matches(path, look)
+                                         else {})})
                 if len(files) > FILES_MAX or len(seen) > FOLDERS_MAX:
                     gactions.fail("this folder has too many files for an add-on: name fewer of them (match)")
                 page = got.get("nextPageToken") or ""
@@ -192,11 +198,50 @@ def get_file(payload, *, get=None, token=None, open_url=None) -> Download:
 
 THUMB_MAX = 12 * 1024 * 1024
 THUMB_PX = 2048
+LOOK_PX = 1024                  # words in a photo can be read at this size; a larger picture costs more
+
+
+def seen_by_eye(mime: str) -> bool:
+    return mime.split("/")[0] in ("image", "video")
+
+
+def _shown(fid: str, tok: str, get) -> tuple[dict, str, int]:
+    """(what Drive says of that photo or video, its type, its size)."""
+    meta = get(f"{gactions.DRIVE_API}/files/{fid}?fields=id,mimeType,size,trashed,parents,thumbnailLink&supportsAllDrives=true", tok)
+    mime = str(meta.get("mimeType") or "")
+    if meta.get("trashed") or not seen_by_eye(mime):
+        gactions.fail("refused: that file is not a photo or a video")
+    return meta, mime, int(meta.get("size") or 0)
+
+
+def _picture(meta: dict, px: int, tok: str, open_url, original: str = "") -> Download:
+    """Google's own picture of it, `px` pixels at its longer side."""
+    import io
+    link = str(meta.get("thumbnailLink") or "")
+    at = urllib.parse.urlsplit(link)
+    if at.scheme != "https" or not (at.hostname or "").endswith(".googleusercontent.com"):
+        gactions.fail("Google Drive has no picture of that file yet")
+    with open_url(f"{link.rsplit('=', 1)[0]}=s{px}", tok) as r:
+        data = r.read(THUMB_MAX + 1)
+    # a transparent picture comes as PNG: the apps take that too
+    mime = next((m for head, m in ((b"\xff\xd8", "image/jpeg"), (b"\x89PNG", "image/png")) if data.startswith(head)), None)
+    if len(data) > THUMB_MAX or not mime:
+        gactions.fail("Google Drive gave no usable picture of that file")
+    return Download(io.BytesIO(data), len(data), mime, original)
+
+
+def get_picture(payload, *, get=None, token=None, open_url=None) -> Download:
+    p = _fields(payload, ("account", "folder", "id"))
+    get = get or gactions.api_get
+    tok = (token or gactions.drive_token)(p["account"])
+    meta, _, _ = _shown(p["id"], tok, get)
+    if not _inside(meta, p["account"], p["folder"], tok, get):
+        gactions.fail("refused: that file is not in the folder the add-on reads")
+    return _picture(meta, LOOK_PX, tok, open_url or _open)
 
 
 def get_media(payload, *, get=None, token=None, open_url=None) -> Download:
     """One photo or video as a phone shows it at once. `original` tells what the file itself is: "<type> <bytes>"."""
-    import io
     p = _fields(payload, ("account", "id", "size"))
     size = p.get("size")
     if type(size) is not int or not 0 <= size <= THUMB_PX:
@@ -204,26 +249,13 @@ def get_media(payload, *, get=None, token=None, open_url=None) -> Download:
     get = get or gactions.api_get
     open_url = open_url or _open
     tok = (token or gactions.drive_token)(p["account"])
-    meta = get(f"{gactions.DRIVE_API}/files/{p['id']}?fields=id,mimeType,size,trashed,thumbnailLink&supportsAllDrives=true", tok)
-    mime, total = str(meta.get("mimeType") or ""), int(meta.get("size") or 0)
-    if meta.get("trashed") or mime.split("/")[0] not in ("image", "video"):
-        gactions.fail("refused: that file is not a photo or a video")
+    meta, mime, total = _shown(p["id"], tok, get)
     if not size:
         if not mime.startswith("video/"):
             gactions.fail("refused: a photo is given as a picture of some size")
         return Download(open_url(f"{gactions.DRIVE_API}/files/{p['id']}?alt=media&supportsAllDrives=true", tok), total, mime)
-    link = str(meta.get("thumbnailLink") or "")
-    at = urllib.parse.urlsplit(link)
-    if at.scheme != "https" or not (at.hostname or "").endswith(".googleusercontent.com"):
-        gactions.fail("Google Drive has no picture of that file yet")
-    with open_url(f"{link.rsplit('=', 1)[0]}=s{size}", tok) as r:
-        data = r.read(THUMB_MAX + 1)
-    if len(data) > THUMB_MAX or not data.startswith(b"\xff\xd8"):
-        # a transparent picture comes as PNG: the apps take that too
-        if len(data) > THUMB_MAX or not data.startswith(b"\x89PNG"):
-            gactions.fail("Google Drive gave no usable picture of that file")
-        return Download(io.BytesIO(data), len(data), "image/png", f"{mime} {total}")
-    return Download(io.BytesIO(data), len(data), "image/jpeg", f"{mime} {total}")
+    return _picture(meta, size, tok, open_url, f"{mime} {total}")
 
 
-OPERATIONS = {"/addon/files/list": list_files, "/addon/files/get": get_file, "/media": get_media}
+OPERATIONS = {"/addon/files/list": list_files, "/addon/files/get": get_file, "/addon/files/picture": get_picture,
+              "/media": get_media}

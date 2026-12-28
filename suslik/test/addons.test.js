@@ -54,9 +54,10 @@ test('a proposal carries the add-on\'s files; other names, too much, or files fo
 
 test('the assistant\'s proposal sends the files, and its state says how the add-on\'s own tests went', async () => {
   const proof = { state: 'failed', tests: { passed: 4, failed: 1, failure: 'test_x failed: AssertionError: no' }, dryRun: {} };
+  const sheet = { proof };
   const c = client({
     'POST /v1/connectors/proposals': { id: 'p0123456789abcdef', digest: DIGEST, proof: 'checking' },
-    'GET /v1/connectors/proposals/p0123456789abcdef': { id: 'p0123456789abcdef', digest: DIGEST, title: 'Slack text backup', addon: { proof } },
+    'GET /v1/connectors/proposals/p0123456789abcdef': { id: 'p0123456789abcdef', digest: DIGEST, title: 'Slack text backup', addon: sheet },
   });
   const cx = new Connectors({ client: c });
   const got = await cx.propose({ definition: SLACK, files: FILES }, 'assistant');
@@ -66,6 +67,8 @@ test('the assistant\'s proposal sends the files, and its state says how the add-
   proof.state = 'passed';
   proof.tests.failed = 0;
   assert.equal((await cx.proposalState('p0123456789abcdef')).state, 'waiting');
+  sheet.warning = 'It cannot look at any photo or video for now: no subscription.';
+  assert.equal((await cx.proposalState('p0123456789abcdef')).warning, sheet.warning);
   proof.state = 'checking';
   assert.equal((await cx.proposalState('p0123456789abcdef')).state, 'checking');
 });

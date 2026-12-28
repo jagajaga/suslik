@@ -736,6 +736,8 @@ def _addon_rules(d: dict, out: list[str]) -> None:
     folders = [(e["files"]["account"], e["files"]["folder"]) for e in a.get("inputs", []) if "files" in e]
     if len(set(folders)) != len(folders):
         out.append("addon.inputs reads the same files folder twice: name each folder once.")
+    if any("look" in e["files"] and "list" not in e["files"] for e in a.get("inputs", []) if "files" in e):
+        out.append("addon.inputs files.look needs list: it looks at photos and videos the add-on gets the names of.")
     for e in a.get("outputs", []):
         if "mailForward" in e and e["mailForward"]["account"] not in mail:
             out.append("addon.outputs mailForward forwards mail of an account its gmail input does not read: it may "

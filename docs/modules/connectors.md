@@ -105,7 +105,8 @@ Three parts, and only one of them is the add-on's own code:
   that folder. At most 2,000 files, 2 GB and 10 minutes a run, the rest next run; a file over `maxFileMB` (500) is left
   out and the run says so; the server's disk always keeps 3 GB free. The copies are deleted when the run ends. `list`
   names files it gets only the id, path, name, type, size and time of (photos, say): all of them in every run, never a
-  copy, so a note can show one as `drive:<account>/<id>`. `again` is a whole number the assistant raises when a new
+  copy, so a note can show one as `drive:<account>/<id>`. `look` names the photos and videos among them whose content it
+  gets in words ("What is in the photos", below). `again` is a whole number the assistant raises when a new
   version needs what was read already: when it differs from the one of the last good run, the whole folder is read from
   the start once (a failed run does not use it up), and the Update sheet says so.
 - **The step** is its `addon.py`, one function `run` of Python of at most 32 KB, run by the engine
@@ -128,6 +129,33 @@ Three parts, and only one of them is the add-on's own code:
   so even a crash never sends one twice), at most `perDay` (default 50) a day. With more waiting past that, Suslik
   pauses the add-on and puts a notice in your Inbox; the emails left come when you turn it on again. Each forward is
   logged (when, which email id). Sending must be on (`GOOGLE_ACTIONS_SEND=on`).
+
+**What is in the photos.** With `"look": ["**/*.jpg", "**/*.mp4"]` beside `list`, Suslik (`scripts/addon_look.py`) looks at
+each of those photos and videos **once** and gives the add-on a description of one or two sentences with the file's name
+(`seen`); the add-on writes it into its notes, where search finds it. The add-on stays sealed and gets only the text.
+
+- What is sent: Google's own small picture of the file (1,024 pixels; of a video one moment, so what happens in the rest of
+  it is not known), without its name, to Claude. The approval sheet says so, and an update that adds `look` too.
+- Who pays: your Claude subscription, under the same weekly cap as all background work
+  (`SUBSCRIPTION_FEEDER_SHARE_7D`, or your cap in Memory), and never an API key. It needs
+  `GRAPH_LLM_PROVIDER=claude-subscription`; without it nothing is sent, and the sheet, the assistant and the run's result
+  say why. About 600 photos took 1% of a week.
+- How many: at most 200 files and five minutes a run (other connectors wait meanwhile), newest first, the rest in the next
+  runs; the run's result says how many wait. A run never fails because looking did. A file that could not be looked at is
+  tried in three runs, then left until its content changes.
+- What is kept: `connectors/<id>/trusted/seen.json`, saved after every request. It outlives updates, `again` and a rollback
+  and goes away with the add-on. The same bytes under another name or in a newer export are not looked at again.
+
+`seen.json` can be written by hand (while the add-on is paused) to bring in descriptions made elsewhere, so that they are
+not paid for twice:
+
+```json
+{"files": {"<Drive file id>": {"seen": "A red car by a lake."}}}
+```
+
+The next run takes an entry without `stamp` as true for the file as it is then and adds its `stamp` (Drive's `md5Checksum`,
+or `modifiedTime` when there is none). A file that could not be looked at has `tries` and `why` instead of `seen`; take its
+entry out to have it tried again.
 
 **Before you approve.** The proposal brings `addon_test.py` and invented `samples/`. Suslik runs the tests and a trial
 of `run(ctx)` on the samples in a sandbox of its own (`connectors/proof-<proposal>/`, no network, no key, under the

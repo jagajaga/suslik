@@ -2,6 +2,7 @@
 """Add-ons that read a Google Drive folder (docs/modules/connectors.md "Add-ons"; scripts/addons.py Files,
 connectors/engine/addon.py File, openclaw/skills/google-actions/addonfiles.py): only that folder, only what is new or
 changed, whole or not at all, and no copy left behind. Over a fake Drive that answers the API's own questions."""
+import hashlib
 import io
 import json
 import os
@@ -45,7 +46,7 @@ class Drive:
 
     def put(self, fid, name, parent, data=b"{}", mime="application/json", at="2026-12-01T00:00:00Z"):
         self.files[fid] = dict(name=name, mimeType=mime, parents=[parent], data=data, modifiedTime=at,
-                               md5Checksum=str(hash(data)), size=str(len(data)))
+                               md5Checksum=hashlib.md5(data).hexdigest(), size=str(len(data)))
 
     def get(self, url, tok):
         u = urllib.parse.urlsplit(url)
@@ -68,16 +69,17 @@ class Drive:
         try:
             if path == "/addon/files/list":
                 return Answer(json.dumps(addonfiles.list_files(payload, get=self.get, token=lambda a: "tok")).encode())
-            got = addonfiles.get_file(payload, get=self.get, token=lambda a: "tok", open_url=self.open_url)
+            op = addonfiles.OPERATIONS[path]
+            got = op(payload, get=self.get, token=lambda a: "tok", open_url=self.open_url)
         except gactions.ActionError as e:
             raise addons.Refused(e.message) from None
-        return Answer(got.stream.read(), got.size)
+        return Answer(got.stream.read(), got.size, got.mime)
 
 
 class Answer(io.BytesIO):
-    def __init__(self, data, size=None):
+    def __init__(self, data, size=None, mime="application/json"):
         super().__init__(data)
-        self.headers = {"Content-Length": str(len(data) if size is None else size)}
+        self.headers = {"Content-Length": str(len(data) if size is None else size), "Content-Type": mime}
 
 
 def likes(*items):
@@ -264,7 +266,7 @@ def test_names(ctx):
     proof = parts.reg.prove(got["id"])
     assert proof["state"] == "passed", proof
     sheet = parts.reg.proposal(got["id"])["addon"]
-    assert "The names, sizes and dates of the files matching **/*.jpg in that folder, never what is in them." in sheet["reads"]
+    assert "The names, sizes and dates of the files matching **/*.jpg in that folder, never the files themselves." in sheet["reads"]
     parts.reg.approve(got["id"], got["digest"])
     assert run(parts, d["id"])["did"] == "1 files, 1 names."
     assert run(parts, d["id"])["did"] == "0 files, 1 names."               # names every time, content only when new

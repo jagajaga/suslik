@@ -579,7 +579,7 @@
                        "every": {"type": "string", "x-form": "an interval such as 30s, 30m, 6h or 1d", "pattern": "^[0-9]{1,4}[smhd]$"},
                        "after": {"type": "string", "enum": ["backup"]}
                      }},
-        "inputs": {"description": "What Suslik reads for it, each by a reader of the checkout: slack (the messages of the linked workspaces it names, by label; the add-on never gets a Slack sign-in), vault (a copy of one top-level folder of the vault, read-only), gmail (the emails that came to one linked Google account since the last run, from the senders it names or from anyone, read-only), files (the new and changed files of one folder of a storage account, read-only; Google Drive today; list: files it gets only the id, path, name, type, size and time of, all of them every run, never their content; again: another number than the last run's reads the whole folder from the start once).",
+        "inputs": {"description": "What Suslik reads for it, each by a reader of the checkout: slack (the messages of the linked workspaces it names, by label; the add-on never gets a Slack sign-in), vault (a copy of one top-level folder of the vault, read-only), gmail (the emails that came to one linked Google account since the last run, from the senders it names or from anyone, read-only), files (the new and changed files of one folder of a storage account, read-only; Google Drive today; list: files it gets only the id, path, name, type, size and time of, all of them every run, never their content; look: of those, the photos and videos Suslik looks at once each, on the owner's Claude subscription, so that the add-on also gets in words what is to be seen; again: another number than the last run's reads the whole folder from the start once).",
                    "type": "array", "maxItems": 4,
                    "items": {"type": "object", "additionalProperties": false, "maxProperties": 1,
                              "properties": {
@@ -606,6 +606,8 @@
                                            "match": {"type": "array", "minItems": 1, "maxItems": 20, "x-identifiers": true,
                                                      "items": {"type": "string", "maxLength": 200, "x-form": "a path in the folder such as **/*.json", "pattern": "^[^/\\\\][^\\\\]*$"}},
                                            "list": {"type": "array", "minItems": 1, "maxItems": 20, "x-identifiers": true,
+                                                    "items": {"type": "string", "maxLength": 200, "x-form": "a path in the folder such as **/*.jpg", "pattern": "^[^/\\\\][^\\\\]*$"}},
+                                           "look": {"type": "array", "minItems": 1, "maxItems": 20, "x-identifiers": true,
                                                     "items": {"type": "string", "maxLength": 200, "x-form": "a path in the folder such as **/*.jpg", "pattern": "^[^/\\\\][^\\\\]*$"}},
                                            "maxFileMB": {"type": "integer", "minimum": 1, "maximum": 2000},
                                            "existing": {"type": "boolean"},
