@@ -72,7 +72,6 @@ EMBED_TIMEOUT_S = 60      # its first question after a start takes longest; nobo
 RANK_K = 20                             # how fast a place in one ranking counts less (score_of)
 RECENT_SHARE, RECENT_YEARS = 0.3, 2.0   # the share of a score a fact loses with age, most of it in this many years
 UNDATED_YEARS = 6                       # a fact with no date counts as this old
-ENDED_SHARE = 0.5                       # a fact that says it is over counts this much: after those that still hold
 BM25_K1, BM25_B = 1.2, 0.75
 IMPORTANCE_LIFT = 0.05                  # a fact's score, times 1 + this a step of importance above 3 (5: +10%)
 # a stem in more than this share of his facts picks nothing worth reading ("the", "and" in any language): left out of
@@ -186,13 +185,11 @@ def graph_nearest(driver, vector: list) -> dict:
     return out
 
 
-def score_of(word_place, near_place, imp: int, since: str | None, today: dt.date, ended: str | None = None) -> float:
+def score_of(word_place, near_place, imp: int, since: str | None, today: dt.date) -> float:
     """One fact's score for one question: its places in the two rankings (None: not in it), a little more for an
-    important fact and for a recent one ("which car do you drive": this year's, not the one from 2020), and less for
-    one that is over (a question about the past still gets it, with its end date)."""
+    important fact and for a recent one ("which car do you drive": this year's, not the one from 2020)."""
     places = sum(1 / (RANK_K + p) for p in (word_place, near_place) if p is not None)
     years = max(0, (today - dt.date.fromisoformat(since)).days) / 365 if since else UNDATED_YEARS
-    places *= ENDED_SHARE if ended and ended <= today.isoformat() else 1
     return places * (1 + IMPORTANCE_LIFT * (imp - 3)) * (1 - RECENT_SHARE + RECENT_SHARE * math.exp(-years / RECENT_YEARS))
 
 
@@ -478,12 +475,8 @@ def compute_parts(rel: S.ReleaseState, C, labels: tuple, facts: dict, check: PE.
         scored.sort()
         words = {x[2]: i for i, x in enumerate(x for x in scored if x[0] < 0)}      # its place by words, then by meaning
         nearest = {k: i for i, k in enumerate(sorted((x[2] for x in scored if x[2] in close), key=close.get))}
-        scored.sort(key=lambda x: (-score_of(words.get(x[2]), nearest.get(x[2]), x[7], facts[x[2]].get("since"), today,
-                                             facts[x[2]].get("ended")), x[1], x[2]))
-        once: dict = {}                              # the same words again are the same fact: the best one is enough
-        for x in scored:
-            once.setdefault(" ".join(re.findall(r"\w+", folded[x[2]])) or x[2], x)
-        scored = list(once.values())
+        scored.sort(key=lambda x: (-score_of(words.get(x[2]), nearest.get(x[2]), x[7], facts[x[2]].get("since"), today),
+                                   x[1], x[2]))
         mine = out.setdefault(w["person"], [])
         have = {o["key"] for o in mine}
         best = picked.setdefault(w["person"], {}).setdefault(w["ask"], [])
