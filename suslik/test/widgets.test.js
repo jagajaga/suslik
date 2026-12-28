@@ -308,6 +308,8 @@ test('a widget of a run that works for long stays on screen when the run\'s work
   const env = setup();
   const { oc, bridge, store, done, cards } = env;
   const widgets = new Widgets({ store, bridge, config: bridge.config, fallbackMs: 10 });
+  assert.ok(new Widgets({ store, bridge, config: bridge.config }).fallbackMs <= 1000, 'a widget is on screen within a second');
+  bridge.widgets = widgets;
   cards.fallbackMs = 10;
   oc.connect();
   await settle();
@@ -324,6 +326,7 @@ test('a widget of a run that works for long stays on screen when the run\'s work
   const made = widgets.create({ sessionKey: key, widget: SPEC });
   const card = cards.create({ sessionKey: key, card: { kind: 'buttons', title: 'Which one?', options: [{ id: 'a', label: 'A' }] } });
   await new Promise((r) => setTimeout(r, 40));                       // the run is still working
+  assert.equal(store.db.prepare('SELECT m.hidden FROM widgets x JOIN messages m ON m.id = x.message_id WHERE x.id = ?').get(made.id)?.hidden, 0, 'shown while the answer goes on');
   bridge.ingestRow(store.chatById(chat.id), row('oc-1', note, { stopReason: 'toolUse' }));
   bridge.ingestRow(store.chatById(chat.id), row('oc-2', 'Here they are.'));
   oc.push('chat', { runId: 'q1', sessionKey: key, state: 'final', message: { role: 'assistant', content: [{ type: 'text', text: 'Here they are.' }] } });
