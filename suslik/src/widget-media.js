@@ -66,7 +66,7 @@ export class WidgetMedia {
     });
     const jobs = [...[...inline.values()].map((item) => ({ item, px: PX.inline })), ...items.filter(Boolean).map((item) => ({ item, px: PX.preview }))];
     try {
-      await each(jobs, 10, async ({ item, px }) => {
+      await each(jobs, 24, async ({ item, px }) => {
         const r = await this.read(item, px, 10_000);
         const data = Buffer.from(await r.arrayBuffer());
         const [mime = '', bytes = '0'] = String(r.headers.get('x-original') || '').split(' ');
