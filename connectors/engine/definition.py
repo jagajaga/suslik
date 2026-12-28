@@ -715,7 +715,7 @@ def _addon_rules(d: dict, out: list[str]) -> None:
     if recipe:
         if "backupCopy" not in kinds or len(kinds) != 1:
             out.append("addon.recipe backup-copy writes one backupCopy and nothing else.")
-        for key in ("inputs", "params"):
+        for key in ("inputs", "params", "packages"):
             if a.get(key):
                 out.append(f"addon.{key} has no place beside a recipe, which reads what it is made for.")
         if "after" not in s:
@@ -730,6 +730,9 @@ def _addon_rules(d: dict, out: list[str]) -> None:
     mail = {e["gmail"]["account"] for e in a.get("inputs", []) if "gmail" in e}
     if len(mail) != len([e for e in a.get("inputs", []) if "gmail" in e]):
         out.append("addon.inputs reads the same gmail account twice: name each account once.")
+    names = [p.partition("==")[0] for p in a.get("packages", [])]
+    if len(set(names)) != len(names):
+        out.append("addon.packages names a library twice.")
     folders = [(e["files"]["account"], e["files"]["folder"]) for e in a.get("inputs", []) if "files" in e]
     if len(set(folders)) != len(folders):
         out.append("addon.inputs reads the same files folder twice: name each folder once.")

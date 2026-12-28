@@ -104,11 +104,14 @@ Three parts, and only one of them is the add-on's own code:
   since the last run (with `existing`, also those already there) through the same service, which refuses any file outside
   that folder. At most 2,000 files, 2 GB and 10 minutes a run, the rest next run; a file over `maxFileMB` (500) is left
   out and the run says so; the server's disk always keeps 3 GB free. The copies are deleted when the run ends.
-- **The step** is its `addon.py`, one function `run` of standard library Python of at most 32 KB, run by the engine
+- **The step** is its `addon.py`, one function `run` of Python of at most 32 KB, run by the engine
   (`connectors/engine/addon.py`) in the same sandbox as connectors: no capabilities, 256 MB, 64 processes, read-only
   root, ten minutes. It has **no network** unless its description names hosts (`domains`), and an add-on that reads
   your data may not name any, so nothing it reads can leave. Its only key is one you paste on the approval sheet
-  (`auth` token), sent only to those hosts.
+  (`auth` token), sent only to those hosts. The libraries it imports are the ones its description lists (`packages`),
+  every one with its exact version, theirs included: the sheet shows them and an update that adds one says so. Suslik
+  (`scripts/addon_packages.py`) unpacks them from PyPI, wheels only, so none of their code runs outside the sandbox,
+  into `connectors/<id>/lib`, which the sandbox sees read-only; at most 300 MB together.
 - **Outputs** are written by Suslik: `vault` notes go under `Add-ons/<folder>/` of your vault through `owned_notes`
   (a note you edited is never replaced, nothing is ever deleted; what Obsidian would run is defused: a fenced block's
   language, `=`/`$=` inline queries, Templater tags), read from what the run left without following any link; at most

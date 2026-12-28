@@ -237,6 +237,11 @@ def _join(items: list[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
+def libraries(packages: list[str]) -> str:
+    return (f"Python {'library' if len(packages) == 1 else 'libraries'} from PyPI, other people's code: "
+            f"{_join([p.replace('==', ' ') for p in packages])}.")
+
+
 def card(defn: dict) -> dict:
     """The approval sheet's and the row's lines, from the description's structure only."""
     a = defn["addon"]
@@ -287,6 +292,8 @@ def card(defn: dict) -> dict:
         gets.append(f"One key you paste here, sent only to {_join(sorted(defn['domains']))}.")
     else:
         gets.append("No keys or passwords.")
+    if a.get("packages"):
+        gets.append(libraries(a["packages"]))
     params = [f"{k}: {v}" for k, v in (a.get("params") or {}).items()]
     return {"when": schedule_words(defn), "whenParts": schedule_parts(defn), "reads": reads, "writes": writes, "reach": reach, "gets": gets,
             "cant": ("It runs sealed off: it can't see your other data, your other add-ons and connections, the "
@@ -304,7 +311,10 @@ def changes(old: dict | None, new: dict) -> list[str]:
     out += [f"Now also writes: {x}" for x in n["writes"] if x not in o["writes"]]
     if n["reach"] != o["reach"]:
         out.append(f"Now reaches: {n['reach'][0]}")
-    if n["gets"] != o["gets"]:
+    before = set(old["addon"].get("packages", []))
+    if more := [p for p in new["addon"].get("packages", []) if p not in before]:
+        out.append(f"Now also uses: {libraries(more)}")
+    if n["gets"][0] != o["gets"][0]:
         out.append(f"Now takes: {n['gets'][0]}")
     if n["when"] != o["when"]:
         out.append(f"Now runs: {n['when']}")
