@@ -79,7 +79,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/agent-runner.js", "ASK_COMMAND"): "executable names in a shell command that keep asking the owner (not natural-language matching)",
     ("suslik/src/personal-agents.js", "card.options"): "button id and label shown to the owner",
     ("suslik/src/connector-def.js", "ADDON_NOT_WITH"): "schema field names an add-on may not have beside its addon block",
-    ("scripts/connectors_registry.py", "Registry.prove.got"): "the add-on proof report's JSON field names",
     ("scripts/connectors_run.py", "proof.result"): "the add-on proof report's JSON field names",
     ("scripts/ci-quarantine.py", "REQUIRED"): "the fields every entry of tests/quarantine.yml has (the list's schema)",
     ("scripts/ci-flakes.py", "EVIDENCE"): "the kinds of evidence a flaky-test candidate is ranked by, printed as its label (interface text)",

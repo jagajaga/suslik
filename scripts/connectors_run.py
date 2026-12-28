@@ -870,14 +870,16 @@ def _sandbox_run(cid: str, defn: dict, env: Env, line: bytes, status_path: str) 
     token = secrets.token_urlsafe(32)
     body = spec(cid, defn, run_no, paths, token=token)
     name = f"cx-run-{cid}-{run_no}"
-    container, timed_out, code, requests, state_info = None, False, None, [], {}
+    container, timed_out, code, requests, state_info, why = None, False, None, [], {}, ""
     try:
         if defn.get("domains"):                 # an add-on that names no host gets no grant at all: it reaches nothing
             control.grant(token, defn["domains"], GRANT_TTL_S)
         container = docker.create(name, body)
         timed_out, code = docker.run_to_end(container, line, time.monotonic() + TIMEOUT_S)
     except (RuntimeError, OSError) as e:
-        print(f"connectors: {cid}: {e.__class__.__name__}: the run could not be started or followed", file=sys.stderr)
+        import addons
+        why = addons.reason(e)
+        print(f"connectors: {cid}: the run could not be started or followed: {why}", file=sys.stderr)
         code = None
     finally:
         line = b""
@@ -892,7 +894,7 @@ def _sandbox_run(cid: str, defn: dict, env: Env, line: bytes, status_path: str) 
                 requests = control.log(token)
             with contextlib.suppress(OSError, RuntimeError):
                 control.revoke(token)
-    return timed_out, code, requests, state_info, container is not None
+    return timed_out, code, requests, {**state_info, **({"why": why} if why else {})}, container is not None
 
 
 def _run_locked(cid: str, reason: str, env: Env) -> RunResult:
@@ -971,12 +973,13 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
     paths = env.paths
     base = os.path.join(paths.root, cid)
     started = env.clock()
-    rec = {"at": int(started), "ok": False, "did": "", "why": "", "reason": str(reason)[:20]}
+    rec = {"at": int(started), "ok": False, "did": "", "why": "", "reason": str(reason)[:20],
+           "digest": addons.digest_in(base)}
     status_path = os.path.join(base, "out", "status.json")
-    docker = env.get_docker()
-    for leftover in docker.leftovers():
-        docker.remove(leftover)
     try:
+        docker = env.get_docker()
+        for leftover in docker.leftovers():
+            docker.remove(leftover)
         with contextlib.suppress(FileNotFoundError):
             os.unlink(os.path.join(base, "out", "addon.json"))
         note = addons.build_inputs(cid, defn, base, vault=paths.setting("VAULT_HOST_DIR"),
@@ -994,6 +997,8 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
             said = str(kept.get("result") or "")
             why = said.split(":", 1)[1].strip() if said.startswith("failed:") and not timed_out else \
                 _stopped_result(timed_out, created, state_info).split(":", 1)[1].strip()
+            if state_info.get("why"):                  # the sandbox itself, not the add-on: the assistant is told what
+                rec["error"] = state_info["why"]
             raise addons.Refused(why[:1].upper() + why[1:] + ("" if why.endswith(".") else "."))
         report = out.read_json(Path(base) / "out" / "addon.json", {})
         if not os.path.isfile(os.path.join(base, "on")):
@@ -1025,9 +1030,11 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
         addons.drop_cursors(base)
         rec["why"] = e.sentence
         result = RunResult("failed")
-    except (OSError, ValueError, RuntimeError) as e:
+    except (Exception, SystemExit) as e:                        # noqa: BLE001 - said below, whatever it was
         addons.drop_cursors(base)
         rec["why"] = f"The run stopped on an unexpected {e.__class__.__name__}."
+        rec["error"] = addons.reason(e)
+        print(f"connectors: {cid}: the run stopped on {rec['error']}", file=sys.stderr)
         result = RunResult("failed")
     finally:
         addons.drop_files(base)
@@ -1063,22 +1070,29 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
                 _packages(base, defn, env)
             except addons.Refused as e:
                 result["tests"]["failure"] = e.sentence
+                print(f"connectors: proof of {pid}: {e.sentence}", file=sys.stderr)
                 return result
             body_defn = dict(defn, domains=[])            # a proof reaches nothing
             status_path = os.path.join(base, "out", "status.json")
             docker, control = env.get_docker(), env.get_control()
             token = secrets.token_urlsafe(32)
             body = spec(cid, body_defn, int(time.time() * 1000), paths, token=token, proof=True)
-            container, timed_out, code = None, False, None
+            container, timed_out, code, state_info = None, False, None, {}
             try:
                 container = docker.create(f"cx-run-{cid}-{int(time.time() * 1000)}", body)
                 timed_out, code = docker.run_to_end(container, b"\n", time.monotonic() + TIMEOUT_S)
             finally:
                 with contextlib.suppress(OSError, RuntimeError):
+                    state_info = docker.inspect_state(container) if container else {}
+                with contextlib.suppress(OSError, RuntimeError):
                     docker.remove(container) if container else None
             got = out.read_json(Path(base) / "out" / "proof.json", {})
             if timed_out or code != 0 or not got:
-                result["tests"]["failure"] = "The tests did not finish (they took longer than ten minutes, or stopped)."
+                said = str((read_status(status_path) or {}).get("result") or "")
+                why = said if code == 1 and said.startswith("failed:") else _stopped_result(timed_out, True, state_info)
+                result["tests"]["failure"] = (f"The tests did not finish: {why.split(':', 1)[1].strip()}"
+                                              f"{'' if code is None else f' (exit code {code})'}.")
+                print(f"connectors: proof of {pid}: {result['tests']['failure']}", file=sys.stderr)
             else:
                 t, d = got.get("tests") or {}, got.get("dryRun") or {}
                 result["tests"] = {"passed": int(t.get("passed") or 0), "failed": int(t.get("failed") or 0),
@@ -1093,8 +1107,8 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
                     folder = addons.vault_folder(defn)
                     result["dryRun"]["files"] = [f"{addons.ADDONS_FOLDER}/{folder}/{p}" for p in sorted(notes)[:5]]
                     result["dryRun"]["count"] = len(notes)
-                    result["dryRun"]["sample"] = addons.defuse(next(iter(sorted(notes.items())))[1].decode("utf-8", "replace"))[:1500] \
-                        if notes else ""
+                    first = min(notes, key=lambda p: (p.lower().endswith(".json"), p), default=None)     # a note reads better than data
+                    result["dryRun"]["sample"] = addons.defuse(notes[first].decode("utf-8", "replace"))[:1500] if first else ""
                 except addons.Refused as e:
                     result["dryRun"].update(ok=False, why=e.sentence)
                 passed = result["tests"]["passed"] > 0 and not result["tests"]["failed"] and not result["tests"]["failure"]
@@ -1102,6 +1116,8 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
         finally:
             try:
                 _clean_dir_in_sandbox(cid, env)
+            except (Exception, SystemExit) as e:                # noqa: BLE001 - what the tests said stands; the next proof has its own directory
+                print(f"connectors: proof of {pid}: its directory was not emptied: {addons.reason(e)}", file=sys.stderr)
             finally:
                 shutil.rmtree(base, ignore_errors=True)
     return result

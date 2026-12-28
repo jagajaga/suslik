@@ -3,13 +3,14 @@
 """Propose an add-on to the owner, or ask how its tests and approval went.
 
 Usage:
-  addons.py propose --dir FOLDER [--note "why, in your own words"]
+  addons.py propose --dir FOLDER --chat SESSION [--note "why, in your own words"]
   addons.py status <proposal id>
-  addons.py list
+  addons.py list                 his add-ons and connectors; for an add-on its folder, last run and what that did
   addons.py pause <add-on id>     only when he asks to stop it ("stop forwarding …"): it stops at once
 
 FOLDER holds definition.json, addon.py, addon_test.py and samples/<input>.json (slack.json, vault.json, gmail.json, files.json): the
-invented data its tests and trial use. A recipe add-on (definition with addon.recipe) has only definition.json.
+invented data its tests and trial use. SESSION is this chat's session key (`session=` in the Runtime line of your
+instructions): after his approval and the first run Suslik writes there, so that you check the add-on. A recipe add-on (definition with addon.recipe) has only definition.json.
 
 A proposal changes nothing by itself: Suslik runs the add-on's tests and a trial on the samples in a sealed sandbox,
 puts "Approve the <title> add-on?" in the owner's Inbox, and nothing runs until he approves it in the app (where he
@@ -24,6 +25,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -72,11 +74,22 @@ def bundle(folder):
     return body
 
 
+def _ran(run):
+    """An add-on's last run in one line: when, and what it did or why it failed."""
+    if not run:
+        return "has not run yet"
+    at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(run.get("at") or 0))
+    if run.get("ok"):
+        return f"ran {at}: {run.get('did')}"
+    return f"failed {at}: {run.get('why')}" + (f" [{run['error']}]" if run.get("error") else "")
+
+
 def main(argv):
     p = argparse.ArgumentParser(prog="addons.py")
     sub = p.add_subparsers(dest="cmd", required=True)
     pr = sub.add_parser("propose")
     pr.add_argument("--dir", required=True)
+    pr.add_argument("--chat", required=True)
     pr.add_argument("--note")
     st = sub.add_parser("status")
     st.add_argument("id")
@@ -97,6 +110,7 @@ def main(argv):
         except OSError as e:
             print(f"⚠️ cannot read the add-on folder ({e.strerror})")
             return 2
+        body["session"] = a.chat
         if a.note:
             body["note"] = a.note
     try:
@@ -117,6 +131,8 @@ def main(argv):
                 line += f" (tests: {t.get('passed', 0)} passed, {t.get('failed', 0)} failed)"
             if out.get("why"):
                 line += f": {out['why']}"
+            if line == "approved":
+                line += f"; it {_ran(out.get('lastRun'))}"
             print(line)
         elif a.cmd == "pause":
             out = _call("POST", f"{BASE}/{a.id}/pause", {}, token)
@@ -125,7 +141,10 @@ def main(argv):
         else:
             out = _call("GET", BASE, None, token)
             for c in out if isinstance(out, list) else []:
-                print(f"{c.get('id')}\t{'on' if c.get('on') else 'off'}\t{c.get('title')}")
+                line = f"{c.get('id')}\t{'on' if c.get('on') else 'off'}\t{c.get('title')}"
+                if addon := c.get("addon"):
+                    line += f"\t{addon.get('folder') or 'no notes'}\t{_ran(addon.get('lastRun'))}"
+                print(line)
     except urllib.error.HTTPError as e:
         print("\n".join(_refusal(e)))
         return 1

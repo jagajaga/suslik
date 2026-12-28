@@ -1249,7 +1249,7 @@ SchedParts = { kind: "daily" | "weekly" | "every" | "after",
   days?: ["mon" … "sun"], minutes?: int }         // weekly: its days; every: the interval
   reads: [text], writes: [text], reach: [text], gets: [text],   // what it reads, writes where, can reach on the internet, holds (plain sentences)
   recipe: "backup-copy" | null,                   // a reviewed recipe runs it instead of code of its own
-  lastRun: { at, ok, did, why } | null,           // did: what it did ("Saved 1,240 Slack messages from 14 channels."); why: why it failed
+  lastRun: { at, ok, did, why, error?, digest? } | null,           // did: what it did ("Saved 1,240 Slack messages from 14 channels."); why: why it failed; error: the server's own error, for the assistant (the apps show why); digest: the version that ran
   lastOk: epoch | null, nextRun: epoch | null,    // nextRun: null when off, or for a recipe (it runs after the backup)
   previous: { digest } | null,                    // the version before its last update: addon.rollback's argument
   folder: "Add-ons/<folder>" | null,              // where its notes are, in the vault
@@ -1282,9 +1282,9 @@ unsigned route for them, and the assistant has none at all.
 
 | Endpoint | Body | Answer |
 |---|---|---|
-| `POST /internal/connectors/proposals` | `{ definition, transform?, files?, note? }` | `{ id, state: "waiting" }` (an add-on: `"checking"`) and an Inbox item "Approve the <title> connector?" ("… add-on?") linking `suslik://connector-proposal/<id>` (the note is shown as the assistant's own words, not as the summary); `422 { reasons }` when the definition is not accepted |
-| `GET /internal/connectors/proposals/:id` | | `{ id, state: "checking" \| "failed" \| "waiting" \| "approved" \| "rejected" \| "expired", why?, tests?: { passed, failed } }`; `checking`/`failed` (with the first failure in `why`) are an add-on's tests and trial (a proposal expires after 7 days). `approved` is told from `expired` by this server: it remembers each proposal's connector and digest, and a proposal the connector has forgotten is `approved` when that connector is installed with that digest, `rejected` when the owner rejected it here, else `expired`. At most 10 proposals an hour (429 `rate_limited`) |
-| `GET /internal/connectors` | | `[{ id, title, on, lastRun }]`: never a secret, a summary or what a connector fetched |
+| `POST /internal/connectors/proposals` | `{ definition, transform?, files?, note?, session? }` | `{ id, state: "waiting" }` (an add-on: `"checking"`) and an Inbox item "Approve the <title> connector?" ("… add-on?") linking `suslik://connector-proposal/<id>` (the note is shown as the assistant's own words, not as the summary); `422 { reasons }` when the definition is not accepted. `session`: the session key of the chat the assistant proposes an add-on from; its check after the first run goes there ("The assistant's check" below) |
+| `GET /internal/connectors/proposals/:id` | | `{ id, state: "checking" \| "failed" \| "waiting" \| "approved" \| "rejected" \| "expired", why?, tests?: { passed, failed }, lastRun? }` (`lastRun`: of an approved add-on, once this version ran); `checking`/`failed` (with the first failure in `why`) are an add-on's tests and trial (a proposal expires after 7 days). `approved` is told from `expired` by this server: it remembers each proposal's connector and digest, and a proposal the connector has forgotten is `approved` when that connector is installed with that digest, `rejected` when the owner rejected it here, else `expired`. At most 10 proposals an hour (429 `rate_limited`) |
+| `GET /internal/connectors` | | `[{ id, title, on, lastRun, addon?: { folder, lastRun } }]`: never a secret, a summary or what a connector fetched |
 | `GET /internal/connections` | | `{ connectors, signedIn: [{ title, usedFor }], offered: [{ title, blurb, on, detail, link }] }`: the list above, the connections of Settings ▸ Connections with the link that opens each in the apps, and the storage services the server itself is signed in to (its backups). Names only: never an account, a place or a key |
 | `POST /internal/connections/check` | `{ url }` (https) | `{ signIn: "yes" \| "refused" \| "token" \| "unknown", why }`: whether this MCP server lets Suslik sign in, asked before the owner is. The same check runs before an approval to add one is shown; a `refused` one is denied with a line in the chat instead of a card |
 
@@ -1295,6 +1295,12 @@ given to the app, not to the assistant.
 service; every minute this server takes them (`POST /v1/connectors/addon-messages` on the connector, once each) and puts
 each in the Inbox as "From your add-on <title>" (`kind: "addon"`, target Settings ▸ Connections). Links whose host is
 not one of the add-on's own are replaced by "[link removed]" before they get here. They never go into a chat.
+
+**The assistant's check.** The same answer (`runs`) says how each add-on's last run went and which version ran. For an
+add-on the assistant proposed here, this server then sends one message into the chat it was proposed in, as the owner's
+messages are sent, starting with "Suslik: the add-on …": once for each version, after its first good run, and at most once
+a day while its runs fail (`checkAddons` in src/connectors.js). The assistant checks the notes and answers there. The apps
+need nothing for it.
 
 ### Add your add-on (a chat that makes one)
 

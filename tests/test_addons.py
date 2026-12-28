@@ -472,11 +472,129 @@ def test_the_walk_of_out_follows_no_link(tmp_path):
 
 
 def test_paths_a_step_may_write():
-    ok = ["a.md", "Demo Team/general/2026-12-06.md", "x.txt"]
+    ok = ["a.md", "Demo Team/general/2026-12-06.md", "x.txt", "data/widget.json"]
     bad = ["/abs.md", "../up.md", "a/../b.md", ".hidden.md", "a/.h/b.md", "a.sh", "a\\b.md", "a//b.md", ".md",
            "a/b/c/d/e/f/g.md", "a:b.md"]
     assert all(engine_addon.clean_path(p) for p in ok)
     assert not any(engine_addon.clean_path(p) for p in bad)
+
+
+def writes(parts, code: str, check: str = "assert ctx.written or ctx.said") -> tuple[dict, dict]:
+    """A small add-on with that body of run(ctx), proposed and proven: (the proposal, its proof)."""
+    files = {"addon.py": f"import json\n\ndef run(ctx):\n    {code}\n",
+             "addon_test.py": f"import addon\n\ndef test_it(ctx):\n    addon.run(ctx)\n    {check}\n"}
+    got = parts.reg.propose(json.dumps(plain()), None, "assistant", files)
+    return got, parts.reg.prove(got["id"])
+
+
+def test_data_for_a_widget_is_written_as_it_is_and_owned_like_a_note(parts):
+    data = {"code": "```dataviewjs", "tag": "<%", "n": 7980}
+    got, proof = writes(parts, f"ctx.write('a.json', json.dumps({data!r})); ctx.write('b.md', 'A note.')")
+    assert proof["state"] == "passed", proof
+    assert proof["dryRun"]["sample"] == "A note."      # the sheet shows the note, not the data
+    parts.reg.approve(got["id"], got["digest"])
+    orch.run("my-thing", reason="test", env=parts.env)
+    p = parts.vault / "Add-ons" / "Things" / "a.json"
+    assert json.loads(p.read_text()) == data
+    p.write_text('{"mine": true}')
+    orch.run("my-thing", reason="test", env=parts.env)
+    assert json.loads(p.read_text()) == {"mine": True}                                # his edit stays, as with a note
+    assert "1 note you changed" in addons.runs(str(parts.root / "my-thing"))[0]["did"]
+
+
+def test_a_json_file_that_is_not_json_is_refused_on_both_sides(parts):
+    for text in ("{", "NaN", '{"a": Infinity}', "[" * 100_000):
+        assert engine_addon.broken_json("a.JSON", text) and not engine_addon.broken_json("a.md", text)
+    _, proof = writes(parts, "ctx.write('a.json', '{')")
+    assert proof["state"] == "failed" and "not JSON" in proof["tests"]["failure"]
+    with pytest.raises(addons.Refused, match="not JSON"):
+        addons.write_notes("my-thing", plain(), str(parts.root), str(parts.vault), {"a.json": b"{", "b.md": b"x"})
+    assert not (parts.vault / "Add-ons").exists()
+
+
+def test_vault_search_and_the_vault_input_take_no_json(tmp_path):
+    (tmp_path / "Notes").mkdir()
+    (tmp_path / "Notes" / "a.json").write_text("{}")
+    assert addons.read_vault(str(tmp_path), "Notes") == {}
+    assert "endsWith('.md')) continue;" in Path(ROOT, "suslik", "src", "notes.js").read_text()
+
+
+# ── why something failed ─────────────────────────────────────────────────────────────────────────
+def test_a_reason_names_what_failed_without_paths_or_keys():
+    assert addons.reason(PermissionError(13, "Permission denied", "/srv/box/state/x")) == \
+        "PermissionError: [Errno 13] Permission denied: '(a path)'"
+    assert addons.reason(RuntimeError(f"HTTP 500 with {'k9' * 20}\nat https://api.example.com/v1/x")) == \
+        "RuntimeError: HTTP 500 with … at https://api.example.com/v1/x"
+    assert addons.reason(KeyError()) == "KeyError"
+
+
+def test_a_proof_that_could_not_run_says_why_and_logs_it(parts, capsys):
+    def broken(name, body):
+        raise RuntimeError("the sandbox could not be created (500) no space left on /var/lib/docker/overlay2")
+    parts.docker.create = broken
+    _, proof = propose_and_prove(parts)
+    why = "RuntimeError: the sandbox could not be created (500) no space left on (a path)"
+    assert proof["state"] == "failed" and proof["tests"]["failure"] == f"The tests could not be run here just now: {why}"
+    assert why in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ended, state, why", [
+    ((True, None), {}, "took longer than ten minutes and was stopped."),
+    ((False, 137), {"OOMKilled": True}, "more memory than it is allowed and was stopped (exit code 137)."),
+    ((False, 2), {}, "stopped unexpectedly (exit code 2)."),
+    ((False, None), {}, "the run stopped unexpectedly."),
+])
+def test_tests_that_did_not_finish_say_what_stopped_them(parts, capsys, ended, state, why):
+    parts.docker.run_to_end = lambda *a: ended
+    parts.docker.inspect_state = lambda cid: state
+    _, proof = propose_and_prove(parts)
+    assert proof["tests"]["failure"].endswith(why) and why in capsys.readouterr().err
+
+
+def test_a_passed_proof_is_not_lost_to_a_failed_cleanup(parts, monkeypatch, capsys):
+    def broken(cid, env):
+        raise RuntimeError("the sandbox could not be created (500)")
+    monkeypatch.setattr(orch, "_clean_dir_in_sandbox", broken)
+    _, proof = propose_and_prove(parts)
+    assert proof["state"] == "passed" and "was not emptied: RuntimeError" in capsys.readouterr().err
+
+
+def test_a_proof_cut_off_by_a_restart_does_not_say_checking_for_ever(parts):
+    text, files = example("slack-backup")
+    got = parts.reg.propose(text, None, "assistant", files)
+    assert parts.reg.proposal(got["id"])["addon"]["proof"]["state"] == "checking"
+    now = parts.reg.clock()
+    parts.reg.clock = lambda: now + R.PROOF_MAX_S + 5
+    proof = parts.reg.proposal(got["id"])["addon"]["proof"]
+    assert proof["state"] == "failed" and "cut off" in proof["tests"]["failure"]
+
+
+def test_the_trial_says_the_error_and_a_run_only_its_class_and_line(parts):
+    _, proof = writes(parts, "raise ValueError('row 7 of 9')", "pass")
+    assert "test_it failed: ValueError: row 7 of 9 (addon.py line 4)" == proof["tests"]["failure"]
+    assert proof["dryRun"]["why"] == "the add-on stopped on an unexpected ValueError: row 7 of 9 (addon.py line 4)."
+    got, proof = writes(parts, "ctx.did('ok')")
+    parts.reg.approve(got["id"], got["digest"])
+    (parts.root / "my-thing" / "addon.py").write_text("def run(ctx):\n    raise ValueError('his own words')\n")
+    orch.run("my-thing", reason="test", env=parts.env)
+    assert addons.runs(str(parts.root / "my-thing"))[0]["why"] == "The add-on stopped on an unexpected ValueError (addon.py line 2)."
+
+
+@pytest.mark.parametrize("where", ["leftovers", "create"])
+def test_a_run_that_could_not_start_is_recorded_with_its_reason(parts, capsys, where):
+    cid = install(parts)
+
+    def broken(*a):
+        raise RuntimeError("the daemon at /var/run/x.sock said no")
+    monkey = getattr(parts.docker, where)
+    setattr(parts.docker, where, broken)
+    orch.run(cid, reason="test", env=parts.env)
+    setattr(parts.docker, where, monkey)
+    rec = addons.runs(str(parts.root / cid))[0]
+    assert not rec["ok"] and rec["error"] == "RuntimeError: the daemon at (a path) said no" and "(a path)" not in rec["why"]
+    assert rec["error"] in capsys.readouterr().err
+    row = next(c for c in parts.reg.view()["connectors"] if c["id"] == cid)
+    assert row["addon"]["lastRun"]["error"] == rec["error"]
 
 
 def test_obsidian_never_runs_what_a_note_holds():
@@ -635,6 +753,53 @@ def test_concurrent_proofs_take_the_run_lock(parts):
     assert [g["state"] for g in got] == ["passed", "passed"]
 
 
+# ── what the assistant knows, and what it is asked to check ──────────────────────────────────────
+@pytest.fixture
+def home(parts, tmp_path):
+    parts.paths.setting_dirs["OPENCLAW_CONFIG_DIR"] = str(tmp_path / "assistant")
+    (tmp_path / "assistant").mkdir()
+    return tmp_path / "assistant" / addons.NOTES_FILE
+
+
+def test_the_assistant_is_told_what_each_add_on_keeps_while_it_is_on(parts, home):
+    text, files = example("slack-backup")
+    d = json.loads(text)
+    d["addon"]["notes"] = "One note per channel per day. Answers: who said what in Slack, and when."
+    got = parts.reg.propose(json.dumps(d), None, "assistant", files)
+    parts.reg.prove(got["id"])
+    sheet = parts.reg.proposal(got["id"])["addon"]
+    assert "What it keeps, in the assistant's words (it is told this in every chat): \u201cOne note per channel per day. Answers: who said what in Slack, and when.\u201d" in sheet["writes"]
+    assert max(map(len, sheet["writes"])) < 300 and not home.exists()                      # nothing before his approval
+    parts.reg.approve(got["id"], got["digest"])
+    row = "- Slack text backup (my-slack-backup), folder Add-ons/Slack/ of the vault: One note per channel per day."
+    assert row in home.read_text() and home.stat().st_mode & 0o044 == 0o044
+    old = install(parts, "bank-mail")                                                      # one without the text: its blurb
+    assert f"({old}), folder Add-ons/Bank/ of the vault: {json.loads(example('bank-mail')[0])['blurb']}" in home.read_text()
+    parts.reg.set_on(d["id"], False)
+    assert "Slack" not in home.read_text()
+    parts.reg.delete(old, "keep")
+    assert not home.exists()
+
+
+def test_what_the_assistant_is_told_has_a_limit():
+    many = [{"id": f"my-{i}", "title": f"T{i}", "blurb": "b" * 200, "addon": {"outputs": [{"vault": {"folder": f"F{i}"}}]}} for i in range(90)]
+    text = addons.what_they_keep(many)
+    assert len(text) < addons.NOTES_MAX + 120 and "more: `addons.py list`" in text
+    assert addons.what_they_keep([{"id": "my-m", "title": "M", "blurb": "b", "addon": {"outputs": [{"message": {}}]}}]) == ""
+
+
+def test_the_last_run_is_told_with_the_version_that_ran(parts):
+    cid = install(parts)
+    assert parts.reg.addon_runs() == []
+    orch.run(cid, reason="test", env=parts.env)
+    got = parts.reg.addon_runs()[0]
+    assert got["run"]["digest"] == got["digest"] == parts.reg.digest_of(cid)
+    assert (got["id"], got["on"], got["folder"], got["run"]["ok"]) == (cid, True, "Add-ons/Slack", True)
+    (parts.root / cid / "addon.py").write_text("def run(ctx):\n    pass\n")
+    got = parts.reg.addon_runs()[0]
+    assert got["run"]["digest"] != got["digest"]                                           # another version, not run yet
+
+
 # ── the health monitor ───────────────────────────────────────────────────────────────────────────
 def test_the_health_monitor_names_a_failed_or_late_add_on(monkeypatch):
     import healthcheck
@@ -664,10 +829,11 @@ def test_the_health_monitor_reads_the_add_ons_that_are_on(parts, monkeypatch):
 
 
 # ── the assistant's skill ────────────────────────────────────────────────────────────────────────
-def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkeypatch):
+def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkeypatch, capsys):
     import http.server
     import importlib.util
-    seen = []
+    seen, listed = [], []
+    answer = {"id": "p0123456789abcdef", "state": "failed", "why": "test_x failed", "tests": {"passed": 2, "failed": 1}}
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
@@ -675,7 +841,7 @@ def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkey
             self._send({"id": "p0123456789abcdef", "state": "checking"})
 
         def do_GET(self):
-            self._send({"id": "p0123456789abcdef", "state": "failed", "why": "test_x failed", "tests": {"passed": 2, "failed": 1}})
+            self._send(listed if self.path == "/internal/connectors" else answer)
 
         def _send(self, body):
             data = json.dumps(body).encode()
@@ -698,11 +864,26 @@ def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkey
     skill = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(skill)
     try:
-        assert skill.main(["propose", "--dir", str(EXAMPLES / "slack-backup"), "--note", "daily Slack backup"]) == 0
+        assert skill.main(["propose", "--dir", str(EXAMPLES / "slack-backup"), "--chat", "agent:main:x", "--note", "daily Slack backup"]) == 0
         path, body, auth = seen[0]
         assert path == "/internal/connectors/proposals" and auth == "Bearer bearer-x"
         assert sorted(body["files"]) == ["addon.py", "addon_test.py", "samples/slack.json"] and body["note"] == "daily Slack backup"
+        assert body["session"] == "agent:main:x"
+        with pytest.raises(SystemExit):
+            skill.main(["propose", "--dir", str(EXAMPLES / "slack-backup")])           # never without the chat it is checked in
         assert skill.main(["status", "p0123456789abcdef"]) == 0
+        capsys.readouterr()
+        answer.clear()
+        answer.update(id="p0123456789abcdef", state="approved",
+                      lastRun={"at": 1796083200, "ok": False, "why": "The run could not be started.", "error": "OSError: no"})
+        assert skill.main(["status", "p0123456789abcdef"]) == 0
+        assert capsys.readouterr().out == "approved; it failed 2026-12-01 00:00 UTC: The run could not be started. [OSError: no]\n"
+        listed.append({"id": "my-photos", "on": True, "title": "Photos", "addon": {
+            "folder": "Add-ons/Photos", "lastRun": {"at": 1796083200, "ok": True, "did": "Saved 3 albums."}}})
+        listed.append({"id": "oura", "on": False, "title": "Oura"})
+        assert skill.main(["list"]) == 0
+        assert capsys.readouterr().out == ("my-photos\ton\tPhotos\tAdd-ons/Photos\tran 2026-12-01 00:00 UTC: Saved 3 albums.\n"
+                                           "oura\toff\tOura\n")
         assert skill.main(["status", "nope"]) == 2
     finally:
         srv.shutdown()

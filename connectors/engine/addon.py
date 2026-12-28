@@ -50,14 +50,14 @@ MAX_DEPTH = 6
 MAX_PATH = 300
 MAX_TESTS = 50
 MAX_REQUESTS = 2000
-SUFFIXES = (".md", ".txt")
+SUFFIXES = (".md", ".txt", ".json")
 _PART = re.compile(r"[^\x00-\x1f/\\:*?\"<>|]+")
 _COUNT = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
 def clean_path(path) -> str | None:
     """`path` as a relative POSIX path inside the add-on's folder, or None when it is not one: no absolute path, no
-    . or .., no hidden part, no backslash or control character, at most MAX_DEPTH parts, a .md or .txt name."""
+    . or .., no hidden part, no backslash or control character, at most MAX_DEPTH parts, a .md, .txt or .json name."""
     if not isinstance(path, str) or not path or len(path) > MAX_PATH or path.startswith("/"):
         return None
     parts = path.split("/")
@@ -70,6 +70,21 @@ def clean_path(path) -> str | None:
     if not parts[-1].lower().endswith(SUFFIXES) or len(parts[-1]) <= 3:
         return None
     return str(PurePosixPath(*parts))
+
+
+def _not_json(name: str):
+    raise ValueError(f"{name} is Python's, not JSON's")
+
+
+def broken_json(path: str, text: str) -> bool:
+    """Whether a .json file is not the JSON its reader (a widget) takes."""
+    if not path.lower().endswith(".json"):
+        return False
+    try:
+        json.loads(text, parse_constant=_not_json)          # NaN, Infinity
+    except (ValueError, RecursionError):
+        return True
+    return False
 
 
 class Context:
@@ -131,14 +146,17 @@ class Context:
 
     # -- what it asks Suslik to do
     def write(self, path: str, text: str) -> None:
-        """A note in its vault folder, at `path` relative to that folder (a.md, or Sub/Folder/b.md)."""
+        """A note in its vault folder, at `path` relative to that folder (a.md, or Sub/Folder/b.md), or a .json file
+        with data for a widget (json.dumps)."""
         if self._vault is None:
             raise Failed("the add-on wrote a note, but its description names no vault folder.")
         rel = clean_path(path)
         if rel is None:
-            raise Failed("the add-on wrote to a path that is not a plain .md or .txt name inside its folder.")
+            raise Failed("the add-on wrote to a path that is not a plain .md, .txt or .json name inside its folder.")
         if not isinstance(text, str):
             raise Failed("the add-on wrote something other than text.")
+        if broken_json(rel, text):
+            raise Failed("the add-on wrote a .json file that is not JSON.")
         size = len(text.encode("utf-8"))
         if size > MAX_FILE:
             raise Failed(f"the add-on wrote a note larger than {MAX_FILE // 1024} KB.")
@@ -272,22 +290,26 @@ def _records(f, key: str | None):
             take(",")
 
 
-def _files(items, directory: Path, defn: dict) -> list[File]:
+def _files(items, directory: Path, defn: dict) -> tuple[list[File], list[dict]]:
+    """(the files with their content, the ones it gets only the name of: the description's `list`)."""
     if not isinstance(items, list) or not all(isinstance(x, dict) and isinstance(x.get("path"), str) for x in items):
         raise Failed("the files input is not a list of files.")
     account = next(e["files"]["account"] for e in defn["addon"]["inputs"] if "files" in e)
-    got = []
+    got, listed = [], []
     for n, x in enumerate(items):
         sample = x.get("text") if isinstance(x.get("text"), str) else None
         about = {"id": str(n), "name": x["path"].rsplit("/", 1)[-1], "mimeType": "", "modified": "", "account": account,
                  "size": len((sample or "").encode("utf-8")), **{k: v for k, v in x.items() if k not in ("file", "text")}}
-        got.append(File(about, None if sample is not None else directory / str(x.get("file")), sample))
-    return got
+        if sample is None and "file" not in x:
+            listed.append(about)
+        else:
+            got.append(File(about, None if sample is not None else directory / str(x["file"]), sample))
+    return got, listed
 
 
 def load_inputs(directory: Path, defn: dict) -> dict:
     """The inputs as `run(ctx)` reads them: ctx.inputs["slack"] a list of channels, ["vault"] {path: text},
-    ["files"] a list of File, ["gmail"] a list of emails ({id, from, sender, to, cc, subject, date, at, text, attachments, account}). Each is /in/<name>.json (written by Suslik's reader, or a proof's sample); only the
+    ["files"] a list of File, ["list"] the files it gets only {id, path, name, mimeType, size, modified, account} of, ["gmail"] a list of emails ({id, from, sender, to, cc, subject, date, at, text, attachments, account}). Each is /in/<name>.json (written by Suslik's reader, or a proof's sample); only the
     inputs the description names are read."""
     names = [k for e in defn["addon"].get("inputs", []) for k in e]
     got = {}
@@ -304,7 +326,7 @@ def load_inputs(directory: Path, defn: dict) -> dict:
         if name == "gmail" and not (isinstance(got[name], list) and all(isinstance(m, dict) for m in got[name])):
             raise Failed("the gmail input is not a list of emails.")
         if name == "files":
-            got[name] = _files(got[name], directory, defn)
+            got[name], got["list"] = _files(got[name], directory, defn)
     return got
 
 
@@ -320,15 +342,17 @@ def _module(path: str, name: str):
     return module
 
 
-def step(code: str, ctx: Context) -> None:
-    """The add-on's run(ctx). What it raises other than Failed ends the run naming only the exception's class."""
+def step(code: str, ctx: Context, *, trial: bool = False) -> None:
+    """The add-on's run(ctx). What it raises other than Failed ends the run naming the exception's class and the line of
+    addon.py; its message too in the `trial` (invented data), never in a run: it could carry what it read."""
     try:
         module = _module(code, "addon")
         module.run(ctx)
     except Failed:
         raise
     except (Exception, SystemExit) as e:
-        raise Failed(f"the add-on stopped on an unexpected {type(e).__name__}.") from None
+        raise Failed(f"the add-on stopped on an unexpected {_short(e) if trial else type(e).__name__}"
+                     f"{_where_failed(e, code)}.") from None
     if not ctx.said:
         n = len(ctx.written)
         ctx.said = f"Wrote {n} note{'' if n == 1 else 's'}." if n else "Ran; nothing new."
@@ -444,7 +468,7 @@ def proof(args, defn: dict) -> dict:
     d = result["dryRun"]
     ctx = fresh()
     try:
-        step(args.addon, ctx)
+        step(args.addon, ctx, trial=True)
         refuse_secret(ctx, ("sample-key",))
         leave(Path(args.out), ctx)             # the trusted side lists the trial's notes from these files itself
         d.update(ok=True, did=ctx.said, files=sorted(ctx.written)[:5], messages=len(ctx.messages),

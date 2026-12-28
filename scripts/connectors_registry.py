@@ -79,6 +79,7 @@ MAX_CUSTOM = 20
 DEFINITION_MAX = 64 * 1024
 TRANSFORM_MAX = 16 * 1024
 SECRET_MAX = 4096
+PROOF_MAX_S = 45 * 60                            # a proof waits for a run, installs libraries and runs: past this it is not running
 RUN_WAIT_S = 30                                  # how long a delete waits for a run that is under way
 ORDER_LAST = 1_000_000                          # a catalog connector without an `order`
 PROPOSAL_RE = re.compile(r"^p[a-f0-9]{16}$")
@@ -106,6 +107,11 @@ class Refused(Exception):
     def __init__(self, status: int, code: str, message: str, **extra):
         super().__init__(message)
         self.status, self.code, self.extra = status, code, extra
+
+
+def no_proof(why: str, at: int) -> dict:
+    """The proof of a proposal whose tests did not run to an end (connectors_run.proof gives the others)."""
+    return dict(state="failed", tests=dict(passed=0, failed=0, names=[], failure=why), dryRun=dict(ok=False, why=""), at=at)
 
 
 class Stale(Refused):
@@ -1065,6 +1071,7 @@ class Registry:
         os.chmod(pub, 0o755)
         engine_out.write_json(pub / REGISTRY, doc)
         engine_out.write_json(pub / BRIEF, self.brief_lines(doc["connectors"]))
+        self.write_addon_notes()
         if self.fragments_file:
             on = {e["id"] for e in doc["extensions"] if e["on"]}
             try:
@@ -1073,6 +1080,23 @@ class Registry:
                 # Its own message: registry.json above was written, and the fragment list is what stayed stale.
                 print(f"connectors: {Path(self.fragments_file).name} was not written "
                       f"({e.__class__.__name__}: {e.strerror or e})", file=sys.stderr)
+
+    def write_addon_notes(self) -> None:
+        """<the assistant's home>/addon-notes.md: what each add-on that is on keeps (addons.what_they_keep), in the
+        prompt of every turn (openclaw/hooks/addon-notes). Written only when it changes; gone when there is none."""
+        home = self.env.paths.setting("OPENCLAW_CONFIG_DIR")
+        if not home or not os.path.isdir(home):
+            return
+        path = Path(home) / addons.NOTES_FILE
+        text = addons.what_they_keep([d for d in self.custom() if addons.is_addon(d) and self.is_on(d["id"])])
+        try:
+            have = path.read_text(encoding="utf-8") if path.exists() else ""
+            if text and text != have:
+                engine_out.write_text(path, text)
+            elif have and not text:
+                path.unlink()
+        except (OSError, ValueError) as e:
+            print(f"connectors: {addons.NOTES_FILE} was not written ({e.__class__.__name__})", file=sys.stderr)
 
     def _write_fragments(self, paths: list[str]) -> None:
         """state/extensions.compose.yml, rewritten only when it changes (atomically: scripts/stack may read it now)."""
@@ -1238,11 +1262,10 @@ class Registry:
         defn = definition.load(p["definition"], custom=True)
         try:
             got = orch.proof(pid, defn, p.get("files") or {}, env=self.env)
-        except Exception as e:                                      # noqa: BLE001 - the class only
-            print(f"connectors: proof of {pid} stopped on {e.__class__.__name__}", file=sys.stderr)
-            got = {"state": "failed", "tests": {"passed": 0, "failed": 0, "names": [],
-                                                "failure": "The tests could not be run here just now."},
-                   "dryRun": {"ok": False, "why": ""}, "at": int(self.clock())}
+        except (Exception, SystemExit) as e:                        # noqa: BLE001 - said below, whatever it was
+            why = addons.reason(e)
+            print(f"connectors: proof of {pid} stopped on {why}", file=sys.stderr)
+            got = no_proof(f"The tests could not be run here just now: {why}"[:400], int(self.clock()))
         got["digest"] = p["digest"]
         with self.lock:
             try:
@@ -1302,10 +1325,12 @@ class Registry:
         proof = p.get("proof") or None
         if proof and proof.get("digest") != p["digest"]:
             proof = {"state": "checking"}
+        elif proof and proof.get("state") == "checking" and self.clock() - int(proof.get("at") or 0) > PROOF_MAX_S:
+            proof = no_proof("The tests were cut off (the service restarted while they ran): propose it again.", proof["at"])
         old_code = None
         if old is not None:
             old_code = addons.read_files(self.base(defn["id"])).get("addon.py")
-        return {**addons.card(defn), "changes": addons.changes(old, defn), "proof": proof,
+        return {**addons.card(defn), "changes": addons.changes(old, defn, self.base(defn["id"])), "proof": proof,
                 "code": files.get("addon.py"), "tests": files.get("addon_test.py"), "previousCode": old_code,
                 "samples": {k[len("samples/"):]: v for k, v in files.items() if k.startswith("samples/")}}
 
@@ -1407,6 +1432,18 @@ class Registry:
                     self.env.get_vault().forget(cid, "token")
             self.refresh()
 
+    def addon_runs(self) -> list[dict]:
+        """The last run of each of his add-ons with code of its own, with the digest of the version that ran, for the
+        gateway: it asks the assistant to check a new version's first run, and a failed one."""
+        got = []
+        for d in self.custom():
+            base = self.base(d["id"])
+            if addons.is_addon(d) and not addons.recipe_of(d) and (last := addons.runs(base)[:1]):
+                got.append({"id": d["id"], "title": d["title"], "on": self.is_on(d["id"]), "digest": addons.digest_in(base),
+                            "folder": addons.view(d, base, on=False)["folder"],
+                            "run": last[0]})
+        return got
+
     def addon_messages(self) -> list[dict]:
         """The add-ons' queued messages, handed over once (the gateway shows them as Inbox items)."""
         return addons.take_messages(str(self.root))
@@ -1456,8 +1493,8 @@ class Registry:
                 out = (action_outcome.done(count, "item", since=since, at=self.clock())
                        if state == "ok" else
                        action_outcome.failed(self.RUN_FAILED.get(state, self.RUN_FAILED["failed"]), since=since, at=self.clock()))
-            except Exception as e:                                  # noqa: BLE001 - the class only
-                print(f"connectors: {cid}: first run failed with {e.__class__.__name__}", file=sys.stderr)
+            except Exception as e:                                  # noqa: BLE001
+                print(f"connectors: {cid}: first run failed with {addons.reason(e)}", file=sys.stderr)
                 out = action_outcome.failed(self.RUN_FAILED["error"], since=since, at=self.clock())
             with self.lock:
                 self.started[cid] = out

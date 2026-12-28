@@ -143,7 +143,7 @@ if (connectClient.enabled) setInterval(() => connect.checkSignins().catch((e) =>
 const appReleases = createAppReleases({ config, log, channel: async () => (connectClient.enabled
   ? (await connectClient.call('GET', '/v1/updates/channel'))?.channel : 'stable') });
 appReleases.start();
-const connectors = new Connectors({ client: connectClient, callback: oauthCallback(config.publicOrigin, config.basePath), dataDir: config.dataDir, log, notify: (userId, body) => notify(userId, body) });
+const connectors = new Connectors({ client: connectClient, bridge, cards, callback: oauthCallback(config.publicOrigin, config.basePath), dataDir: config.dataDir, log, notify: (userId, body) => notify(userId, body) });
 // The owner's add-ons' messages (scripts/addons.py outbox): each an Inbox item of its own, never a chat the assistant reads.
 if (connectClient.enabled) setInterval(() => connectors.deliverAddonMessages().catch((e) => log(`connectors: add-on messages: ${e.message}`)), 60_000).unref();
 const localPanel = !config.secretsPanel.url && connectClient.enabled;

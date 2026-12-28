@@ -194,6 +194,17 @@ def test_update_keeps_an_mcp_servers_own_keys_and_its_hidden_tools():
     assert existing["mcp"]["servers"]["jobs-board"] == dict(BOARD, connectionTimeoutMs=10000, requestTimeoutMs=200000)
 
 
+def test_update_switches_suslik_s_own_hook_on_once_and_leaves_his_choice():
+    get, get_list = _settings({})
+    cfg = oc.render(get, get_list, ext=EMPTY)
+    old = _template()
+    old["hooks"] = {"internal": {"entries": {"meeting-discuss-context": {"enabled": True}}}}
+    assert "hooks.internal.entries.addon-notes" in oc.update(old, cfg, get_list, ext=EMPTY)
+    assert old["hooks"]["internal"]["entries"] == {"meeting-discuss-context": {"enabled": True}, "addon-notes": {"enabled": True}}
+    old["hooks"]["internal"]["entries"]["addon-notes"]["enabled"] = False
+    assert oc.update(old, cfg, get_list, ext=EMPTY) == []
+
+
 def test_update_of_a_hand_edited_file_changes_nothing(tmp_path, monkeypatch):
     """The whole --update, as the server runs it, on the invented home: what was added by hand survives and the file
     is not even rewritten."""

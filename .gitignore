@@ -11,6 +11,7 @@ openclaw/identity/
 openclaw/devices/
 openclaw/telegram/
 openclaw/exec-approvals.json
+openclaw/addon-notes.md
 openclaw/update-check.json
 openclaw/agents/*/sessions/
 

@@ -1,0 +1,37 @@
+{
+  "id": "my-photo-index",
+  "version": 2,
+  "title": "Photo index",
+  "blurb": "What is in the photo export, one note per album.",
+  "addon": {
+    "schedule": {
+      "at": "06:00"
+    },
+    "inputs": [
+      {
+        "files": {
+          "from": "google-drive",
+          "account": "personal",
+          "folder": "EXAMPLE_folder_id_0001",
+          "match": [
+            "**/*.json"
+          ],
+          "list": [
+            "**/*.jpg",
+            "**/*.mp4"
+          ],
+          "existing": true,
+          "again": 2
+        }
+      }
+    ],
+    "outputs": [
+      {
+        "vault": {
+          "folder": "Photo index"
+        }
+      }
+    ],
+    "notes": "One note per album with its photos, captions and dates. Answers: which albums he has, what a photo shows, when it was taken."
+  }
+}

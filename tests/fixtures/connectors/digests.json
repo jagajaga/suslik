@@ -33,5 +33,11 @@
       },
       "digest": "626c343d0ab707ed000eeffd2d35c1af1e7c4d1bf664c4ec4ee22309d6256c59"
     }
+  ],
+  "my-photo-index.json": [
+    {
+      "transform": null,
+      "digest": "3b9632cf06e2729cb0cffb2440dd156112874e8096a33dadf225c5482a5147ab"
+    }
   ]
 }
