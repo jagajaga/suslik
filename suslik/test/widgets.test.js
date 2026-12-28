@@ -303,3 +303,33 @@ test('gallery travels as native metadata and stays out of the web sandbox and pu
   assert.throws(() => normalizeWidget({ ...SPEC, media: [{ type: 'image', url: 'file:///local' }] }));
   assert.throws(() => normalizeWidget({ ...SPEC, media, html: '<video src="https://media.example.com/movie.mp4"></video>' }));
 });
+
+test('a widget of a run that works for long stays on screen when the run\'s working note is hidden', async () => {
+  const env = setup();
+  const { oc, bridge, store, done, cards } = env;
+  const widgets = new Widgets({ store, bridge, config: bridge.config, fallbackMs: 10 });
+  cards.fallbackMs = 10;
+  oc.connect();
+  await settle();
+  const chat = await bridge.createChat('');
+  await bridge.sendText(chat.id, { clientId: 'q1', text: 'Show my top stories' });
+  const key = store.chatById(chat.id).session_key;
+  oc.push('chat', { runId: 'q1', sessionKey: key, state: 'status' });
+  const note = 'I will look at the log next.';
+  const row = (id, text, more = {}) => ({ role: 'assistant', timestamp: Date.now() + 5000, __openclaw: { id, runId: 'q1' }, ...more,
+    content: [{ type: 'text', text }, ...(more.stopReason ? [{ type: 'toolCall', id: 't1', name: 'exec', arguments: {} }] : [])] });
+  oc.push('chat', { runId: 'q1', sessionKey: key, state: 'delta', deltaText: note, message: { role: 'assistant', content: [{ type: 'text', text: note }] } });
+  await done();
+  store.db.prepare("UPDATE messages SET streaming = 0 WHERE chat_id = ? AND role = 'assistant'").run(chat.id);
+  const made = widgets.create({ sessionKey: key, widget: SPEC });
+  const card = cards.create({ sessionKey: key, card: { kind: 'buttons', title: 'Which one?', options: [{ id: 'a', label: 'A' }] } });
+  await new Promise((r) => setTimeout(r, 40));                       // the run is still working
+  bridge.ingestRow(store.chatById(chat.id), row('oc-1', note, { stopReason: 'toolUse' }));
+  bridge.ingestRow(store.chatById(chat.id), row('oc-2', 'Here they are.'));
+  oc.push('chat', { runId: 'q1', sessionKey: key, state: 'final', message: { role: 'assistant', content: [{ type: 'text', text: 'Here they are.' }] } });
+  await done();
+  const shown = (table, id) => store.db.prepare(`SELECT m.hidden FROM ${table} x JOIN messages m ON m.id = x.message_id WHERE x.id = ?`).get(id)?.hidden;
+  assert.equal(store.db.prepare('SELECT hidden FROM messages WHERE chat_id = ? AND text = ?').get(chat.id, note)?.hidden, 1, 'the note is off the chat');
+  assert.equal(shown('widgets', made.id), 0);
+  assert.equal(shown('cards', card.id), 0);
+});

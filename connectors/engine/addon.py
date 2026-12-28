@@ -414,12 +414,12 @@ def proof(args, defn: dict) -> dict:
     """Its tests, each with a fresh context over the samples, then a dry run of run(ctx) on the samples. Nothing
     reaches the internet (no grant, no client) and nothing is written but /out/proof.json."""
     samples = Path(args.inputs)
-    state = Path(args.state)
     result = {"tests": {"passed": 0, "failed": 0, "names": [], "failure": ""},
               "dryRun": {"ok": False, "did": "", "files": [], "messages": 0, "why": ""}}
     t = result["tests"]
 
     def fresh() -> Context:
+        state = Path(tempfile.mkdtemp())           # its own: what one test keeps is not there for the next, or the trial
         return Context(defn, load_inputs(samples, defn), state, secret={"token": "sample-key"}, client=None)
 
     sys.stdin = io.StringIO("")

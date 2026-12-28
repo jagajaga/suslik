@@ -596,11 +596,14 @@ export class Cards {
       clearTimeout(this.timers.get(c.id));
       this.timers.delete(c.id);
       const run = c.run_id || runId;
-      let target = run ? this.db.prepare(`SELECT * FROM messages WHERE chat_id = ? AND role = 'assistant' AND run_id = ? AND hidden = 0 AND streaming = 0
+      // Shown while its run still works: a message of its own. What the run has said so far may be a working note, hidden
+      // once its transcript row comes, and the card with it.
+      const working = !!run && this.bridge.runs?.has(run);
+      let target = run && !working ? this.db.prepare(`SELECT * FROM messages WHERE chat_id = ? AND role = 'assistant' AND run_id = ? AND hidden = 0 AND streaming = 0
         AND (card IS NULL OR card = '') ORDER BY id DESC LIMIT 1`).get(chatId, run) : null;
       if (!target) {
         const spec = JSON.parse(c.spec);
-        target = this.store.addMessage(chatId, { role: 'assistant', text: spec.title, runId: run });
+        target = this.store.addMessage(chatId, { role: 'assistant', text: spec.title, runId: working ? null : run });
       }
       this.db.prepare('UPDATE cards SET message_id = ? WHERE id = ?').run(target.id, c.id);
       this.refresh(c.id);

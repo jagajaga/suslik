@@ -189,9 +189,12 @@ export class Widgets {
       clearTimeout(this.timers.get(w.id));
       this.timers.delete(w.id);
       const run = w.run_id || runId;
-      let target = run ? this.db.prepare(`SELECT * FROM messages WHERE chat_id = ? AND role = 'assistant' AND run_id = ? AND hidden = 0 AND streaming = 0
+      // Shown while its run still works: a message of its own. What the run has said so far may be a working note, hidden
+      // once its transcript row comes, and the widget with it.
+      const working = !!run && this.bridge.runs?.has(run);
+      let target = run && !working ? this.db.prepare(`SELECT * FROM messages WHERE chat_id = ? AND role = 'assistant' AND run_id = ? AND hidden = 0 AND streaming = 0
         AND (card IS NULL OR card = '') AND (widget IS NULL OR widget = '') ORDER BY id DESC LIMIT 1`).get(chatId, run) : null;
-      if (!target) target = this.store.addMessage(chatId, { role: 'assistant', text: w.title, runId: run });
+      if (!target) target = this.store.addMessage(chatId, { role: 'assistant', text: w.title, runId: working ? null : run });
       this.db.prepare('UPDATE widgets SET message_id = ? WHERE id = ?').run(target.id, w.id);
       const msg = this.store.updateMessage(chatId, target.id, { widget: JSON.stringify(widgetView(w)) });
       if (msg) this.bridge.emitMessage(msg);
