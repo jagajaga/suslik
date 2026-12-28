@@ -35,7 +35,7 @@ VERBS = {
     "module.switch": ["name", "state"], "module.rollback": ["name"],
     "module.settings": ["name", "container", "field", "value"], "module.build": ["name"], "module.update": ["candidate"],
 }
-OPTIONS = {"logs": ["since", "lines"], "code.propose": ["title", "summary", "patch-file", "file"],
+OPTIONS = {"logs": ["since", "lines"], "login": ["account"], "logins.sites": ["site"], "code.propose": ["title", "summary", "patch-file", "file"],
            "purchase.confirm": ["origin", "selector", "button-text", "what", "when", "amount", "currency"],
            "pay.summary": ["origin", "merchant", "items", "delivery", "amount", "currency", "button-text"],
            "pay.settings": ["per-payment", "monthly", "enabled"],
@@ -104,7 +104,7 @@ def parse(argv):
         wait = max(wait, 900.0)
     if verb == "module.diagnose":
         wait = max(wait, 120.0)                  # the host reads every container, its log and its own check                  # the host runs the tests before it answers
-    if verb in ("login", "purchase.confirm", "pay.summary", "pay.check"):
+    if verb in ("logins.sites", "login", "purchase.confirm", "pay.summary", "pay.check"):
         wait = max(wait, 120.0)
     if verb in ("openclaw.update", "openclaw.update.status"):
         wait = max(wait, 120.0)                  # the host asks the gateway and GitHub before it answers

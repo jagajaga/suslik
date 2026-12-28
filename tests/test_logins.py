@@ -262,13 +262,66 @@ def test_a_login_needs_an_open_tab_on_that_origin(lenv):
     assert r["state"] == "failed" and "no tab" in r["message"]
 
 
-def test_two_logins_for_one_site_are_refused(lenv):
-    path = os.path.join(lenv.vault_dir, "fake-vault.json")
+def vault(o, change):
+    path = os.path.join(o.vault_dir, "fake-vault.json")
     v = json.load(open(path))
-    v["items"].append({**v["items"][0], "id": "i3", "username": "second"})
+    change(v["items"])
     json.dump(v, open(path, "w"))
+
+
+def test_several_accounts_for_one_site_need_one_named(lenv):
+    vault(lenv, lambda items: items.append({**items[0], "id": "i3", "username": "second", "password": "Second-Secret"}))
     _, r = send(lenv, "login", {"origin": "https://www.rec.us"})
-    assert r["state"] == "failed" and "2 logins for rec.us" in r["message"]
+    assert r["state"] == "failed" and "2 accounts for rec.us" in r["message"] and "s***d" in r["message"]
+    _, r = send(lenv, "login", {"origin": "https://www.rec.us", "account": "x***x"})
+    assert r["state"] == "failed" and "no login for rec.us is x***x" in r["message"]
+    rid, r = send(lenv, "login", {"origin": "https://www.rec.us", "account": "s***d"})
+    assert r["state"] == "pending" and "second" not in json.dumps(r)
+    assert verbs.sentence("login", {"origin": "https://www.rec.us", "account": "s***d"}) == \
+        "log in to https://www.rec.us as s***d with your saved login"      # what the owner approves
+    decide(lenv, rid, "approve")
+    assert lenv.fb.ops("login")[-1]["username"] == "second"
+
+
+def test_always_allowing_one_account_does_not_allow_another():
+    one, two = ({"origin": "https://rec.us", "account": a} for a in ("s***d", "t***r"))
+    assert len({verbs.kind_of("login", one), verbs.kind_of("login", two), verbs.kind_of("login", {"origin": "https://rec.us"})}) == 3
+
+
+def test_of_two_entries_for_the_same_user_the_one_changed_last_is_used(lenv):
+    def both(items):
+        items[0]["modify_time"] = "2024-01-01T00:00:00"
+        items.append({**items[0], "id": "i3", "password": "Newer-Secret", "modify_time": "2026-01-01T00:00:00"})
+    vault(lenv, both)
+    assert passvault.item_for("rec.us")["item"] == "s1:i3"
+
+
+def test_only_entries_that_changed_are_opened_again(lenv):
+    def dated(items):
+        for i in items:
+            i["modify_time"] = "2024-01-01T00:00:00"
+    vault(lenv, dated)
+    first = passvault.index(True)
+    before = cli_calls(lenv).count("item view")
+    assert before == 2 and passvault.index(True) == first and cli_calls(lenv).count("item view") == before
+
+    def moved(items):
+        items[1].update(modify_time="2025-01-01T00:00:00", urls=["moved.example"])
+        items.append({**items[0], "id": "i9", "urls": ["new.example"]})
+    vault(lenv, moved)
+    assert {s for i in passvault.index(True) for s in i["sites"]} == {"rec.us", "moved.example", "new.example"}
+    assert cli_calls(lenv).count("item view") == before + 2
+    vault(lenv, lambda items: items.pop(0))
+    assert "i1" not in {i["item"].split(":")[1] for i in passvault.index(True)}
+
+
+def test_a_long_list_is_asked_about_one_site(lenv):
+    vault(lenv, lambda items: items.extend({**items[1], "id": f"n{n}", "urls": [f"s{n}.example"]} for n in range(70)))
+    _, r = send(lenv, "logins.sites", {})
+    assert r["ok"] and r["data"]["logins"] == 72 and "--site" in r["message"]
+    _, r = send(lenv, "logins.sites", {"site": "www.rec.us"})
+    assert [s["sites"] for s in r["data"]["sites"]] == [["rec.us"]]
+    assert send(lenv, "logins.sites", {"site": "nothing.example"})[1]["data"]["sites"] == []
 
 
 def test_a_failed_fill_says_why_and_reveals_nothing(lenv):

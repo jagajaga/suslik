@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from .base import (Availability, Capabilities, Credentials, ItemNotFound, NotAvailable, NotSignedIn, Provider,
                    ProviderError, Status, VaultNotFound, base_env, mask_user, parse_version, private_dir, remove,
@@ -33,6 +34,7 @@ from .base import (Availability, Capabilities, Credentials, ItemNotFound, NotAva
 TOOL = "pass-cli"
 VERSIONS = "https://proton.me/download/pass-cli/versions.json"
 MIN_VERSION = (1, 0, 0)
+READ_AT_ONCE = 8
 ID = re.compile(r"[A-Za-z0-9_=-]{1,200}")
 
 
@@ -56,6 +58,7 @@ def _find(obj, key: str):
 
 class ProtonPass(Provider):
     name = "protonpass"
+    remembers = True
     title = "Proton Pass"
     capabilities = Capabilities(
         supports_totp=True, supports_scoped_tokens=True, supports_vault_restriction=True,
@@ -267,7 +270,7 @@ class ProtonPass(Provider):
                 continue
             share, iid = str(it.get("share_id", "")), str(it.get("id", ""))
             if ID.fullmatch(share) and ID.fullmatch(iid):
-                keep.append((share, iid, str(it.get("title", ""))[:200]))
+                keep.append((share, iid, str(it.get("title", ""))[:200], str(it.get("modify_time") or "")[:40]))
         return keep
 
     def _view(self, share: str, item: str) -> dict:
@@ -281,25 +284,36 @@ class ProtonPass(Provider):
         except ValueError:
             raise ProviderError("pass-cli returned something that is not JSON") from None
 
-    def list_sites(self, vault: str) -> list:
+    def list_sites(self, vault: str, known: dict | None = None) -> list:
+        """`known` ({item id: when it last changed}): those entries are named with `same` and not opened again. Opening
+        one takes a third of a second, so a vault of a thousand would keep every request waiting for minutes."""
         self.ensure_session()
-        out = []
-        for share, iid, title in self._list(vault):
-            data = self._view(share, iid)
-            urls = _find(data, "urls") or []
-            user = _find(data, "username") or _find(data, "email") or ""
-            out.append({"item_id": f"{share}:{iid}", "title": title,
-                        "urls": [u for u in urls if isinstance(u, str)] if isinstance(urls, list) else [],
-                        "username_masked": mask_user(str(user)), "has_totp": bool(_find(data, "totp_uri"))})
-            del data, user
-        return out
+        rows, dated = self._list(vault), known is not None
+        known = known or {}
+
+        def one(row):
+            share, iid, title, changed = row
+            if changed and known.get(f"{share}:{iid}") == changed:
+                return {"item_id": f"{share}:{iid}", "changed": changed, "same": True}
+            return {**self._site(share, iid, title), **({"changed": changed} if dated else {})}
+
+        with ThreadPoolExecutor(READ_AT_ONCE) as pool:
+            return list(pool.map(one, rows))
+
+    def _site(self, share: str, iid: str, title: str) -> dict:
+        data = self._view(share, iid)
+        urls = _find(data, "urls") or []
+        user = _find(data, "username") or _find(data, "email") or ""
+        return {"item_id": f"{share}:{iid}", "title": title,
+                "urls": [u for u in urls if isinstance(u, str)] if isinstance(urls, list) else [],
+                "username_masked": mask_user(str(user)), "has_totp": bool(_find(data, "totp_uri"))}
 
     def _member(self, vault: str, item_id: str) -> tuple:
         share, _, iid = str(item_id).partition(":")
         if not (ID.fullmatch(share) and ID.fullmatch(iid)):
             raise ItemNotFound("there is no such login in the vault")
         self.ensure_session()
-        if not any(s == share and i == iid for s, i, _ in self._list(vault)):
+        if not any(row[:2] == (share, iid) for row in self._list(vault)):
             raise ItemNotFound(f"there is no such login in the \"{vault}\" vault")
         return share, iid
 

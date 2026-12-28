@@ -18,7 +18,7 @@ or repeat a password, user name or one-time code.** The host fills them into you
 and tells you only whether it worked.
 
 ```bash
-python3 {baseDir}/logins.py logins.sites                       # which sites you have a login for
+python3 {baseDir}/logins.py logins.sites --site rec.us         # the logins you have for this site
 python3 {baseDir}/logins.py login <https://page-origin> --reason "one honest sentence"
 python3 {baseDir}/logins.py purchase.confirm --origin <https://page-origin> --selector '<css>' \
     --button-text '<exact button text>' --what '<what is bought/booked>' --when '<date time>' \
@@ -32,7 +32,7 @@ python3 {baseDir}/logins.py result <id>
 
 ## Logging in
 
-1. A site wants you to sign in → first `logins.sites`. If the site is listed, **do not ask the
+1. A site wants you to sign in → first `logins.sites --site <site>`. If it lists one, **do not ask the
    owner for an account or e-mail** - you have one.
 2. Open the site's sign-in page in your browser (the form with the password field must be on
    screen), then `login <origin>`. Leave the tab alone while it runs.
@@ -41,6 +41,8 @@ python3 {baseDir}/logins.py result <id>
    - `pending` → the owner approves the first login per site with a code on their phone.
      Tell them in one line ("asked you to approve logging in to rec.us") and stop; check with
      `result <id>` when they say so or in your next turn. Never ask for the code.
+   - several accounts for the site → repeat with `--account '<user>'`, the masked name exactly as `logins.sites` shows
+     it (`p***r`). Pick the one the owner's words or the page point to; ask him only when they don't.
    - `failed` → read the reason; tell the owner briefly. Do **not** retry in a loop, and never
      try to type credentials yourself.
 4. Not listed → ask the owner once: "I don't have a login for rec.us - add one to the Bot vault,

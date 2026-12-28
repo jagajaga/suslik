@@ -173,9 +173,9 @@ VERBS: dict[str, Verb] = {
     "policy.set": Verb("high", {"key": Arg(choices="policy_keys"), "value": Arg(max_len=20)},
                        say="change the self-administration policy {key} to \"{value}\""),
     # -- logins and payments (docs/modules/logins.md); switched on by LOGINS=on
-    "logins.sites": Verb("read", say="list the sites I have a login for (no secrets)"),
+    "logins.sites": Verb("read", {"site": Arg(r"^[A-Za-z0-9.-]{3,253}$", required=False)}, say="list the sites I have a login for (no secrets)"),
     "site.logout": Verb("safe", {"origin": Arg(ORIGIN)}, say="log out of {origin} and clear its cookies"),
-    "login": Verb("low", {"origin": Arg(ORIGIN)}, say="log in to {origin} with your saved login"),
+    "login": Verb("low", {"origin": Arg(ORIGIN), "account": Arg(r"^[^<>\"\n]{1,80}$", required=False)}, say="log in to {origin} with your saved login"),
     "purchase.confirm": Verb("high", {"origin": Arg(ORIGIN), "selector": Arg(kind="text", max_len=300),
                                       "button_text": Arg(kind="text", max_len=80), "what": Arg(kind="text", max_len=200),
                                       "when": Arg(kind="text", max_len=80, required=False),
@@ -356,6 +356,8 @@ def _check_arg(verb: str, name: str, arg: Arg, value, ctx: dict):
 
 
 def sentence(verb: str, args: dict) -> str:
+    if verb == "login" and args.get("account"):
+        return f"log in to {args['origin']} as {args['account']} with your saved login"
     shown = {k: (v if isinstance(v, (str, int)) else "...") for k, v in args.items()}
     try:
         return VERBS[verb].say.format(**shown)
@@ -369,7 +371,8 @@ def kind_of(verb: str, args: dict) -> str | None:
     if verb == "login":                 # one site: "always allow logging in to rec.us"
         from . import domains
         try:
-            return f"login:{domains.site_of_url(args['origin'])}"
+            site = domains.site_of_url(args["origin"])
+            return f"login:{site}:{args['account']}" if args.get("account") else f"login:{site}"
         except domains.Refused:
             return None
     if spec.tier != "low" or not spec.grantable or not spec.kind_arg:

@@ -14,7 +14,7 @@ A provider is listed as supported only when it passes the conformance suite
 
 The shared code (`selfadmin/passvault.py`, `selfadmin/logins.py`, `selfadmin/domains.py`)
 decides which site an address belongs to (registrable domain; http, IPs, look-alikes and
-internationalised names are no site), refuses two logins for one site, asks the owner,
+internationalised names are no site), asks which one when a site has several accounts, asks the owner,
 fills, redacts and audits. A provider only answers two questions about one vault: *which
 login items are there, with which addresses*, and *what are this one item's values*.
 

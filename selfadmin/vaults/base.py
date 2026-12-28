@@ -250,6 +250,8 @@ class Provider(abc.ABC):
     title: ClassVar[str]                 # shown to the owner
     capabilities: ClassVar[Capabilities]
     test_only: ClassVar[bool] = False    # not offered by the installer
+    # list_sites also takes `known` ({item id: when it last changed}) and answers such an entry with only `same`
+    remembers: ClassVar[bool] = False
     vault_key: ClassVar[str] = "LOGINS_VAULT"
     default_vault: ClassVar[str] = "Bot"
     # settings the installer asks for when this provider is chosen: (key, question, default)
