@@ -14,7 +14,7 @@ import images_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "ghcr.io/jagajaga/suslik"
-STABLE = "jagajaga/suslik-stable"
+STABLE = "jagajaga/suslik/images"
 
 
 def version(tag):

@@ -506,10 +506,10 @@ def test_rollback_puts_the_old_release_back_and_keeps_the_server_s_own_files(tmp
 
 def test_update_can_get_private_release_images_from_the_stable_package(tmp_path):
     w = World(tmp_path, new={**NEW, "images.lock": lock("jagajaga/suslik", 10)})
-    w.fail_pull = {"ghcr.io/jagajaga/suslik/"}
+    w.fail_pull = {"ghcr.io/jagajaga/suslik/graph-tools", "ghcr.io/jagajaga/suslik/scheduler"}
     assert w.full() == 0
     for i, name in enumerate(("graph-tools", "scheduler")):
-        stable = "ghcr.io/jagajaga/suslik-stable@sha256:" + format(10 + i, "064x")
+        stable = "ghcr.io/jagajaga/suslik/images@sha256:" + format(10 + i, "064x")
         assert stable in w.pulls()
         assert ["docker", "tag", stable, f"ghcr.io/jagajaga/suslik/{name}:v1.1.0"] in w.calls
 

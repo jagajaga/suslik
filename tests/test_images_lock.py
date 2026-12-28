@@ -128,7 +128,7 @@ def test_custom_images_are_never_requested_from_the_public_package(prefix):
 
 def test_a_failed_pull_builds_that_image_only_and_says_so():
     lock, run, log = il.parse(lock_text(), "v1.2.3"), Run(), []
-    run.fail_pull = {"graph-tools", "suslik-stable"}
+    run.fail_pull = {"graph-tools", "suslik/images"}
     assert il.fetch(lock, ROOT, STACK, run, log.append) == ["graph-tools"]
     builds = [c for c in run.calls if c[1:2] == ["build"]]
     assert builds == [[STACK, "build", "graph-tools"]]
@@ -146,7 +146,7 @@ def test_an_image_the_lock_does_not_name_is_built():
 
 def test_a_build_that_fails_after_a_failed_pull_fails_the_fetch():
     lock, run = il.parse(lock_text(), "v1.2.3"), Run()
-    run.fail_pull, run.build_rc = {"openclaw", "suslik-stable"}, 1
+    run.fail_pull, run.build_rc = {"openclaw", "suslik/images"}, 1
     with pytest.raises(RuntimeError, match="openclaw") as e:
         il.fetch(lock, ROOT, STACK, run, lambda t: None)
     # the registry's reason comes first: the apps show this message (v1.0.0-rc2: ghcr said "unauthorized")
@@ -188,7 +188,7 @@ def test_make_turns_the_digest_files_into_a_checked_lock(tmp_path):
 def test_without_build_a_failed_pull_raises_and_builds_nothing():
     # an update (scripts/update_release.py) never builds on the server: it stops with what failed
     lock, run, log = il.parse(lock_text([n for n in NAMES if n != "scheduler"]), "v1.2.3"), Run(), []
-    run.fail_pull = {"graph-tools", "suslik-stable"}
+    run.fail_pull = {"graph-tools", "suslik/images"}
     with pytest.raises(RuntimeError) as e:
         il.fetch(lock, ROOT, STACK, run, log.append, build=False)
     assert str(e.value) == "could not download graph-tools, scheduler (denied)"

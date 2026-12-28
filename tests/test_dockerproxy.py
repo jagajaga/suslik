@@ -309,7 +309,7 @@ DIGEST = "sha256:" + "ab" * 32
 def test_stable_package_can_only_restore_the_locked_service_and_version(tmp_path):
     p = proxy.Policy("bot", [str(tmp_path)])
     repo = "ghcr.io/jagajaga/suslik/graph-tools"
-    stable = "ghcr.io/jagajaga/suslik-stable"
+    stable = "ghcr.io/jagajaga/suslik/images"
     version = tmp_path / "VERSION"
     lock = tmp_path / "images.lock"
     pin = f"graph-tools {repo}@{DIGEST}\n"
@@ -323,7 +323,7 @@ def test_stable_package_can_only_restore_the_locked_service_and_version(tmp_path
     lock.write_text("# release images\n" + pin)
     assert tag() == ""
     assert tag(src=stable + "-dev") != ""
-    assert tag(src="ghcr.io/another/suslik-stable") != ""
+    assert tag(src="ghcr.io/another/suslik/images") != ""
     assert tag(digest="sha256:" + "f" * 64) != ""
     assert tag(destination="ghcr.io/jagajaga/suslik/scheduler") != ""
     assert tag(target="latest") != ""
@@ -336,7 +336,7 @@ def test_stable_package_can_only_restore_the_locked_service_and_version(tmp_path
 
 
 def test_tag_request_must_have_one_unambiguous_destination():
-    path = f"/images/ghcr.io/jagajaga/suslik-stable@{DIGEST}/tag"
+    path = f"/images/ghcr.io/jagajaga/suslik/images@{DIGEST}/tag"
     target = path + "?repo=ghcr.io%2Fjagajaga%2Fsuslik%2Fgraph-tools&tag=v1"
     assert proxy.split_target(target) == (path, {"repo": "ghcr.io/jagajaga/suslik/graph-tools", "tag": "v1"})
     assert proxy.split_target(target + "&repo=another") is None

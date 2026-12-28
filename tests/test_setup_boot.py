@@ -1344,7 +1344,7 @@ def test_private_image_is_prefetched_and_installed_from_stable_by_digest(tmp_pat
     w, root = _release_world(tmp_path)
     lock = sb.read_lock(str(root))
     primary = lock.ref("openclaw")
-    stable = "ghcr.io/jagajaga/suslik-stable@" + lock.images["openclaw"]
+    stable = "ghcr.io/jagajaga/suslik/images@" + lock.images["openclaw"]
     w.fake.rules.insert(0, (lambda a: a == ["docker", "pull", "-q", primary], (1, "denied")))
     w.boot.prefetch()
     assert ["docker", "pull", "-q", stable] in w.fake.calls

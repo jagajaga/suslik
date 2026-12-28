@@ -128,7 +128,7 @@ def pull(ref: str, run: Run) -> tuple[str, int, str]:
     images have a second source. Never send a custom registry's digests to the public package."""
     rc, out = run(["docker", "pull", "-q", ref])
     if rc and re.fullmatch(r"ghcr\.io/jagajaga/suslik/[a-z0-9][a-z0-9._-]*@sha256:[0-9a-f]{64}", ref):
-        ref = "ghcr.io/jagajaga/suslik-stable@" + ref.split("@")[1]
+        ref = "ghcr.io/jagajaga/suslik/images@" + ref.split("@")[1]
         rc, out = run(["docker", "pull", "-q", ref])
     return ref, rc, out
 

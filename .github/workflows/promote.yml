@@ -31,7 +31,7 @@ jobs:
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.repository == 'jagajaga/suslik' && github.ref == 'refs/heads/main'
     timeout-minutes: 30
     permissions:
-      packages: write   # copy the selected digests to suslik-stable
+      packages: write   # copy the selected digests to suslik/images
       contents: write   # edit the release: pre-release off, latest on
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -73,4 +73,8 @@ jobs:
           gh release edit "$TAG" --prerelease=false --latest
           latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
           [ "$latest" = "$TAG" ] || { echo "latest is $latest, not $TAG" >&2; exit 1; }
+          # the branch `stable` is what the stable channel runs
+          sha="$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)"
+          gh api -X PATCH "repos/$GH_REPO/git/refs/heads/stable" -f sha="$sha" -F force=true --silent \
+            || gh api "repos/$GH_REPO/git/refs" -f ref=refs/heads/stable -f sha="$sha" --silent
           echo "Stable is now **$TAG**." >> "$GITHUB_STEP_SUMMARY"
