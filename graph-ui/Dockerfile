@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # People-merge graph-curation UI. Stdlib http.server + the Bolt driver (`neo4j` package). Minimal surface.
-FROM python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 WORKDIR /app
 # Dependencies come from the lock file: exact versions, and pip refuses an archive whose hash
