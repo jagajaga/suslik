@@ -3,7 +3,7 @@
 # the service's command in stack/compose.yml (gate.py, core.py, llm.py, llmproxy.py, export.py, daysign.py). The
 # stdlib and requirements.in only. Every service runs it read-only, as a user of its own, with nothing but its own
 # directories mounted.
-FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+FROM python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
 WORKDIR /app
 COPY requirements.txt /tmp/requirements.txt
