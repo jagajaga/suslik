@@ -468,6 +468,15 @@ def test_an_answer_for_an_ask_past_its_close_finds_no_open_ask(w):
         w.gate._open_ask({"ask": ask_id})
 
 
+@pytest.mark.parametrize("body", ["", None, 7])
+def test_an_automatic_answer_with_no_text_is_refused(w, body):
+    """_auto_text on its own: the senders' rendering must be a non-empty text, even one whose hash the bind names."""
+    item = {"bind": {"obj": {"body_sha256": P.dhash({"text": body})}}}
+    with pytest.raises(G.Refuse, match="no body"):
+        w.gate._auto_text(item, {"body": body})
+    assert w.gate._auto_text({"bind": {"obj": {"body_sha256": P.dhash({"text": "Free."})}}}, {"body": "Free."}) == "Free."
+
+
 def test_desk_gate_does_not_start_on_a_malformed_push_list_however_healthy(monkeypatch):
     """main on its own, with a healthy queue: a push list it cannot read stops it, a good one does not."""
     monkeypatch.setattr(G, "healthy", lambda d: 0)

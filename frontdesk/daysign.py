@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The day signer (docs/CIRCLES.md §7.4 points 2-3, §7.6): the only component that turns the owner's calendar into
 released busy/free states. No graph, no network. It reads `calendar/` (the scheduler's raw horizon fetch),
-`labels/`, `log/` and `anchor/`, verifies the chains itself, and
+`labels/`, `log/`, `anchor/` and desk-core's flag requests in `check-in/flags/`, verifies the chains itself, and
 writes, signed with its own key (PROTOCOL.md §9):
 
   days/<person>/<YYYY-MM-DD>.json      a day row at that person's precision
   days/<person>/trips/<trip>.json      a trip row, only where the person may receive the trip
   days/<person>/manifest.json          the days and trips this person has rows for (a left-out row shows)
+  days/flags/<person>_<from>_<to>.json a flag statement, for each range desk-core asked about
   days/head.json                       the signed head every sender checks freshness against, also written
                                        byte for byte to days-head/head.json (the only part desk-gate mounts)
+  days/auto/<ask>.json                 its co-signature of desk-core's bind of an automatic answer (phase 3),
+                                       for each `check-in/auto/<ask>.json` that passes every check (PROTOCOL.md §10)
   digest/horizon/<id>.cbor             calendar questions, sealed to the owner's audit key, and their head
 
 The rules, each fail-closed:
@@ -25,9 +28,11 @@ The rules, each fail-closed:
   signed-in owner: they say who he is only on his own calendars. On any other calendar he is found by his addresses
   (scripts/calendar-export.py: `organizer_me`, `creator_me`, `my_response`, against each account's own address). A
   shared calendar any copy on which lacks them (an export older than them) is unclassified.
-- **Which events count** (§7.4 point 2): none from "not mine" calendars; plain busy from unclassified ones; on shared calendars only events he organised or made, or he is invited to (accepted,
+- **Which events count** (§7.4 point 2): none from "not mine" calendars; plain busy from unclassified ones (and then
+  every range is flagged); on shared calendars only events he organised or made, or he is invited to (accepted,
   tentative or not answered yet), by his address; on his own every event (an invitation from anyone, one made from
-  mail and the assistant's count at once: busy releases nothing about them); declined events (his answer) never; a timed event shown as free never; an all-day event always;
+  mail and the assistant's count at once: busy releases nothing about them, and a run of three such hidden days is
+  flagged); declined events (his answer) never; a timed event shown as free never; an all-day event always;
   out-of-office always.
 - **Busy.** A segment is busy when the owner's own events cover at least half of it, or when any event he did not
   organise overlaps it at all (so an invitation of tuned length measures nothing). An all-day event makes its day
@@ -43,13 +48,20 @@ The rules, each fail-closed:
   evidence), or any trip he ever confirmed over the same days, moved or deleted since, drops it. It names its city
   only where the town part of the place (city_part: refused, never guessed) of one of his own events among its
   evidence, in its dates, is that city; from his notes alone, only the country. The dates a found trip had when he
-  spoke about its id bind too, also once its id has changed (`day-signer/found-dates.json`). Every found trip read
-  and not dropped is listed in `days/found.json`, signed or held, for Settings' "Not right?".
+  spoke about its id bind too, also once its id has changed (`day-signer/found-dates.json`). Its days never clear an
+  automatic answer (flag statements say `auto: false` over them): it goes only in a draft he approves. Every found
+  trip read and not dropped is listed in `days/found.json`, signed or held, for Settings' "Not right?".
+- **Blocking flags** fire on a run of three or more fully busy days caused by hidden events, and while any
+  calendar is unclassified.
+- **Automatic answers** (phase 3) are co-signed only after the day signer renders the answer itself from its own
+  fresh rows and the proxy-signed parse, and finds the owner's approval, the asker and the budgets in order. It
+  never sees the ask or the asker's text, and it writes nothing for an answer it refuses.
 
-`--serve` is how it runs (a service, the circles design §7.4): it signs everything afresh every 15 minutes and at
-once when the genesis, `log/` or `calendar/` changes, and touches the `--heartbeat` file on every pass; `--check FILE`
-exits 0 while that file is younger than 120 seconds. Run with no arguments it signs the rows and head once (for tests
-and by hand). Every pass that writes holds `day-signer/.lock`, so two of them never interleave.
+`--serve` is how it runs (a service, the circles design §7.4): it looks at `check-in/auto/` every few seconds, signs
+everything afresh every 15 minutes and at once when `log/` or `calendar/` changes, and touches the `--heartbeat`
+file on every pass; `--check FILE` exits 0 while that file is younger than 120 seconds. Only `--serve` co-signs;
+run with no arguments it signs the rows, flags and head once (for tests and by hand). Every pass that writes holds
+`day-signer/.lock`, so two of them never interleave.
 """
 from __future__ import annotations
 
@@ -69,6 +81,7 @@ import time
 import unicodedata
 from zoneinfo import ZoneInfo
 
+import canonical as CN
 import chains as CH
 import compkey
 import hisdays as HD
@@ -83,10 +96,11 @@ NOT_AFTER_MS = 2 * 3600 * 1000
 DEFAULT_SEGMENTS = [[8, 13], [13, 18], [18, 23]]
 SMOOTH_WEEKS = 8
 SMOOTH_MIN = 3
+RUN_DAYS = 3
 SURE = 0.7
 _SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-POLL_S = 5                         # the logs and the calendar are looked at this often
-RECOMPUTE_S = 15 * 60              # and every row and head signed afresh this often, or at once on a change
+POLL_S = 5                         # check-in/auto/ is read this often
+RECOMPUTE_S = 15 * 60              # and every row, flag and head signed afresh this often, or at once on a change
 HEARTBEAT_MAX_S = 120              # --check passes while the heartbeat is younger: a full recompute can take a while
 FOUND_MAX_AGE_MS = 2 * 24 * 3600 * 1000   # trips-found/candidates.json older than this is not used (trip_detect runs
 FOUND_MAX_DAYS = 62                       # daily); and a found trip longer than this is not a trip
@@ -94,6 +108,7 @@ FOUND_MAX_DAYS = 62                       # daily); and a found trip longer than
 # most CITY_WORDS words and CITY_CHARS characters (no digits, no commas: no address, no sentence). Else none.
 CITY = re.compile(r"[^\W\d_]+(?:[ .'’-]+[^\W\d_]+)*\.?")
 CITY_WORDS, CITY_CHARS = 4, 40
+AUTO_KEEP_MS = 24 * 3600 * 1000    # days/auto/<ask>.json goes a day after its release moment
 KEPT_MS = 35 * 60 * 1000           # his yesterday's row stays this long after his midnight: one slot, and some
 LEDGER_KEEP_MS = 31 * 24 * 3600 * 1000
 
@@ -163,13 +178,15 @@ def load_calendar(cal_dir: str, now: int | None = None) -> tuple[list, list, dic
     scripts/calendar-export.py --horizon writes them (each calendar with its `access_role`, `primary`,
     `generated` and `data_owner`, calendar_class). A fetch older than three hours is not used: an event added since
     would be missed. `missing` (scripts/desk-inputs.py, an experimental instance): calendars that had
-    events ahead and could not be read, each with the end of its last known one; the day signer does not read it."""
+    events ahead and could not be read, each with the end of its last known one. While one of those is still to come the
+    fetch is `incomplete`: an event only that calendar holds would not show, so every day is flagged."""
     try:
         with open(os.path.join(cal_dir, "calendars.json"), encoding="utf-8") as f:
             meta = json.load(f)
         cals = meta["calendars"]
         if now is not None and not now - FETCH_MAX_AGE_MS <= int(meta["fetched_at"]) <= now + 600_000:
             raise RD.NotReady("the calendar fetch is not fresh")
+        meta["incomplete"] = any(int(m["until"]) > (now or 0) for m in meta.get("missing") or [])
         events = []
         with open(os.path.join(cal_dir, "events.jsonl"), encoding="utf-8") as f:
             for line in f:
@@ -201,7 +218,7 @@ INVITED = ("accepted", "tentative", "needsAction")             # his answers as 
 
 def calendar_class(c: dict, me: dict, said: dict) -> str | None:
     """Whose calendar this is: "mine", "shared", "not_mine", or None where the fetch does not tell (its events count as
-    plain busy). His own word first, where an older app signed a `calendar.classify`
+    plain busy and every range is flagged). His own word first, where an older app signed a `calendar.classify`
     (`said`, by calendar_hash). Else: a calendar Google generated (holidays, birthdays) or one he can only read is not
     his; his primary calendar, and one whose data owner is he (`me`: each account's own address), is his; one he can
     write that someone else owns is shared. A calendar he can write with no data owner given, or with no access role
@@ -302,6 +319,13 @@ def blocks_trip(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
     return False
 
 
+def model_labelled(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
+    """Unsorted, or labelled by the floor or the model rather than by the owner himself: a pattern of these blocks
+    automatic sending until he marks the series "may show" (§7.6, phase 3; no such mark exists yet, so it blocks)."""
+    lab = labels.get(e.get("id"))
+    return lab is None or lab.get("by") != "owner" or blocks_trip(e, labels, rel)
+
+
 def load_labels(labels_dir: str) -> dict:
     """labels/labels.db rows of kind `event`, by event id (contour-label's snapshot, opened read-only)."""
     path = os.path.join(labels_dir, "labels.db")
@@ -325,11 +349,11 @@ def load_labels(labels_dir: str) -> dict:
 
 
 class Interval:
-    __slots__ = ("a", "b", "own", "hidden", "all_day", "trip_block")
+    __slots__ = ("a", "b", "own", "hidden", "all_day", "trip_block", "model")
 
-    def __init__(self, a, b, own, hidden, all_day, trip_block=False):
+    def __init__(self, a, b, own, hidden, all_day, trip_block=False, model=False):
         self.a, self.b, self.own, self.hidden, self.all_day = a, b, own, hidden, all_day
-        self.trip_block = trip_block
+        self.trip_block, self.model = trip_block, model
 
 
 def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseState, tz: ZoneInfo) -> list[Interval]:
@@ -353,7 +377,8 @@ def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseSt
         own = all(by_him(c, cls_of.get(c.get("calendar_id"))) for c in cnt) \
             and not (e.get("others") or 0) and not shared
         hidden = not own or hidden_by_label(e, labels, rel)
-        out.append(Interval(a, b, own, hidden, bool(e.get("all_day")), trip_block=blocks_trip(e, labels, rel)))
+        out.append(Interval(a, b, own, hidden, bool(e.get("all_day")), trip_block=blocks_trip(e, labels, rel),
+                            model=model_labelled(e, labels, rel)))
     for s in ch["slots"]:
         try:
             start = dt.datetime.fromisoformat(s["start"]).replace(tzinfo=ZoneInfo(s.get("tz") or str(tz)))
@@ -440,6 +465,20 @@ def _month_shift(d: dt.date, k: int):
     except ValueError:
         return None
 
+
+def blocking_days(tab: dict) -> set:
+    """Days in a run of three or more fully busy days that hidden events cause."""
+    out: set = set()
+    run: list = []
+    for d in sorted(tab) + [None]:
+        r = tab.get(d) if d else None
+        if r and all(b for b, _ in r) and any(h for _, h in r) and (not run or run[-1] + dt.timedelta(days=1) == d):
+            run.append(d)
+            continue
+        if len(run) >= RUN_DAYS:
+            out.update(run)
+        run = [d] if r and all(b for b, _ in r) and any(h for _, h in r) else []
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ trips
@@ -765,6 +804,7 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     ext = [today + dt.timedelta(days=i) for i in range(-7 * SMOOTH_WEEKS, 0)] + days
     ivs = intervals(cals, events, ch, labels, rel, tz)
     tab = smooth(table(ivs, ext, tz, segs))
+    unclassified = any(c is None for c in classes(cals, ch, events).values())
     trips = trips_for(rel, circles_dir, ivs, tz)
     # a found trip he spoke about (an edit to his own dates, or "Not right?"): its own dates too, kept from now on,
     # where trip_detect still cites it or an earlier run read it (`kept`, found-dates.json)
@@ -772,10 +812,16 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     spoken += [tuple(v) for k, v in (kept or {}).items() if k in rel.trips_owned]
     owned = owned_spans(rel, circles_dir, list(spans or []) + spoken)
     trips += found_trips(rel, found or [], owned, ivs, tz, cals, events, ch, labels)
+    full_block = blocking_days(tab)                                  # a run may have started before today
+    tab_model = smooth(table([Interval(i.a, i.b, False, True, i.all_day) for i in ivs if i.model],
+                             ext, tz, segs))
+    auto_block = {d for d in days if any(b for b, _ in tab_model[d])}
+    auto_block |= {t["from"] + dt.timedelta(days=i) for t in trips if t.get("detected") is not None
+                   for i in range((t["to"] - t["from"]).days + 1)}       # a found trip: only in drafts he approves
     country = P.zone_country(getattr(tz, "key", None))
     kept_until = int(dt.datetime(today.year, today.month, today.day, tzinfo=tz).timestamp() * 1000) + KEPT_MS
     yesterday = today - dt.timedelta(days=1) if now < kept_until else None
-    out = {"people": {}, "tz": tz, "today": today, "last": last, "segs": segs,
+    out = {"people": {}, "tz": tz, "today": today, "last": last, "unclassified": unclassified, "segs": segs,
            "spans": owned,
            "kept": {"date": yesterday.isoformat(), "until": kept_until} if yesterday else None}
     for person, pol in people(rel).items():
@@ -784,11 +830,14 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
         travel = {t["from"] + dt.timedelta(days=i) for t in my_trips for i in range((t["to"] - t["from"]).days + 1)}
         withheld = {t["from"] + dt.timedelta(days=i) for t in trips if t not in my_trips
                     for i in range((t["to"] - t["from"]).days + 1)}
+        block = (full_block & set(days)) | (withheld & set(days))
         rows = []
         for d in ([yesterday] if yesterday else []) + days:
             rows.append(_day_obj(person, d, tab[d], pol, d in travel, d in withheld, tz, segs, country))
         trip_objs = [_trip_obj(person, t, where[id(t)]) for t in my_trips if t["to"] >= today and t["from"] <= last]
-        out["people"][person] = {"days": rows, "trips": trip_objs}
+        out["people"][person] = {"days": rows, "trips": trip_objs, "block": block, "pol": pol,
+                                 "auto_block": auto_block, "away": {d.isoformat() for d in travel | withheld},
+                                 "country": country if R.rank("whereabouts", pol["where"]) > 0 else None}
     signed = {o["trip"] for p in out["people"].values() for o in p["trips"]}
     out["found"] = [{"id": t["detected"], "from": t["from"].isoformat(), "to": t["to"].isoformat(),
                      "country": t["country"], "city": t["city"], "held": t["detected"] not in signed,
@@ -835,6 +884,60 @@ def _trip_obj(person, t, where: str) -> dict:
             **found}
 
 
+def flag_requests(circles_dir: str) -> list[tuple[str, str, str]]:
+    d = os.path.join(circles_dir, "check-in", "flags")
+    out = []
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        m = re.fullmatch(r"([A-Za-z0-9_.:-]{1,80})_(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})", n)
+        if m and m.group(2) <= m.group(3):
+            out.append(m.groups())
+    return out
+
+
+def hisdays_requests(circles_dir: str) -> list[tuple[str, str]]:
+    """desk-core's requests for a his-days statement, `check-in/hisdays/<ask>.json`: (ask id, path)."""
+    d = os.path.join(circles_dir, "check-in", "hisdays")
+    return [(n[:-5], os.path.join(d, n)) for n in sorted(os.listdir(d)) if os.path.isdir(d) and n.endswith(".json")
+            and _SAFE.match(n[:-5])] if os.path.isdir(d) else []
+
+
+def his_statement(req: dict, ask: str, rel: S.ReleaseState, out: dict, now: int) -> dict:
+    """The his-days statement for one request {person, ask, asked_at, reading: {parse}} (PROTOCOL.md §9). Everything
+    it states about the question comes from the proxy-signed reading, which it verifies itself: the hash of the ask,
+    the asker's zone, the time it was signed and the asked dates. desk-core gives only which question and person;
+    a reading of the update's eve names no time, and desk-core's then counts only within A1's 5 minutes (the senders
+    compare it with the one desk-gate received). A reading the owner substituted gets none in this version."""
+    S._need(isinstance(req, dict) and req.get("ask") == ask and isinstance(req.get("reading"), dict), "malformed")
+    person = req.get("person")
+    p = out["people"].get(person)
+    S._need(p is not None, "not_a_person")
+    signed = req["reading"].get("parse")
+    obj = S._signed(signed, "parse", rel, "desk-llm-proxy")
+    S._need(obj.get("k") == "parse", "wrong_parse")
+    asked_at = obj["asked_at"] if "asked_at" in obj else req.get("asked_at")
+    S._need(S.read_for(obj, asked_at), "wrong_parse")
+    asker_tz = P.zone(obj.get("ask_tz"))
+    S._need(asker_tz is not None, "zone")
+    parse = S.check_parse(obj.get("parse"))
+    parts = []
+    for n, a in enumerate(parse["asks"]):
+        if not S.day_bound(a["intent"]):
+            continue
+        if a["intent"] == "meeting_request" and a.get("slot") is not None:
+            kind, asked = "meeting", a["slot"]
+        elif a.get("range") is not None:
+            kind, asked = ("day" if a["range"]["from"] == a["range"]["to"] else "range"), a["range"]
+        else:
+            parts.append({"n": n, "dates": [], "cut": {}, "dropped": [], "name_place": False, "whole": False,
+                          "reason": "no_range"})
+            continue
+        parts.append(HD.entry(n, kind, asked, asker_tz, out["tz"], out["segs"], now,
+                              HD.may_name(p["country"], kind, asked, asker_tz, out["tz"]), p["away"]))
+    return {"v": 1, "k": "hisdays", "id": f"h:{person}:{ask}", "ask": ask, "ask_sha256": obj["ask_sha256"],
+            "asked_at": asked_at, "asker_tz": obj["ask_tz"], "reading": {"kind": "proxy", "sha256": P.dhash(obj)},
+            "person": person, "parts": parts, "at": now}
+
+
 def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, labels_dir: str | None = None,
         state_dir: str | None = None) -> dict:
     """One run, under `day-signer/.lock`: verify, compute, sign, write. Returns counts (no names, no dates)."""
@@ -858,6 +961,7 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
                   meta.get("covers_to"), found, _load_spans(state_dir), kept)
     _remember_spans(state_dir, out["spans"])
     _remember_found_dates(state_dir, kept, found, out["today"])
+    out["unclassified"] = out["unclassified"] or meta["incomplete"]          # flags every range, and nothing is automatic
     seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
     not_after = min(now + NOT_AFTER_MS, midnight_after(now, out["tz"]))   # "today" never outlives the day
     fresh = {"export_seq": seq, "heads": dict(st.heads), "not_after": not_after}
@@ -881,14 +985,40 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
     # every found trip this run read and did not drop, signed for someone or held (its days busy for everyone): what
     # Settings lists with "Not right?" (core_release.found_trips), so a trip that blanks his days is never invisible
     put("found.json", "found", {"v": 1, "k": "found", "trips": out["found"]})
-    RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")})
+    statements, told = 0, set()
+    rel = S.release_state(st)
+    for name, path in hisdays_requests(circles_dir):
+        try:
+            with open(path, encoding="utf-8") as f:
+                req = json.load(f)
+            obj = his_statement(req, name, rel, out, now)
+        except (FileNotFoundError, S.Refusal, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
+                CH.ChainError):            # one request never costs the run (dates at the calendar's end are refused
+            continue                       # in check_parse already); P.ProtoError is a ValueError: no statement
+        put(os.path.join("hisdays", f"{obj['person']}_{name}.json"), "hisdays", obj)
+        statements += 1
+        dates = sorted(d for e in obj["parts"] if e["reason"] is None for d in e["dates"])
+        if dates:                          # the flag desk-core asks for next, for the days its card will tell: in
+            told.add((obj["person"], dates[0], dates[-1]))      # this run, so a new question costs one run, not two
+    flags = 0
+    for person, a, b in sorted(set(flag_requests(circles_dir)) | told):
+        p = out["people"].get(person)
+        if p is None:
+            continue
+        lo, hi = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+        flag = out["unclassified"] or any(lo <= d <= hi for d in p["block"])
+        auto = not flag and not any(lo <= d <= hi for d in p["auto_block"])
+        put(os.path.join("flags", f"{person}_{a}_{b}.json"), "flags",
+            {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag), "auto": auto})
+        flags += 1
+    RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")} | _files(os.path.join(days_dir, "auto")))
     publish_head(circles_dir, compkey.sign_obj(priv, NAME, "head", {
         "v": 1, "k": "head", "signer": NAME, "export_seq": seq, "heads": dict(st.heads), "at": now,
         "not_after": not_after}))
     # it asks him nothing: the calendar and "Seen all" questions an older run left in his digest go
     DG.publish(circles_dir, NAME, "horizon", priv, st, [], state_dir, now)
     RD.sign_mark(circles_dir, NAME, priv, st, now)
-    return {"people": len(out["people"]), "export_seq": seq}
+    return {"people": len(out["people"]), "flags": flags, "statements": statements, "export_seq": seq}
 
 
 @contextlib.contextmanager
@@ -908,14 +1038,139 @@ def _files(d: str) -> set:
     return {os.path.join(d, n) for n in os.listdir(d)} if os.path.isdir(d) else set()
 
 
+# ------------------------------------------------------------------------------------------------ automatic answers
+
+class AutoLedger:
+    """`day-signer/auto-ledger.json` (PROTOCOL.md §10): what this signer co-signed, its own budgets and replay set,
+    so a gate that lies about its ledger cannot stretch automatic answers. `binds`: ask -> {h: hex H(dCBOR(obj)),
+    slot_at, person, days, at}. Private to the day signer and backed up with the rest of day-signer/."""
+
+    def __init__(self, state_dir: str):
+        self.path = os.path.join(state_dir, "auto-ledger.json")
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                raw = json.load(f)
+            self.ledger, self.binds = S.Ledger.from_json(json.dumps(raw["ledger"])), dict(raw["binds"])
+        except FileNotFoundError:
+            self.ledger, self.binds = S.Ledger(), {}
+
+    def save(self) -> None:
+        CH.write_atomic(self.path, json.dumps({"ledger": json.loads(self.ledger.to_json()), "binds": self.binds},
+                                              sort_keys=True).encode(), mode=0o600)
+
+
+def bind_hash(obj: dict) -> str:
+    return P.H(P.dcbor(obj)).hex()
+
+
+def auto_requests(circles_dir: str) -> list[tuple[str, str]]:
+    d = os.path.join(circles_dir, "check-in", "auto")
+    out = []
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if n.endswith(".json") and _SAFE.match(n[:-5]):
+            out.append((n[:-5], os.path.join(d, n)))
+    return out
+
+
+def cosign(circles_dir: str, now: int | None = None, state_dir: str | None = None) -> dict:
+    """One pass over `check-in/auto/`, under `day-signer/.lock`: co-sign each bind that passes `sender.cosign_check`,
+    against the chains and this signer's own head as they are now, and drop co-signatures a day past their release
+    moment. Returns counts (no asks, no names): {signed, refused: {code: n}, expired}."""
+    state_dir = state_dir or os.path.join(circles_dir, "day-signer")
+    with _locked(state_dir):
+        return _cosign(circles_dir, now or RD.now_ms(), state_dir)
+
+
+def _refusal_code(e: Exception) -> str:
+    if isinstance(e, S.Refusal):
+        return e.code
+    if isinstance(e, CN.Refused):
+        return f"canonical_{e.code}"
+    if isinstance(e, R.RenderError):
+        return "render"
+    return "io" if isinstance(e, OSError) else "malformed"
+
+
+def _without(led: "AutoLedger", done: dict) -> S.Ledger:
+    """The ledger as it was before this bind was counted: a re-sign is checked against the budgets once, not twice."""
+    copy = S.Ledger.from_json(led.ledger.to_json())
+    spent = {"person": done.get("person"), "days": done.get("days"), "at": done.get("at")}
+    if spent in copy.released:
+        copy.released.remove(spent)
+    return copy
+
+
+def _cosign(circles_dir: str, now: int, state_dir: str) -> dict:
+    priv = compkey.load_or_make(circles_dir, NAME)
+    st = RD.open_logs(circles_dir, NAME, now)
+    if st.components.get(NAME) != P.pub_of(priv):
+        raise RD.NotReady("the day signer's key is not enrolled")
+    rel = S.release_state(st)
+    out_dir = os.path.join(circles_dir, "days", "auto")
+    led = AutoLedger(state_dir)
+    signed, refused, changed = 0, {}, False
+    try:
+        with open(os.path.join(circles_dir, "days", "head.json"), encoding="utf-8") as f:
+            head = S._signed(json.load(f), "head", rel, NAME)
+    except (FileNotFoundError, ValueError, S.Refusal):
+        head = None                                  # nothing signed yet: nothing can be fresh
+    for name, path in auto_requests(circles_dir) if head is not None else []:
+        target = os.path.join(out_dir, f"{name}.json")
+        try:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    entry = json.load(f)
+            except FileNotFoundError:
+                continue                             # desk-core took it back between the listing and the read
+            b = entry.get("bind") if isinstance(entry, dict) else None
+            done = led.binds.get(name)
+            if done is not None:
+                # the same bind read again: counted once, and co-signed again only if its file is gone, within its
+                # keep window and after every check again; another bind for the ask is a replay
+                S._need(isinstance(b, dict) and isinstance(b.get("obj"), dict) and
+                        bind_hash(b["obj"]) == done["h"], "replay")
+                if os.path.exists(target) or now > done["slot_at"] + AUTO_KEEP_MS:
+                    continue
+                obj, _ = S.cosign_check(entry, rel, head, _without(led, done), name, now, resign=True)
+                RD.write_json(target, compkey.sign_obj(priv, NAME, "bind", obj))
+                continue
+            obj, outcome = S.cosign_check(entry, rel, head, led.ledger, name, now)
+            led.ledger.record(outcome, now)
+            led.binds[name] = {"h": bind_hash(obj), "slot_at": entry["item"]["slot_at"], "person": outcome.person,
+                               "days": outcome.released_days, "at": now}
+            led.save()                               # the budget is spent before the co-signature exists
+            RD.write_json(target, compkey.sign_obj(priv, NAME, "bind", obj))
+            signed += 1
+        except (S.Refusal, CN.Refused, R.RenderError, OSError, IndexError, CH.ChainError, ValueError, KeyError,
+                TypeError, AttributeError, RecursionError) as e:   # P.ProtoError is a ValueError; one entry, not the pass
+            code = _refusal_code(e)
+            refused[code] = refused.get(code, 0) + 1
+    expired = 0
+    for path in sorted(_files(out_dir)):
+        n = os.path.basename(path)[:-5] if path.endswith(".json") else None
+        done = led.binds.get(n) if n else None
+        if done is None or now > done["slot_at"] + AUTO_KEEP_MS:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+            expired += 1
+    for n in [n for n, v in led.binds.items() if now > v["slot_at"] + LEDGER_KEEP_MS]:
+        del led.binds[n]
+        changed = True
+    if changed:
+        led.save()
+    return {"signed": signed, "refused": refused, "expired": expired}
+
+
 # ------------------------------------------------------------------------------------------------ the service
 
 def _watch_key(circles_dir: str, cal_dir: str | None = None) -> tuple:
-    """What a change in `anchor/` (the genesis), `log/` or `calendar/` changes: each file's name, size and mtime."""
+    """What a change in `log/` or `calendar/`, or a new request of desk-core's for a flag or his-days statement (a
+    question is waiting for it), changes: each file's name, size and mtime."""
     key = []
-    for d in (os.path.join(circles_dir, "anchor"), os.path.join(circles_dir, "log"),
-              cal_dir or os.path.join(circles_dir, "calendar")):
+    for d in (os.path.join(circles_dir, "log"), cal_dir or os.path.join(circles_dir, "calendar"),
+              os.path.join(circles_dir, "check-in", "flags")):
         key += _stats(d)
+    key += _stats(os.path.join(circles_dir, "check-in", "hisdays"))
     return tuple(sorted(key))
 
 
@@ -947,8 +1202,8 @@ def heartbeat_ok(heartbeat: str, now_s: float | None = None) -> bool:
 
 def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.sleep, clock=time.monotonic,
           poll_s: float = POLL_S, recompute_s: float = RECOMPUTE_S) -> None:
-    """The day signer as a service: look every `poll_s`, and sign rows and the head every `recompute_s` or at
-    once when the genesis, `log/` or `calendar/` changed. A set-up dated a moment ahead of this clock is
+    """The day signer as a service: co-sign automatic answers every `poll_s`, and sign rows, flags and the head
+    every `recompute_s` or at once when `log/` or `calendar/` changed or desk-core asks for a flag. A set-up dated a moment ahead of this clock is
     tried again at every poll: nothing changes when its time comes. `stop()` ends it (SIGTERM in main)."""
     stop = stop or (lambda: False)
     last_full, last_key, early = None, None, False
@@ -958,7 +1213,7 @@ def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.
             was, early = early, False
             try:
                 r = run(circles_dir)
-                print(f"day-signer: {r['people']} people, run {r['export_seq']}",
+                print(f"day-signer: {r['people']} people, {r['flags']} flag statements, run {r['export_seq']}",
                       flush=True)
             except RD.TooEarly as e:
                 early = True
@@ -967,6 +1222,17 @@ def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.
             except RD.NotReady as e:
                 print(f"day-signer: nothing signed: {e}", flush=True)
             last_full, last_key = clock(), key
+            if early:
+                beat(heartbeat)
+                sleep(poll_s)
+                continue                             # and nothing to co-sign before the first look
+        try:
+            r = cosign(circles_dir)
+            if r["signed"] or r["refused"] or r["expired"]:
+                print(f"day-signer: co-signed {r['signed']}, refused {r['refused']}, expired {r['expired']}",
+                      flush=True)
+        except RD.NotReady as e:
+            print(f"day-signer: nothing co-signed: {e}", flush=True)
         beat(heartbeat)
         sleep(poll_s)
 
@@ -981,9 +1247,9 @@ def publish_head(circles_dir: str, head: dict) -> None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="daysign", description="The day signer: sign the day table and trips.")
+    ap = argparse.ArgumentParser(prog="daysign", description="The day signer: sign the day table, trips and flags.")
     ap.add_argument("--circles", default=os.environ.get("CIRCLES_DIR", "/circles"))
-    ap.add_argument("--serve", action="store_true", help="keep running: recompute, beat")
+    ap.add_argument("--serve", action="store_true", help="keep running: co-sign, recompute, beat")
     ap.add_argument("--heartbeat", help="the file --serve touches on every pass")
     ap.add_argument("--check", metavar="HEARTBEAT", help="exit 0 while HEARTBEAT is younger than 120 seconds")
     a = ap.parse_args(argv)
@@ -995,11 +1261,11 @@ def main(argv=None) -> int:
         serve(a.circles, a.heartbeat, stop=lambda: bool(stopping))
         return 0
     try:
-        r = run(a.circles)
+        r = run(a.circles)                            # only --serve co-signs
     except RD.NotReady as e:
         print(f"day-signer: nothing signed: {e}")
         return 0
-    print(f"day-signer: {r['people']} people, run {r['export_seq']}")
+    print(f"day-signer: {r['people']} people, {r['flags']} flag statements, run {r['export_seq']}")
     return 0
 
 

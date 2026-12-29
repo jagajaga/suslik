@@ -9,7 +9,7 @@ import pytest
 import chains as CH
 import gate as G
 import proto as P
-from gate_kit import World, told
+from gate_kit import AutoYes, World, told
 
 
 def _kid(key) -> str:
@@ -74,7 +74,7 @@ def test_removing_an_old_device_that_signs_nothing_more_holds_nothing(w):
     """He removes his old phone, which signed much long ago. What the tablet signs goes, before and after the removal
     is in the chain, and so does what was stored when it arrived."""
     w.invite()
-    w.owner.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {}})
+    w.switch()
     w.owner.commit("release", "owner.name", "owner", {"name": "Alex"})
     w.gate.accept_answer(w.answer(w.ask_id, w.asked, key=w.tablet))
     removal = w.removal()
@@ -96,8 +96,8 @@ def _adds(w):
     w.device(by=w.owner.phone)
 
 
-def _words(w):
-    w.owner.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {}})
+def _switches(w):
+    w.switch()
 
 
 def _names(w):
@@ -112,8 +112,8 @@ def _lifts_the_removal(w):
     w.owner.commit("release", "lift.stop", "stop", {"stop": w.removed})
 
 
-@pytest.mark.parametrize("signs", [_adds, lambda w: w.invite(), _words, _names, _stops, _lifts_the_removal],
-                         ids=["a device", "an invite", "a wording", "a name", "a stop", "a lift"])
+@pytest.mark.parametrize("signs", [_adds, lambda w: w.invite(), _switches, _names, _stops, _lifts_the_removal],
+                         ids=["a device", "an invite", "a switch", "a name", "a stop", "a lift"])
 def test_whatever_a_removed_device_signs_holds_everything_until_the_chain_has_its_removal(w, signs, monkeypatch):
     stored = w.answer(w.ask_id, w.asked, key=w.tablet)
     w.gate.accept_answer(stored)
@@ -237,7 +237,7 @@ def test_which_of_the_two_arrives_first_changes_nothing(w, first):
 def test_a_removal_signed_by_a_device_that_was_behind_holds_until_the_chain_has_it(w):
     """The phone signed something the tablet had not seen: it may be from before, and cannot be told from after."""
     seen = dict(w.owner.state().heads)
-    w.owner.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {}})
+    w.switch()
     leaf = w.owner.change("approvers", "approver.revoke", "approver:phone", {"key": _kid(w.owner.phone)})
     removal = P.sign_envelope(w.tablet, w.owner.envelope("approver.revoke", key=w.tablet, heads=seen), [leaf])
     w.gate.narrow(removal)
@@ -318,3 +318,17 @@ def test_a_removal_kept_without_its_heads_holds(w):
     assert w.waits()
 
 
+def test_no_automatic_answer_goes_by_a_switch_of_the_removed_device(tmp_path):
+    w = World(tmp_path, sender=AutoYes())
+    auth, sess, _ = w.register()
+    ask_id = w.ask(auth, sess)[0]["ask"]
+    w.clock.t += G.MIN_AFTER_ASK_S + 60
+    w.owner.now_ms = int(w.clock.t * 1000)
+    tablet = P.new_key()
+    w.owner.commit("approvers", "approver.add", "approver:tablet",
+                   {"key": _kid(tablet), "pub": P.pub_of(tablet), "kind": "hardware"})
+    w.gate.narrow(w.narrow("approver.revoke", {"key": _kid(w.owner.phone)}, chain="approvers", key=tablet))
+    item = w.auto(ask_id, [w.switch()], w.moment())
+    with pytest.raises(G.Refuse) as e:
+        w.gate.accept_auto(item)
+    assert e.value.why == "chains"

@@ -8,6 +8,7 @@ export const WORDS = {
   "en": {
     "ai_note": "Otherwise an AI may read it first, to draft an answer.",
     "asked_elsewhere": "Asked on another device · {date}",
+    "auto_elsewhere": "An automatic answer may have come. Check the device you asked from.",
     "busy": "{owner} can't take new questions right now. Try again later. Your text is still here.",
     "cancelled": "Not sent: the passkey check was cancelled. Your text is still here.",
     "check_code_next": "Tell {owner} the number",
@@ -36,6 +37,7 @@ export const WORDS = {
     "failed": "This didn't reach {owner}. Nothing is waiting for an answer.",
     "fine_summary": "What else is sent",
     "foot": "To come back, open the same link again.",
+    "from_auto": "Automatic answer, as {owner} set up",
     "from_owner": "From {owner}",
     "have_passkey": "I already have one",
     "heading_invite": "You're invited to ask questions",
@@ -114,6 +116,7 @@ export const WORDS = {
   "ru": {
     "ai_note": "Иначе вопрос сначала может прочитать ИИ, чтобы подготовить ответ.",
     "asked_elsewhere": "Спрошено на другом устройстве · {date}",
+    "auto_elsewhere": "Возможно, пришёл автоматический ответ. Посмотрите на устройстве, с которого вы спрашивали.",
     "busy": "Сейчас {owner} не принимает новые вопросы. Попробуйте позже. Ваш текст на месте.",
     "cancelled": "Не отправлено: проверка ключа отменена. Ваш текст на месте.",
     "check_code_next": "Назовите число",
@@ -144,6 +147,7 @@ export const WORDS = {
     "failed": "Вопрос не дошёл. Ответа на него ждать не нужно.",
     "fine_summary": "Что ещё отправляется",
     "foot": "Чтобы вернуться, откройте ту же ссылку.",
+    "from_auto": "Автоматический ответ по правилам адресата",
     "from_owner": "Отправитель: {owner}",
     "have_passkey": "У меня уже есть ключ",
     "heading_invite": "Вас пригласили задавать вопросы",
