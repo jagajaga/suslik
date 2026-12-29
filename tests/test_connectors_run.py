@@ -1071,3 +1071,33 @@ def test_paths_keep_only_the_settings_the_catalogs_locations_name(tmp_path):
     held = orch.Paths.from_env(env).environ
     assert held["GARMIN_DATA_DIR"] == "/srv/example/skill" and held["OPENCLAW_CONFIG_DIR"] == "/srv/example/oc"
     assert "UNRELATED_TOKEN" not in held and "HOME" not in held and "MYBOT_ROOT" not in held
+
+
+def test_a_sandbox_image_that_lost_its_name_is_named_again_and_the_run_starts():
+    """2026-12-29: a `docker image prune -a` by hand took mybot/scheduler:latest from the image the stack runs, and
+    every add-on run failed with 'No such image' until the name was put back."""
+    docker = orch.Docker("tcp://127.0.0.1:9", "std")
+    answers = [(404, {"message": "No such image: mybot/scheduler:latest"}), (201, {"Id": "c1"})]
+    restored = []
+
+    def request(method, path, body=None, timeout=60):
+        assert path.startswith("/containers/create")
+        return answers.pop(0)
+    docker.request = request
+    docker.restore_names = lambda: restored.append(1) or ["mybot/scheduler:latest"]
+    assert docker.create("cx-run-oura-1", {}) == "c1" and restored == [1] and answers == []
+
+
+def test_a_sandbox_image_that_cannot_be_named_again_fails_as_before():
+    docker = orch.Docker("tcp://127.0.0.1:9", "std")
+    docker.request = lambda method, path, body=None, timeout=60: (404, {"message": "No such image: x:latest"})
+    docker.restore_names = lambda: []
+    import pytest
+    with pytest.raises(RuntimeError, match=r"could not be created \(404\) No such image"):
+        docker.create("cx-run-oura-1", {})
+    calls = []
+    docker.request = lambda method, path, body=None, timeout=60: calls.append(1) or (500, {"message": "No such image?"})
+    docker.restore_names = lambda: calls.append("restore") or ["x"]
+    with pytest.raises(RuntimeError):
+        docker.create("cx-run-oura-1", {})
+    assert calls == [1], "only a missing image is a reason to restore names"

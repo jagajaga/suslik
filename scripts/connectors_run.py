@@ -373,10 +373,23 @@ class Docker:
         # the daemon's heaviest call (it lays out the container's root): as long as the others on a busy box
         status, data = self.request("POST", f"/containers/create?name={urllib.parse.quote(name)}", body,
                                     timeout=SLOW_CALL_S)
+        note = (data or {}).get("message", "") if isinstance(data, dict) else ""
+        if status == 404 and "no such image" in str(note).lower() and self.restore_names():
+            # the sandbox's image lost its name (a prune by hand) while the stack still runs on it: named again
+            status, data = self.request("POST", f"/containers/create?name={urllib.parse.quote(name)}", body,
+                                        timeout=SLOW_CALL_S)
         if status != 201 or not isinstance(data, dict) or not data.get("Id"):
             note = (data or {}).get("message", "") if isinstance(data, dict) else ""
             raise RuntimeError(f"the sandbox could not be created ({status}) {note[:200]}")
         return data["Id"]
+
+    def restore_names(self) -> list:
+        """The names of this project's images given back to the images its containers run (scripts/image_names.py)."""
+        try:
+            import image_names
+        except ImportError:
+            return []
+        return image_names.restore(self, self.project)
 
     def attach(self, cid: str) -> socket.socket:
         """The hijacked stream of the container's stdin and output (the secret goes in here)."""

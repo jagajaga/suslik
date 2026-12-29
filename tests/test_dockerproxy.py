@@ -804,3 +804,55 @@ def test_the_proxy_reads_the_kept_images_from_the_settings_file():
         env = yaml.safe_load(f)["services"]["docker-proxy"]["environment"]
     assert env["PROXY_INSTANCE_ENV"] == "${PROJECT_ROOT}/config/instance.env"
     assert env["PROXY_BIND_ROOTS"].split(":")[0] == "${PROJECT_ROOT}"
+
+
+# ----------------------------------------------------------------------------- a name given back (image_names.py)
+
+GONE, RUNS, OTHER = "mybot/scheduler", "sha256:" + "e" * 64, "sha256:" + "f" * 64
+
+
+class NameImages:
+    def __init__(self, made=None, exists=False):
+        self.made = {f"{GONE}:latest": {RUNS}} if made is None else made
+        self._exists, self.asked = exists, []
+
+    def made_from(self, project):
+        self.asked.append(project)
+        return self.made
+
+    def exists(self, name):
+        return self._exists
+
+
+def give_back(image=RUNS, query=None, images=None, policy=P):
+    return policy.decide("POST", f"/images/{image}/tag", {"repo": GONE, "tag": "latest"} if query is None else query,
+                         None, labels, NameImages() if images is None else images)
+
+
+def test_a_name_goes_back_only_on_the_image_a_container_of_this_project_was_made_from_under_it():
+    images = NameImages()
+    assert give_back(images=images) == "" and images.asked == ["bot"]
+    assert "no container" in give_back(OTHER)                                    # another image
+    assert "no container" in give_back(query={"repo": "mybot/gateway", "tag": "latest"})   # another name
+    assert "no container" in give_back(query={"repo": GONE, "tag": "v2"})
+    assert "no container" in give_back(images=NameImages(made={}))               # no container of this project
+
+
+def test_a_name_that_exists_never_moves_and_without_lookups_nothing_is_named():
+    assert "already" in give_back(images=NameImages(exists=True))
+    assert "cannot be looked up" in give_back(images=NameImages(exists=None))
+    assert "cannot be looked up" in give_back(images=_no_lookups())
+    assert "cannot be looked up" in P.decide("POST", f"/images/{RUNS}/tag", {"repo": GONE, "tag": "latest"}, None, labels)
+
+
+def _no_lookups():
+    n = NameImages()
+    n.made_from = lambda project: None
+    return n
+
+
+def test_a_name_given_back_takes_no_other_parameter_and_a_short_id_keeps_the_old_rules():
+    assert "invalid" in give_back(query={"repo": GONE, "tag": "latest", "force": "1"})
+    assert "invalid" in give_back(query={"repo": GONE, "tag": "../x"})
+    assert "invalid" in give_back(query={"repo": "", "tag": "latest"})
+    assert give_back(RUNS[7:19]) == "only an image pulled by digest can be tagged"   # not a full id: tag_ok

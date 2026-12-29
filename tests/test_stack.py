@@ -844,9 +844,20 @@ def _stack(tmp_path, settings, *args):
     env_file = tmp_path / "instance.env"
     env_file.write_text("".join(f"{k}={v}\n" for k, v in {"STACK_LAYOUT": "hardened", "MODULES": "auth", **settings}.items()),
                         encoding="utf-8")
-    env = {"PATH": f"{fake}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(env_file), "HOME": str(tmp_path)}
+    env = {"PATH": f"{fake}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(env_file), "HOME": str(tmp_path),
+           "DOCKER_HOST": f"unix://{tmp_path}/no-docker.sock"}       # never the real daemon (scripts/image_names.py)
     r = subprocess.run([os.path.join(ROOT, "scripts", "stack"), *args], capture_output=True, text=True, env=env)
     return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def test_a_start_gives_the_running_images_their_names_back_first(tmp_path):
+    """scripts/image_names.py runs before compose starts anything (here it finds no daemon and says so), never before
+    a command that starts nothing, and never stops the start."""
+    for sub in (["up", "-d"], ["run", "--rm", "x"], ["restart", "x"], ["start", "x"], ["create", "x"]):
+        rc, out = _stack(tmp_path, {"COMPOSE_PROJECT_NAME": "std"}, *sub)
+        assert rc == 0 and "image-names: the names could not be checked" in out and "ARGS=" in out, sub
+    for sub in (["ps"], ["logs", "x"], ["config"]):
+        assert "image-names" not in _stack(tmp_path, {"COMPOSE_PROJECT_NAME": "std"}, *sub)[1], sub
 
 
 def test_own_images_are_built_locally_unless_the_settings_say_pull(tmp_path):
