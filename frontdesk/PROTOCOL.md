@@ -530,21 +530,18 @@ release objects:
   - `sha256` is the hash that mark binds: the salted content hash for a statement, or hex(H(UTF-8 text)) for a fact.
   - `salt` is the statement's content salt (`null` for a fact), so a sender recomputes the salted hash from `text`.
 - **Part row**: `{v, k: "part", id: "p:<person>:edge:<uuid>", person, key: "edge:<uuid>", contours, tier, never: [],
-  text, sha256, since, ended, export_seq, heads, not_after}`, in `release/<person>/parts/<sha256(id)>.json`.
+  text, sha256, export_seq, heads, not_after}`, in `release/<person>/parts/<sha256(id)>.json`.
   - One of his facts as the labeller sorted it (graph-tools/contour_label.py): `contours` its parts, `tier` how
     detailed it is (1 general to 3 specific), `never` the never-without-asking categories it touches (only an empty
-    list is ever signed). `sha256` is hex(H(UTF-8 text)). `since` and `ended` are the days the graph has it true from
-    and to ("YYYY-MM-DD", or null), so that the drafter tells an old fact as of its time.
+    list is ever signed). `sha256` is hex(H(UTF-8 text)).
   - desk-export signs one for each person in a circle signed with `policy.set3` that ticks it (`ticks.fact_in`: a
     part of it ticked, the fact not unticked there, a private one ticked by itself), in that one circle; never one about someone else, naming someone, in separate
-    storage, unsorted, labelled before the labeller asked its tier, or not canonical; the 2000 best at most.
+    storage, unsorted, labelled before the labeller asked its tier, or not canonical; the newest 400 at most.
   - It is for the drafter alone: desk-llm-proxy and desk-core read it only through `sender.check_part_row` (the same
     rules against the person's policy now), and a sender refuses it in any answer (`wrong_row`). The drafter tells it
     in its own words, never quoted.
 - **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, trips, quotes, parts?,
-  asked?, picked?, quote_stats}` (`parts`, `asked`, `picked`: desk-export's only).
-  - `asked` is `{ask: at}`, the open questions (frontdesk/wants.py) that run looked at, and `picked` `{ask: [part row
-    id]}`, the rows it picked for each, best first, by the question's words and its meaning: the drafter is given those.
+  quote_stats}` (`parts`: desk-export's only).
   - `from` and `to` bound the days this person has rows for. The day signer's `from` is today in the owner's home
     zone, and its `not_after`, like every row and head of that run, is at most the next midnight there, so a fresh
     manifest is today's: a sender takes "today" as the manifest's `from`. No row, manifest or head names the zone,
@@ -578,7 +575,7 @@ release objects:
   person's policy does not share, as the proxy computed it. `context_sha256` is `draft_schema.context_sha256` over
   the rows and his-days statement it was written from (their objects without `export_seq`, `heads`, `not_after`,
   `at`) and the parts not shared; `dropped` counts what desk-core gave that failed the proxy's check (sender._rows,
-  or check_part_row, the day manifest, the limits of 14 day rows, 4 trips, 20 quotes and 120 part rows of at most 500
+  or check_part_row, the day manifest, the limits of 14 day rows, 4 trips, 20 quotes and 20 part rows of at most 500
   characters) and was never read.
   desk-core shows a draft only when it verifies under desk-llm-proxy's key for this ask's hash and asker, and its
   text and preview are canonical again (`draft_schema.verify`). It leaves only as the owner's own words (§10 `kind:

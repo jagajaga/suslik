@@ -540,14 +540,6 @@ def _fresh(obj: dict, rel: ReleaseState, head: dict | None, now: int, chains=P.C
         _need(isinstance(obj.get("export_seq"), int) and obj["export_seq"] >= head["export_seq"], "older_than_head")
 
 
-def iso_day(d) -> bool:
-    """A real date as "YYYY-MM-DD"."""
-    try:
-        return _iso(d) and bool(dt.date.fromisoformat(d))
-    except ValueError:
-        return False
-
-
 def _iso(d) -> bool:
     return isinstance(d, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
 
@@ -852,8 +844,6 @@ def check_part_row(s, person: str, policy: dict, rel: ReleaseState, head_rel, no
     _need(isinstance(never, list) and all(isinstance(c, str) for c in never)
           and obj.get("private") is TK.starts_unticked(never), "never_list")
     _need(isinstance(cs, list) and cs and len(set(cs)) == len(cs) and all(isinstance(c, str) for c in cs), "wrong_row")
-    # the days it is known from and ended on, told to the drafter: a day or nothing (a row from before has neither)
-    _need(all(obj.get(k) is None or iso_day(obj[k]) for k in ("since", "ended")), "wrong_row")
     any_circle(policy, lambda one: _part_in(key, cs, TK.starts_unticked(never), one, rel))
     return obj
 
