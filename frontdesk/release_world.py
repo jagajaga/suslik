@@ -7,6 +7,7 @@ byte the same on every run. Only for tests and vectors; nothing in a running com
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import os
 
@@ -181,6 +182,36 @@ class World:
             "v": 1, "k": "manifest", "person": person, "from": frm, "to": to, "trips": list(trips), "quotes": [],
             "quote_stats": {}, **self.fresh(**kw)})
 
+    def flags(self, person, frm, to, flag=False, auto=None, **kw):
+        return self.signed("day-signer", "flags", {"v": 1, "k": "flags", "person": person, "from": frm, "to": to,
+                                                    "flag": flag, "auto": (not flag) if auto is None else auto,
+                                                    **self.fresh(**kw)})
+
+    def hisdays(self, person, ask, ask_sha256, asked_at, asker_tz, reading, parts, **kw):
+        """The day signer's his-days statement (PROTOCOL.md §9) for one question and person."""
+        return self.signed("day-signer", "hisdays", {
+            "v": 1, "k": "hisdays", "id": f"h:{person}:{ask}", "ask": ask, "ask_sha256": ask_sha256,
+            "asked_at": asked_at, "asker_tz": asker_tz, "reading": reading, "person": person, "parts": parts,
+            "at": self.now, **self.fresh(**kw)})
+
+    def plain_hisdays(self, person, ask, ask_sha256, asked_at, asker_tz, parse, today, reading=None, **kw):
+        """The statement for a question asked in his own zone: each part that tells days answers the asker's dates
+        from `today` on, none needs naming, and a part wholly before `today` is "past". `parse` is the signed parse
+        (the reading it names) or, with `reading`, the bare parse of the owner's substitute."""
+        p = parse if reading is not None else parse["obj"]["parse"]
+        parts = []
+        for n, a in enumerate(p["asks"]):
+            if a["intent"] not in ("availability", "plans", "meeting_request", "whereabouts"):
+                continue
+            rng = a["range"] or {"from": a["slot"]["start"][:10], "to": a["slot"]["start"][:10]}
+            first, last = dt.date.fromisoformat(rng["from"]), dt.date.fromisoformat(rng["to"])
+            dates = [(first + dt.timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
+            dates = [d for d in dates if d >= today]
+            parts.append({"n": n, "dates": dates, "cut": {}, "dropped": [], "name_place": False, "whole": False,
+                          "reason": None if dates else "past"})
+        reading = reading or {"kind": "proxy", "sha256": P.dhash(parse["obj"])}
+        return self.hisdays(person, ask, ask_sha256, asked_at, asker_tz, reading, parts, **kw)
+
     def head(self, signer, export_seq=1, heads=None):
         f = self.fresh(export_seq, heads)
         return self.signed(signer, "head", {"v": 1, "k": "head", "signer": signer, "export_seq": export_seq,
@@ -195,6 +226,16 @@ class World:
             "ask_lang": ask_lang, "ask_tz": ask_tz,
             "asked_at": self.now - 2 * 3600_000 if asked_at is None else asked_at, "parse": {"asks": asks, "about": about, "lang": lang},
             "translations": [], "model": "stand-in", "at": self.now})
+
+    def bind(self, obj: dict) -> tuple[dict, dict]:
+        """desk-core's bind and the day signer's co-signature over one bound obj (PROTOCOL.md §10): (bind, cosig)."""
+        return self.signed("desk-core", "bind", obj), {"sig": self.signed("day-signer", "bind", obj)["sig"],
+                                                      "by": "day-signer"}
+
+    def approved(self, to: dict, kind: str = "template", **kw) -> dict:
+        """The owner's proof that he approved an answer to `to.person`: one decision's sender leaf (§10)."""
+        d = self.decision("ak_0", "ab" * 32, to, kind, "Yes, Tuesday works.", "Yes, Tuesday works.", **kw)
+        return {"C": d["C"], "env": d["env"], "sender": d["sender"], "sig": d["sig"]}
 
     # ------------------------------------------------------------------------------------------------ decisions
 

@@ -379,6 +379,7 @@
    "method": "POST",
    "path": "/api/v1/trust-circles",
    "env_op": [
+    "auto_switch.set",
     "circle.members",
     "circle.name",
     "contour.name",
@@ -387,6 +388,7 @@
     "policy.set3"
    ],
    "ops": [
+    "auto_switch.set",
     "circle.members",
     "circle.name",
     "contour.name",
@@ -413,6 +415,7 @@
    "method": "PATCH",
    "path": "/api/v1/trust-circles/:id",
    "env_op": [
+    "auto_switch.set",
     "budgets.set",
     "circle.members",
     "circle.name",
@@ -422,6 +425,7 @@
     "policy.set3"
    ],
    "ops": [
+    "auto_switch.set",
     "budgets.set",
     "circle.members",
     "circle.name",
@@ -429,6 +433,17 @@
     "policy.set",
     "policy.set2",
     "policy.set3"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/trust-circles/:id/auto",
+   "env_op": [
+    "auto_switch.set"
+   ],
+   "ops": [
+    "auto_switch.set"
    ],
    "of_path": true
   },
@@ -513,6 +528,11 @@
   "asks.undo": {
    "chain": "release",
    "obj": "undo:<ask>",
+   "appended": true
+  },
+  "auto_switch.set": {
+   "chain": "release",
+   "obj": "auto:<circle>:<intent>",
    "appended": true
   },
   "budgets.set": {
@@ -726,6 +746,7 @@
     "approver.revoke",
     "asker.revoke",
     "asks.undo",
+    "auto_switch.set",
     "heads.min",
     "stop.all"
    ]

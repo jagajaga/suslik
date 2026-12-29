@@ -53,12 +53,13 @@ site.
 What it adds: desk-gate (passkeys, asks, the last check before an answer leaves), desk-core (policy and cards),
 desk-llm (reads a question; no data, no key), desk-llm-proxy (adds the model key: your subscription, then its own key where the subscription refuses), desk-egress (the only way out: Web Push
 hosts and the model's API host), on four internal networks of their own, and the day signer. The day signer is a
-long-running service with no network at all: it signs the day table and trips from your calendar into `days/`
-(which desk-core reads; desk-gate never does). desk-gate reads both signed export heads, `days-head/` and `release-head/`, read-only: sequence
+long-running service with no network at all: it signs the day table, trips and flags from your calendar into `days/`,
+and co-signs each automatic answer it rendered itself (it reads `check-in/` and writes `days/`, which desk-core reads;
+desk-gate never does). desk-gate reads both signed export heads, `days-head/` and `release-head/`, read-only: sequence
 numbers, log heads and validity times, nothing about people. The run-on-demand job desk-export runs in
 the `jobs` profile. Their directories live under `DATA_DIR/circles/`, one writer each; backups leave out what is rebuilt,
 the open asks' clear text, the marks and the component keys (`connectors/platform/circles`), and keep the day
-signer's own state (`day-signer/`) and desk-export's (`desk-export/`: its sequence
+signer's own state (`day-signer/`: the automatic answers' ledger) and desk-export's (`desk-export/`: its sequence
 counters, which must never go back).
 
 ## Turn it on in the app
@@ -97,7 +98,7 @@ The app shows a recovery code once, when you set circles up. It is the way back 
   (`CIRCLES_ENROL=terminal`): a lost phone may still be signed in to this server, and with the path open it could set
   circles up as its only approver. So sign the lost phone out (the app's list of signed-in devices, on another phone)
   before anything else; only `./install set CIRCLES_ENROL=app` opens the one tap again. Approving devices, invite links, your circles and
-  what each may get, the names of circles, contours and people, limits, wording, quote marks, trips,
+  what each may get, the names of circles, contours and people, limits, wording, automatic answers, quote marks, trips,
   calendar answers and home hours are not carried over: you set them up again. The contours themselves stay in Memory.
 
 ## When nothing goes out

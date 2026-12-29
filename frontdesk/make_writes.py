@@ -59,7 +59,7 @@ class Body(dict):
 
 class Desk:
     """What the owner's routes ask of desk-core, up to its first write."""
-    host, canonical, rng, ttl_ms = "asker.example", None, random.Random(0), 1
+    host, auto_answers, canonical, rng, ttl_ms = "asker.example", True, None, random.Random(0), 1
 
     def __init__(self, tmp: str):
         self.dir, self.asked, self.leaves = tmp, None, None
