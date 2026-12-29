@@ -5,7 +5,8 @@
 // answer verifies when the owner signed exactly that id, that hash and this pinned asker, over this text, with a key
 // valid on a chain that holds the head this browser has seen and revoked nowhere; so a lying gate can only move a
 // genuinely signed answer between this asker's own asks, never forge its text or show another asker's. An ask of this
-// browser's own is never checked against the gate's hash. Then each guard is broken in turn in a copy of lib.js, and these same expectations must
+// browser's own is never checked against the gate's hash, and an automatic answer, whose parse check needs the
+// question, stays unchecked. Then each guard is broken in turn in a copy of lib.js, and these same expectations must
 // fail. No browser: node, and chains built by tests/asker-page/chain_cases.py.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -102,6 +103,11 @@ async function expectations(Lib) {
   const ownPath = await Lib.verifyAnswer(A.own, { chain: real, askId: O.own_id, askSha256: O.own_sha256,
                                                   asker: "as_dana", seenHead: real.head, revoked });
   if (ownPath !== "") wrong.push(`the own ask on its own path: ${JSON.stringify(ownPath)}, not ""`);
+
+  // automatic answers: never verified here, even one carrying a genuine owner-signed page form
+  await check("an automatic answer", item({ auto: true, ask_sha256: O.elsewhere_sha256, body: { text: "Free." } }),
+              "auto");
+  await check("a genuine owner's answer marked automatic", item({ ...clone(A.elsewhere), auto: true }), "auto");
   return wrong;
 }
 
@@ -113,6 +119,7 @@ test("an answer to another device's ask verifies only as the owner signed it, fo
 const MUTANTS = [
   ["own ids not required", '  if (!(ownIds instanceof Set)) return "own asks";\n', ""],
   ["an own ask checked against the gate's hash", '  if (ownIds.has(item.id)) return "own ask";\n', ""],
+  ["an automatic answer let through", '  if (item.answer?.auto === true) return "auto";\n', ""],
   ["the ask id taken from the leaf", "askId: item.id, askSha256", "askId: item.answer?.leaf?.ask, askSha256"],
   ["the ask hash taken from the leaf", "askSha256: item.ask_sha256, asker",
    "askSha256: item.answer?.leaf?.ask_sha256, asker"],

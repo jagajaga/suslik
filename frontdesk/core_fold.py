@@ -64,6 +64,7 @@ class View:
     owner_name: str | None = None
     owner_lang: str = "en"
     wording: dict = field(default_factory=dict)
+    auto: dict = field(default_factory=dict)         # (tc, intent) -> on
     stops: dict = field(default_factory=dict)        # record hash -> active
     holds_lifted: dict = field(default_factory=dict)  # pe -> seq of the newest hold.lift
     settings: dict = field(default_factory=dict)
@@ -281,6 +282,8 @@ def _release(v: View, rec) -> None:
         v.owner_name, v.owner_lang = b.get("name"), b.get("lang") or v.owner_lang
     elif op == "wording.set":
         v.wording[b.get("lang")] = b.get("templates") or {}
+    elif op == "auto_switch.set":
+        v.auto[(b.get("circle"), b.get("intent"))] = bool(b.get("on"))
     elif op == "stop.all":
         v.stops[rec.hash] = True
     elif op == "lift.stop":
