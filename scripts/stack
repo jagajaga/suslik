@@ -190,6 +190,15 @@ case "$subcommand" in
   build) build=1 ;;
   up|run|create) for arg in "$@"; do [ "$arg" != --build ] || build=1; done ;;
 esac
+# A name a running container was started from can be gone (a `docker image prune -a` by hand) while the image is
+# still there: compose would then pull or build it instead. Each such name goes back on exactly the image its
+# container runs first (scripts/image_names.py). It never stops what was asked.
+case "$subcommand" in
+  up|run|create|start|restart)
+    if [ -n "${COMPOSE_PROJECT_NAME:-}" ] && [ -f "$ROOT/scripts/image_names.py" ]; then
+      python3 "$ROOT/scripts/image_names.py" restore --project "$COMPOSE_PROJECT_NAME" || true
+    fi ;;
+esac
 if [ -z "$build" ]; then exec "${project[@]}" "$@"; fi
 
 guard="$("${project[@]}" config --format json 2>/dev/null | python3 "$ROOT/scripts/openclaw_version.py" snapshot 2>/dev/null)" || guard=

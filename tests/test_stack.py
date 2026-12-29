@@ -833,7 +833,7 @@ def test_every_copy_of_the_embedder_agrees():
 
 # ----------------------------------------------------------------------------- build or pull
 
-def _stack(tmp_path, settings, *args):
+def _stack(tmp_path, settings, *args, docker_host=""):
     """scripts/stack with a stand-in for docker that prints what it was asked to run."""
     import subprocess
     fake = tmp_path / "bin"
@@ -844,9 +844,37 @@ def _stack(tmp_path, settings, *args):
     env_file = tmp_path / "instance.env"
     env_file.write_text("".join(f"{k}={v}\n" for k, v in {"STACK_LAYOUT": "hardened", "MODULES": "auth", **settings}.items()),
                         encoding="utf-8")
-    env = {"PATH": f"{fake}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(env_file), "HOME": str(tmp_path)}
+    env = {"PATH": f"{fake}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(env_file), "HOME": str(tmp_path),
+           "DOCKER_HOST": docker_host or f"unix://{tmp_path}/no-docker.sock"}   # never the real daemon (image_names.py)
     r = subprocess.run([os.path.join(ROOT, "scripts", "stack"), *args], capture_output=True, text=True, env=env)
     return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def test_a_start_gives_the_running_images_their_names_back_first(tmp_path):
+    """scripts/image_names.py asks the daemon before compose starts anything, never before a command that starts
+    nothing, and not without a project name. The daemon here is a socket that records what it is asked."""
+    import socketserver
+    import threading
+    sock, asked = tmp_path / "d.sock", []
+
+    class Daemon(socketserver.StreamRequestHandler):
+        def handle(self):
+            asked.append(self.rfile.readline().decode().split(" ")[1].split("?")[0])
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]")
+
+    server = socketserver.UnixStreamServer(str(sock), Daemon)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for sub, wanted in ((["up", "-d"], 1), (["run", "--rm", "x"], 1), (["restart", "x"], 1), (["start", "x"], 1),
+                            (["create", "x"], 1), (["ps"], 0), (["logs", "x"], 0), (["config"], 0)):
+            asked.clear()
+            rc, out = _stack(tmp_path, {"COMPOSE_PROJECT_NAME": "std"}, *sub, docker_host=f"unix://{sock}")
+            assert rc == 0 and "ARGS=" in out and asked == ["/containers/json"] * wanted, (sub, asked, out)
+        asked.clear()
+        assert _stack(tmp_path, {}, "up", "-d", docker_host=f"unix://{sock}")[0] == 0 and asked == []
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_own_images_are_built_locally_unless_the_settings_say_pull(tmp_path):

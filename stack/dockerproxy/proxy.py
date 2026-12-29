@@ -14,6 +14,8 @@ proxy holds the socket instead and lets through only:
   * start/stop/kill/restart/wait/attach/resize/rename/remove/exec, for containers of this project;
   * image pull and tagging a digest in its own repository, or restoring the exact service tag
     of a release image pulled from its stable package (tag_ok)
+  * giving a name back to the image a container of this project was made from under it and still runs, when
+    the name names no image any more (Policy.name_restore_ok, scripts/image_names.py)
   * attaching this project's containers to this project's networks and creating this project's plain local volumes
   * the host's front-door network (PROXY_FRONT_DOOR, the installation's SUSLIK_AUTH_NETWORK), at create or later, where
     stack/optional puts some of the stack's services; never a connector sandbox or an extension's container;
@@ -110,6 +112,7 @@ COMPOSE_ONEOFF_LABEL = "com.docker.compose.oneoff"
 OWN_IMAGE_REPO = "mybot/openclaw-browser"
 OWN_IMAGE_REF = re.compile(re.escape(OWN_IMAGE_REPO) + r":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 IMAGE_ID_REF = re.compile(r"(sha256:)?[0-9a-f]{12,64}")
+FULL_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 KEPT_IMAGE_SETTINGS = ("OPENCLAW_IMAGE", "OPENCLAW_IMAGE_PREVIOUS")
 FALSE_WORDS = ("", "0", "false", "False")
 
@@ -622,6 +625,28 @@ class Policy:
             return "an image a container uses"
         return ""
 
+    def name_restore_ok(self, image: str, query: dict, images) -> str:
+        """'' when `image` (a full id) may take the name repo:tag back, else the reason: a container of this project
+        was made from that name and runs exactly this image, and the name names no image now
+        (scripts/image_names.py). Nothing new can run this way, and no name that exists moves."""
+        repo, tag = query.get("repo") or "", query.get("tag") or ""
+        if set(query) - {"repo", "tag"} or not repo or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
+            return "invalid image name"
+        if images is None:
+            return "images cannot be looked up"
+        made = images.made_from(self.project)
+        if made is None:
+            return "the containers' images cannot be looked up"
+        name = f"{repo}:{tag}"
+        if image not in made.get(name, set()):
+            return "no container of this project was made from that name and runs this image"
+        exists = images.exists(name)
+        if exists is None:
+            return "the name cannot be looked up"
+        if exists:
+            return "the name names an image already"
+        return ""
+
     # -- the decision -------------------------------------------------------------------
     def decide(self, method: str, path: str, query: dict, body, labels_of, images=None) -> str:
         """'' to allow, else the reason. labels_of(kind, id) -> labels dict or None; images: see image_delete_ok."""
@@ -643,6 +668,8 @@ class Policy:
             if path == "/images/create":
                 return "" if query.get("fromImage") and not query.get("fromSrc") else "only pulls"
             m = re.fullmatch(r"/images/(.+)/tag", path)
+            if m and FULL_IMAGE_ID.fullmatch(m.group(1)):
+                return self.name_restore_ok(m.group(1), query, images)
             if m:
                 return tag_ok(m.group(1), query, self.roots[0] if self.roots else "")
             if path == "/networks/create":
@@ -790,8 +817,22 @@ def _get_json(path: str):
         return None
 
 
+def _status(path: str):
+    """The status code of GET `path` from the daemon itself, None when it cannot be read."""
+    s = _upstream()
+    try:
+        s.sendall(f"GET {path} HTTP/1.0\r\nHost: docker\r\n\r\n".encode())
+        head = b""
+        while b"\r\n" not in head and (chunk := s.recv(4096)):
+            head += chunk
+    finally:
+        s.close()
+    m = re.match(rb"HTTP/\d\.\d (\d{3})", head)
+    return int(m.group(1)) if m else None
+
+
 class DaemonImages:
-    """What Policy.image_delete_ok asks of the daemon."""
+    """What Policy.image_delete_ok and Policy.name_restore_ok ask of the daemon."""
 
     @staticmethod
     def inspect(ref: str):
@@ -799,6 +840,33 @@ class DaemonImages:
             return None
         info = _get_json(f"/images/{ref}/json")
         return info if isinstance(info, dict) else None
+
+    @staticmethod
+    def made_from(project: str):
+        """{name: {image ids}}: the name each of the project's containers was made from and the image it runs."""
+        filters = urllib.parse.quote(json.dumps({"label": [f"{PROJECT_LABEL}={project}"]}))
+        listed = _get_json(f"/containers/json?all=1&filters={filters}")
+        if not isinstance(listed, list):
+            return None
+        made: dict[str, set] = {}
+        for c in listed:
+            cid = str(c.get("Id") or "") if isinstance(c, dict) else ""
+            if not re.fullmatch(r"[0-9a-f]{12,64}", cid):
+                continue
+            info = _get_json(f"/containers/{cid}/json")
+            config = info.get("Config") or {} if isinstance(info, dict) else {}
+            if (config.get("Labels") or {}).get(PROJECT_LABEL) != project:
+                continue
+            made.setdefault(str(config.get("Image") or ""), set()).add(str(info.get("Image") or ""))
+        return made
+
+    @staticmethod
+    def exists(name: str):
+        """True/False whether the name names an image; None when the daemon cannot say."""
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", name):
+            return None
+        status = _status(f"/images/{name}/json")
+        return {200: True, 404: False}.get(status)
 
     @staticmethod
     def in_use():

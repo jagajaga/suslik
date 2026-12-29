@@ -118,6 +118,9 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
 - image pulls and tagging a digest within its repository. For a service enabled in the apps,
   a digest from `ghcr.io/jagajaga/suslik/images` can also take that service's official image
   name when the digest and destination match the checkout's `images.lock` and `VERSION`.
+- giving a name back to an image (by its full id) when a container of this project was made from that
+  name, still runs that image, and the name names no image any more: what a `docker image prune -a`
+  by hand leaves behind (`scripts/image_names.py`). No name that exists moves, and nothing new can run.
 - this project's plain volumes
 - the host's front-door network (`SUSLIK_AUTH_NETWORK`), where `stack/optional` puts
   some of the stack's services; never for a connector sandbox or an extension's container;
