@@ -47,10 +47,9 @@ def helper_words() -> frozenset:
 def words_of(texts) -> list:
     """The words a question is matched by: its own and its translations', casefolded, each once in the order they come,
     words of under MIN_LEN letters out, and helper words, except one written with a capital inside a sentence (a name:
-    "did Will call"), at most WORDS. A question of helper words alone has none: it is matched by its meaning only (a fact
-    that shares "have" with it says nothing)."""
+    "did Will call"), at most WORDS. A question of helper words alone keeps them (desk-export then keeps the rarest)."""
     helpers = helper_words()
-    out, seen = [], set()
+    out, all_, seen = [], [], set()
     for text in texts:
         text = text if isinstance(text, str) else ""
         for m in _TOKEN.finditer(text):
@@ -59,10 +58,11 @@ def words_of(texts) -> list:
             if len(w) < MIN_LEN or w in seen:
                 continue
             seen.add(w)
+            all_.append(w)
             name = t[0].isupper() and text[:m.start()].strip() != "" and not _SENTENCE_END.search(text[:m.start()])
             if w not in helpers or name:
                 out.append(w)
-    return out[:WORDS]
+    return (out or all_)[:WORDS]
 
 
 def stem(w: str) -> str:
