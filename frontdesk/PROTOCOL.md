@@ -571,8 +571,7 @@ release objects:
   the one the askers chain binds that asker to. `kind` is `answer`, `holding` (it will come back to them) or
   `decline` (a polite no), with `why: null`; or `null` with `text`, `preview` null and `why` `model` (the model's
   output was not the schema) or `unsafe_text` (the text or its preview was not in §11's canonical form for the owner's
-  and the reply's languages, was longer than 1200 characters, or named a fact it was not given; a word in
-  other letters is respelled by the model once first). `text` is in `lang`
+  and the reply's languages, was longer than 1200 characters, or named a fact it was not given). `text` is in `lang`
   (the ask's language when there is a pack for it, else the owner's); `preview` is the same reply in the owner's
   language when `lang` is not his, else null. `used` lists the ids of the rows it tells (an `answer` telling none is
   a `holding`); `missing` lists the data parts (`calendar`, `travel`, `own_parts`) the question needed and this
