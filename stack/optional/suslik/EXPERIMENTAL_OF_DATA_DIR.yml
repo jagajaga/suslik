@@ -119,8 +119,6 @@ services:
   # a part of the front desk here: desk-export searches his facts by a question's meaning
   embedder:
     <<: *circles
-    environment:
-      EMBEDDER_THREADS: "1"      # as many as its cores below: more of them wait for each other (5 s a question, not 1)
     mem_limit: 2600m
     memswap_limit: 2600m
     cpus: 1
