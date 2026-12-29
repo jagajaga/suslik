@@ -194,7 +194,10 @@ esac
 # still there: compose would then pull or build it instead. Each such name goes back on exactly the image its
 # container runs first (scripts/image_names.py). It never stops what was asked.
 case "$subcommand" in
-  up|run|create|start|restart) python3 "$ROOT/scripts/image_names.py" restore --project "${COMPOSE_PROJECT_NAME:-}" || true ;;
+  up|run|create|start|restart)
+    if [ -n "${COMPOSE_PROJECT_NAME:-}" ] && [ -f "$ROOT/scripts/image_names.py" ]; then
+      python3 "$ROOT/scripts/image_names.py" restore --project "$COMPOSE_PROJECT_NAME" || true
+    fi ;;
 esac
 if [ -z "$build" ]; then exec "${project[@]}" "$@"; fi
 

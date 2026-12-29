@@ -81,10 +81,9 @@ def test_without_a_project_nothing_is_asked():
     assert image_names.restore(d, "", lambda _: None) == [] and d.calls == []
 
 
-def test_the_command_never_fails_what_it_runs_before(tmp_path, capsys):
-    os.environ["DOCKER_HOST"] = f"unix://{tmp_path}/no.sock"
-    try:
-        assert image_names.main(["restore", "--project", "std"]) == 0
-    finally:
-        del os.environ["DOCKER_HOST"]
-    assert "could not be checked" in capsys.readouterr().err
+def test_the_command_never_fails_what_it_runs_before(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/no.sock")          # no daemon: quiet, compose says so
+    assert image_names.main(["restore", "--project", "std"]) == 0 and capsys.readouterr().err == ""
+    monkeypatch.setenv("DOCKER_HOST", "ftp://x")                              # anything else wrong: said
+    assert image_names.main(["restore", "--project", "std"]) == 0
+    assert "could not be checked (ValueError)" in capsys.readouterr().err

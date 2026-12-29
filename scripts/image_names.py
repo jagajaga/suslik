@@ -133,6 +133,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         restore(Client(), args.project)
+    except (FileNotFoundError, ConnectionRefusedError):
+        pass  # no daemon to ask: what runs next says so itself
     except (OSError, ValueError, http.client.HTTPException) as e:
         # Never in the way of what was asked: a start goes on, and says why nothing was restored.
         print(f"image-names: the names could not be checked ({type(e).__name__})", file=sys.stderr)
