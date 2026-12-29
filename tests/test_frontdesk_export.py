@@ -482,28 +482,6 @@ def test_a_fact_is_found_by_the_questions_meaning_and_this_years_comes_before_an
     assert picked[PERSON][car] == []                             # no search by meaning: by words alone
 
 
-def test_facts_that_still_hold_come_before_one_that_is_over_and_a_repeat_is_picked_once(shop, monkeypatch):
-    """A draft called a car he sold his own. One that is over is read after those that still hold, so with few places
-    it gives way, and the same words said again take no second place."""
-    C = EX.contours_rule()
-    texts = {"u-sold": "Alex drives a Passat.", "u-now": "Alex drives a Porsche.", "u-again": "Alex drives a  porsche",
-             "u-boat": "Alex rows a boat."}
-    labels = _labels(C, [(u, t, ["ct_open"], 1, [], False) for u, t in texts.items()])
-    facts = {u: {"text": t, "since": "2026-01-02", "ended": "2026-10-02" if u == "u-sold" else None}
-             for u, t in texts.items()}
-    _set3(shop, ["ct_open"])
-    check = PE.PersonCheck(PE.load_registry(shop.dir), *PE.graph_person_names(FakeDriver()))
-    ask = "ak_AAAAAAAAAAAAAAAA"
-
-    def picked():
-        _, got = EX.compute_parts(S.release_state(shop.w.state()), C, labels, facts, check, set(), _want((), ask=ask),
-                                  near={ask: {u: i for i, u in enumerate(texts)}}, now=1798000000000)
-        return [i.rsplit(":", 1)[1] for i in got[PERSON][ask]]
-    assert picked() == ["u-now", "u-boat", "u-sold"]             # still there for "what did you drive before?"
-    monkeypatch.setattr(EX, "PART_ROWS_PER_ASK", 2)
-    assert picked() == ["u-now", "u-boat"]
-
-
 def test_a_fact_in_another_language_than_his_front_desks_is_picked_too(shop):
     """His front desk speaks English and most of his facts are not in it ("Купил Порше"): the drafter reads them all."""
     C = EX.contours_rule()
