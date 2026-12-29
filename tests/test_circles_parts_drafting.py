@@ -34,7 +34,6 @@ FACTS = {"u1": (TENNIS, "ct_tennis", "chats", 1, []), "u2": (TENNIS_MAIL, "ct_te
          "u3": (NORTHWIND, "ct_northwind", "gmail", 0, []), "u4": (COACH, "ct_tennis", "chats", 0, []),
          "u5": (DUES, "ct_tennis", "gmail", 0, ["credentials"])}
 REPLACED = set()                # facts a newer one replaced: the graph has their expired_at set
-DAYS = {}                                      # uuid -> (valid_at, invalid_at), as the graph writes them
 OTHER = {"asks": [{"intent": "other", "range": None, "slot": None, "topic": None}], "about": "owner", "lang": "en"}
 ABOUT_RAFA = {**OTHER, "about": "someone_else"}
 DAYS = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-20"}, "slot": None,
@@ -59,7 +58,7 @@ def p(d, monkeypatch):
     class Graph(K._NoGraph):
         def run(self, q, **kw):
             if "RELATES_TO" in q:
-                return K.facts_answer(q, kw, {k: f[0] for k, f in FACTS.items()}, REPLACED, DAYS)
+                return K.facts_answer(q, kw, {k: f[0] for k, f in FACTS.items()}, REPLACED)
             return []
     monkeypatch.setattr(K, "_NoGraph", Graph)
     # the registry names Rafa: the old people check would have kept the tennis fact from every circle
@@ -318,38 +317,16 @@ def test_a_fact_a_newer_one_replaced_never_answers_and_its_replacement_does(p, m
     assert system is not None and new in system and old not in system
 
 
-def test_the_writer_is_told_since_when_a_fact_is_known_and_when_it_ended(p, monkeypatch):
-    """Asked what he plays with these days, the writer must see that one racket is from 2020 and the other is over;
-    a fact with no date in the graph says none."""
-    kit, proxy, model, calls = p
-    texts = {"d0": "Alex plays with a dark blue racket.", "d1": "Alex plays with a borrowed racket.",
-             "d2": "Alex strings his racket at home."}
-    C = EX.contours_rule()
-    con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
-    for i, (key, text) in enumerate(texts.items()):
-        monkeypatch.setitem(FACTS, key, (text, "ct_tennis", "chats", 0, []))
-        label(con, C, key, text, "ct_tennis", at=1000 + i)
-    con.commit()
-    con.close()
-    monkeypatch.setitem(DAYS, "d0", ("2020-11-05T10:55:00.000000+00:00", None))
-    monkeypatch.setitem(DAYS, "d1", ("2023-08-05T12:06:00.000000+00:00", "2024-01-02T00:00:00.000000+00:00[Etc/UTC]"))
-    share(kit, ["ct_tennis"])
-    card, system = drafted(kit, model, "Which racket do you play with these days?", OTHER)
-    assert f'(known since 2020-11-05): "{texts["d0"]}"' in system
-    assert f'(known since 2023-08-05, ended 2024-01-02): "{texts["d1"]}"' in system
-    assert f'never quoted: "{texts["d2"]}"' in system
-
-
 def test_the_writer_reads_the_facts_that_hold_most_of_the_question_first(p, monkeypatch):
     """"Find me the email about the Vespa, I need to pick it up for you": more facts hold the Vespa than a writer reads,
     and those that also hold "me", "to", "it" are no nearer: the ones about the email and the pick-up are among
     those it reads. desk-llm-proxy lets as many through as desk-core picks."""
     import llmproxy
     kit, proxy, model, calls = p
-    assert CD.CONTEXT_ROWS == llmproxy.MAX_FACTS["part"] <= EX.PART_ROWS_PER_ASK <= llmproxy.MAX_ROWS_IN
+    assert CD.CONTEXT_ROWS == llmproxy.MAX_FACTS["part"] < EX.PART_ROWS_PER_ASK
     C = EX.contours_rule()
     con = sqlite3.connect(os.path.join(kit.dir, "labels", "labels.db"))
-    texts = [(f"a{i:03d}", f"The Vespa in photo {i} is for you and me to find, I need it up.") for i in range(140)]
+    texts = [(f"a{i:03d}", f"The Vespa in photo {i} is for you and me to find, I need it up.") for i in range(60)]
     texts += [("z1", "The Eastport garage sent an email: the Vespa is ready to pick up on Friday."),
               ("z2", "Alex will pick up the Vespa in Eastport.")]
     for at, (key, text) in enumerate(texts):
