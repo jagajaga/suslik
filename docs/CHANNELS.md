@@ -58,6 +58,16 @@ others' digests (`images.inputs`, docs/DEVELOPMENT.md).
 The apps follow the same pattern: each app repository has its own `experimental` branch, kept up to date with
 its main branch the same way, and CI publishes every green push to it as a pre-release `exp-…`.
 
+## Pausing experimental
+
+While nobody works on `experimental`, its nightly run and the merges of `main` into it can rest; `main`'s own nightly
+run is not touched:
+
+```
+gh variable set EXPERIMENTAL_PAUSED --body true && gh workflow disable experimental.yml   # pause
+gh variable delete EXPERIMENTAL_PAUSED && gh workflow enable experimental.yml             # go on
+```
+
 ## The apps on each channel
 
 A stable or upstream server serves its apps the builds of its channel (`suslik/src/app-releases.js`). An

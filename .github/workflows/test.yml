@@ -814,11 +814,12 @@ jobs:
   # The nightly full run of experimental (owner, 18 Dec 2026: everything once a night per branch): GitHub runs a
   # schedule on main only, so main's nightly run starts experimental's (workflow_dispatch, nightly=true: its own
   # concurrency group, which a push does not cancel). An experimental whose test.yml has no input nightly yet (before
-  # main's change reaches it) gets the run without it.
+  # main's change reaches it) gets the run without it. None while the repository variable EXPERIMENTAL_PAUSED is true
+  # (docs/CHANNELS.md).
   nightly-experimental:
     name: start experimental's nightly run
     runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name == 'schedule'
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name == 'schedule' && vars.EXPERIMENTAL_PAUSED != 'true'
     timeout-minutes: 5
     permissions:
       actions: write            # starts test.yml on experimental

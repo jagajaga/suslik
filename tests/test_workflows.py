@@ -578,6 +578,8 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     # the unit job, which the verdict waits for, runs whatever becomes of it. They judge nothing)
     assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream", "file-times", "shards-once",
                                                  "nightly-experimental", "nightly-alarm"}
+    # experimental's nightly run rests while the channel is paused (docs/CHANNELS.md)
+    assert jobs["nightly-experimental"]["if"].endswith("github.event_name == 'schedule' && vars.EXPERIMENTAL_PAUSED != 'true'")
     # the upstream build: only after a green verdict of main's nightly full run (a push runs only the gate, owner 18 Dec
     # 2026), one at a time, never for a pull request
     up = jobs["upstream"]
