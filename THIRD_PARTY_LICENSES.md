@@ -245,7 +245,7 @@ use the same modules. Not every module of the list is linked into a binary; all 
 
 | Module | Version | Licence |
 |---|---|---|
-| `github.com/andybalholm/brotli` | v1.2.1 | MIT |
+| `github.com/andybalholm/brotli` | v1.2.1, v1.2.7 | MIT |
 | `github.com/cenkalti/backoff/v4` | v4.3.0 | MIT |
 | `github.com/cespare/xxhash/v2` | v2.3.0 | MIT |
 | `github.com/coder/websocket` | v1.8.15 | ISC |
