@@ -335,6 +335,8 @@ export function answerPrompt (id, card, a) {
   return `[Suslik card answer] ${answerSummary(card, a)}\n${JSON.stringify(j)}`;
 }
 
+const WORDS_TTL_S = 3600;   // how long his written order to send stands for the cards above it
+
 const sameTitle = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
 /** The card as the app sees it (Message.card). */
@@ -432,7 +434,19 @@ export class Cards {
     const answer = c.answer ? JSON.parse(c.answer) : null;
     // sends: a send approval (it shows the exact text); approved: he answered it with its send action (not a close).
     return { id: c.id, chatId: c.chat_id, state: c.state, card, answer, createdAt: c.created_at,
-      sends: !!sendAction(card), approved: c.state === 'answered' && approvesSend(card, answer) };
+      sends: !!sendAction(card), approved: c.state === 'answered' && approvesSend(card, answer), ownerWrote: this.ownerWrote(c) };
+  }
+
+  /**
+   * What the owner himself last wrote in the card's chat after an open card was shown, in the last WORDS_TTL_S, or
+   * null: "send them all" in words counts as his approval, and a send tool must see that he wrote, not be told so by
+   * the bot. An answer to a card is no words of his (its bubble carries a prompt).
+   */
+  ownerWrote (c) {
+    if (c.state !== 'open') return null;
+    const m = this.db.prepare(`SELECT id, text, date FROM messages WHERE chat_id = ? AND role = 'user' AND hidden = 0
+      AND prompt = '' AND text <> '' AND date > ? ORDER BY id DESC LIMIT 1`).get(c.chat_id, c.created_at);
+    return m && m.date >= nowSec() - WORDS_TTL_S ? { id: m.id, text: m.text, at: m.date } : null;
   }
 
   /**
