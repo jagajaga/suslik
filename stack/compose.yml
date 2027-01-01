@@ -295,6 +295,9 @@ services:
       labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
     restart: unless-stopped
+    # Kept out of swap: after a quiet spell on a full machine the first question waited 36 s for it to be read back.
+    mem_limit: 2g
+    memswap_limit: 2g
     environment:
       <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
