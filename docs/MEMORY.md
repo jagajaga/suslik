@@ -222,6 +222,38 @@ leaves the server for indexing.
 - **On a real install:** the owner can keep a private eval of his own data on his server, never in this
   repository.
 
+## Known by name
+
+The bot does not have to think of asking when a name of his stands in front of it. A friend's "where can I watch X?"
+read from Telegram comes with a line under it: X is his own short film.
+
+- **What is looked at**: his message, and for every tool the bot calls its arguments and its answer.
+- **How** (`graph-tools/cards.py`, `Cards.known`): the names of his cards and their `also_called`, whole names only, in
+  any case form, Cyrillic or Latin. No model and no search: some 5 ms for a short text, up to about 0.1 s for a very long
+  one; at most 24 cards, 100,000 characters.
+- **A wrong card is worse than none.** What is a name and what a plain word is read off his own records (how often a
+  word is written with a capital there, and in how many notes it stands). A first name counts only when one person in the
+  registry has it, or when one card of importance 5 is called so; a full name beats a part; a folder's or an address's
+  words are nothing said. What is left out the bot can still ask about.
+- **Who puts it there**: the `suslik-cards` plugin, through OpenClaw's tool result middleware and `before_prompt_build`.
+  It only adds lines, says they come from his memory, tells a card once in a run, and leaves calls inside Code Mode as
+  they are (the bot's program reads those); their names are told under the outer answer.
+- **OpenClaw's own `memory_search`** sees neither his chats, mail nor cards. Under its answer stands a line that says so
+  and names `ask`.
+
+**His life these days** (`Cards.now`) is in the system part of the prompt at the start of every chat of his: what matters
+5, and what matters 4 and began in the last 14 days or is due in the next 7. The people closest to him come first, each
+with what else they are called. At most 12,000 characters, and the same bytes all day unless a card changes, so the
+prompt cache holds. The gateway keeps the last one and renews it behind the answer; a chat never waits for it, except
+for the first after a start (1.2 s at most).
+
+**Only his own chats.** The gateway (`suslik/src/known.js`) answers for a session that is a chat of the owner's. A group,
+another person's chat, a scheduled job and a sub-agent get nothing. Anything that fails or is late leaves the answer and
+the prompt as they were.
+
+It needs `plugins.entries.suslik-cards.hooks.allowConversationAccess: true` in `openclaw.json`, which
+`scripts/render-openclaw.py` sets (`--update` for an installed one; an explicit `false` stays).
+
 ## Cards: how things stand in the owner's life
 
 The graph's sentences are written one chat-day at a time, so they mix up who owns what and miss how things ended. Cards
