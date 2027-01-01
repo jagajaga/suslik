@@ -97,6 +97,7 @@ How to work
 - His own words to an assistant count like any others. A short one ("yes", "accept it") is clear only with what it answers: read around it. What the assistant then reports as done for him, on his word (a form sent, a permit confirmed), did happen unless something later says otherwise; quote his word, and say in "why" that the assistant reported the rest.
 - Things change hands. A friend's in one year and "mine" in another is usually one thing that passed to him, not a contradiction: look at the order of the dates.
 - When two messages disagree, find a third.
+- People ask him where to find what he made or runs: a film, a talk, a site, code. When he has given someone its public address, put it in "is" exactly as he sent it, and say what is there, such as the whole film or only the trailer.
 - What he answered when asked is in the file Answers.md. It is his own word and settles what it is about.
 
 Finish with save_cards: every thing he has or had, in "cards"; things that look his but are not, in "not_his". Quote the few messages that settle it: what it is, that it is his, how it stands now or how it ended. "sure" is "certain" only when messages settle both what it is and how it stands. "ask_him" is for what the messages cannot settle: few, short, one thing each. Write in plain English; quotes stay as written. Leave out number plates, document and account numbers, passwords and street addresses."""
