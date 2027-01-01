@@ -31,7 +31,13 @@ python3 $T waiting                                 # chats waiting for his reply
 
 1. `python3 $T waiting` lists chats whose last message is from the other person. Call it **"waiting for your
    reply"**, never "unread": a business bot cannot see what he has read in his own app. Give one short line per
-   chat (who, since when, what they want); pull older context with `search --chat <id> --source vault` if needed.
+   chat (who, since when, what they want), with the name the owner gave the chat, as the list prints it, never
+   the name the person gave themselves. Pull older context with `search --chat <id> --source vault` if needed.
+   **Before you draft, answer what they ask from his memory, for every chat on the list and not only the first:**
+   one `ask` (graph-tools) for each message that asks something or names a person, a place, a thing or a plan, all of
+   them together in one exec. A nickname or a hint ("your Italian") is somebody he knows: work out who from who he is
+   with now. A link or file they want is often one he has sent to somebody before: `search_messages` for it. Say that
+   a reply needs his own words only after that, and say what you looked for.
 2. For a chat he wants to answer (or that clearly needs one), write a reply in his voice: his language, his
    tone in that chat (look at his own earlier messages there), short. Then
    `python3 {baseDir}/tgreply.py draft --chat <chat_id> --text "<reply>"` (≤ 600 chars). It prints a `card`.

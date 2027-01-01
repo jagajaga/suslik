@@ -92,6 +92,17 @@ def is_id(s):
     return bool(s) and re.fullmatch(r"-?\d+", s.strip()) is not None
 
 
+def own_names():
+    """The name the owner gave each chat in his contacts, by chat id, from the notes of the backup. The live store
+    only has the name people gave themselves, which can be a single letter or a dot."""
+    names = {}
+    for f in glob.glob(os.path.join(glob.escape(VAULT), "*", "*.md")):
+        meta = head_meta(f)
+        if meta["chat_id"] is not None and meta["alias"].strip():
+            names.setdefault(meta["chat_id"], meta["alias"].strip())
+    return names
+
+
 # ---------- live store ----------
 def live_rows(a):
     if a.source == "vault" or not os.path.exists(DB):
@@ -112,12 +123,14 @@ def live_rows(a):
                          "WHERE text IS NOT NULL ORDER BY replaced_at"):
         versions.setdefault((v[0], v[1], v[2]), []).append(v[3])
     con.close()
-    out = []
+    out, own = [], own_names()
     for r in rows:
+        name = r["chat_name"] or str(r["chat_id"])
+        mine = own.get(r["chat_id"], name)
         media = json.loads(r["media_json"]) if r["media_json"] else []
         out.append({
-            "source": "live", "chat": r["chat_name"] or str(r["chat_id"]), "chat_id": r["chat_id"],
-            "chat_username": r["chat_username"], "sender": r["sender_name"] or ("?" if r["direction"] == "unknown" else str(r["sender_id"])),
+            "source": "live", "chat": mine, "name_on_telegram": name if fold(name) != fold(mine) else None, "chat_id": r["chat_id"],
+            "chat_username": r["chat_username"], "sender": mine if r["sender_id"] == r["chat_id"] else r["sender_name"] or ("?" if r["direction"] == "unknown" else str(r["sender_id"])),
             "sender_id": r["sender_id"], "direction": r["direction"], "ts": r["date"] or 0, "minute": utc(r["date"])[:16] if r["date"] else None,
             "text": r["text"] or "", "media": [m.get("type") for m in media], "edited": r["edit_count"] > 0,
             "previous_versions": versions.get((r["connection_id"], r["chat_id"], r["message_id"]), []),
@@ -212,7 +225,7 @@ def matches(r, a):
         if is_id(a.chat):
             if str(r["chat_id"]) != a.chat.strip():
                 return False
-        elif fold(a.chat) not in fold(r["chat"]) and fold(a.chat) not in fold(r.get("chat_username") or "") and fold(a.chat) not in fold(r.get("note") or "").replace("_", " "):
+        elif fold(a.chat) not in fold(r["chat"]) and fold(a.chat) not in fold(r.get("chat_username") or "") and fold(a.chat) not in fold(r.get("name_on_telegram") or "") and fold(a.chat) not in fold(r.get("note") or "").replace("_", " "):
             return False
     if a.who:
         w = a.who.strip()
@@ -222,7 +235,7 @@ def matches(r, a):
         elif is_id(w):
             if str(r["sender_id"]) != w and not (r["direction"] == "in" and str(r["chat_id"]) == w):
                 return False
-        elif fold(w) not in fold(r["sender"]):
+        elif fold(w) not in fold(r["sender"]) and not (r["direction"] == "in" and fold(w) in fold(r.get("name_on_telegram") or "")):
             return False
     if a.text:
         hay = fold(r["text"] + " " + " ".join(r["previous_versions"] or []))
@@ -345,10 +358,12 @@ def cmd_waiting(a):
             for cid, t in waiting]}, ensure_ascii=False, indent=1))
         return
     print(BANNER)
+    print("Each chat has the name the owner gave it in his contacts: use that name with him.")
     print(f"{len(waiting)} chat(s) waiting for the owner's reply (their message is the last one; a business bot cannot "
           "see what he has read in his app). Live store only, newest first, times UTC.\n")
     for cid, t in waiting:
-        head = f'chat={t[0]["chat"]} (id {cid}) | {len(t)} message(s) waiting since {utc(t[0]["ts"])} | last {utc(t[-1]["ts"])}'
+        also = f', on Telegram "{t[0]["name_on_telegram"]}"' if t[0]["name_on_telegram"] else ""
+        head = f'chat={t[0]["chat"]} (id {cid}{also}) | {len(t)} message(s) waiting since {utc(t[0]["ts"])} | last {utc(t[-1]["ts"])}'
         if a.meta:
             print(head)
             continue
