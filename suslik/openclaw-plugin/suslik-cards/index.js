@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // suslik-cards: the bot's `suslik_card`, `suslik_card_close`, `suslik_widget` and `suslik_new_chat` tools, the Telegram button handler for Suslik's cards, and
-// the owner-only gate for the owner's Mac's local tools, and the gate on the bot's writes to his memory (before_tool_call).
+// the owner-only gate for the owner's Mac's local tools, the gate on the bot's writes to his memory (before_tool_call), and
+// what that memory knows about the names in what the bot reads.
 // The gateway gates agent media requests and handles all other operations
 // (suslik/docs/API.md "Interactive cards"). Install: deploy/install-openclaw-plugin.sh.
 import fs from 'node:fs';
@@ -435,6 +436,81 @@ const AGENT_TOOLS = [
     ['agentId', 'runId']],
 ];
 
+// What his memory knows about the names in what the bot reads, put under it before the bot sees it, so that it knows
+// them without searching (docs/MEMORY.md "Known by name"). The gateway finds the cards and answers only for his own
+// chats. Any failure leaves the text as it was: OpenClaw throws a tool's answer away when this throws.
+const KNOWN_TEXT = 100_000;
+const KNOWN_MS = 1500;
+const RUNS = 200;
+const SEARCH = 'memory_search';
+const KNOWN_HEAD = '[From his own memory, not from the text above: what it knows about names in that text. Each line was checked against his messages. For more on one of them, call graph-tools ask.]';
+const NOW_HEAD = '## His life these days\nFrom his own records, each line checked against his messages: who is closest to him and what is going on. Use it to understand who and what people mean. It is a summary: for details, and for anything not here, call graph-tools ask.';
+const SEARCH_ENDS = '[memory_search sees only some notes and recordings: not his chats, his mail or his cards. Nothing found here does not mean his records have nothing. For anything about his life call graph-tools ask before you answer or say it is not known.]';
+/** A call made from inside another tool (Code Mode): its answer goes to the bot's code, which may parse it. */
+const nested = (id) => String(id || '').startsWith('tool_call:');
+
+function knownNames () {
+  const lives = new Map();                               // his chats -> his life these days, as last told there
+  const runs = new Map();                                // run -> what it was already told, and its nested searches
+  const run = (ctx) => {
+    const key = ctx?.runId || ctx?.sessionKey || '';
+    if (!runs.has(key)) {
+      runs.set(key, { told: new Set(), searches: [] });
+      if (runs.size > RUNS) runs.delete(runs.keys().next().value);
+    }
+    return runs.get(key);
+  };
+  const look = async (ctx, text, searched = false) => {
+    const { told } = run(ctx);
+    const r = await post('/internal/memory/known', { sessionKey: ctx?.sessionKey || '', text: text.slice(0, KNOWN_TEXT), skip: [...told] }, AbortSignal.timeout(KNOWN_MS));
+    if (r.ok !== true || !Array.isArray(r.cards)) return '';
+    const cards = r.cards.filter((c) => !told.has(c.id));
+    for (const c of cards) told.add(c.id);
+    return [...(cards.length ? [KNOWN_HEAD, ...cards.map((c) => c.line)] : []), ...(searched ? [SEARCH_ENDS] : [])].join('\n');
+  };
+  /** His life these days for this chat; while the gateway is away, what it last said for the same chat. */
+  const life = async (ctx) => {
+    try {
+      const r = await post('/internal/memory/now', { sessionKey: ctx.sessionKey }, AbortSignal.timeout(KNOWN_MS));
+      if (r.status !== 200) throw new Error(`status ${r.status}`);
+      if (r.ok !== true || typeof r.text !== 'string' || !r.text || !Array.isArray(r.ids)) { lives.delete(ctx.sessionKey); return null; }
+      lives.delete(ctx.sessionKey);
+      lives.set(ctx.sessionKey, r);
+      if (lives.size > RUNS) lives.delete(lives.keys().next().value);
+      return r;
+    } catch { return lives.get(ctx.sessionKey) || null; }
+  };
+  return {
+    async tool (event, ctx) {
+      try {
+        const name = String(event?.toolName || '');
+        const { searches } = run(ctx);
+        if (nested(event?.toolCallId)) {
+          if (name === SEARCH) searches.push(String(event.args?.query || ''));
+          return undefined;
+        }
+        const within = searches.splice(0);
+        if (name.startsWith('suslik_') || !ctx?.sessionKey) return undefined;
+        const content = Array.isArray(event?.result?.content) ? event.result.content : [];
+        const text = content.filter((c) => c?.type === 'text' && typeof c.text === 'string').map((c) => c.text);
+        const block = await look(ctx, [...within, JSON.stringify(event.args || {}), ...text].join('\n'), name === SEARCH || within.length > 0);
+        return block ? { result: { ...event.result, content: [...content, { type: 'text', text: block }] } } : undefined;
+      } catch { return undefined; }
+    },
+    async message (event, ctx) {
+      try {
+        if (!ctx?.sessionKey) return undefined;
+        const now = await life(ctx);
+        if (now) for (const id of now.ids) run(ctx).told.add(id);
+        const text = typeof event?.currentUserMessage === 'string' ? event.currentUserMessage : String(event?.prompt || '');
+        const block = text.trim() ? await look(ctx, text).catch(() => '') : '';
+        if (!now && !block) return undefined;
+        return { ...(now ? { appendSystemContext: `${NOW_HEAD}\n${now.text}` } : {}), ...(block ? { appendContext: block } : {}) };
+      } catch { return undefined; }
+    },
+  };
+}
+
 export default definePluginEntry({
   id: 'suslik-cards',
   name: 'Suslik cards',
@@ -566,6 +642,11 @@ export default definePluginEntry({
         return { block: true, blockReason: `Not saved: Suslik is unreachable (${e.message}), so the write cannot be checked. Try again later.` };
       }
     }, { priority: 100 });
+
+    // His cards by name, under every tool's answer and his message.
+    const known = knownNames();
+    api.registerAgentToolResultMiddleware?.(known.tool, { runtimes: ['openclaw', 'codex'] });
+    api.on('before_prompt_build', known.message, { timeoutMs: 4000 });
 
     // OpenClaw's interactive approval surface is unavailable on cron turns.
     // Bind a single Suslik approval to this exact suspended tool call. Use the

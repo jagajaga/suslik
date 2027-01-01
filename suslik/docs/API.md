@@ -1737,6 +1737,17 @@ token `keys/mac-tools.token`), tools named `mac_<server>__<tool>`; every call mu
 suslik-cards plugin (`POST /internal/mac-tools/claim`, bot token: owner chats, or a requester that is the owner).
 What ran is shown under the run's last reply: a message's `localTools: [{server, tool, summary, ok, ms}]`.
 
+### What his memory knows about the names the bot reads
+
+Bot listener, bot token; called by the suslik-cards plugin (`src/known.js`; docs/MEMORY.md "Known by name"). Both answer
+`{ok:false}` for a session that is not a chat of the owner's (a group, another person, a scheduled job) and when
+graph-tools is away.
+
+- `POST /internal/memory/known` `{sessionKey, text, skip?: [card id]}` → `{ok:true, cards:[{id, line}]}`: the cards
+  `text` names (the first 100,000 characters), one line each, without those in `skip`. graph-tools: `POST /memory/known`.
+- `POST /internal/memory/now` `{sessionKey}` → `{ok:true, text, ids:[card id]}`: his life these days, for the start of a
+  chat. Kept here for 5 minutes, then renewed behind the answer. graph-tools: `GET /memory/now`.
+
 ### Thinking steps (`activity`)
 
 While the bot works on a turn, every change sends the run's whole step list (small; at most 40
