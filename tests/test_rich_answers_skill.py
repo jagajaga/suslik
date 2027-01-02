@@ -36,4 +36,5 @@ def test_a_picture_is_a_view_and_a_widget_is_for_what_he_works_with():
     title = re.search(r"^# (.+)$", BODY, re.M).group(1)
     assert f'"{title}"' in WIDGETS and f'"{title}"' in PLUGIN
     always, looks = WIDGETS.split("**Always use it**")[1].split("**A diagram or chart he only looks at**")
+    assert "also where another rule says that what is visual is a widget" in BODY   # an owner's own AGENTS.md may say so
     assert "diagram" not in always and "Without that section, make it a widget" in looks

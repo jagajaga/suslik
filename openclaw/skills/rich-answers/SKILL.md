@@ -18,4 +18,4 @@ It is 360 wide on his phone, up to 700 on a computer, on the chat's own backgrou
 
 Only true numbers. A curve or bars without real numbers behind them say in the view that they are schematic, or you say it in words instead. Don't repeat in the text what the view already says.
 
-Start with <title>what it shows</title>, in the chat's language. Drawing takes no tool and no widget: write it straight into the answer.
+Start with <title>what it shows</title>, in the chat's language. Drawing takes no tool and no widget: write it straight into the answer. This goes for everything he only looks at, also where another rule says that what is visual is a widget; a widget is for what he plays with, changes or computes.
