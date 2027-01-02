@@ -40,10 +40,12 @@ async function loadPlugin (t, source, port, { skill = true } = {}) {
   process.env.SUSLIK_NOTIFY_TOKEN_FILE = path.join(dir, 'token');
   const entry = (await import(pathToFileURL(path.join(dir, 'index.js')).href)).default;
   let message;
+  const tools = [];
   entry.register({
     registerTool () {}, registerInteractiveHandler () {}, registerAgentToolResultMiddleware () {},
-    on (name, fn) { if (name === 'before_prompt_build') message = fn; },
+    on (name, fn) { if (name === 'before_prompt_build') message = fn; if (name === 'before_tool_call') tools.push(fn); },
   });
+  message.tool = async (event, ctx) => { for (const fn of tools) { const r = await fn(event, ctx); if (r) return r; } return undefined; };
   return message;
 }
 
@@ -71,7 +73,8 @@ async function setup (t, { drawings = fs.readFileSync(SRC, 'utf8'), plugin = fs.
   t.after(() => app.close());
   const message = await loadPlugin(t, plugin, app.server.address().port, { skill });
   const ask = async (sessionKey, runId = 'r') => message({ prompt: 'how does tea brew?', messages: [], currentUserMessage: 'how does tea brew?' }, { sessionKey, runId });
-  return { app, chats, ask, told: async (...a) => HEAD.test((await ask(...a))?.appendSystemContext || '') };
+  const send = (params, sessionKey = APP) => message.tool({ toolName: 'message', runId: 'r', params: { action: 'send', ...params } }, { sessionKey, runId: 'r' });
+  return { app, chats, ask, send, told: async (...a) => HEAD.test((await ask(...a))?.appendSystemContext || '') };
 }
 
 const RULES = {
@@ -117,6 +120,16 @@ const RULES = {
       assert.ok(text.startsWith(`${body}\n\n## His life these days`), text.slice(0, 200));
     }
   },
+  async 'a message of blocks alone is sent back to be drawn, where the chat is drawn' (t, o) {
+    const s = await setup(t, o);
+    const presentation = { title: 'Tea', blocks: [{ type: 'chart' }] };
+    assert.match((await s.send({ presentation }))?.blockReason || '', /`view` block/);
+    assert.equal((await s.send({ presentation, message: ' ' }))?.block, true);
+    assert.equal(await s.send({ presentation, message: 'Tea' }), undefined, 'with text it is shown');
+    assert.equal(await s.send({ message: 'Tea' }), undefined);
+    assert.equal(await s.send({ presentation, target: '-100' }), undefined, 'to another chat');
+    assert.equal(await s.send({ presentation }, 'agent:main:telegram:group:-100'), undefined, 'not drawn there');
+  },
 };
 
 for (const [name, rule] of Object.entries(RULES)) test(name, (t) => rule(t, {}));
@@ -134,6 +147,8 @@ const BROKEN = [
   ['a scheduled job is not told', 'plugin', ' || scheduled(ctx.sessionKey)) return \'\';', ") return '';"],
   ['the text is the skill without its head, before what changes, and the same each turn', 'plugin', '[draw, told?.appendSystemContext]', '[told?.appendSystemContext, draw]'],
   ['the text is the skill without its head, before what changes, and the same each turn', 'plugin', ".replace(/^---\\n[\\s\\S]*?\\n---\\n/, '')", ''],
+  ['a message of blocks alone is sent back to be drawn, where the chat is drawn', 'plugin', 'if (p.target || p.to || p.channel || ', 'if ('],
+  ['a message of blocks alone is sent back to be drawn, where the chat is drawn', 'plugin', "if (!await drawing({ ...ctx, runId: event.runId || ctx?.runId })) return undefined;", ''],
 ];
 for (const [name, file, from, to] of BROKEN) {
   test(`broken: ${name} (${from.slice(0, 50)})`, async (t) => {

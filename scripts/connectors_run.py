@@ -713,6 +713,25 @@ def open_to_sandbox(root: str) -> None:
                 one(full, 0o666, False)
 
 
+def open_engine(*roots: str) -> None:
+    """The engine's own files, readable by the sandbox's user. An update run under umask 077 writes them owner-only, and
+    then every run ends before its first line ("the run stopped unexpectedly"). Read is added and nothing else; a file
+    that is not ours to change is left as it is. Nothing is followed through a link."""
+    def one(path: str) -> None:
+        with contextlib.suppress(OSError):
+            st = os.lstat(path)
+            need = 0o555 if stat.S_ISDIR(st.st_mode) else 0o444
+            mode = stat.S_IMODE(st.st_mode)
+            if not stat.S_ISLNK(st.st_mode) and mode & need != need:
+                os.chmod(path, mode | need)
+
+    for root in roots:
+        one(root)
+        for d, subdirs, files in os.walk(root, followlinks=False):
+            for name in (*subdirs, *files):
+                one(os.path.join(d, name))
+
+
 class NotEngine(ValueError):
     """A description the engine does not run (no fetch or adapter facet): an extension of the one extension
     standard whose `on` lives beside the connectors' but whose runs are hosted elsewhere."""
@@ -885,6 +904,7 @@ def _sandbox_run(cid: str, defn: dict, env: Env, line: bytes, status_path: str) 
     whether it was created). The secret `line` goes to its stdin and nowhere else."""
     paths = env.paths
     docker, control = env.get_docker(), env.get_control()
+    open_engine(paths.engine, paths.schema)
     clear_status(status_path)                           # so a status found afterwards is this run's
     run_no = int(time.time() * 1000)                    # unique under the lock; names the container
     token = secrets.token_urlsafe(32)
@@ -1092,6 +1112,7 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
                 result["tests"]["failure"] = e.sentence
                 print(f"connectors: proof of {pid}: {e.sentence}", file=sys.stderr)
                 return result
+            open_engine(paths.engine, paths.schema)
             body_defn = dict(defn, domains=[])            # a proof reaches nothing
             status_path = os.path.join(base, "out", "status.json")
             docker, control = env.get_docker(), env.get_control()

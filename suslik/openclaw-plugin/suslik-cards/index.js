@@ -668,6 +668,16 @@ export default definePluginEntry({
       return draw ? { ...told, appendSystemContext: [draw, told?.appendSystemContext].filter(Boolean).join('\n\n') } : told;
     }, { timeoutMs: 4000 });
 
+    // A message made only of OpenClaw's own blocks (a chart, a table) has no text, and a Suslik chat cannot show it:
+    // OpenClaw refuses it with "empty text". Where the answer can be drawn in, the bot is told to do that.
+    api.on('before_tool_call', async (event, ctx) => {
+      const p = event?.params || {};
+      if (event?.toolName !== 'message' || p.action !== 'send' || !p.presentation) return undefined;
+      if (p.target || p.to || p.channel || [p.message, p.text].some(t => typeof t === 'string' && t.trim())) return undefined;
+      if (!await drawing({ ...ctx, runId: event.runId || ctx?.runId })) return undefined;
+      return { block: true, blockReason: 'This chat does not show a presentation. Draw it in your answer instead: a `view` block for a chart or a picture, a Markdown table for a table.' };
+    }, { priority: 100, timeoutMs: 4000 });
+
     // OpenClaw's interactive approval surface is unavailable on cron turns.
     // Bind a single Suslik approval to this exact suspended tool call. Use the
     // host's session keys, never a model-supplied agent or requester.

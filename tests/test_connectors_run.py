@@ -355,6 +355,29 @@ def test_a_container_is_removed_even_when_the_proxy_log_or_inspect_fails(paths):
     assert docker.removed == ["c1"]
 
 
+def test_the_engine_is_readable_to_the_sandbox_when_it_starts(paths, tmp_path):
+    """2027-01-02: an update under umask 077 left the engine's files owner-only, and every run ended unread."""
+    engine, schema, secret = tmp_path / "engine", tmp_path / "schema.json", tmp_path / "secret"
+    (engine / "sub").mkdir(parents=True)
+    for f in (engine / "run.py", engine / "sub" / "x.py", schema, secret):
+        f.write_text("x")
+        f.chmod(0o600)
+    (engine / "link").symlink_to(secret)
+    (engine / "sub").chmod(0o700)
+    engine.chmod(0o700)
+    paths.engine, paths.schema = str(engine), str(schema)
+    seen = {}
+
+    class Looks(FakeDocker):
+        def create(self, name, body):
+            for f in (engine, engine / "sub", engine / "run.py", engine / "sub" / "x.py", schema, secret):
+                seen[f.name] = oct(f.stat().st_mode & 0o777)
+            return super().create(name, body)
+    orch.run("oura", reason="test", env=orch.Env(paths, docker=Looks(on_run=status_writer()), control=FakeControl()))
+    assert seen == {"engine": "0o755", "sub": "0o755", "run.py": "0o644", "x.py": "0o644", "schema.json": "0o644",
+                    "secret": "0o600"}
+
+
 def test_a_create_that_timed_out_is_removed_by_its_name(paths):
     """The daemon may have made the container after the answer stopped being waited for: the name finds it."""
     class LateCreate(FakeDocker):
