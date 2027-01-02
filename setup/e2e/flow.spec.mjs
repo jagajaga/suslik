@@ -934,6 +934,35 @@ test('a reload keeps the step, the answers and the key, in this tab only', async
   for (const r of m.log) expect(r.host).toBe('api.anthropic.com');
 });
 
+// Back at the start while a key is still being checked: the answer that comes afterwards brings nothing back.
+test('a key check that answers after going back to the start remembers nothing', async ({ page, mocks }) => {
+  const m = await mocks();
+  await m.open();
+  await page.getByTestId('path-cloud').click();
+  await page.getByTestId('ai-choice-anthropic-key').click();
+  let answer;
+  const held = new Promise((resolve) => { answer = resolve; });
+  await page.route('https://api.anthropic.com/**', async (route) => {
+    if (route.request().method() === 'GET') await held;
+    await route.fallback();
+  });
+  const isCheck = (r) => r.url().startsWith('https://api.anthropic.com/') && r.method() === 'GET';
+  const asked = page.waitForRequest(isCheck);
+  await page.getByTestId('ai-anthropic-key').fill(KEY_A);
+  await asked;
+  await page.getByTestId('step-back').click();
+  await expect(page.getByTestId('path-cloud')).toBeVisible();
+  const answered = page.waitForResponse((r) => isCheck(r.request()));
+  answer();
+  await (await answered).finished();
+  await page.waitForTimeout(300); // what the page does with the answer
+  const kept = await page.evaluate(() => JSON.stringify({ ...sessionStorage }));
+  expect(kept).not.toContain('suslik-setup-steps');
+  expect(kept).not.toContain(KEY_A);
+  await page.reload();
+  await expect(page.getByTestId('path-cloud')).toBeVisible();
+});
+
 // The server requests optional connections after installation.
 async function openService(page, id) {
   const section = page.locator('details[data-testid^="service-group-"]').filter({ has: page.getByTestId('service-' + id) });
