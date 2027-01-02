@@ -853,6 +853,8 @@ services:
       SUSLIK_MEMORY_IMPORT_CAP_FILE: /feeder-cap/owner-cap.json
       # who pays for the memory import (subscription or api-key; empty: told by the owner's cap file)
       SUSLIK_MEMORY_IMPORT_AI: ${SUSLIK_MEMORY_IMPORT_AI:-}
+      # the bot draws in its answers in app chats (src/drawings.js): 1 = on, once every app in use can show it
+      SUSLIK_DRAWINGS: ${SUSLIK_DRAWINGS:-}
       # streaming diagnostics in the log (timings and sizes only): 1 = on
       SUSLIK_TRACE_EVENTS: ${SUSLIK_TRACE_EVENTS:-0}
       SUSLIK_SPEND_LEDGERS: /proactive/llm-usage.jsonl

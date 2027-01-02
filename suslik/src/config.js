@@ -123,6 +123,8 @@ export function loadConfig (env = process.env) {
     meetingContextChars: Number(env.SUSLIK_MEETING_CONTEXT_CHARS) || 150_000,
     /** Characters of the context block the bot gets for a message's @-mentions (mentions.js). */
     mentionContextChars: Number(env.SUSLIK_MENTION_CONTEXT_CHARS) || 8_000,
+    /** The bot may draw in its answers in app chats (src/drawings.js). Off until every app in use can show it. */
+    drawings: env.SUSLIK_DRAWINGS === '1',
     /** Log OpenClaw stream event timings and sizes (never text), for streaming diagnostics. */
     traceEvents: env.SUSLIK_TRACE_EVENTS === '1',
     /** Public origin of this service, used as the WebAuthn relying party. */
