@@ -220,11 +220,15 @@ function runPage(gate) {
     });
   }
 
-  // The AI step, with the keys this tab kept (vault.js) and kept again as they are typed.
+  // The AI step, with the keys this tab kept (vault.js) and kept again as they are typed. Back at the start it is
+  // forgotten: a key check that answers after that (visit) must not bring the step or the key back.
+  let visit = 0;
   function aiStep(opts, remembered, onChange) {
+    const mine = visit;
     let ai = null;
     ai = renderAiStep({ ...opts, checkKey, initial: { ...(remembered ?? {}), anthropicKey: vault.get('anthropicKey'), openaiKey: vault.get('openaiKey') },
       onChange: (m) => {
+        if (mine !== visit) return;
         if (ai !== null) { const f = ai.form(); vault.set('anthropicKey', f.anthropicKey); vault.set('openaiKey', f.openaiKey); }
         onChange(m);
       } });
@@ -244,6 +248,7 @@ function runPage(gate) {
     if (current) current.dispose();
     current = null;
     wizardPath = null;
+    visit += 1;
     memory.clear();
     vault.clear();
     showStep(renderHero((path) => choose(path)));
