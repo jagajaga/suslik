@@ -285,37 +285,6 @@ export class Graphs {
     return body.text;
   }
 
-  /** The owner's cards that `text` names, without those in `skip`: [{ id, line }] (graph-tools POST /memory/known). */
-  async known (text, skip = [], { timeoutMs = 1200 } = {}) {
-    if (!this.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');
-    let r;
-    try {
-      r = await this.fetch(`${this.url}/memory/known`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, skip }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (e) {
-      throw new GraphsError(503, e.name === 'TimeoutError' ? 'timed out' : e.message);
-    }
-    const body = await r.json().catch(() => null);
-    if (!r.ok || !Array.isArray(body?.cards)) throw new GraphsError(502, `memory known failed (${r.status})`);
-    return body.cards.filter((c) => typeof c?.id === 'string' && typeof c?.line === 'string');
-  }
-
-  /** His life these days, from the cards: { text, ids } (graph-tools GET /memory/now). */
-  async lifeNow ({ timeoutMs = 10_000 } = {}) {
-    if (!this.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');
-    let r;
-    try {
-      r = await this.fetch(`${this.url}/memory/now`, { signal: AbortSignal.timeout(timeoutMs) });
-    } catch (e) {
-      throw new GraphsError(503, e.name === 'TimeoutError' ? 'timed out' : e.message);
-    }
-    const body = await r.json().catch(() => null);
-    if (!r.ok || typeof body?.text !== 'string' || !Array.isArray(body.ids)) throw new GraphsError(502, `memory now failed (${r.status})`);
-    return { text: body.text, ids: body.ids.map(String) };
-  }
-
   async fetchView (view, q) {
     const qs = new URLSearchParams(q).toString();
     const t0 = this.now();

@@ -30,7 +30,6 @@ import { MemoryGate } from './memory-gate.js';
 import { Dossiers } from './dossier.js';
 import { TelegramIndex } from './telegram-index.js';
 import { Graphs } from './graphs.js';
-import { Known } from './known.js';
 import { CircleNames } from './circle-names.js';
 import { SecureOps } from './secure.js';
 import { PanelClient, Secrets } from './secrets.js';
@@ -220,7 +219,7 @@ bridge.on('background', (work, userId) => bridge.agentRunner.workerChanged(work.
 const agentTimer = setInterval(() => bridge.agentRunner.tick().catch(e => log(e.message)), 15000);
 agentTimer.unref();
 
-const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, memoryGate, known: new Known({ store, graphs, log }), ownerZone, log });
+const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, memoryGate, ownerZone, log });
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });

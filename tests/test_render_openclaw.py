@@ -242,20 +242,6 @@ def test_update_allows_a_plugin_just_installed(tmp_path, monkeypatch):
     assert after["tools"]["deny"] == before["tools"]["deny"]
 
 
-def test_only_suslik_s_own_plugin_may_read_his_message():
-    get, get_list = _settings({})
-    cfg = oc.render(get, get_list, ext=EMPTY, plugins=["example-cards", "suslik-cards"])
-    entries = cfg["plugins"]["entries"]
-    assert entries["suslik-cards"] == {"enabled": True, "hooks": {"allowConversationAccess": True}}
-    assert entries["example-cards"] == {"enabled": True}
-    path = "plugins.entries.suslik-cards.hooks.allowConversationAccess"
-    for had, changed in (({"enabled": True}, [path]), ({"enabled": True, "hooks": {"allowConversationAccess": False}}, [])):
-        old = oc.render(get, get_list, ext=EMPTY, plugins=["example-cards", "suslik-cards"])
-        old["plugins"]["entries"]["suslik-cards"] = had
-        assert oc.update(old, cfg, get_list, ext=EMPTY) == changed
-        assert old["plugins"]["entries"]["suslik-cards"]["hooks"]["allowConversationAccess"] is bool(changed)
-
-
 def test_pdf_extractor_is_available_on_new_and_upgraded_installs():
     get, get_list = _settings({})
     cfg = oc.render(get, get_list, ext=EMPTY)

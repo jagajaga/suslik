@@ -234,18 +234,6 @@ class PeopleLink:
                 self._cache["not_people"] = hit
             return hit
 
-    def name_words(self, fold) -> dict[str, set]:
-        """Every word of the active people's names, folded with `fold`, with the ids of who has it."""
-        out: dict[str, set] = {}
-        with self._lock:
-            self._fresh()
-            for r in self.reg.db.execute("SELECT a.text, p.id FROM alias a JOIN person p ON p.id=a.person_id "
-                                         "WHERE p.status='active'"):
-                for word in self.N.tokens(r["text"]):
-                    for part in re.findall(r"[^\W_]+", word):
-                        out.setdefault(fold(part), set()).add(r["id"])
-        return out
-
     def by_tg(self, uid: str) -> Person | None:
         with self._lock:
             self._fresh()

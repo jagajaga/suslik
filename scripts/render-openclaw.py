@@ -37,7 +37,6 @@ TEMPLATE = os.path.join(ROOT, "openclaw", "openclaw.template.json")
 RUNTIME_SECTIONS = ("meta", "wizard")          # written by the gateway, not by us
 EXEC_MODES = ("deny", "allowlist", "ask", "auto", "full")
 DEFAULT_STACK_NET = "10.213.7"                # stack/compose.yml; the auth proxy is always .2
-SUSLIK_PLUGIN = "suslik-cards"                # ours: the only one allowed to read the conversation
 SUSLIK_GATEWAY_ADDR_SUFFIX = ".162"           # the Suslik gateway's fixed address on network `suslik`
 
 
@@ -207,8 +206,6 @@ def render(get=settings.get, get_list=settings.get_list, template: dict | None =
         if name not in cfg["plugins"]["allow"]:
             cfg["plugins"]["allow"].append(name)
         cfg["plugins"]["entries"].setdefault(name, {"enabled": True})
-    if SUSLIK_PLUGIN in plugins:                   # it puts what his memory knows under his message (docs/MEMORY.md)
-        cfg["plugins"]["entries"][SUSLIK_PLUGIN].setdefault("hooks", {})["allowConversationAccess"] = True
 
     gw = cfg["gateway"]
     # Only these addresses may vouch for a signed-in user. A whole subnet here lets any container
@@ -322,10 +319,6 @@ def update(existing: dict, rendered: dict, get_list=settings.get_list, ext: dict
     paths += [f"skills.entries.{n}" for n in get_list("BOT_SKILLS") + get_list("BOT_SKILLS_OFF")]
     paths += [f"plugins.entries.{p}" for p in rendered["plugins"]["entries"]
               if p not in existing.get("plugins", {}).get("entries", {})]
-    # an entry from before Suslik's plugin read his message; the owner's own "false" stays
-    paths += [p for p in (f"plugins.entries.{SUSLIK_PLUGIN}.hooks.allowConversationAccess",)
-              if _dig(rendered, p) is not _MISSING and _dig(existing, p) is _MISSING
-              and p.rsplit(".hooks", 1)[0] not in paths]
     # Suslik's own hooks (openclaw/hooks) are switched on once; one the owner switched off stays off
     paths += [p for p in (f"hooks.internal.entries.{h}" for h in rendered["hooks"]["internal"]["entries"])
               if _dig(existing, p) is _MISSING]

@@ -1200,7 +1200,7 @@ export async function botNotify ({ inbox, bridge = null, deliver, log = () => {}
   return { id: item.id, created, chatId: chat?.id ?? null, sessionKey: chat?.session_key ?? null };
 }
 
-export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, known = null, ownerZone = null, log = () => {} }) {
+export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, ownerZone = null, log = () => {} }) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   app.addHook('onRequest', async (req, reply) => {
     const h = req.headers.authorization || '';
@@ -1325,10 +1325,6 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     if (!memoryGate) return { ok: false, reason: 'Memory writes cannot be checked here, so nothing is saved.' };
     return memoryGate.claim(req.body || {});
   });
-  // What the owner's memory knows about the names in a text the bot is about to read: the plugin asks for every tool
-  // answer and message, and only his own chats get an answer (src/known.js). Cyrillic takes two bytes a letter.
-  app.post('/internal/memory/known', { bodyLimit: 512 * 1024 }, async (req) => (known ? known.look(req.body || {}) : { ok: false }));
-  app.post('/internal/memory/now', async (req) => (known ? known.now(req.body || {}) : { ok: false }));
   app.post('/internal/cards/telegram', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');
     const b = req.body || {};

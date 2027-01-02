@@ -19,7 +19,6 @@ import sys
 import engine as _engine
 import vault_search as _vault_search
 import ask as _ask
-import cards as _cards
 import graphs_api as _graphs_api
 
 ENG = _engine.from_env()
@@ -444,50 +443,6 @@ async def memory_ask(request):
         print(f"memory ask: {type(e).__name__}: {e}", file=sys.stderr)
         return JSONResponse({"error": "the search failed"}, status_code=502)
     return JSONResponse({"text": text, "ms": round(1000 * (_time.monotonic() - t0))})
-
-
-def _name_words():
-    people = _ASKER.people()
-    return (lambda: people.name_words(_cards.folded)) if people else None
-
-
-def _known(text: str, skip: list[str]) -> list[dict]:
-    corpus = _ASKER.lex.corpus
-    if hasattr(corpus, "ensure"):
-        corpus.ensure()                                  # a day old: read again behind this answer
-    return _ASKER.cards.known(text, corpus, _name_words(), skip)
-
-
-@mcp.custom_route("/memory/now", methods=["GET"])
-async def memory_now(request):
-    """His life these days, from the cards, for the start of every chat of his (suslik/src/known.js). {text, ids}"""
-    from starlette.responses import JSONResponse
-    try:
-        return JSONResponse(await anyio.to_thread.run_sync(lambda: _ASKER.cards.now(_name_words())))
-    except Exception as e:
-        print(f"memory now: {type(e).__name__}: {e}", file=sys.stderr)
-        return JSONResponse({"error": "the cards could not be read"}, status_code=502)
-
-
-@mcp.custom_route("/memory/known", methods=["POST"])
-async def memory_known(request):
-    """The cards a text names, for the Suslik gateway (suslik/src/known.js), which adds them to what the bot reads: names
-    only, no search and no model. {text, skip: [card ids]} → {cards: [{id, line}], ms}."""
-    from starlette.responses import JSONResponse
-    try:
-        body = await request.json()
-        text, skip = body["text"], body.get("skip") or []
-        if not isinstance(text, str) or not isinstance(skip, list):
-            raise TypeError
-    except Exception:
-        return JSONResponse({"error": "text is required"}, status_code=400)
-    t0 = _time.monotonic()
-    try:
-        cards = await anyio.to_thread.run_sync(lambda: _known(text, [str(s) for s in skip]))
-    except Exception as e:
-        print(f"memory known: {type(e).__name__}: {e}", file=sys.stderr)
-        return JSONResponse({"error": "the cards could not be read"}, status_code=502)
-    return JSONResponse({"cards": cards, "ms": round(1000 * (_time.monotonic() - t0))})
 
 
 @mcp.custom_route("/graphs/facts/{uuid}/{action}", methods=["POST"])
