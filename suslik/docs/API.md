@@ -303,6 +303,12 @@ Where nothing can be drawn a block is its `<title>` in brackets, `[How tea brews
 quote the bot gets of a message he answers, digests, mentions of a chat, a person's page, the organiser and background
 tasks. A push carries no text at all. The Markdown export keeps the block.
 
+The bot draws only while `SUSLIK_DRAWINGS=1` (off by default: an app that cannot draw shows the code). Before each turn the
+suslik-cards plugin asks `POST /internal/drawings` `{sessionKey, runId}` (bot listener, bot token) → `{ok}`. With `ok: true`
+it adds `openclaw/skills/rich-answers/SKILL.md` to that turn's instructions. `ok` is false for a group, a session that is no
+chat here (a scheduled job, a live call), and a turn he wrote in Telegram, also in a chat both show: OpenClaw answers that one
+there itself (`src/drawings.js`).
+
 An `https` link after the end of a sentence is its source; the apps show it as a pill with the site's icon
 (`GET /api/v1/site-icon`, above). The gateway (`src/site-icon.js`) takes the icon the site's page names, else
 `/favicon.ico`. The host is text a model wrote, so the fetch is https on its own port only, to a name whose every address

@@ -6,10 +6,12 @@ user-invocable: false
 
 # Mini-apps in Suslik (`suslik_widget`): details
 
-- **Always use it** for: games and puzzles, calculators and converters, charts and graphs he wants to see,
-  timers, simulators, sortable or filterable tables, forms that compute, diagrams, "show me", "visualize",
-  "interactive", "playable", "draw a chart" (in whatever language he asks). Don't ask whether he wants it;
-  build it.
+- **Always use it** for what he works with: games and puzzles, calculators and converters, timers, simulators,
+  sortable or filterable tables, forms that compute, charts he can change or explore, "interactive", "playable"
+  (in whatever language he asks). Don't ask whether he wants it; build it.
+- **A diagram or chart he only looks at** ("show me", "visualize", "draw a chart") is not a widget where your
+  instructions have a section "Drawing inside an answer": draw it there, as a `view` in the answer. Without that
+  section, make it a widget.
 - **Don't** for a plain fact, for prose, or for a pick between options (that is `suslik_card`). A small
   table of facts stays a markdown table.
 - Build and verify the widget with the selected model. Follow the tool declaration in the current session.

@@ -133,7 +133,7 @@ const WIDGET_PARAMETERS = {
   required: ['title', 'html'],
 };
 
-const WIDGET_DESCRIPTION = `Build a real interactive mini-app that runs right in the owner's Suslik chat, under your reply: a game, calculator, chart, form that computes, simulator, sortable table. Use it instead of ASCII art or plain text whenever he asks for something interactive or visual. Call it once with the whole document, then write one short line as usual; the widget shows under it. Only for chats the Suslik app shows; elsewhere it fails and you answer in text.
+const WIDGET_DESCRIPTION = `Build a real interactive mini-app that runs right in the owner's Suslik chat, under your reply: a game, calculator, chart, form that computes, simulator, sortable table. Use it instead of ASCII art or plain text whenever he asks for something interactive or visual. Where your instructions have a section "Drawing inside an answer", a diagram or chart he only looks at is a view in the answer, not a widget. Call it once with the whole document, then write one short line as usual; the widget shows under it. Only for chats the Suslik app shows; elsewhere it fails and you answer in text.
 
 It runs in a sandbox with NO network: no fetch, no external scripts, fonts or images; put all data in the document, or name an add-on's file in data. No localStorage of its own beyond what the app gives; no alert/confirm/prompt, no popups.
 
@@ -511,6 +511,22 @@ function knownNames () {
   };
 }
 
+/**
+ * How to draw inside an answer (openclaw/skills/rich-answers), for a turn whose answer a Suslik app shows: the gateway
+ * knows which (src/drawings.js). It is not a listed skill, because every chat would see it there, and Telegram, mail
+ * or a call would show the code. No answer, or no file: the turn goes on without it.
+ */
+const DRAWING = new URL('../../skills/rich-answers/SKILL.md', import.meta.url);   // both are in OpenClaw's home
+
+async function drawing (ctx) {
+  try {
+    if (!ctx?.sessionKey || scheduled(ctx.sessionKey)) return '';
+    const r = await post('/internal/drawings', { sessionKey: ctx.sessionKey, runId: ctx.runId || '' }, AbortSignal.timeout(KNOWN_MS));
+    if (r.status !== 200 || r.ok !== true) return '';
+    return fs.readFileSync(DRAWING, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+  } catch { return ''; }
+}
+
 export default definePluginEntry({
   id: 'suslik-cards',
   name: 'Suslik cards',
@@ -646,7 +662,11 @@ export default definePluginEntry({
     // His cards by name, under every tool's answer and his message.
     const known = knownNames();
     api.registerAgentToolResultMiddleware?.(known.tool, { runtimes: ['openclaw', 'codex'] });
-    api.on('before_prompt_build', known.message, { timeoutMs: 4000 });
+    api.on('before_prompt_build', async (event, ctx) => {
+      const [draw, told] = await Promise.all([drawing(ctx), known.message(event, ctx)]);
+      // First what stays the same from turn to turn, for the prompt cache.
+      return draw ? { ...told, appendSystemContext: [draw, told?.appendSystemContext].filter(Boolean).join('\n\n') } : told;
+    }, { timeoutMs: 4000 });
 
     // OpenClaw's interactive approval surface is unavailable on cron turns.
     // Bind a single Suslik approval to this exact suspended tool call. Use the

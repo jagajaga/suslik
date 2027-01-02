@@ -127,6 +127,11 @@ export class TelegramApi {
   }
 }
 
+/** Whether a stored owner message sent from an app started this run (the message carries the run's id). */
+export function startedInApp (db, chatId, runId) {
+  return !!runId && !!db.prepare("SELECT 1 FROM messages WHERE chat_id = ? AND role = 'user' AND client_id IS NOT NULL AND (run_id = ? OR client_id = ?)").get(chatId, runId, runId);
+}
+
 export class TelegramMirror {
   /**
    * @param api TelegramApi (or a stand-in with call(method, params, file))
@@ -506,7 +511,7 @@ export class TelegramMirror {
   isAppRun (chatId, runId) {
     if (!runId) return false;
     if (this.appRuns.has(`${chatId}:${runId}`)) return true;
-    return !!this.db.prepare("SELECT 1 FROM messages WHERE chat_id = ? AND role = 'user' AND client_id IS NOT NULL AND (run_id = ? OR client_id = ?)").get(chatId, runId, runId);
+    return startedInApp(this.db, chatId, runId);
   }
 
   /** A run ended (or a late transcript row of it arrived): copy its replies once settled. */
