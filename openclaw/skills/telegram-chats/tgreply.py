@@ -7,14 +7,13 @@
                                               save a draft; prints the suslik_card to show (Send / Edit / Skip)
                                               --file attaches a document (text = its caption); the card names it
                                               (only from the workspace or received media)
-  tgreply.py send --draft D --card C          send draft D, only if the owner answered card C with "Send", or wrote
-                                              "send" in that chat after C was shown (C still open)
+  tgreply.py send --draft D --card C          send draft D, only if the owner answered card C with "Send"
   tgreply.py skip --draft D                   drop a draft
   tgreply.py mark-read --chat ID              mark the chat read for the owner (only when he asks)
 
 The send gate does not trust the caller: it reads card C from suslik-gateway (the bot can make cards
-but cannot answer them) and sends only when C shows exactly D's text and either is answered with option
-`send:D`, or is open and the gateway has a message he wrote in its chat after C, in the last hour. If he edited the text in the app before tapping Send, his version goes out (the gateway keeps it on
+but cannot answer them) and sends only when C is answered with option `send:D` and shows exactly D's
+text. If he edited the text in the app before tapping Send, his version goes out (the gateway keeps it on
 the answer). One draft is sent at most once. Replies go out as the owner (sendMessage with
 business_connection_id) to the draft's chat and nowhere else.
 """
@@ -264,18 +263,6 @@ def gateway_card(card_id):
         die(f"suslik-gateway unreachable: {e.reason}")
 
 
-def close_card(card_id):
-    """He approved in words: the card he did not tap is done, so a later tap on its Send cannot act."""
-    try:
-        token = open(GATEWAY_TOKEN_FILE, encoding="utf-8").read().strip()
-        req = urllib.request.Request(f"{GATEWAY}/internal/cards/{urllib.request.quote(card_id, safe='')}/close", method="POST",
-                                     data=json.dumps({"as": "done", "note": "Sent"}).encode(),
-                                     headers={"authorization": f"Bearer {token}", "content-type": "application/json"})
-        urllib.request.urlopen(req, timeout=15).close()
-    except OSError as e:
-        print(f"(the card stays open: {e})", file=sys.stderr)
-
-
 def cmd_send(a):
     db = drafts()
     d = db.execute("SELECT * FROM drafts WHERE id = ?", (a.draft,)).fetchone()
@@ -287,10 +274,8 @@ def cmd_send(a):
     ans = c.get("answer") or {}
     card = c.get("card") or {}
     want = f"send:{a.draft}"
-    wrote = c.get("ownerWrote") if c.get("state") == "open" else None       # from the gateway's own record of the chat
-    if not wrote and (c.get("state") != "answered" or ans.get("action") != "option" or ans.get("option") != want):
-        die(f"refused: card {a.card} is not answered with Send for this draft, and he wrote nothing in its chat after it "
-            f"was shown (state={c.get('state')}, answer={ans.get('option') or ans.get('action')})", 3)
+    if c.get("state") != "answered" or ans.get("action") != "option" or ans.get("option") != want:
+        die(f"refused: card {a.card} is not answered with Send for this draft (state={c.get('state')}, answer={ans.get('option') or ans.get('action')})", 3)
     if (card.get("text") or "").strip() != card_text(d).strip() or not any(o.get("id") == want for o in card.get("options") or []):
         die(f"refused: card {a.card} did not show this draft's exact text", 3)
     if d["card_id"] and d["card_id"] != a.card:
@@ -325,10 +310,7 @@ def cmd_send(a):
         r = tg("sendMessage", chat_id=d["chat_id"], text=text, business_connection_id=d["connection_id"])
     if r.get("ok"):
         db.execute("UPDATE drafts SET state = 'sent', sent_message_id = ?, error = NULL, updated_at = ? WHERE id = ?", (r["result"]["message_id"], int(time.time()), a.draft))
-        print(f"sent to {d['chat_name']} as the owner (message {r['result']['message_id']})"
-              + (f", on his words: {wrote['text'][:120]!r}" if wrote else ""))
-        if wrote:
-            close_card(a.card)
+        print(f"sent to {d['chat_name']} as the owner (message {r['result']['message_id']})")
     else:
         db.execute("UPDATE drafts SET state = 'failed', error = ?, updated_at = ? WHERE id = ?", (r.get("description"), int(time.time()), a.draft))
         die(f"Telegram refused the reply: {r.get('description')}", 4)

@@ -342,28 +342,6 @@ test('a card that approves sending something must carry the exact text that goes
   assert.equal(approvesSend(ok, { action: 'closed', closed: 'done' }), false);
 });
 
-test('what he wrote after an open card is on its lookup: not what stood before, not the bot, not a tap, not an hour later', async () => {
-  const env = setup({ mirror: false });
-  const { chat, id } = await runWithCard(env, { kind: 'buttons', title: 'Reply to Rowan?', text: 'On my way', options: [{ id: 'send:d_1', label: 'Send' }, { id: 'skip:d_1', label: 'Skip' }] }, { text: 'A draft.' });
-  const now = Math.floor(Date.now() / 1000);
-  const shown = (at) => env.store.db.prepare('UPDATE cards SET created_at = ? WHERE id = ?').run(at, id);
-  const write = (n, role, text, date, prompt = '') => env.store.db.prepare(
-    'INSERT INTO messages (chat_id, id, role, text, date, prompt) VALUES (?, ?, ?, ?, ?, ?)').run(chat.id, n, role, text, date, prompt);
-  shown(now + 1);
-  assert.equal(env.cards.lookup(id).ownerWrote, null, 'his request before the card');
-  shown(now - 7200);
-  env.store.db.prepare('DELETE FROM messages WHERE chat_id = ? AND role = ?').run(chat.id, 'user');
-  write(901, 'user', 'send them all', now - 4000);
-  assert.equal(env.cards.lookup(id).ownerWrote, null, 'over an hour old');
-  write(902, 'assistant', 'send them all', now - 5);
-  write(903, 'user', 'Yes', now - 4, '[Suslik card answer] Yes');
-  assert.equal(env.cards.lookup(id).ownerWrote, null, 'the bot, and his tap on another card');
-  write(904, 'user', 'send them all except Robin', now - 3);
-  assert.deepEqual(env.cards.lookup(id).ownerWrote, { id: 904, text: 'send them all except Robin', at: now - 3 });
-  env.cards.close(id, { as: 'done' });
-  assert.equal(env.cards.lookup(id).ownerWrote, null, 'a closed card');
-});
-
 test('a closed card is frozen everywhere: done or replaced, no answer reaches the bot, a stale tap is refused', async () => {
   const SEND = { kind: 'buttons', title: 'Email to Rowan', text: EMAIL, options: [{ id: 'send', label: 'Send', style: 'primary' }, { id: 'edit', label: 'Edit' }] };
   for (const as of ['done', 'replaced']) {
