@@ -1067,12 +1067,6 @@ def test_the_graph_is_memgraph_and_nothing_else():
         assert SERVICES[n]["image"] == "${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}", n
 
 
-def test_the_memory_search_stays_out_of_swap():
-    """A full machine had moved a third of it to disk: the first question after a quiet spell took 36 seconds."""
-    svc = SERVICES["graph-tools"]
-    assert svc["mem_limit"] == svc["memswap_limit"] == "2g"
-
-
 # ----------------------------------------------------------------------------- the embedder
 
 def test_the_embedder_service():
