@@ -29,9 +29,6 @@ import time
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import tgchats  # noqa: E402  (the owner's own names of his chats)
-
 STATE = os.environ.get("OPENCLAW_STATE_DIR") or "/home/node/.openclaw"
 STORE = os.environ.get("SUSLIK_TELEGRAM_BUSINESS_DB") or os.path.join(STATE, "telegram", "business", "messages.sqlite")
 DRAFTS = os.environ.get("SUSLIK_TELEGRAM_DRAFTS_DB") or os.path.join(os.path.dirname(STORE), "drafts.sqlite")
@@ -183,7 +180,7 @@ def chat_info(chat_id):
     con.close()
     if not last:
         die(f"chat {chat_id} is not a Telegram Business chat in the store (no message from it since the bot was connected)")
-    return last["connection_id"], tgchats.own_names().get(chat_id) or last["chat_name"] or str(chat_id), last_in
+    return last["connection_id"], last["chat_name"] or str(chat_id), last_in
 
 
 def cmd_connection(_a):
