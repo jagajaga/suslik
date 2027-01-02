@@ -6,6 +6,8 @@
 // texts are cut to that many characters and flagged, and the whole text stays one request away (the chat's messages,
 // GET /api/v1/inbox/:id). Without the parameter the answers are as they always were.
 
+import { messageWords } from './answer-text.js';
+
 export const PREVIEW_MIN = 40;
 export const PREVIEW_MAX = 2000;
 
@@ -26,11 +28,19 @@ export function cut (s, n) {
   return s.slice(0, end);
 }
 
+/** `row[key]` for a list row, when that is not the text itself: drawings as their titles, then cut; else null. */
+function short (row, key, n) {
+  const whole = row?.[key];
+  if (typeof whole !== 'string') return null;
+  const words = messageWords({ role: row.role, text: whole });
+  return cut(words, n) ?? (words === whole ? null : words);
+}
+
 /** GET /api/v1/chats with ?preview=: each lastMessage.text cut, with textTruncated: true. */
 export function previewChats (chats, n) {
   if (!n) return chats;
   return chats.map((c) => {
-    const text = cut(c.lastMessage?.text, n);
+    const text = short(c.lastMessage, 'text', n);
     return text == null ? c : { ...c, lastMessage: { ...c.lastMessage, text, textTruncated: true } };
   });
 }
@@ -39,7 +49,7 @@ export function previewChats (chats, n) {
 export function previewInbox (items, n) {
   if (!n) return items;
   return items.map((it) => {
-    const body = cut(it.body, n);
+    const body = short(it, 'body', n);
     return body == null ? it : { ...it, body, bodyTruncated: true };
   });
 }

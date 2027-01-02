@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { parseRange } from './files.js';
+import { answerAsText } from './answer-text.js';
 
 export const OWNER_ID = 1;
 
@@ -72,10 +73,10 @@ function inline (s) {
 /**
  * What a listener should hear of a bot answer in markdown: the visible words. Code blocks are not read (a short
  * "code skipped" in the answer's language instead), tables row by row, headings and list items as sentences,
- * links and chips by their titles, bare URLs by their site, no markup.
+ * links and chips by their titles, drawn blocks by theirs, bare URLs by their site, no markup.
  */
 export function speechText (markdown) {
-  const src = String(markdown || '').replace(/\r\n?/g, '\n');
+  const src = answerAsText(String(markdown || '').replace(/\r\n?/g, '\n'));
   const lang = textLanguage(src.replace(/```[\s\S]*?(```|$)/g, ''));
   const codeNote = lang === 'ru' ? 'Блок кода пропущен.' : 'Code block skipped.';
   const out = [];

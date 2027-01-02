@@ -205,7 +205,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, ownerZone = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, ownerZone = null, siteIcons = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -718,6 +718,13 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.get('/api/v1/search', async (req) => bridge.search(req.device.user_id, req.query.q, {
       chatId: req.query.chatId ? Number(req.query.chatId) : null, limit: req.query.limit,
     }));
+
+    // The icon of a site an answer links to (site-icon.js): always a PNG of our own making, or 404.
+    api.get('/api/v1/site-icon', async (req, reply) => {
+      const png = await siteIcons?.get(req.query.host);
+      if (!png) return reply.code(404).send({ error: 'No icon for this site' });
+      return reply.type('image/png').header('cache-control', 'private, max-age=604800').header('x-content-type-options', 'nosniff').send(png);
+    });
 
     // Universal search (find.js): every source, typo-tolerant, grouped; test accounts get their own chats and files only.
     api.get('/api/v1/find', async (req, reply) => {

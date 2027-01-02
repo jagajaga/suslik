@@ -74,8 +74,9 @@ async function setup (t, { known = fs.readFileSync(KNOWN, 'utf8'), plugin = fs.r
   store.createChat({ sessionKey: 'agent:main:dashboard:guest', title: 'Guest', userId: 2 });
   store.db.prepare("UPDATE chats SET user_id = 2 WHERE session_key = 'agent:main:dashboard:guest'").run();
   const gt = url ? { url, seen: [] } : await graphTools(t);
-  const copy = path.join(PKG, 'src', `.known-${process.pid}-${Math.random().toString(36).slice(2)}.js`);
-  fs.writeFileSync(copy, known);
+  // Not in src/: the mutant files copy that directory meanwhile, and a file that comes and goes there breaks the copy.
+  const copy = path.join(os.tmpdir(), `known-${process.pid}-${Math.random().toString(36).slice(2)}.mjs`);
+  fs.writeFileSync(copy, known.replace("'./auth.js'", JSON.stringify(pathToFileURL(path.join(PKG, 'src', 'auth.js')).href)));
   let Known;
   try { ({ Known } = await import(pathToFileURL(copy).href)); } finally { fs.rmSync(copy); }
   const app = buildBotServer({ inbox: null, token: 'tok', deliver: async () => {}, known: new Known({ store, graphs: new Graphs({ url: gt.url }) }) });

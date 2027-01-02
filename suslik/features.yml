@@ -1428,6 +1428,7 @@ features:
     ios_deferred: "jagajaga/suslik-mac#101 iPhone: Personal agents"
 gateway_internal:
   - "POST /api/v1/meetings/v1/transcripts"  # the gateway posts a live transcript when the meeting ends (live.js)
+  - "GET /api/v1/site-icon"  # no app screen yet: the site's icon on source pills, which the apps are about to draw
   - "GET /api/v1/meetings/v1/app-config"  # the meetings service's settings for its own old app; no Suslik app reads it
   - "GET /"  # the gateway's own landing page in a browser
   - "GET /healthz"  # health check for deploys and monitors
