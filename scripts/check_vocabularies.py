@@ -408,6 +408,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/activity.js", "fallbackLabel"): "interface text shown to the user (i18n output)",
     ("suslik/src/background.js", "STATUS"): "interface text shown to the user (i18n output)",
     ("suslik/src/background.js", "DOC_EXT"): "file extensions, MIME types or file-system names",
+    ("suslik/src/answer-text.js", "ENTITY"): "the five entities XML defines",
     ("suslik/src/bridge.js", "ATTACHMENT_BLOCKS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/bridge.js", "isInternalRow"): "OpenClaw's own fixed English markers on system rows (its format)",
     ("suslik/src/bridge.js", "kinds"): "field, kind or command ids of this code's own data (not natural-language matching)",

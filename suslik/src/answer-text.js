@@ -49,7 +49,7 @@ export function blockTitle (block) {
   if (length < 0) return '';
   const title = s.slice(from + 1, from + length)
     .replace(/<\/?[a-z][^<>]*>/gi, ' ')
-    .replace(/&(amp|lt|gt|quot|apos);/g, (_, name) => ENTITY[name])
+    .replace(/&(\w+);/g, (as, name) => (Object.hasOwn(ENTITY, name) ? ENTITY[name] : as))
     .replace(/\s+/g, ' ').trim();
   return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1).replace(/[\ud800-\udbff]$/, '').trimEnd()}…` : title;
 }
