@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openDb, Store } from '../src/db.js';
 import { buildBotServer } from '../src/server.js';
-import { loadConfig } from '../src/config.js';
+import { loadConfig } from './test-config.js';
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(PKG, 'src', 'drawings.js');
