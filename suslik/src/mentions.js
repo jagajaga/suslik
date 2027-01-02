@@ -13,6 +13,7 @@
 import { deepLink as findDeepLink } from './find.js';
 import { typeNamed } from './find-text.js';
 import { displayTitle } from './chat-look.js';
+import { messageWords } from './answer-text.js';
 import { clock, meetingDate, transcriptLines } from './meeting-context.js';
 
 export const MENTION_TYPES = ['person', 'meeting', 'chat', 'file', 'note', 'folder', 'inbox'];
@@ -410,7 +411,7 @@ export class Mentions {
       if (!c || c.user_id !== userId) return null;
       const rows = this.db.prepare("SELECT role, text, date FROM messages WHERE chat_id = ? AND hidden = 0 AND streaming = 0 AND text != '' ORDER BY id DESC LIMIT 8").all(c.id).reverse();
       const each = Math.max(120, Math.floor((budget - 200) / Math.max(1, rows.length)));
-      const turns = rows.map((r) => `${r.role === 'user' ? 'Owner' : 'Bot'} (${new Date(r.date * 1000).toISOString().slice(0, 16).replace('T', ' ')}): ${clip(oneLine(r.text), each)}`);
+      const turns = rows.map((r) => `${r.role === 'user' ? 'Owner' : 'Bot'} (${new Date(r.date * 1000).toISOString().slice(0, 16).replace('T', ' ')}): ${clip(oneLine(messageWords(r)), each)}`);
       return `chat ${c.id} "${displayTitle(c)}" · ${link}\n${indent([turns.length ? 'Latest turns:' : 'No messages yet.', ...turns])}`;
     }
     if (type === 'file') {

@@ -10,9 +10,19 @@ import net from 'node:net';
 const REDIRECT = 'http://localhost:18789/oauth/mcp/callback';
 const LIMIT = 64 * 1024;
 
-const blocked = new net.BlockList();
-for (const [a, n, v] of [['0.0.0.0', 8, 'ipv4'], ['10.0.0.0', 8, 'ipv4'], ['100.64.0.0', 10, 'ipv4'], ['127.0.0.0', 8, 'ipv4'], ['169.254.0.0', 16, 'ipv4'],
-  ['172.16.0.0', 12, 'ipv4'], ['192.168.0.0', 16, 'ipv4'], ['224.0.0.0', 3, 'ipv4'], ['::', 127, 'ipv6'], ['fc00::', 7, 'ipv6'], ['fe80::', 10, 'ipv6']]) blocked.addSubnet(a, n, v);
+// Everything that is not a host on the internet: this machine, private and shared networks, link-local (cloud metadata),
+// test and multicast ranges. IPv6 is given out from 2000::/3 alone, and the ranges in it that carry an IPv4 address are
+// out as well. A list for each family: one list would hold an IPv4 address against the IPv6 ranges too.
+const blocked4 = new net.BlockList();
+const blocked6 = new net.BlockList();
+for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3]]) blocked4.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::', 3], ['4000::', 2], ['8000::', 1], ['2001::', 32], ['2001:db8::', 32], ['2002::', 16]]) blocked6.addSubnet(a, n, 'ipv6');
+
+/** Whether an address a name resolved to is a host on the internet. */
+export function isPublicAddress (address, family) {
+  return family === 6 ? !blocked6.check(address, 'ipv6') : !blocked4.check(address, 'ipv4');
+}
 
 /** Only public https addresses: this runs inside the stack's network. */
 export async function publicHttps (url, resolve = lookup) {
@@ -20,7 +30,7 @@ export async function publicHttps (url, resolve = lookup) {
   try { u = new URL(url); } catch { return null; }
   if (u.protocol !== 'https:' || u.username || u.password) return null;
   const found = await resolve(u.hostname.replace(/^\[|\]$/g, ''), { all: true }).catch(() => []);
-  return found.length && found.every((a) => !/^::ffff:/i.test(a.address) && !blocked.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4')) ? u : null;
+  return found.length && found.every((a) => isPublicAddress(a.address, a.family)) ? u : null;
 }
 
 export class McpCheck {

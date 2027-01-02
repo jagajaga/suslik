@@ -14,6 +14,7 @@
 // - When anything was cut, the visible message says so.
 
 import { shares } from './meeting-context.js';
+import { messageWords } from './answer-text.js';
 
 export const DEFAULT_BUDGET = 120_000;
 export const BOT_MAX = 2_000;
@@ -32,7 +33,7 @@ function day (sec) {
 export function turnLine (m) {
   let atts = [];
   try { atts = JSON.parse(m.attachments || '[]'); } catch { /* none */ }
-  const text = String(m.text || '').trim();
+  const text = messageWords(m).trim();
   const files = atts.map((a) => a?.name).filter(Boolean);
   if (!text && !files.length) return null;
   const who = m.role === 'user' ? 'Owner' : 'Bot';
@@ -146,7 +147,7 @@ export function parseDigest (raw) {
 /** Without a model: the first and the last thing the owner asked. Never empty for a chat with messages. */
 export function plainDigest (messages) {
   const own = messages.filter((m) => m.role === 'user' && String(m.text || '').trim());
-  const first = own[0]?.text || messages.find((m) => String(m.text || '').trim())?.text || '';
+  const first = own[0]?.text || messages.map(messageWords).find((t) => t.trim()) || '';
   const last = own.length > 1 ? own[own.length - 1].text : '';
   return { summary: oneLine(first, 240), decisions: [], open: last ? [oneLine(last, 200)] : [] };
 }

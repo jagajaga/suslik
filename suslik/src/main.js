@@ -51,6 +51,7 @@ import { Cards, normalizeCard } from './cards.js';
 import { Widgets } from './widgets.js';
 import { Tts } from './tts.js';
 import { RawTranscript } from './transcript-raw.js';
+import { SiteIcons } from './site-icon.js';
 import { Find } from './find.js';
 import { Mentions } from './mentions.js';
 import { MacTools } from './mac-tools.js';
@@ -180,7 +181,9 @@ const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config
 // The owner's current time zone (src/owner-zone.js): the apps report and set it, the bot reads it.
 const ownerZone = new OwnerZone({ dir: config.ownerZoneDir, fallback: config.timeZone || 'UTC' });
 bridge.personalAgents = new PersonalAgents({ db, bridge, cards, zone: () => ownerZone.json().zone });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, ownerZone, log: { level: 'warn' }, requestLog: log });
+// The icons of the sites his answers name (source pills): fetched here, never by an app.
+const siteIcons = new SiteIcons({ dir: path.join(config.dataDir, 'site-icons'), log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, ownerZone, siteIcons, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const mcpCheck = new McpCheck();
