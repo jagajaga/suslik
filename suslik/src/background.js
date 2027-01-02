@@ -14,7 +14,6 @@
 // the work; a running one is checked against OpenClaw again whenever the gateway (re)connects.
 import crypto from 'node:crypto';
 import { hiddenPath, sanitizeLabel, thinkingSummary, toolStep } from './activity.js';
-import { answerAsText } from './answer-text.js';
 
 const MAX_STEPS = 30;
 const MAX_FILES = 5;
@@ -55,7 +54,7 @@ export function workTitle ({ label, task } = {}) {
 
 /** A short, safe summary of what the work reported back: its first sentences, ≤ 200 characters. */
 export function resultSummary (text) {
-  const plain = answerAsText(text)
+  const plain = String(text || '')
     .replace(/```[\s\S]*?(```|$)/g, ' ')
     .replace(/^\s*MEDIA:\s*\S+\s*$/gm, ' ')
     .replace(/^\s{0,3}(#{1,6}|[-*+]|\d+\.)\s+/gm, '')

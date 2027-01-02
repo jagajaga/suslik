@@ -42,7 +42,6 @@ import { seriesStem } from './folders.js';
 import { boundJobs, listCronJobs } from './automations.js';
 import { ensureDraftsTable } from './drafts.js';
 import { CARDS_SCHEMA, sendAction } from './cards.js';
-import { messageWords } from './answer-text.js';
 export { engagement, kindOf, decide } from './archive-rules.js';
 import { LEVELS, LEVEL_TEXT, levelRank, isLevel, engagement, kindOf, decide, unused, stretch, activeDays, foldName, peopleIn, ACTIVE_DAYS, UNUSED_DAYS, WAITS_DAYS } from './archive-rules.js';
 
@@ -343,7 +342,7 @@ export class Organiser {
   aimedAtHim (chat, since) {
     if (this.db.prepare("SELECT 1 FROM cards WHERE chat_id = ? AND state = 'open' AND created_at >= ?").get(chat.id, since)) return 'a card waits for you'; // unix seconds
     const last = this.db.prepare('SELECT role, text, date FROM messages WHERE chat_id = ? AND hidden = 0 ORDER BY id DESC LIMIT 1').get(chat.id);
-    if (last && last.role === 'assistant' && last.date >= since && /\?\s*$/.test(messageWords(last))) return 'a question waits for you';
+    if (last && last.role === 'assistant' && last.date >= since && /\?\s*$/.test(String(last.text || ''))) return 'a question waits for you';
     return '';
   }
 
@@ -592,7 +591,7 @@ export class Organiser {
     const looked = new Map(); // pid -> has an event in the next 14 days
     let lookups = 0;
     for (const x of cand) {
-      const text = foldName([displayTitle(x.c), ...x.msgs.slice(-40).map((m) => messageWords(m).slice(0, 2000))].join(' '));
+      const text = foldName([displayTitle(x.c), ...x.msgs.slice(-40).map((m) => String(m.text || '').slice(0, 2000))].join(' '));
       const named = new Set(peopleIn(text, keyed).map((p) => p.id));
       for (const m of x.msgs) {
         let refs = [];
@@ -673,7 +672,7 @@ export class Organiser {
     const answers = await this.loopsAsked(userId, ask);
     for (const x of ask) {
       const a = answers.get(x.chat.id);
-      if (a === undefined ? /[?\uFF1F]\s*$/.test(messageWords(x.tail.at(-1))) : a === 'waits') add('question'); else out.push(x.it);
+      if (a === undefined ? /[?\uFF1F]\s*$/.test(String(x.tail.at(-1).text || '')) : a === 'waits') add('question'); else out.push(x.it);
     }
     for (const it of out) counts.archive[it.code] = (counts.archive[it.code] || 0) + 1;
     return items.filter((it) => out.includes(it));
@@ -700,7 +699,7 @@ export class Organiser {
     for (const x of ask) {
       const a = answers.get(x.chat.id);
       if (a === undefined) {
-        if (/[?\uFF1F]\s*$/.test(messageWords(x.tail.at(-1)))) { add('question'); continue; } // no answer: the rule keeps
+        if (/[?\uFF1F]\s*$/.test(String(x.tail.at(-1)?.text || ''))) { add('question'); continue; } // no answer: the rule keeps
       } else if (a) { add(a === 'promise' ? 'his promise' : 'waits for him'); continue; }
       out.push(x.it);
     }
@@ -737,7 +736,7 @@ export class Organiser {
       if (!this.shareLeft()) { this.log('organiser: the memory share is used up; open loops by rule'); break; }
       if (!this.loopBudget.take()) { this.log('organiser: open-loop checks used up today; open loops by rule'); break; }
       const batch = todo.slice(i, i + LOOP_BATCH);
-      const text = batch.map((b) => [`#${b.chat.id}`, ...b.tail.map((m) => `  ${m.role === 'user' ? 'owner' : 'assistant'}: ${clip(messageWords(m), 400)}`)].join('\n')).join('\n');
+      const text = batch.map((b) => [`#${b.chat.id}`, ...b.tail.map((m) => `  ${m.role === 'user' ? 'owner' : 'assistant'}: ${clip(m.text, 400)}`)].join('\n')).join('\n');
       let got;
       try { got = parseLoops(await this.ask(LOOP_SYSTEM, text, LOOP_SCHEMA, { maxTokens: 3000, purpose: 'archive-loops', userId }), batch.map((b) => b.chat.id)); } catch (e) { this.log(`organiser loops: ${e.message}`); continue; }
       for (const b of batch) {

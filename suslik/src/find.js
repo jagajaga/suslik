@@ -25,7 +25,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { displayTitle } from './chat-look.js';
 import { parseFrontmatter } from './notes.js';
 import { keyboardSwap } from './keyboard.js';
-import { messageWords } from './answer-text.js';
 import { WORD, fold, words, stemAmong, stemFloor, indexText, latinOf, nameVariants, damerau, typoBudget, parseQuery, FIND_TYPES, TYPE_LABELS } from './find-text.js';
 
 const DAY = 86_400;
@@ -399,7 +398,7 @@ export class Find {
       for (const m of msgs) {
         const atts = json(m.attachments, []);
         for (const a of atts) if (a?.fileId) this.fileChats.set(a.fileId, { chatId: m.chat_id, messageId: m.id });
-        const text = messageWords(m).trim();
+        const text = String(m.text || '').trim();
         if (!text && !atts.length) continue;
         const ref = `message:${m.chat_id}:${m.id}`;
         seenMsgs.add(ref);

@@ -15,7 +15,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { Budget, SerialQueue, AiError } from './ai.js';
 import { claudeMessages } from './claude.js';
 import { parseFrontmatter } from './notes.js';
-import { messageWords } from './answer-text.js';
 
 export class DossierError extends Error {
   constructor (status, message) { super(message); this.status = status; }
@@ -260,7 +259,7 @@ export async function gatherSources ({ ownerName = 'Owner', pid, msGet, vault, s
     counts.chats = chats.size;
     for (const r of [...chats.values()].slice(0, 5)) {
       add('chat', r.title || 'Chat', new Date(r.date * 1000).toISOString().slice(0, 10), { chat: r.chat_id, message: r.id },
-        `${r.role === 'user' ? ownerName : 'Assistant'}: ${clip(around(messageWords(r), names, 700), 700)}`);
+        `${r.role === 'user' ? ownerName : 'Assistant'}: ${clip(around(r.text, names, 700), 700)}`);
     }
   }
 

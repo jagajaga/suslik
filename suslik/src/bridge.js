@@ -18,8 +18,7 @@ import { BackgroundTracker } from './background.js';
 import { buildMeetingContext, CONTEXT_CLOSE, CONTEXT_OPEN, DEFAULT_BUDGET, withContext } from './meeting-context.js';
 import { MENTIONS_BLOCK, MentionError, bareMentionBlock, mentionsForSend } from './mentions.js';
 import { FILE_TYPES, fileType } from './file-types.js';
-import { cutFrom, truncatedHead, unshownText } from './run-text.js';
-import { messageWords } from './answer-text.js';
+import { cutFrom, unshownText } from './run-text.js';
 
 /** A meetings selection asked for again without a client key (older apps, double taps): the same chat this long. */
 const DISCUSS_REPEAT_S = 120;
@@ -328,7 +327,7 @@ export function replyTime (dateSec, timeZone = 'UTC', now = Date.now()) {
  */
 export function replyPreface (target, quote = '', timeZone = 'UTC', now = Date.now()) {
   const whose = target.role === 'assistant' ? 'your message' : 'my own message';
-  let body = quote ? `"${quote}"` : displayText(messageWords(target));
+  let body = quote ? `"${quote}"` : displayText(target.text);
   if (!quote) {
     let atts = [];
     try { atts = JSON.parse(target.attachments || '[]'); } catch { /* none */ }
@@ -536,8 +535,7 @@ export class Bridge extends EventEmitter {
   /** A title from what the chat contains: first user text, else a file name, else the bot's first line. */
   titleFromMessages (chatId) {
     const msgs = this.store.db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id LIMIT 50').all(chatId)
-      .filter((m) => !/^\s*(💾\s*)?Learned:/i.test(m.text))
-      .map((m) => ({ ...m, text: messageWords(m) }));
+      .filter((m) => !/^\s*(💾\s*)?Learned:/i.test(m.text));
     const pick = msgs.find((m) => m.role === 'user' && m.text.trim()) ||
       msgs.find((m) => JSON.parse(m.attachments || '[]').length) || msgs.find((m) => m.text.trim());
     if (!pick) return null;
@@ -807,17 +805,6 @@ export class Bridge extends EventEmitter {
     return fresh;
   }
 
-  /**
-   * A bot row's text whole. OpenClaw cuts a long one for display (run-text.js), which can end in the middle of a
-   * drawing; the row as stored has the rest. The cut text when that row cannot be read or does not start the same.
-   */
-  wholeText (row, text) {
-    if (row?.role !== 'assistant' || truncatedHead(text) == null || !row.__openclaw?.id) return text;
-    const stored = this.files?.rawMessage?.(row.__openclaw.id);
-    const full = stored ? displayText(messageText(stored)) : '';
-    return cutFrom(full, text) ? full : text;
-  }
-
   /** Inserts or maps one transcript row. Returns the stored message (or null if not shown). */
   ingestRow (chat, row, { emit = true, changed = null } = {}) {
     const role = row?.role;
@@ -828,7 +815,7 @@ export class Bridge extends EventEmitter {
     }
     const raw = messageText(row);
     if (isInternalRow(role, raw)) return null;
-    const text = this.wholeText(row, displayText(raw));
+    const text = displayText(raw);
     const attachments = rowAttachments(row, this.files, chat.user_id);
     if (!text.trim() && !attachments.length) return null;
     const note = !attachments.length && !!workingNote(row);
@@ -1859,7 +1846,7 @@ export class Bridge extends EventEmitter {
       WHERE c.user_id = ? AND c.deleted = 0 AND m.hidden = 0 AND (? IS NULL OR c.id = ?) ORDER BY m.date DESC, m.id DESC`).iterate(userId, chatId, chatId);
     const out = [];
     for (const m of rows) {
-      if (messageWords(m).toLocaleLowerCase().includes(q)) out.push(messageJson(m));
+      if (m.text.toLocaleLowerCase().includes(q)) out.push(messageJson(m));
       if (out.length >= max) break;
     }
     return { messages: out };

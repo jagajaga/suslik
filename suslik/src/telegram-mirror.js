@@ -31,7 +31,6 @@ import { displayTitle } from './chat-look.js';
 import { telegramView } from './cards.js';
 import { escapeHtml, splitForTelegram, TG_CAPTION_LIMIT, mdToTelegramHtml, visibleLength } from './telegram-format.js';
 import { mentionsJson, telegramMentions } from './mentions.js';
-import { messageWords } from './answer-text.js';
 
 export const TG_SCHEMA = `
 CREATE TABLE IF NOT EXISTS tg_topics (
@@ -599,7 +598,7 @@ export class TelegramMirror {
    */
   async postMessage (threadId, msg, prefix, chatId = msg.chat_id, replyToTg = null) {
     // @-mentions bold (mentions.js telegramMentions), before trimming so their offsets hold.
-    const text = withoutAppLinks((msg.mentions ? telegramMentions(String(msg.text || ''), mentionsJson(msg.mentions)) : messageWords(msg)).trim());
+    const text = withoutAppLinks((msg.mentions ? telegramMentions(String(msg.text || ''), mentionsJson(msg.mentions)) : String(msg.text || '')).trim());
     let atts = [];
     try { atts = JSON.parse(msg.attachments || '[]'); } catch { /* none */ }
     const ids = [];

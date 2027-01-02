@@ -6,7 +6,6 @@
 import { Budget, SerialQueue, postJson, AiError } from './ai.js';
 import { claudeMessages, hasClaude, noClaudeError } from './claude.js';
 import { OWNER_ID } from './auth.js';
-import { messageWords } from './answer-text.js';
 import { CATEGORIES, DEFAULT_EMOJI, isMainChat } from './chat-look.js';
 
 // Rows that are the agent's machinery, not the conversation: exec/cron/system events the
@@ -35,7 +34,7 @@ export function realTurns (messages) {
   let skipping = false;
   for (const m of messages) {
     const files = attachmentNames(m);
-    const text = [messageWords(m), ...files.map((n) => `[file: ${n}]`)].filter((s) => String(s || '').trim()).join('\n');
+    const text = [m.text, ...files.map((n) => `[file: ${n}]`)].filter((s) => String(s || '').trim()).join('\n');
     if (m.role === 'user') {
       skipping = !isRealMessage('user', m.text || (files.length ? 'file' : ''));
       if (!skipping) out.push({ role: 'user', text });

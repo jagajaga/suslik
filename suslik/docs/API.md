@@ -117,10 +117,9 @@ that file (setup is then consumed).
 | `GET /api/v1/passkeys` / `DELETE /api/v1/passkeys/:id` | passkeys of this account / remove one |
 | `POST /api/v1/passkeys/register/options` / `.../verify` | add a passkey for this account |
 | `GET /api/v1/find?q=&types=&limit=&cursor=` | universal search, see [Find](#find-universal-search) |
-| `GET /api/v1/site-icon?host=` | the icon of a website an answer links to (`host`: its name, no scheme, port or path), for source pills: `image/png`, at most 64×64, or 404 (no icon, no such site, or a name that is not a public website's). The server fetches it and keeps it; an app never asks the site itself, and shows a globe of its own until it arrives and on 404. See [Drawings in an answer](#drawings-in-an-answer) |
 | `GET /api/v1/mentions?q=&type=&chatId=&limit=` | the composer's @-picker, see [Mentions](#mentions) |
 | `GET /api/v1/search?q=| `GET /api/v1/chats` |chatId=| `GET /api/v1/chats` |limit=` | `{ messages: [Message] }` containing q (case-insensitive), newest first |
-| `GET /api/v1/chats?preview=` | `{ chats: [Chat], connected }`. With `preview=<characters>` (clamped to 40–2000) each `lastMessage.text` longer than that is cut to it (never in half a character) and carries `textTruncated: true`: the list is a fraction of the size; the whole message comes with the chat's messages. A drawing in it is its title in brackets ([Drawings in an answer](#drawings-in-an-answer)), also flagged |
+| `GET /api/v1/chats?preview=` | `{ chats: [Chat], connected }`. With `preview=<characters>` (clamped to 40–2000) each `lastMessage.text` longer than that is cut to it (never in half a character) and carries `textTruncated: true`: the list is a fraction of the size; the whole message comes with the chat's messages |
 | `POST /api/v1/chats` | `{ title?, folderId? }` → Chat (creates an OpenClaw session). `folderId`: the folder tab it was started from; the chat goes into that folder and its first message is matched against that folder's recent chats ([Tidy up](#tidy-up-similar-chats)) |
 | `PATCH /api/v1/chats/:id` | `{ title?, archived?, pinned?, muted?, markedUnread? }` → Chat. A non-empty `title` is the user's own name (never auto-renamed); `""` goes back to the automatic one. `muted`: replies of this chat send no Google push (the app shows no notification either). `markedUnread`: the list's unread dot, also cleared by `POST …/read`; the app clears it when the chat is opened |
 | `POST /api/v1/chats/:id/avatar/regenerate` | `{ retitle? }` → Chat; queues a new picture (`retitle: true` also re-runs naming). 409 for the main chat, 429 when today's picture budget is spent |
@@ -282,34 +281,6 @@ code, finance, health, home, learning, writing, research, shopping, personal, ot
 event is sent when a name or picture arrives.
 
 `Message`: `{ id, chatId, role: "user"|"assistant", text (markdown), date (unix s), streaming, clientId, attachments: [], delivery?, deliveryError?, card?, widget?, replyTo?, mentions? }`
-
-### Drawings in an answer
-
-`Message.text` is Markdown, always whole, while it streams too. A bot message may hold fenced blocks with the language
-`view` (boxes that lay themselves out, text, icons, free drawing) or `svg` (one bare `<svg>`), any number, anywhere between
-paragraphs. The apps draw them natively; there is no field of its own for them and no web page in them:
-
-    ```view
-    <title>How tea brews</title>
-    <col gap="12"> … </col>
-    ```
-
-A block is text a model wrote: an app draws the tags it knows, ignores the rest and never shows the code. While a message
-streams, its last block may not be closed yet. The gateway neither checks nor changes a block, and no limit of its own cuts
-one: a long answer OpenClaw cut for display (8 000 characters) is read whole from its transcript.
-
-Where nothing can be drawn a block is its `<title>` in brackets, `[How tea brews]`, or nothing without one
-(`src/answer-text.js`): the Telegram copy, `?preview=` of the chat list and the Inbox, read aloud, search, chat names, the
-quote the bot gets of a message he answers, digests, mentions of a chat, a person's page, the organiser and background
-tasks. A push carries no text at all. The Markdown export keeps the block.
-
-An `https` link after the end of a sentence is its source; the apps show it as a pill with the site's icon
-(`GET /api/v1/site-icon`, above). The gateway (`src/site-icon.js`) takes the icon the site's page names, else
-`/favicon.ico`. The host is text a model wrote, so the fetch is https on its own port only, to a name whose every address
-is public, checked by the connection itself and again for each redirect and icon link; no cookies; at most 512 KB of a page,
-256 KB of an icon and 8 seconds in all. PNG, JPEG, GIF, WebP and ICO are told by their bytes and drawn again as a PNG, so
-nothing of the site's file goes to an app but pixels; SVG icons are not read. An icon is kept for 30 days and a miss for 6
-hours, in `site-icons/` of the data directory (32 MB at most, the oldest go first).
 
 ### Replies
 
